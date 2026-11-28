@@ -44,6 +44,7 @@ def capture(save=False):
     price,price_time=validated_live_price()
     daily=prices('1d','1mo')
     context=fetch_coinalyze_context(ASSET,key)
+    print("COINALYZE DIAGNOSTICS:", "fatal=", context.get("fatal"), "notes=", context.get("notes"), "contract=", context.get("contract"))
     zones=fetch_modeled_liquidation_zones(ASSET)
     etf=fetch_bitcoin_etf_history()
     # Explicit freshness check: a stale derivatives feed must not create a seemingly current signal.
