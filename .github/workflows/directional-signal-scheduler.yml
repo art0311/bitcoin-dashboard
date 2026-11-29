@@ -2,8 +2,6 @@ name: BTC Directional Signal - 24h Tracker
 
 # Separate workflow; existing Phase 3 schedule stays untouched.
 on:
- schedule:
-    - cron: '17,47 * * * *'
  workflow_dispatch:
     inputs:
       mode:
