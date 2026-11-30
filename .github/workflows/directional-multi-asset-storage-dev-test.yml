@@ -1,0 +1,32 @@
+name: Multi-Asset Directional Storage DEV Test
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: multi-asset-storage-dev-test
+  cancel-in-progress: false
+
+jobs:
+  test-storage-isolation:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Check out development branch
+        uses: actions/checkout@v4
+        with:
+          ref: feature/coinglass-api
+          persist-credentials: false
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - name: Install test dependencies
+        run: python -m pip install --disable-pip-version-check numpy pandas yfinance requests
+      - name: Compile shared engine and test
+        run: python -m py_compile asset_config.py directional_score_core.py directional_sources.py directional_asset_sources.py directional_score_storage.py directional_score_job.py test_multi_asset_directional.py
+      - name: Test BTC/ETH database isolation with mocks (no secrets)
+        run: python -m unittest -v test_multi_asset_directional.py
