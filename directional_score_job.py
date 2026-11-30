@@ -4,8 +4,8 @@ Execute without --save for a read-only preview. Scheduled workflow uses --save.
 Scores are rule-based and not calibrated probabilities. No trading operations.
 
 Multi-asset migration, phase 1: asset selection is read from asset_config.py.
-BTC remains the *only* supported directional-tracking asset until the BTC-only
-ETF/derivatives sources and storage query are generalized and validated.
+BTC remains the only asset allowed to write to Supabase. ETH may be
+previewed in dry-run mode; storage queries and updates are asset-scoped.
 """
 from __future__ import annotations
 
@@ -20,11 +20,8 @@ import yfinance as yf
 
 from asset_config import AssetConfig, get_asset
 from directional_score_core import compute_directional_outlook
-from directional_sources import (
-    fetch_coinalyze_context,
-    fetch_modeled_liquidation_zones,
-    fetch_bitcoin_etf_history,
-)
+from directional_asset_sources import fetch_asset_derivatives, fetch_asset_etf_history
+from directional_sources import fetch_modeled_liquidation_zones
 from directional_score_storage import (
     insert_snapshot,
     due_snapshots,
@@ -35,21 +32,13 @@ from directional_score_storage import (
 MODEL_VERSION = 'directional-heuristic-v1'
 
 
-def checked_asset(symbol: str) -> AssetConfig:
-    """Fail closed if a requested asset is not fully wired to this tracker."""
+def checked_asset(symbol: str, save: bool = False) -> AssetConfig:
+    """ETH may be previewed, but cannot save until explicitly enabled."""
     asset = get_asset(symbol)
-    if not asset.directional_tracking_enabled:
+    if save and not asset.directional_tracking_enabled:
         raise ValueError(
-            f'{asset.symbol} directional tracking is disabled in asset_config.py; '
-            'no snapshot will be recorded'
-        )
-    # Phase 1 safety guard. This job currently consumes BTC-only ETF history,
-    # and due_snapshots() does not accept an asset filter yet. Remove this guard
-    # only when those dependencies, plus ETH sources, are made asset-aware.
-    if asset.symbol != 'BTC':
-        raise ValueError(
-            f'{asset.symbol} is configured but its directional source/storage '
-            'pipeline is not yet validated; BTC only in phase 1'
+            f'{asset.symbol} production directional recording remains disabled in '
+            'asset_config.py; no Supabase writes are allowed'
         )
     return asset
 
@@ -91,22 +80,34 @@ def validated_live_price(asset: AssetConfig):
 
 
 def capture(asset: AssetConfig, save: bool = False):
+    checked_asset(asset.symbol, save=save)
     key = os.getenv('COINALYZE_API_KEY', '').strip()
     if not key:
         raise RuntimeError('COINALYZE_API_KEY missing in GitHub Actions secrets')
     price, price_time = validated_live_price(asset)
     daily = prices('1d', '1mo', asset)
-    context = fetch_coinalyze_context(asset.coinalyze_base_asset, key)
+    context = fetch_asset_derivatives(asset, key)
     print(
         'COINALYZE DIAGNOSTICS:',
         'fatal=', context.get('fatal'),
         'notes=', context.get('notes'),
         'contract=', context.get('contract'),
     )
-    zones = fetch_modeled_liquidation_zones(asset.symbol)
-    # Still a BTC-only source. checked_asset() protects against accidental
-    # ETH scoring with Bitcoin ETF flows.
-    etf = fetch_bitcoin_etf_history()
+    # ETH zones passed independent validation in development, but the
+    # production feature flag remains off. Read-only preview may inspect them.
+    if asset.symbol == 'ETH' and not asset.modeled_liquidations_enabled:
+        zones = fetch_modeled_liquidation_zones('ETH')
+        if zones.get('valid'):
+            try:
+                reference = float(zones['price'])
+                deviation = abs(reference / price - 1)
+                if not math.isfinite(deviation) or deviation > .05:
+                    zones = {'valid': False, 'reason': 'ETH liquidation price mismatch'}
+            except (TypeError, ValueError, KeyError, ZeroDivisionError):
+                zones = {'valid': False, 'reason': 'ETH liquidation reference invalid'}
+    else:
+        zones = fetch_modeled_liquidation_zones(asset.symbol)
+    etf, etf_meta = fetch_asset_etf_history(asset)
 
     # A stale derivatives feed must not create a seemingly current signal.
     for stamp_name, limit in [('ratio_asof', 6), ('oi_asof', 6)]:
@@ -169,8 +170,11 @@ def capture(asset: AssetConfig, save: bool = False):
             'liquidation_long_below': zones.get('long'),
             'liquidation_short_above': zones.get('short'),
             'etf_latest_session': etf[-1][0] if etf else None,
+            'etf_source': etf_meta.get('source'),
+            'etf_feed_fresh': etf_meta.get('fresh'),
+            'etf_feed_reason': etf_meta.get('reason'),
             'etf_last_7_usdm': sum(float(x[1]) for x in etf[-7:]) if len(etf) >= 7 else None,
-            'source': f'Yahoo {asset.yahoo_symbol}, Coinalyze, Swolecharts, TFTC',
+            'source': f'Yahoo {asset.yahoo_symbol}, Coinalyze, Swolecharts, {etf_meta.get("source") or "ETF unavailable"}',
         },
     }
     print(
@@ -185,9 +189,8 @@ def capture(asset: AssetConfig, save: bool = False):
 
 
 def evaluate(asset: AssetConfig, save: bool = False):
-    # In phase 1, due_snapshots() contains only BTC directional records.
-    # Before supporting additional assets, add an asset filter to storage.
-    rows = due_snapshots()
+    checked_asset(asset.symbol, save=save)
+    rows = due_snapshots(asset=asset.symbol)
     print(f'Due directional records: {len(rows)}')
     if not rows:
         return
@@ -230,7 +233,7 @@ def evaluate(asset: AssetConfig, save: bool = False):
             f'{"correct" if correct else "not correct"}'
         )
         if save:
-            updated = record_actual(row['id'], actual, at.isoformat(), now.isoformat())
+            updated = record_actual(row['id'], actual, at.isoformat(), now.isoformat(), asset=asset.symbol)
             saved += len(updated)
     print(
         f'Evaluations: {saved} saved; {skipped} with no matching candle. '
@@ -240,13 +243,13 @@ def evaluate(asset: AssetConfig, save: bool = False):
 
 def main():
     parser = argparse.ArgumentParser()
-    parser.add_argument('--asset', default='BTC', help='Asset identifier (phase 1: BTC only)')
+    parser.add_argument('--asset', default='BTC', choices=['BTC', 'ETH'], help='Asset to preview (ETH writes disabled)')
     parser.add_argument('--save', action='store_true')
     parser.add_argument('--capture-only', action='store_true')
     parser.add_argument('--evaluate-only', action='store_true')
     args = parser.parse_args()
     try:
-        asset = checked_asset(args.asset)
+        asset = checked_asset(args.asset, save=args.save)
         errors = []
         if not args.evaluate_only:
             try:
