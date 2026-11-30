@@ -1,0 +1,32 @@
+name: ETH Directional DEV - Liquidation Validation
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: eth-directional-dev-liquidation-validation
+  cancel-in-progress: false
+
+jobs:
+  test-eth-liquidations:
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    steps:
+      - name: Check out development branch
+        uses: actions/checkout@v4
+        with:
+          ref: feature/coinglass-api
+          persist-credentials: false
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - name: Install test dependencies
+        run: python -m pip install --disable-pip-version-check requests numpy pandas yfinance
+      - name: Validate test code syntax
+        run: python -m py_compile asset_config.py directional_sources.py directional_asset_sources.py eth_liquidation_validation.py
+      - name: Test ETH liquidation model and independent ETH quote (read only)
+        run: python eth_liquidation_validation.py
