@@ -1,0 +1,36 @@
+name: ETH Directional DEV - Score Dry Run
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: eth-directional-dev-score-dry-run
+  cancel-in-progress: false
+
+jobs:
+  test-eth-score:
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    env:
+      COINALYZE_API_KEY: ${{ secrets.COINALYZE_API_KEY }}
+    steps:
+      - name: Check out development branch
+        uses: actions/checkout@v4
+        with:
+          ref: feature/coinglass-api
+          persist-credentials: false
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - name: Install test dependencies
+        run: python -m pip install --disable-pip-version-check numpy pandas yfinance requests
+      - name: Check code syntax
+        run: python -m py_compile asset_config.py directional_sources.py directional_asset_sources.py directional_score_core.py eth_directional_dry_run.py
+      - name: Verify API key is available
+        run: test -n "$COINALYZE_API_KEY" || { echo 'Missing COINALYZE_API_KEY'; exit 1; }
+      - name: Calculate ETH score in read-only mode
+        run: python eth_directional_dry_run.py
