@@ -4,8 +4,9 @@ Execute without --save for a read-only preview. Scheduled workflow uses --save.
 Scores are rule-based and not calibrated probabilities. No trading operations.
 
 Multi-asset migration, phase 1: asset selection is read from asset_config.py.
-BTC remains the only asset allowed to write to Supabase. ETH may be
-previewed in dry-run mode; storage queries and updates are asset-scoped.
+BTC remains production-managed. ETH writes are allowed only with an explicit
+ETH_SHADOW_RECORDING=1 opt-in in a separate manual workflow. Storage
+queries and updates remain asset-scoped.
 """
 from __future__ import annotations
 
@@ -33,9 +34,14 @@ MODEL_VERSION = 'directional-heuristic-v1'
 
 
 def checked_asset(symbol: str, save: bool = False) -> AssetConfig:
-    """ETH may be previewed, but cannot save until explicitly enabled."""
+    """Allow ETH saves only when explicitly opted into shadow recording.
+
+    The registry flag remains disabled for production scheduling. This
+    environment opt-in applies only to ETH and is absent from BTC workflows.
+    """
     asset = get_asset(symbol)
-    if save and not asset.directional_tracking_enabled:
+    shadow_write = (asset.symbol == "ETH" and os.getenv("ETH_SHADOW_RECORDING") == "1")
+    if save and not (asset.directional_tracking_enabled or shadow_write):
         raise ValueError(
             f'{asset.symbol} production directional recording remains disabled in '
             'asset_config.py; no Supabase writes are allowed'
@@ -154,6 +160,7 @@ def capture(asset: AssetConfig, save: bool = False):
         'coverage': round(float(outlook['coverage']), 4),
         'components': outlook['components'],
         'inputs': {
+            **({'recording_mode': 'eth-shadow'} if asset.symbol == 'ETH' else {}),
             'funding_pct': v(context.get('funding_pct')),
             'open_interest_usd': v(context.get('oi_usd')),
             'open_interest_change_pct': v(context.get('oi_change_pct')),
@@ -243,7 +250,7 @@ def evaluate(asset: AssetConfig, save: bool = False):
 
 def main():
     parser = argparse.ArgumentParser()
-    parser.add_argument('--asset', default='BTC', choices=['BTC', 'ETH'], help='Asset to preview (ETH writes disabled)')
+    parser.add_argument('--asset', default='BTC', choices=['BTC', 'ETH'], help='Asset (ETH writes require ETH_SHADOW_RECORDING=1)')
     parser.add_argument('--save', action='store_true')
     parser.add_argument('--capture-only', action='store_true')
     parser.add_argument('--evaluate-only', action='store_true')
