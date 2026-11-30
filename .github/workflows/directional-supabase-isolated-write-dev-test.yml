@@ -1,0 +1,33 @@
+name: Multi-Asset Supabase DEV - Isolated Write Test
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: multi-asset-supabase-isolated-write-dev
+  cancel-in-progress: false
+
+jobs:
+  test-isolated-write:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    env:
+      SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
+      SUPABASE_KEY: ${{ secrets.SUPABASE_KEY }}
+    steps:
+      - name: Check out development branch
+        uses: actions/checkout@v4
+        with:
+          ref: feature/coinglass-api
+          persist-credentials: false
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - name: Validate Python syntax
+        run: python -m py_compile directional_score_storage.py test_supabase_directional_write_isolated.py
+      - name: Test isolated Supabase inserts evaluations and cleanup
+        run: python test_supabase_directional_write_isolated.py
