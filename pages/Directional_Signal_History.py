@@ -186,11 +186,21 @@ else:
     st.subheader("Upside scores over time")
     limit = st.selectbox("Display recent per asset", [48, 168, 336, 720, 1000], index=1,
                          format_func=lambda n: f"Last {n} snapshots per asset")
-    combined = pd.concat([recent_score(history[a], limit, a) for a in ASSETS], axis=1).sort_index()
-    if combined.dropna(how="all").empty:
+    # Long-form data: each asset has its own observation times. Do not outer-join
+    # BTC and ETH onto one timestamp index: the missing cells can break sparse
+    # ETH line segments when BTC has many more observations.
+    chart_parts = []
+    for asset in ASSETS:
+        points = recent_score(history[asset], limit, asset)
+        if not points.empty:
+            points = points.reset_index().rename(columns={asset: "score_up"})
+            points["asset"] = asset
+            chart_parts.append(points)
+    if not chart_parts:
         st.info("No BTC or ETH scores available for comparison yet.")
     else:
-        st.line_chart(combined)
+        combined = pd.concat(chart_parts, ignore_index=True).sort_values("issued_at")
+        st.line_chart(combined, x="issued_at", y="score_up", color="asset")
     st.caption("Scores are plotted at each asset's actual issuance time; BTC and ETH captures are offset by five minutes.")
     st.subheader("Recorded signals — both assets")
     status = st.selectbox("Status", ["All", "Pending", "Evaluated"])
