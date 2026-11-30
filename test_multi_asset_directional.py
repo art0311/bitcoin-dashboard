@@ -45,11 +45,13 @@ class StorageIsolationTests(unittest.TestCase):
 
 
 class JobIsolationTests(unittest.TestCase):
-    def test_eth_writes_blocked(self):
-        with self.assertRaises(ValueError):
-            job.checked_asset('ETH', save=True)
-        self.assertEqual(job.checked_asset('ETH', save=False).symbol, 'ETH')
-        self.assertEqual(job.checked_asset('BTC', save=True).symbol, 'BTC')
+    def test_eth_writes_blocked_without_shadow_opt_in(self):
+        # Production default: an ETH save must fail without explicit authorization.
+        with patch.dict(os.environ, {'ETH_SHADOW_RECORDING': '0'}):
+            with self.assertRaises(ValueError):
+                job.checked_asset('ETH', save=True)
+            self.assertEqual(job.checked_asset('ETH', save=False).symbol, 'ETH')
+            self.assertEqual(job.checked_asset('BTC', save=True).symbol, 'BTC')
 
     def test_eth_capture_preview_mocks_all_external_sources(self):
         price_time = datetime.now(timezone.utc)
@@ -94,8 +96,10 @@ class JobIsolationTests(unittest.TestCase):
             prices.assert_called_once_with('5m', '30d', get_asset('ETH'))
             write.assert_not_called()
 
-    def test_eth_evaluation_cannot_save(self):
-        with patch.object(job, 'due_snapshots') as due:
+    def test_eth_evaluation_cannot_save_without_shadow_opt_in(self):
+        # Evaluation writes are also forbidden when the ETH shadow gate is off.
+        with patch.dict(os.environ, {'ETH_SHADOW_RECORDING': '0'}), \
+             patch.object(job, 'due_snapshots') as due:
             with self.assertRaises(ValueError):
                 job.evaluate(get_asset('ETH'), save=True)
             due.assert_not_called()
