@@ -1,0 +1,86 @@
+name: ETH Directional DEV - Source Test
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: eth-directional-dev-source-test
+  cancel-in-progress: false
+
+jobs:
+  test-eth-sources:
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    env:
+      COINALYZE_API_KEY: ${{ secrets.COINALYZE_API_KEY }}
+    steps:
+      - name: Check out development branch
+        uses: actions/checkout@v4
+        with:
+          ref: feature/coinglass-api
+          persist-credentials: false
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+
+      - name: Install dependencies
+        run: python -m pip install --disable-pip-version-check requests numpy pandas yfinance
+
+      - name: Check source code syntax
+        run: python -m py_compile asset_config.py directional_sources.py directional_asset_sources.py
+
+      - name: Test ETH derivatives and ETF sources (no database writes)
+        shell: bash
+        run: |
+          python - <<'PY'
+          import os
+          from asset_config import get_asset
+          from directional_asset_sources import fetch_asset_derivatives, fetch_asset_etf_history, fetch_asset_liquidation_zones
+
+          asset = get_asset('ETH')
+          assert not asset.directional_tracking_enabled, 'ETH recording must stay disabled'
+          key = os.environ.get('COINALYZE_API_KEY', '').strip()
+          if not key:
+              raise SystemExit('Missing COINALYZE_API_KEY GitHub Actions secret')
+
+          derivatives = fetch_asset_derivatives(asset, key)
+          print('ETH DERIVATIVES:')
+          print('  fatal:', derivatives.get('fatal'))
+          print('  notes:', derivatives.get('notes'))
+          print('  contract:', derivatives.get('contract'))
+          print('  available indicators:', derivatives.get('available'))
+          print('  funding asof:', derivatives.get('asof'))
+          print('  OI asof:', derivatives.get('oi_asof'))
+          print('  ratio asof:', derivatives.get('ratio_asof'))
+
+          history, meta = fetch_asset_etf_history(asset)
+          print('ETH ETF:')
+          print('  observations:', len(history))
+          print('  latest session:', meta.get('latest_session'))
+          print('  dataset generated:', meta.get('generated'))
+          print('  fresh:', meta.get('fresh'))
+          print('  reason:', meta.get('reason'))
+          print('  source:', meta.get('source'))
+          if history:
+              print('  latest flow (USD millions):', history[-1][1])
+
+          zones = fetch_asset_liquidation_zones(asset)
+          print('ETH LIQUIDATION ZONES:')
+          print('  enabled:', asset.modeled_liquidations_enabled)
+          print('  valid:', zones.get('valid'))
+          print('  reason:', zones.get('reason'))
+          print('ETH RECORDING ENABLED:', asset.directional_tracking_enabled)
+          print('DRY RUN: no Supabase credentials, no database writes.')
+
+          if derivatives.get('fatal'):
+              raise SystemExit('ETH derivatives provider reported fatal error')
+          if not derivatives.get('available'):
+              raise SystemExit('No ETH derivatives indicators available')
+          # ETF availability is diagnostic: log stale or unavailable feeds without
+          # treating them as valid, and without blocking the derivatives test.
+          PY
