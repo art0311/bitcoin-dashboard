@@ -1,0 +1,33 @@
+name: Multi-Asset Supabase DEV - Read-Only Integration
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: multi-asset-supabase-readonly-dev
+  cancel-in-progress: false
+
+jobs:
+  test-readonly-supabase:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    env:
+      SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
+      SUPABASE_KEY: ${{ secrets.SUPABASE_KEY }}
+    steps:
+      - name: Check out development branch
+        uses: actions/checkout@v4
+        with:
+          ref: feature/coinglass-api
+          persist-credentials: false
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - name: Check Python syntax
+        run: python -m py_compile directional_score_storage.py test_supabase_directional_readonly.py
+      - name: Read-only Supabase schema and BTC/ETH isolation tests
+        run: python test_supabase_directional_readonly.py
