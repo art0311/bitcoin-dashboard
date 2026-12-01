@@ -1,0 +1,25 @@
+name: Trading Engine V1 DEV - Offline Safety Test
+on:
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  test-paper-engine:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Check out development branch
+        uses: actions/checkout@v4
+        with:
+          ref: feature/coinglass-api
+          persist-credentials: false
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - name: Compile trading engine
+        run: python -m py_compile trading_engine.py test_trading_engine.py
+      - name: Run offline risk and ledger tests
+        run: python -m unittest -v test_trading_engine.py
+      - name: Show deterministic demonstration
+        run: python trading_engine.py
