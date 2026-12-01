@@ -1,0 +1,35 @@
+name: Paper Ledger DEV - Isolated Supabase Integration
+on:
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: paper-ledger-isolated-integration
+  cancel-in-progress: false
+jobs:
+  integration-test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    env:
+      SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
+      SUPABASE_KEY: ${{ secrets.SUPABASE_KEY }}
+      PAPER_LEDGER_DEVTEST: '1'
+      PAPER_LEDGER_WRITES: '1'
+    steps:
+      - name: Check out development branch
+        uses: actions/checkout@v4
+        with:
+          ref: feature/coinglass-api
+          persist-credentials: false
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - name: Compile ledger client and test
+        run: python -m py_compile trading_engine.py paper_ledger_client.py test_paper_ledger_supabase_integration.py
+      - name: Verify secrets configured
+        run: |
+          test -n "$SUPABASE_URL" || { echo 'SUPABASE_URL missing'; exit 1; }
+          test -n "$SUPABASE_KEY" || { echo 'SUPABASE_KEY missing'; exit 1; }
+      - name: Isolated live database writes and cleanup (never Alpaca)
+        run: python test_paper_ledger_supabase_integration.py
