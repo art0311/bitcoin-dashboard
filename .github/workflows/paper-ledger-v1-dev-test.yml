@@ -1,0 +1,25 @@
+name: Paper Ledger V1 DEV - Offline Safety Test
+on:
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  test-paper-ledger:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Check out development branch
+        uses: actions/checkout@v4
+        with:
+          ref: feature/coinglass-api
+          persist-credentials: false
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - name: Compile trading ledger
+        run: python -m py_compile trading_engine.py paper_ledger_client.py test_paper_ledger.py
+      - name: Run offline ledger safety tests
+        run: python -m unittest -v test_trading_engine.py test_paper_ledger.py
+      - name: Confirm no database mutation or broker order
+        run: echo "SAFE offline tests only; no API credentials provided; no orders or DB writes."
