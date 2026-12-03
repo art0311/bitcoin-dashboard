@@ -303,21 +303,34 @@ def render_dis_stock_dashboard(period: str, predict_steps: int,
                     bias = "Mixed / neutral"
                     agreeing = "0 of 2"
                     agreement_note = "Models disagree"
-                # Honest confidence label: model vote agreement does not imply calibration.
+                # BTC/ETH-style traffic-light markers communicate direction and agreement,
+                # NOT calibrated probabilities or permission to trade.
+                bias_markers = {"Bullish": "🟢", "Bearish": "🔴", "Mixed / neutral": "🟡", "Neutral": "🟡"}
+                bias_display = f"{bias_markers.get(bias, '⚪')} {bias}"
+                agreement_display = "🟢 High (2/2)" if agreeing == "2 of 2" else "🟡 Low (0/2)"
+                st.markdown("#### 🤖 AI Forecast Summary")
                 overview = st.columns(4)
-                overview[0].metric("Bias", bias)
-                overview[1].metric("Confidence", "Unvalidated")
-                overview[2].metric("Model agreement", agreeing)
-                overview[3].metric("Horizon", f"{steps} trading days*")
+                overview[0].metric("Bias", bias_display)
+                overview[1].metric("Heuristic confidence", "⚪ Unvalidated")
+                overview[2].metric("Model agreement", agreement_display)
+                overview[3].metric("Horizon", f"🗓️ {steps} trading days*")
                 st.caption(f"{agreement_note}. Last-step model returns vs latest DIS candle: "
                            f"Linear regression {lr_return:+.1f}%; Random forest {rf_return:+.1f}%. "
                            "The ±0.5% neutral voting band is illustrative, not calibrated.")
+                with st.expander("📌 AI Forecast Summary (how to read the signals)", expanded=True):
+                    st.markdown(f"**Bias: {bias_display}** — Direction indicated by the two demo models. "
+                                "Red means bearish, green bullish, yellow mixed/neutral.")
+                    st.markdown("**⚪ Confidence: Unvalidated** — We have not measured forecast reliability "
+                                "for Disney out of sample. This is not a probability.")
+                    st.markdown(f"**Model agreement: {agreement_display}** — Agreement means both "
+                                "models vote in the same direction, not that they are likely to be right.")
                 if bias == "Mixed / neutral":
-                    st.info("**Model interpretation:** The two demonstration models disagree. "
+                    st.info("🟡 **Model interpretation:** The two demonstration models disagree. "
                             "No directional consensus; this is not a buy or sell indication.")
                 else:
-                    st.info(f"**Model interpretation:** Both demonstration models project a {bias.lower()} "
-                            "move over the selected horizon. Agreement alone does not establish forecasting skill.")
+                    st.info(f"{bias_markers[bias]} **Model interpretation:** Both demonstration models "
+                            f"project a {bias.lower()} move over the selected horizon. "
+                            "Agreement alone does not establish forecasting skill.")
 
                 forecast = pd.DataFrame({"Linear Regression": lr_pred,
                                          "Random Forest": rf_pred}, index=future)
