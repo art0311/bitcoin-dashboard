@@ -573,11 +573,11 @@ def compute_directional_outlook(ctx, zones, daily_closes, etf_history, oi_scale=
 # Sidebar
 # -----------------------------
 st.sidebar.title("⚙️ Settings")
-symbol = st.sidebar.selectbox("Asset", ["BTC-USD", "ETH-USD"], index=0)
+symbol = st.sidebar.selectbox("Asset", ["BTC-USD", "ETH-USD", "DIS"], index=0)
 
 # Asset labels
 ASSET_TICKER = symbol.replace("-USD", "")
-ASSET_NAME = "Bitcoin" if symbol == "BTC-USD" else ("Ethereum" if symbol == "ETH-USD" else ASSET_TICKER)
+ASSET_NAME = {     "BTC-USD": "Bitcoin",     "ETH-USD": "Ethereum",     "DIS": "Disney", }[symbol]
 ETF_ASSET_LABEL = "Bitcoin" if symbol == "BTC-USD" else ("Ethereum" if symbol == "ETH-USD" else None)
 
 period = st.sidebar.selectbox(
@@ -621,7 +621,16 @@ show_panels = st.sidebar.multiselect(
     panel_options,
     default=panel_options,
 )
+if symbol == "DIS":
+    from dis_stock_panel import render_dis_stock_dashboard
 
+    render_dis_stock_dashboard(
+        period=period,
+        predict_steps=predict_steps,
+        show_indicators=show_indicators,
+        show_panels=show_panels,
+    )
+    st.stop()
 
 
 
