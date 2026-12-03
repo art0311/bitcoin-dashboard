@@ -10,7 +10,6 @@ import pandas as pd
 import streamlit as st
 import yfinance as yf
 import plotly.graph_objects as go
-from plotly.subplots import make_subplots
 from sklearn.linear_model import LinearRegression
 from sklearn.ensemble import RandomForestRegressor
 
@@ -196,66 +195,157 @@ def render_dis_stock_dashboard(period: str, predict_steps: int,
             fig.add_trace(go.Scatter(x=df.index, y=df[column], name=title,
                                      mode="lines", line=dict(dash="dot")))
     if "Support/Resistance" in show_indicators:
+        # Real named traces appear in the legend and can be toggled individually.
         if support is not None:
-            fig.add_hline(y=support, line_dash="dash", line_color="green", line_width=2,
-                          annotation_text=f"S: ${support:,.2f}", annotation_position="bottom right")
+            fig.add_trace(go.Scatter(
+                x=[df.index[0], df.index[-1]], y=[support, support],
+                mode="lines", name=f"Support · ${support:,.2f}",
+                line=dict(color="#12a86b", width=2.4, dash="dash"),
+                hovertemplate="Support: $%{y:,.2f}<extra></extra>"))
+            fig.add_annotation(x=df.index[-1], y=support, xanchor="right", yanchor="top",
+                               text=f"S ${support:,.2f}", showarrow=False,
+                               font=dict(color="#12a86b", size=12), yshift=-4)
         if resistance is not None:
-            fig.add_hline(y=resistance, line_dash="dash", line_color="red", line_width=2,
-                          annotation_text=f"R: ${resistance:,.2f}", annotation_position="top right")
+            fig.add_trace(go.Scatter(
+                x=[df.index[0], df.index[-1]], y=[resistance, resistance],
+                mode="lines", name=f"Resistance · ${resistance:,.2f}",
+                line=dict(color="#ed5466", width=2.4, dash="dash"),
+                hovertemplate="Resistance: $%{y:,.2f}<extra></extra>"))
+            fig.add_annotation(x=df.index[-1], y=resistance, xanchor="right", yanchor="bottom",
+                               text=f"R ${resistance:,.2f}", showarrow=False,
+                               font=dict(color="#ed5466", size=12), yshift=4)
         if support is None or resistance is None:
             st.caption("Support/resistance: no qualifying historical level on "
                        "one or both sides of the current price in this lookback.")
-    fig.update_layout(height=500, xaxis_title="Market time", yaxis_title="USD",
-                      hovermode="x unified", legend=dict(orientation="h", y=-0.2))
+    fig.update_layout(height=565, xaxis_title="Market time", yaxis_title="Price (USD)",
+                      hovermode="x unified", margin=dict(l=40, r=25, t=25, b=75),
+                      legend=dict(orientation="h", y=-0.20, x=0, font=dict(size=12)))
     st.plotly_chart(fig, use_container_width=True)
 
+    # Give each indicator enough vertical space to be legible, as in BTC/ETH.
     if "Volume" in show_panels:
         st.subheader("📊 Trading Volume")
-        volfig = go.Figure(go.Bar(x=df.index, y=df["Volume"], name="Shares traded"))
-        volfig.update_layout(height=220, yaxis_title="Shares")
+        st.caption("Shares traded in each displayed candle. Intraday volume is incomplete until the session finishes.")
+        volfig = go.Figure(go.Bar(x=df.index, y=df["Volume"], name="Volume",
+                                  marker_color="#4b99d2"))
+        volfig.update_layout(height=355, yaxis_title="Shares", xaxis_title="Market time",
+                             margin=dict(l=45, r=25, t=25, b=35), showlegend=False,
+                             hovermode="x unified")
         st.plotly_chart(volfig, use_container_width=True)
     if "RSI" in show_panels:
-        st.subheader("RSI")
-        rf = go.Figure(go.Scatter(x=df.index, y=df["RSI"], name="RSI"))
-        rf.add_hline(y=70, line_dash="dot")
-        rf.add_hline(y=30, line_dash="dot")
-        rf.update_layout(height=240, yaxis_range=[0, 100])
+        st.subheader("📉 RSI (Relative Strength Index)")
+        st.caption("Above 70: potentially overbought; below 30: potentially oversold. Neither is a stand-alone trade signal.")
+        rf = go.Figure(go.Scatter(x=df.index, y=df["RSI"], name="RSI",
+                                  mode="lines", line=dict(width=2.5)))
+        rf.add_hline(y=70, line_dash="dash", line_color="#d66a65",
+                     annotation_text="70 · overbought", annotation_position="top left")
+        rf.add_hline(y=30, line_dash="dash", line_color="#3887b6",
+                     annotation_text="30 · oversold", annotation_position="bottom left")
+        rf.update_layout(height=355, yaxis_title="RSI", yaxis_range=[0, 100],
+                         xaxis_title="Market time", margin=dict(l=45, r=25, t=25, b=35),
+                         showlegend=False, hovermode="x unified")
         st.plotly_chart(rf, use_container_width=True)
     if "OBV" in show_panels:
-        st.subheader("On-Balance Volume (OBV)")
-        st.line_chart(df[["OBV"]])
+        st.subheader("📈 OBV (On-Balance Volume)")
+        st.caption("A cumulative volume indicator that can help confirm price trends or reveal divergences.")
+        of = go.Figure(go.Scatter(x=df.index, y=df["OBV"], mode="lines",
+                                  name="OBV", line=dict(width=2.5)))
+        of.update_layout(height=355, yaxis_title="Cumulative shares", xaxis_title="Market time",
+                         margin=dict(l=55, r=25, t=25, b=35), showlegend=False,
+                         hovermode="x unified")
+        st.plotly_chart(of, use_container_width=True)
     if "MACD" in show_panels:
-        st.subheader("MACD")
+        st.subheader("📉 MACD (Moving Average Convergence Divergence)")
+        st.caption("The MACD line versus its signal line measures momentum; histogram bars show their difference.")
         mf = go.Figure()
-        mf.add_trace(go.Scatter(x=df.index, y=df["MACD"], name="MACD"))
-        mf.add_trace(go.Scatter(x=df.index, y=df["MACD_Signal"], name="Signal"))
-        mf.add_trace(go.Bar(x=df.index, y=df["MACD_Hist"], name="Histogram", opacity=0.35))
-        mf.update_layout(height=250)
+        mf.add_trace(go.Scatter(x=df.index, y=df["MACD"], name="MACD", line=dict(width=2.5)))
+        mf.add_trace(go.Scatter(x=df.index, y=df["MACD_Signal"], name="Signal", line=dict(width=2.2)))
+        mf.add_trace(go.Bar(x=df.index, y=df["MACD_Hist"], name="Histogram", opacity=0.45))
+        mf.add_hline(y=0, line_color="gray", line_width=1)
+        mf.update_layout(height=385, xaxis_title="Market time", yaxis_title="MACD",
+                         hovermode="x unified", margin=dict(l=45, r=25, t=25, b=45),
+                         legend=dict(orientation="h", y=-0.23, x=0))
         st.plotly_chart(mf, use_container_width=True)
 
     if "AI Forecast" in show_panels:
-        st.subheader("🤖 Experimental Price Extrapolation")
-        st.caption("Demonstration only: the models are not validated for DIS and these are NOT confidence intervals or trading signals.")
+        st.subheader("🤖 AI Forecast — Experimental")
+        st.caption("Linear regression and random forest extrapolations. These have NOT been validated for DIS, "
+                   "and the output is not a probability, price target recommendation, or trading signal.")
         if period in ("1d", "7d"):
-            st.info("For Disney, switch to 1mo or longer for trading-day forecasts; intraday extrapolations would incorrectly span nights and market holidays.")
-        elif len(full) >= 35:
+            st.info("For Disney, switch to 1mo or longer to view trading-day forecasts. "
+                    "The current intraday model is not designed to cross stock-market closures.")
+        elif len(full) >= 120:
             close = full["Close"].to_numpy(dtype=float)
             t = np.arange(len(close)).reshape(-1, 1)
-            steps = min(int(predict_steps), 60)
+            steps = max(1, min(int(predict_steps), 60))
             future_t = np.arange(len(close), len(close) + steps).reshape(-1, 1)
             lr = LinearRegression().fit(t, close)
-            rf = RandomForestRegressor(n_estimators=100, random_state=42, min_samples_leaf=3).fit(t, close)
+            rf = RandomForestRegressor(n_estimators=100, random_state=42,
+                                       min_samples_leaf=3).fit(t, close)
             future = _future_index(full, period, steps)
             if len(future):
-                forecast = pd.DataFrame({"Linear regression": lr.predict(future_t),
-                                         "Random forest": rf.predict(future_t)}, index=future)
+                lr_pred = np.asarray(lr.predict(future_t), dtype=float)
+                rf_pred = np.asarray(rf.predict(future_t), dtype=float)
+                reference = float(close[-1])
+                lr_return = (float(lr_pred[-1]) / reference - 1) * 100
+                rf_return = (float(rf_pred[-1]) / reference - 1) * 100
+                # Require a directional move beyond trivial noise for a model's vote.
+                neutral_band = 0.5  # A display convention, NOT a learned volatility band.
+                def vote(ret):
+                    return "Bullish" if ret > neutral_band else (
+                        "Bearish" if ret < -neutral_band else "Neutral")
+                votes = [vote(lr_return), vote(rf_return)]
+                if votes[0] == votes[1]:
+                    bias = votes[0]
+                    agreeing = "2 of 2"
+                    agreement_note = "Models agree"
+                else:
+                    bias = "Mixed / neutral"
+                    agreeing = "0 of 2"
+                    agreement_note = "Models disagree"
+                # Honest confidence label: model vote agreement does not imply calibration.
+                overview = st.columns(4)
+                overview[0].metric("Bias", bias)
+                overview[1].metric("Confidence", "Unvalidated")
+                overview[2].metric("Model agreement", agreeing)
+                overview[3].metric("Horizon", f"{steps} trading days*")
+                st.caption(f"{agreement_note}. Last-step model returns vs latest DIS candle: "
+                           f"Linear regression {lr_return:+.1f}%; Random forest {rf_return:+.1f}%. "
+                           "The ±0.5% neutral voting band is illustrative, not calibrated.")
+                if bias == "Mixed / neutral":
+                    st.info("**Model interpretation:** The two demonstration models disagree. "
+                            "No directional consensus; this is not a buy or sell indication.")
+                else:
+                    st.info(f"**Model interpretation:** Both demonstration models project a {bias.lower()} "
+                            "move over the selected horizon. Agreement alone does not establish forecasting skill.")
+
+                forecast = pd.DataFrame({"Linear Regression": lr_pred,
+                                         "Random Forest": rf_pred}, index=future)
                 chart = go.Figure()
-                chart.add_trace(go.Scatter(x=df.index[-min(100,len(df)):],
-                                           y=df["Close"].tail(100), name="Historical DIS"))
+                history = df["Close"].tail(min(130, len(df)))
+                chart.add_trace(go.Scatter(x=history.index, y=history, name="Historical DIS",
+                                           mode="lines", line=dict(width=2.7)))
                 for name in forecast:
-                    chart.add_trace(go.Scatter(x=forecast.index, y=forecast[name], name=name, line=dict(dash="dash")))
-                chart.update_layout(height=360, yaxis_title="USD", xaxis_title="Trading days (weekends excluded)")
+                    chart.add_trace(go.Scatter(x=forecast.index, y=forecast[name], name=name,
+                                               mode="lines", line=dict(width=2.3, dash="dash")))
+                chart.add_vline(x=history.index[-1].timestamp() * 1000, line_dash="dot",
+                                line_color="gray")
+                chart.update_layout(height=500, yaxis_title="Price (USD)",
+                                    xaxis_title="Trading days (weekends excluded)",
+                                    hovermode="x unified", margin=dict(l=45, r=25, t=25, b=70),
+                                    legend=dict(orientation="h", y=-0.2, x=0))
                 st.plotly_chart(chart, use_container_width=True)
-                st.caption("U.S. exchange holidays are not excluded by this demonstration; forecasts are research-only, not production-grade.")
+                with st.expander("🔍 Forecast model details & limitations"):
+                    st.write("**Linear regression:** Extends a historical linear trend. "
+                             "Can project unrealistic extremes over long horizons.")
+                    st.write("**Random forest:** Uses the historical time index alone; "
+                             "it tends to flatten outside the training range and should not be treated as a "
+                             "true forward-looking market model.")
+                    st.write("**Confidence:** Unvalidated. No calibrated hit rate, prediction "
+                             "interval, out-of-sample score, or market-regime reliability is available.")
+                    st.write("**Model agreement:** Only shows whether the two models vote for the "
+                             "same direction; it is not the probability of an outcome.")
+                st.caption("*U.S. exchange holidays are not excluded from the demonstration dates. "
+                           "This panel does not execute orders or record DIS predictions in Supabase.")
         else:
             st.info("Not enough completed daily candles to fit the demonstration models.")
