@@ -15,7 +15,7 @@ from sklearn.linear_model import LinearRegression
 from sklearn.ensemble import RandomForestRegressor
 
 _PERIODS = {"1d": ("1d", "5m"), "7d": ("7d", "15m"),
-            "1mo": ("1mo", "1d"), "1y": ("1y", "1d"),
+            "1mo": ("1y", "1d"), "1y": ("1y", "1d"),
             "2y": ("2y", "1d"), "5y": ("5y", "1d"),
             "max": ("max", "1d")}
 
@@ -42,9 +42,9 @@ def _indicators(df: pd.DataFrame) -> pd.DataFrame:
     df = df.copy()
     close = df["Close"]
     n = len(df)
-    short, medium, long = max(2, min(10, n)), max(2, min(30, n)), max(2, min(100, n))
+    short, medium, long = 10, 30, 100
     for name, window in [("SMA_short", short), ("SMA_medium", medium), ("SMA_long", long)]:
-        df[name] = close.rolling(window, min_periods=max(2, window // 2)).mean()
+        df[name] = close.rolling(window, min_periods=window).mean()
     mid = close.rolling(20, min_periods=5).mean()
     std = close.rolling(20, min_periods=5).std()
     df["BB_upper"], df["BB_lower"] = mid + 2 * std, mid - 2 * std
@@ -82,6 +82,68 @@ def _future_index(df: pd.DataFrame, period: str, steps: int) -> pd.DatetimeIndex
     return pd.bdate_range(start=last.normalize() + pd.Timedelta(days=1), periods=steps, tz=last.tz)
 
 
+def _visible_period(df: pd.DataFrame, period: str) -> pd.DataFrame:
+    """Display chosen window after indicator warm-up candles are computed."""
+    if period == "1mo":
+        end = pd.Timestamp(df.index[-1])
+        return df.loc[df.index >= (end - pd.DateOffset(months=1))].copy()
+    return df.copy()
+
+
+def _stock_regime(df: pd.DataFrame) -> tuple[str, str]:
+    if len(df) < 110 or not np.isfinite(df["SMA_long"].iloc[-11]):
+        return "Insufficient history", "⚪"
+    price = float(df["Close"].iloc[-1])
+    sma = float(df["SMA_long"].iloc[-1])
+    slope = sma - float(df["SMA_long"].iloc[-11])
+    macd = float(df["MACD"].iloc[-1])
+    if price > sma and slope > 0 and macd > 0:
+        return "Bull", "🟢"
+    if price < sma and slope < 0 and macd < 0:
+        return "Bear", "🔴"
+    return "Range / Transition", "🟡"
+
+
+def _stock_strength(df: pd.DataFrame) -> int | None:
+    if len(df) < 110 or not np.isfinite(df["SMA_long"].iloc[-11]):
+        return None
+    price = float(df["Close"].iloc[-1])
+    sma = float(df["SMA_long"].iloc[-1])
+    points = [price > sma,
+              sma > float(df["SMA_long"].iloc[-11]),
+              float(df["MACD"].iloc[-1]) > 0,
+              float(df["OBV"].iloc[-1]) > float(df["OBV"].iloc[-11]),
+              float(df["RSI"].iloc[-1]) >= 50]
+    return sum(20 for passed in points if passed)
+
+
+def _stock_levels(df: pd.DataFrame, lookback: int = 120, pivot: int = 3):
+    """Nearest prior swing support below price and resistance above price.
+
+    Does not use the current bar to define a level. Returns None when no
+    qualified pivot exists; never labels a level on the wrong side of price.
+    """
+    if len(df) < 2 * pivot + 2:
+        return None, None
+    price = float(df["Close"].iloc[-1])
+    prior = df.iloc[:-1].tail(lookback)
+    low = prior["Low"].to_numpy(dtype=float)
+    high = prior["High"].to_numpy(dtype=float)
+    supports = []
+    resistances = []
+    for i in range(pivot, len(prior) - pivot):
+        if low[i] <= np.min(low[i-pivot:i+pivot+1]) and low[i] < price:
+            supports.append(float(low[i]))
+        if high[i] >= np.max(high[i-pivot:i+pivot+1]) and high[i] > price:
+            resistances.append(float(high[i]))
+    # Fall back to prior bars if confirmed swing pivots aren't available.
+    if not supports:
+        supports = [float(v) for v in low[-min(20,len(low)):] if np.isfinite(v) and v < price]
+    if not resistances:
+        resistances = [float(v) for v in high[-min(20,len(high)):] if np.isfinite(v) and v > price]
+    return max(supports) if supports else None, min(resistances) if resistances else None
+
+
 def render_dis_stock_dashboard(period: str, predict_steps: int,
                                show_indicators: list[str], show_panels: list[str]) -> None:
     st.title("📊 Disney (DIS) Stock Dashboard")
@@ -91,19 +153,35 @@ def render_dis_stock_dashboard(period: str, predict_steps: int,
     if data.empty or len(data) < 2:
         st.warning("Disney price history is temporarily unavailable for this timeframe. Try 1mo or 1y.")
         return
-    df = _indicators(data)
+    # Compute on warm-up history before cropping the selected display period.
+    full = _indicators(data)
+    df = _visible_period(full, period)
     last, previous = float(df["Close"].iloc[-1]), float(df["Close"].iloc[-2])
     pct = (last / previous - 1) * 100 if previous else 0.0
     when = pd.Timestamp(df.index[-1])
     st.caption(f"Latest available Yahoo Finance candle: {when.strftime('%Y-%m-%d %H:%M %Z')} · Displayed price is not necessarily a live quote")
-    cols = st.columns(5)
-    cols[0].metric("DIS price", f"${last:,.2f}", f"{pct:+.2f}% vs previous candle")
-    for idx, name, label in [(1, "SMA_short", "SMA short"), (2, "SMA_medium", "SMA medium"),
-                             (3, "SMA_long", "SMA long")]:
-        value = df[name].iloc[-1]
-        cols[idx].metric(label, f"${value:,.2f}" if np.isfinite(value) else "N/A")
-    rsi = df["RSI"].iloc[-1]
-    cols[4].metric("RSI", f"{rsi:.1f}" if np.isfinite(rsi) else "N/A")
+
+    # Use the same nine-metric layout as the main BTC/ETH dashboard.
+    support, resistance = _stock_levels(full)
+    regime, regime_emoji = _stock_regime(full)
+    strength = _stock_strength(full)
+    sma_long = full["SMA_long"].iloc[-1]
+    distance = (last / float(sma_long) - 1) * 100 if pd.notna(sma_long) and sma_long else None
+    metrics = st.columns(9)
+    metrics[0].metric("DIS Price", f"${last:,.2f}", f"{pct:+.2f}%")
+    for idx, name, label in [(1, "SMA_short", "SMA Short"),
+                              (2, "SMA_medium", "SMA Medium"),
+                              (3, "SMA_long", "SMA Long")]:
+        val = full[name].iloc[-1]
+        metrics[idx].metric(label, f"${val:,.2f}" if pd.notna(val) and np.isfinite(val) else "N/A")
+    metrics[4].metric("Market Regime", f"{regime_emoji} {regime}")
+    metrics[5].metric("Dist vs SMA Long", f"{distance:+.1f}%" if distance is not None else "N/A")
+    metrics[6].metric("Strength Score", f"{strength}/100" if strength is not None else "N/A")
+    metrics[7].metric("Nearest Support", f"${support:,.2f}" if support is not None else "N/A",
+                      f"{(support/last-1)*100:.2f}%" if support is not None else None)
+    metrics[8].metric("Nearest Resistance", f"${resistance:,.2f}" if resistance is not None else "N/A",
+                      f"{(resistance/last-1)*100:+.2f}%" if resistance is not None else None)
+    st.caption("Support/resistance: approximate historical swing-price levels, not guaranteed turning points. Strength is a rule-based score, not a probability.")
 
     st.subheader("📈 Price & Indicators")
     fig = go.Figure()
@@ -115,19 +193,20 @@ def render_dis_stock_dashboard(period: str, predict_steps: int,
             fig.add_trace(go.Scatter(x=df.index, y=df[col], name=option, mode="lines"))
     if "Bollinger Bands" in show_indicators:
         for column, title in [("BB_upper", "BB Upper"), ("BB_lower", "BB Lower")]:
-            fig.add_trace(go.Scatter(x=df.index, y=df[column], name=title, mode="lines", line=dict(dash="dot")))
+            fig.add_trace(go.Scatter(x=df.index, y=df[column], name=title,
+                                     mode="lines", line=dict(dash="dot")))
     if "Support/Resistance" in show_indicators:
-        # Use PRIOR bars only; today's bar isn't allowed to define its own support/resistance.
-        prior = df.iloc[:-1].tail(min(30, len(df) - 1))
-        below = prior.loc[prior["Low"] < last, "Low"]
-        above = prior.loc[prior["High"] > last, "High"]
-        if len(below):
-            fig.add_hline(y=float(below.max()), line_dash="dash", line_color="green",
-                          annotation_text="Recent support (approx.)")
-        if len(above):
-            fig.add_hline(y=float(above.min()), line_dash="dash", line_color="red",
-                          annotation_text="Recent resistance (approx.)")
-    fig.update_layout(height=480, xaxis_title="Market time", yaxis_title="USD", hovermode="x unified")
+        if support is not None:
+            fig.add_hline(y=support, line_dash="dash", line_color="green", line_width=2,
+                          annotation_text=f"S: ${support:,.2f}", annotation_position="bottom right")
+        if resistance is not None:
+            fig.add_hline(y=resistance, line_dash="dash", line_color="red", line_width=2,
+                          annotation_text=f"R: ${resistance:,.2f}", annotation_position="top right")
+        if support is None or resistance is None:
+            st.caption("Support/resistance: no qualifying historical level on "
+                       "one or both sides of the current price in this lookback.")
+    fig.update_layout(height=500, xaxis_title="Market time", yaxis_title="USD",
+                      hovermode="x unified", legend=dict(orientation="h", y=-0.2))
     st.plotly_chart(fig, use_container_width=True)
 
     if "Volume" in show_panels:
@@ -159,14 +238,14 @@ def render_dis_stock_dashboard(period: str, predict_steps: int,
         st.caption("Demonstration only: the models are not validated for DIS and these are NOT confidence intervals or trading signals.")
         if period in ("1d", "7d"):
             st.info("For Disney, switch to 1mo or longer for trading-day forecasts; intraday extrapolations would incorrectly span nights and market holidays.")
-        elif len(df) >= 35:
-            close = df["Close"].to_numpy(dtype=float)
+        elif len(full) >= 35:
+            close = full["Close"].to_numpy(dtype=float)
             t = np.arange(len(close)).reshape(-1, 1)
             steps = min(int(predict_steps), 60)
             future_t = np.arange(len(close), len(close) + steps).reshape(-1, 1)
             lr = LinearRegression().fit(t, close)
             rf = RandomForestRegressor(n_estimators=100, random_state=42, min_samples_leaf=3).fit(t, close)
-            future = _future_index(df, period, steps)
+            future = _future_index(full, period, steps)
             if len(future):
                 forecast = pd.DataFrame({"Linear regression": lr.predict(future_t),
                                          "Random forest": rf.predict(future_t)}, index=future)
