@@ -18,7 +18,8 @@ import sys
 import pandas as pd
 import yfinance as yf
 
-from forecast_backtest import FEATURES, HORIZONS, _models, feature_frame
+from forecast_backtest import (FEATURES, HORIZONS, _models, feature_frame,
+                               validate_daily_history, CandleValidationError)
 from forecast_storage import (StorageError, list_daily_forecasts,
                               save_forecast_batch, validate_forecast_batch)
 
@@ -35,27 +36,13 @@ def completed_daily_history(symbol: str, today_utc: date | None = None) -> pd.Da
     # yfinance end is exclusive; always exclude today's candle.
     raw = yf.download(SYMBOLS[symbol], period="5y", interval="1d", auto_adjust=True,
                       progress=False, threads=False)
-    if raw is None or raw.empty:
-        raise RuntimeError(f"No historical data received for {symbol}")
-    if isinstance(raw.columns, pd.MultiIndex):
-        raw.columns = raw.columns.get_level_values(0)
-    required = ["Close", "High", "Low", "Volume"]
-    if any(column not in raw for column in required):
-        raise RuntimeError(f"Required OHLCV columns missing for {symbol}")
-    raw = raw.loc[:, required].copy()
-    times = pd.to_datetime(raw.index, utc=True)
-    raw.index = times.normalize()
-    raw = raw.loc[raw.index < pd.Timestamp(today_utc, tz="UTC")]
-    raw = raw[~raw.index.duplicated(keep="last")].sort_index()
-    # Reject data that hasn't published yesterday's completed candle yet.
-    expected = today_utc - timedelta(days=1)
-    if raw.empty or raw.index[-1].date() != expected:
-        raise RuntimeError(f"{symbol} does not have yesterday's completed UTC candle ({expected}); retry later")
-    # Confirm no gaps in recent days; a horizon in *candles* must mean calendar days.
-    recent = raw.index[-min(len(raw), 90):]
-    if len(recent) > 1 and any((recent[1:] - recent[:-1]) != pd.Timedelta(days=1)):
-        raise RuntimeError(f"{symbol} has missing daily candles; retry after data recovers")
-    return raw
+    try:
+        history = validate_daily_history(raw, today_utc=today_utc, require_latest=True)
+    except CandleValidationError as exc:
+        raise RuntimeError(f"{symbol}: {exc}") from exc
+    print(f"{symbol}: validated {len(history)} completed daily candles "
+          f"({history.index[0].date()} through {history.index[-1].date()})")
+    return history
 
 
 def predict_all(raw: pd.DataFrame, asset: str, issued_at: datetime) -> list[dict]:

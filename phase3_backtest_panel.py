@@ -15,18 +15,29 @@ def render_phase3_backtest_panel(symbol, load_data):
             "The momentum benchmark projects the preceding 7-day trend at a daily compounded rate. "
             "Historical simulations are separate from evaluation of saved forecasts; these results do not establish live forecast accuracy."
         )
-        from forecast_backtest import run_backtest
+        from forecast_backtest import run_backtest, validate_daily_history, CandleValidationError
+        import yfinance as yf
 
         if st.button("Run Phase 3 historical backtest", key=f"backtest_{symbol}"):
+            # Clear old results so failed validation cannot display stale results as fresh.
+            st.session_state.pop(f"backtest_scores_v3_{symbol}", None)
+            st.session_state.pop(f"backtest_preds_v3_{symbol}", None)
             with st.spinner("Testing historical BTC/ETH forecasts..."):
-                daily_data = load_data(symbol, "5y")
-                if not daily_data.empty:
-                    dates = pd.to_datetime(daily_data.index, utc=True)
-                    daily_data = daily_data.loc[dates < pd.Timestamp.now(tz="UTC").normalize()].copy()
-                if daily_data.empty:
-                    st.error("Could not download daily history. Try again later.")
-                else:
+                try:
+                    # Fetch unfiltered data; the general dashboard loader drops invalid rows.
+                    daily_data = yf.download(symbol, period="5y", interval="1d",
+                                             auto_adjust=True, progress=False, threads=False)
+                    daily_data = validate_daily_history(daily_data, require_latest=True)
+                    st.success(f"Validated {len(daily_data)} completed UTC daily candles "
+                               f"({daily_data.index[0].date()} through {daily_data.index[-1].date()}).")
                     scores, predictions = run_backtest(daily_data)
+                except CandleValidationError as exc:
+                    st.error(f"Historical candle validation failed: {exc}")
+                except Exception:
+                    st.error("Historical backtest failed. Check Streamlit logs and retry.")
+                    import logging
+                    logging.exception("Phase 3 historical backtest failed")
+                else:
                     if scores.empty:
                         st.warning("Not enough daily history for this backtest.")
                     else:
