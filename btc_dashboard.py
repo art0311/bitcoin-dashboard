@@ -1149,7 +1149,10 @@ if "MACD" in show_panels:
 # -----------------------------
 if "AI Forecast" in show_panels:
     from phase3_forecast_panel import render_phase3_forecast_panel
+    from phase3_backtest_panel import render_phase3_backtest_panel
+
     render_phase3_forecast_panel(symbol)
+    render_phase3_backtest_panel(symbol, load_data)
 
 # Temporarily disable the old extrapolation section.
 if False and "AI Forecast" in show_panels:
