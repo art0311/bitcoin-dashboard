@@ -499,13 +499,14 @@ period = st.sidebar.selectbox(
     index=3
 )
 
-predict_steps = st.sidebar.slider(
-    "Prediction Steps (future candles)",
-    min_value=10,
-    max_value=200,
-    value=60,
-    step=5
-)
+if symbol == "DIS":
+    predict_steps = st.sidebar.slider(
+        "Prediction Steps (future candles)",
+        min_value=10,
+        max_value=200,
+        value=60,
+        step=5
+    )
 
 # -----------------------------
 # Sidebar: Display Controls
