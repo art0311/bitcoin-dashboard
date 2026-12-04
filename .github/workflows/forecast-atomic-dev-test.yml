@@ -1,0 +1,30 @@
+name: BTC ETH Forecast - Isolated Atomic Storage Test
+on:
+  push:
+    branches:
+      - feature/coinglass-api
+    paths:
+      - '.github/workflows/forecast-atomic-dev-test.yml'
+permissions:
+  contents: read
+concurrency:
+  group: forecast-atomic-isolated-test
+  cancel-in-progress: false
+jobs:
+  isolated-test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - name: Validate source files
+        run: python -m py_compile forecast_storage.py forecast_atomic_dev_test.py
+      - name: Run isolated atomic storage tests
+        env:
+          SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
+          SUPABASE_KEY: ${{ secrets.SUPABASE_KEY }}
+        run: python forecast_atomic_dev_test.py
