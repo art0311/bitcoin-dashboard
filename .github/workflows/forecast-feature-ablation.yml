@@ -1,0 +1,37 @@
+name: BTC ETH Forecast - Feature Removal Research
+on:
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  ablation:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          ref: feature/coinglass-api
+          persist-credentials: false
+      - name: Checkout frozen model source separately
+        uses: actions/checkout@v5
+        with:
+          ref: 8692d6c378843c6c6743e0ec872017bf38ad02a6
+          path: frozen-engine
+          persist-credentials: false
+      - uses: actions/setup-python@v6
+        with:
+          python-version: '3.11'
+      - name: Install exact research dependencies
+        run: python -m pip install numpy==2.4.6 pandas==3.1.2 scikit-learn==1.9.1
+      - name: Run frozen-data feature removal experiments
+        run: |
+          cp forecast_feature_ablation.py frozen-engine/
+          python frozen-engine/forecast_feature_ablation.py --input phase3-feature-research.zip
+      - name: Upload results or control failure diagnostics
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: phase3-feature-ablation
+          path: ablation_results/
+          if-no-files-found: warn
+          retention-days: 30
