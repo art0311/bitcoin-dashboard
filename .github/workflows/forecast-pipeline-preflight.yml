@@ -1,20 +1,27 @@
 name: BTC ETH Forecast - Pipeline Preflight
 
-# One-time integration test on the development branch.
-# This only runs when THIS workflow file is committed or changed.
-# It is deliberately NOT scheduled.
 on:
-  push:
-    branches:
-      - feature/coinglass-api
-    paths:
-      - '.github/workflows/forecast-pipeline-preflight.yml'
+  workflow_dispatch:
+    inputs:
+      mode:
+        description: 'Dry run by default; save writes to shared production forecast history'
+        type: choice
+        required: true
+        default: dry_run
+        options:
+          - dry_run
+          - save
+      confirm_write:
+        description: 'I authorize real forecast writes to the shared production database'
+        type: boolean
+        required: true
+        default: false
 
 permissions:
   contents: read
 
 concurrency:
-  group: crypto-forecast-pipeline-preflight
+  group: btc-eth-daily-recording
   cancel-in-progress: false
 
 jobs:
@@ -24,8 +31,21 @@ jobs:
     timeout-minutes: 20
 
     steps:
+      - name: Validate explicit write authorization
+        env:
+          MODE: ${{ inputs.mode }}
+          CONFIRM_WRITE: ${{ inputs.confirm_write }}
+        run: |
+          case "$MODE" in
+            dry_run) ;;
+            save) test "$CONFIRM_WRITE" = true || { echo 'Explicit write confirmation required'; exit 1; } ;;
+            *) echo 'Invalid mode'; exit 1 ;;
+          esac
       - name: Check out development branch
         uses: actions/checkout@v4
+        with:
+          ref: feature/coinglass-api
+          persist-credentials: false
 
       - name: Set up Python
         uses: actions/setup-python@v5
@@ -47,13 +67,17 @@ jobs:
           test -n "$SUPABASE_KEY" || { echo 'Missing SUPABASE_KEY'; exit 1; }
           echo 'Both Supabase secrets are set.'
 
-      # The first 32 forecasts were already saved. This tests whether the
-      # same-day job recognizes existing rows instead of saving new duplicates.
       - name: Check repeat forecast saving
         env:
+          MODE: ${{ inputs.mode }}
           SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
           SUPABASE_KEY: ${{ secrets.SUPABASE_KEY }}
-        run: python daily_forecast_job.py --asset both --save
+        run: |
+          if [[ "$MODE" == save ]]; then
+            python daily_forecast_job.py --asset both --save
+          else
+            python daily_forecast_job.py --asset both
+          fi
 
       # Do NOT write outcomes until we have verified a matured forecast.
       - name: Check matured forecasts without updating Supabase

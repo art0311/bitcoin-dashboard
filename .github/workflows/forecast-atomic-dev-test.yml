@@ -1,5 +1,6 @@
 name: BTC ETH Forecast - Isolated Atomic Storage Test
 on:
+  workflow_dispatch:
   push:
     branches:
       - feature/coinglass-api
@@ -17,6 +18,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with:
+          ref: ${{ github.event_name == 'push' && github.sha || 'feature/coinglass-api' }}
           persist-credentials: false
       - uses: actions/setup-python@v5
         with:

@@ -1,6 +1,7 @@
 name: BTC ETH Forecast - Development Dry Run
 
 on:
+  workflow_dispatch:
   push:
     branches:
       - feature/coinglass-api
@@ -22,6 +23,9 @@ jobs:
     steps:
       - name: Check out development code
         uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event_name == 'push' && github.sha || 'feature/coinglass-api' }}
+          persist-credentials: false
 
       - name: Set up Python
         uses: actions/setup-python@v5
