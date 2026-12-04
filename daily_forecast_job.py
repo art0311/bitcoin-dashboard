@@ -19,7 +19,8 @@ import pandas as pd
 import yfinance as yf
 
 from forecast_backtest import FEATURES, HORIZONS, _models, feature_frame
-from forecast_storage import StorageError, list_forecasts, save_forecast
+from forecast_storage import (StorageError, list_daily_forecasts,
+                              save_forecast_batch, validate_forecast_batch)
 
 SYMBOLS = {"BTC": "BTC-USD", "ETH": "ETH-USD"}
 MODEL_VERSION = "phase3-daily-v1"
@@ -111,55 +112,60 @@ def predict_all(raw: pd.DataFrame, asset: str, issued_at: datetime) -> list[dict
     return rows
 
 
-def existing_today(rows: list[dict], history: list[dict]) -> set[tuple]:
-    """Do not duplicate an already-issued model/asset/horizon forecast on retries.
-
-    This guards serial retries, not simultaneous writers. Add a DB day-level unique
-    constraint before enabling unattended schedules if strict concurrent idempotency
-    is required.
-    """
-    issued_day = rows[0]["forecast_date"][:10]
-    return {
-        (r["asset"], r["model"], r["model_version"], int(r["horizon_days"]))
-        for r in history
-        if str(r.get("forecast_date", ""))[:10] == issued_day
-    }
+def missing_assets(assets, existing):
+    """Skip complete asset batches; refuse ambiguous legacy partial batches."""
+    missing = []
+    for asset in assets:
+        rows = [r for r in existing if r["asset"] == asset]
+        if not rows:
+            missing.append(asset)
+            continue
+        try:
+            validate_forecast_batch(rows, [asset])
+        except (StorageError, ValueError, TypeError, KeyError) as exc:
+            raise StorageError(f"{asset}: existing daily batch incomplete or inconsistent; "
+                               "preserved for manual review, no new forecasts written") from exc
+        print(f"{asset}: complete daily batch already exists; skipping.")
+    return missing
 
 
 def run(assets: list[str], save: bool = False) -> None:
     now = datetime.now(timezone.utc)
-    if now.hour == 0 and now.minute < 30:
-        print("Note: run after 00:30 UTC for better daily candle availability.")
+    if save:
+        assets = missing_assets(assets, list_daily_forecasts(now.date(), MODEL_VERSION))
+        if not assets:
+            print("All requested daily batches already exist; no writes.")
+            return
     predictions = []
     for asset in assets:
         history = completed_daily_history(asset, today_utc=now.date())
         batch = predict_all(history, asset, now)
         predictions.extend(batch)
-        print(f"{asset}: {len(batch)} forecasts; latest completed candle "
-              f"{history.index[-1].date()}, close ${float(history['Close'].iloc[-1]):,.2f}")
+        print(f"{asset}: {len(batch)} forecasts")
+    validate_forecast_batch(predictions, assets)
     print(f"Generated {len(predictions)} forecasts ({MODEL_VERSION}).")
     for row in predictions:
         print(f" {row['asset']} {row['horizon_days']:>2}d | {row['model']:<25} "
               f"${row['predicted_price']:,.2f} | target {row['target_date'][:10]}")
     if not save:
-        print("DRY RUN: nothing was saved. To write forecasts, run with --save in a trusted environment.")
+        print("DRY RUN: nothing was saved.")
         return
-    # The job is never called from Streamlit and requires external environment secrets.
-    historical = list_forecasts(limit=500)
-    seen = existing_today(predictions, historical)
-    created = skipped = 0
+    if datetime.now(timezone.utc).date() != now.date():
+        raise StorageError("UTC day changed during generation; retry with fresh candles")
+    # Use actual completion time rather than the time before model fitting.
+    issued = datetime.now(timezone.utc).isoformat(timespec="seconds")
+    if issued[:10] != now.date().isoformat():
+        raise StorageError("UTC day changed before issuance; retry")
     for row in predictions:
-        unique = (row["asset"], row["model"], row["model_version"], row["horizon_days"])
-        if unique in seen:
-            skipped += 1
-            continue
-        inserted = save_forecast(**row)
-        if inserted:
-            created += len(inserted)
-        else:
-            skipped += 1
-        seen.add(unique)
-    print(f"Database writes: {created} inserted, {skipped} existing/ignored.")
+        row["forecast_date"] = issued
+    # Recheck before writing. Database daily uniqueness is still required for races.
+    remaining = missing_assets(assets, list_daily_forecasts(now.date(), MODEL_VERSION))
+    if not remaining:
+        print("All requested batches already exist; no writes.")
+        return
+    predictions = [r for r in predictions if r["asset"] in remaining]
+    inserted = save_forecast_batch(predictions, remaining)
+    print(f"Database writes: {len(inserted)} inserted in one batch.")
 
 
 def main() -> int:
