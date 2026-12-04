@@ -1,7 +1,7 @@
 name: BTC ETH Forecast - Daily Scheduler
 
 # Put this workflow file ONLY on the default branch (main).
-# Its job explicitly checks out the tested development branch, so it does NOT
+# Its job explicitly checks out a stable forecasting branch, so it does NOT
 # replace or deploy the production Streamlit dashboard.
 # GitHub schedules can be delayed or occasionally skipped.
 on:
@@ -20,6 +20,14 @@ on:
         options:
           - dry_run
           - save
+      backend:
+        description: Stable backend (v2 is restricted to dry runs during migration)
+        required: true
+        type: choice
+        default: forecast-stable-v1
+        options:
+          - forecast-stable-v1
+          - forecast-stable-v2
 
 permissions:
   contents: read
@@ -41,10 +49,25 @@ jobs:
       SAVE_MODE: ${{ github.event_name == 'schedule' || inputs.mode == 'save' }}
 
     steps:
-      - name: Check out tested development forecasting code
+      - name: Validate backend selection
+        shell: bash
+        env:
+          BACKEND: ${{ inputs.backend || 'forecast-stable-v1' }}
+        run: |
+          case "$BACKEND" in
+            forecast-stable-v1|forecast-stable-v2) ;;
+            *) echo "Unsupported backend"; exit 1 ;;
+          esac
+          if [[ "$BACKEND" == forecast-stable-v2 && "$SAVE_MODE" == true ]]; then
+            echo "Stable v2 is restricted to dry runs during migration."
+            exit 1
+          fi
+          echo "Selected backend: $BACKEND"
+
+      - name: Check out selected stable forecasting code
         uses: actions/checkout@v4
         with:
-          ref: forecast-stable-v1
+          ref: ${{ inputs.backend || 'forecast-stable-v1' }}
           persist-credentials: false
 
       - name: Set up Python
