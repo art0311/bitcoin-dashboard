@@ -1,0 +1,109 @@
+name: BTC ETH Forecast - Automated Optimization V2
+on:
+  workflow_dispatch:
+    inputs:
+      level:
+        description: Research budget per asset/horizon
+        type: choice
+        options: [quick, thorough, deep]
+        default: thorough
+      smoke:
+        description: Short technical test only
+        type: boolean
+        default: false
+permissions:
+  contents: read
+jobs:
+  optimize:
+    runs-on: ubuntu-latest
+    timeout-minutes: 150
+    strategy:
+      fail-fast: false
+      max-parallel: 2
+      matrix:
+        asset: [BTC, ETH]
+        horizon: [1, 7, 30, 60]
+    env:
+      OMP_NUM_THREADS: '1'
+      OPENBLAS_NUM_THREADS: '1'
+      MKL_NUM_THREADS: '1'
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          ref: feature/coinglass-api
+          persist-credentials: false
+      - name: Record source commit
+        run: echo "OPTIMIZER_COMMIT=$(git rev-parse HEAD)" >> "$GITHUB_ENV"
+      - uses: actions/checkout@v5
+        with:
+          ref: 8692d6c378843c6c6743e0ec872017bf38ad02a6
+          path: frozen-engine
+          persist-credentials: false
+      - uses: actions/setup-python@v6
+        with:
+          python-version: '3.11'
+      - run: python -m pip install numpy==2.4.6 pandas==3.1.2 scikit-learn==1.9.1
+      - name: Execute research
+        env:
+          LEVEL: ${{ inputs.level }}
+          SMOKE: ${{ inputs.smoke }}
+          ASSET: ${{ matrix.asset }}
+          HORIZON: ${{ matrix.horizon }}
+        run: |
+          cp forecast_optimizer.py forecast_optimizer_v2.py frozen-engine/
+          extra=()
+          if [[ "$SMOKE" == "true" ]]; then extra+=(--smoke); fi
+          python frozen-engine/forecast_optimizer_v2.py --asset "$ASSET" --horizon "$HORIZON" --level "$LEVEL" --output "results/$ASSET-$HORIZON" "${extra[@]}"
+      - name: Upload partition results
+        if: always()
+        uses: actions/upload-artifact@v6
+        with:
+          name: optimizer-v2-${{ matrix.asset }}-${{ matrix.horizon }}
+          path: results/
+          if-no-files-found: warn
+          retention-days: 30
+  consolidate:
+    needs: optimize
+    if: always()
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/download-artifact@v7
+        with:
+          pattern: optimizer-v2-*
+          path: consolidated
+          merge-multiple: true
+      - name: Verify and consolidate
+        env:
+          MATRIX_RESULT: ${{ needs.optimize.result }}
+        run: |
+          python - <<'PY'
+          import csv, json, hashlib, os
+          from pathlib import Path
+          root=Path('consolidated'); root.mkdir(exist_ok=True); rows=[]; missing=[]; commits=set(); inputs=set()
+          for asset in ['BTC','ETH']:
+              for h in [1,7,30,60]:
+                  p=root/f'{asset}-{h}'
+                  try:
+                      m=json.loads((p/'manifest.json').read_text())
+                      assert m['asset']==asset and m['horizon']==h
+                      for name,digest in m['hashes'].items(): assert hashlib.sha256((p/name).read_bytes()).hexdigest()==digest
+                      commits.add(m['optimizer_commit']); inputs.add(m['input_sha256'])
+                      with (p/'summary.csv').open() as f: rows.extend(csv.DictReader(f))
+                  except Exception as e: missing.append(f'{asset}-{h}: {e}')
+          complete=not missing and len(commits)==1 and len(inputs)==1 and os.environ['MATRIX_RESULT']=='success'
+          (root/'status.json').write_text(json.dumps({'complete':complete,'missing_or_invalid':missing,'source_commits':sorted(commits),'matrix_result':os.environ['MATRIX_RESULT'],'research_only':True},indent=2))
+          if rows:
+              with (root/'all_summary.csv').open('w') as f:
+                  w=csv.DictWriter(f,fieldnames=list(rows[0])); w.writeheader(); w.writerows(rows)
+          print((root/'status.json').read_text())
+          PY
+      - name: Upload consolidated report
+        uses: actions/upload-artifact@v6
+        with:
+          name: phase3-automated-optimization-v2
+          path: consolidated/
+          if-no-files-found: error
+          retention-days: 30
+      - name: Fail if any partition is incomplete
+        run: python -c "import json; assert json.load(open('consolidated/status.json'))['complete'], 'Incomplete research; inspect consolidated diagnostics'"
