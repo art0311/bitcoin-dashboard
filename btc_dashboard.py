@@ -1147,6 +1147,11 @@ if "MACD" in show_panels:
 # AI Forecasts + Summary Panel (interpretable + action hint)
 # -----------------------------
 if "AI Forecast" in show_panels:
+    from phase3_forecast_panel import render_phase3_forecast_panel
+    render_phase3_forecast_panel(symbol)
+
+# Temporarily disable the old extrapolation section.
+if False and "AI Forecast" in show_panels:
     st.subheader("🤖 AI Forecasts")
 
     def _trend_slope(y_vals: np.ndarray) -> float:
