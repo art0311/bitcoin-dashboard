@@ -19,17 +19,62 @@ FEATURES = (
 )
 
 
+class CandleValidationError(ValueError):
+    """Daily history is not safe for calendar-day forecasting."""
+
+
+def validate_daily_history(raw, today_utc=None, require_latest=False):
+    """Return sorted, completed UTC daily candles or reject unsafe history.
+
+    Naive daily dates are interpreted as UTC (Yahoo crypto convention).
+    No missing/duplicate dates or invalid price/volume rows are imputed or dropped.
+    Today's and future candles are excluded before testing completed history.
+    """
+    required = ['Close', 'High', 'Low', 'Volume']
+    if raw is None or raw.empty:
+        raise CandleValidationError('No daily history available')
+    df = raw.copy()
+    if isinstance(df.columns, pd.MultiIndex):
+        df.columns = df.columns.get_level_values(0)
+    if df.columns.duplicated().any() or any(c not in df for c in required):
+        raise CandleValidationError('Missing or ambiguous daily OHLCV columns')
+    if not isinstance(df.index, pd.DatetimeIndex):
+        raise CandleValidationError('Daily history must have a DatetimeIndex')
+    dates = pd.to_datetime(df.index, utc=True, errors='coerce')
+    if dates.isna().any():
+        raise CandleValidationError('Invalid candle timestamp')
+    cutoff = pd.Timestamp.now(tz='UTC').normalize() if today_utc is None else pd.Timestamp(today_utc)
+    cutoff = (cutoff.tz_localize('UTC') if cutoff.tzinfo is None else cutoff.tz_convert('UTC')).normalize()
+    df.index = dates
+    df = df.loc[df.index < cutoff, required].copy().sort_index()
+    if df.empty:
+        raise CandleValidationError('No completed UTC daily candles available')
+    if not (df.index == df.index.normalize()).all():
+        raise CandleValidationError('Expected UTC-midnight daily candle timestamps')
+    if df.index.has_duplicates:
+        duplicates = df.index[df.index.duplicated()].unique()
+        raise CandleValidationError(f'Duplicate daily candle dates: {list(duplicates.strftime("%Y-%m-%d")[:5])}')
+    if require_latest and df.index[-1] != cutoff - pd.Timedelta(days=1):
+        raise CandleValidationError(f"Does not have yesterday's completed UTC candle ({(cutoff - pd.Timedelta(days=1)).date()}); latest returned {df.index[-1].date()}; retry later")
+    expected = pd.date_range(df.index[0], df.index[-1], freq='D')
+    missing = expected.difference(df.index)
+    if len(missing):
+        raise CandleValidationError(f'Missing {len(missing)} daily candle(s); first dates: {list(missing.strftime("%Y-%m-%d")[:5])}')
+    for c in required:
+        df[c] = pd.to_numeric(df[c], errors='coerce').astype(float)
+    finite = np.isfinite(df[required]).all(axis=1)
+    valid = (finite & (df[['Close', 'High', 'Low']] > 0).all(axis=1)
+             & (df['High'] >= df['Close']) & (df['Close'] >= df['Low'])
+             & (df['Volume'] >= 0))
+    if not valid.all():
+        bad = df.index[~valid]
+        raise CandleValidationError(f'Invalid OHLCV in {len(bad)} completed candle(s); first dates: {list(bad.strftime("%Y-%m-%d")[:5])}')
+    return df
+
+
 def feature_frame(raw):
     """Create features known at each daily candle close; no future values or global scaling."""
-    required = ('Close', 'High', 'Low', 'Volume')
-    if raw is None or raw.empty or any(c not in raw.columns for c in required):
-        return pd.DataFrame(columns=list(FEATURES) + ['Close'])
-    df = raw.loc[:, list(required)].copy().sort_index()
-    df = df[~df.index.duplicated(keep='last')]
-    for col in required:
-        df[col] = pd.to_numeric(df[col], errors='coerce')
-    df = df.dropna(subset=['Close', 'High', 'Low'])
-    df = df[df['Close'] > 0]
+    df = validate_daily_history(raw)
     close = df['Close']
     volume = df['Volume'].fillna(0).clip(lower=0)
     ret = close.pct_change(fill_method=None)

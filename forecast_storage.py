@@ -6,8 +6,9 @@ Do not call write functions from public Streamlit widgets.
 from __future__ import annotations
 
 import json
+import math
 import os
-from datetime import datetime
+from datetime import datetime, timedelta, timezone
 from typing import Any, Mapping
 from urllib.error import HTTPError, URLError
 from urllib.parse import urlencode
@@ -31,7 +32,7 @@ def _credentials(secrets: Mapping[str, str] | None = None) -> tuple[str, str]:
 
 def _request(method: str, secrets: Mapping[str, str] | None = None, *,
              query: Mapping[str, str] | None = None,
-             body: dict[str, Any] | None = None,
+             body: dict[str, Any] | list[dict[str, Any]] | None = None,
              prefer: str | None = None) -> Any:
     url, key = _credentials(secrets)
     endpoint = f"{url}/rest/v1/{TABLE}"
@@ -109,3 +110,61 @@ def record_outcome(secrets: Mapping[str, str] | None = None, *,
                "select": "id,actual_price,evaluated_at"},
         body={"actual_price": actual_price, "evaluated_at": evaluated_at},
         prefer="return=representation")
+
+
+BATCH_MODELS = {"Ridge Regression", "Random Forest",
+                "7-day momentum benchmark", "No-change baseline"}
+
+
+def list_daily_forecasts(day, model_version, secrets=None):
+    """Read all rows for a UTC issuance day and model version."""
+    start = datetime.combine(day, datetime.min.time(), tzinfo=timezone.utc)
+    end = start + timedelta(days=1)
+    rows = _request("GET", secrets, query={
+        "select": "id,asset,model,model_version,forecast_date,horizon_days,target_date,starting_price,predicted_price",
+        "model_version": "eq." + model_version,
+        "and": f"(forecast_date.gte.{start.isoformat()},forecast_date.lt.{end.isoformat()})",
+        "limit": "500",
+    })
+    if not isinstance(rows, list) or len(rows) >= 500:
+        raise StorageError("Daily forecast query incomplete or invalid")
+    return rows
+
+
+def validate_forecast_batch(rows, assets):
+    """Require complete, internally consistent forecast batches."""
+    expected = {(a, m, h) for a in assets for m in BATCH_MODELS for h in VALID_HORIZONS}
+    keys = [(r["asset"], r["model"], int(r["horizon_days"])) for r in rows]
+    if len(keys) != len(expected) or set(keys) != expected:
+        raise StorageError("Incomplete or duplicate forecast batch; no write attempted")
+    stamps = {r["forecast_date"] for r in rows}
+    versions = {r["model_version"] for r in rows}
+    if len(stamps) != 1 or len(versions) != 1 or not next(iter(versions)):
+        raise StorageError("Batch must share one issuance timestamp and model version")
+    issued = datetime.fromisoformat(next(iter(stamps)).replace("Z", "+00:00"))
+    if issued.utcoffset() is None:
+        raise StorageError("Issuance must be timezone-aware")
+    origin = issued.astimezone(timezone.utc).replace(hour=0, minute=0, second=0, microsecond=0)
+    for asset in assets:
+        starts = {float(r["starting_price"]) for r in rows if r["asset"] == asset}
+        if len(starts) != 1:
+            raise StorageError("Inconsistent starting price")
+    for r in rows:
+        target = datetime.fromisoformat(r["target_date"].replace("Z", "+00:00"))
+        if target.utcoffset() is None or target != origin + timedelta(days=int(r["horizon_days"])):
+            raise StorageError("Invalid target boundary")
+        for field in ("starting_price", "predicted_price"):
+            value = float(r[field])
+            if not math.isfinite(value) or value <= 0:
+                raise StorageError("Invalid forecast price")
+        if r["model"] == "No-change baseline" and float(r["starting_price"]) != float(r["predicted_price"]):
+            raise StorageError("Invalid no-change baseline")
+
+
+def save_forecast_batch(rows, assets, secrets=None):
+    """One bulk POST, without conflict-ignore; database errors abort the insert."""
+    validate_forecast_batch(rows, assets)
+    inserted = _request("POST", secrets, body=rows, prefer="return=representation")
+    if not isinstance(inserted, list) or len(inserted) != len(rows):
+        raise StorageError("Unexpected batch response; recheck database before retrying")
+    return inserted
