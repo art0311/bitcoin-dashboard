@@ -1,0 +1,83 @@
+name: BTC ETH Forecast - Development Save Test
+
+on:
+  workflow_dispatch:
+    inputs:
+      mode:
+        description: 'Dry run by default; save writes to shared production forecast history'
+        type: choice
+        required: true
+        default: dry_run
+        options:
+          - dry_run
+          - save
+      confirm_write:
+        description: 'I authorize real forecast writes to the shared production database'
+        type: boolean
+        required: true
+        default: false
+
+permissions:
+  contents: read
+
+# Prevent concurrent jobs from issuing duplicate same-day predictions.
+concurrency:
+  group: btc-eth-daily-recording
+  cancel-in-progress: false
+
+jobs:
+  save-forecasts:
+    name: Generate and save BTC ETH forecasts
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - name: Validate explicit write authorization
+        env:
+          MODE: ${{ inputs.mode }}
+          CONFIRM_WRITE: ${{ inputs.confirm_write }}
+        run: |
+          case "$MODE" in
+            dry_run) ;;
+            save) test "$CONFIRM_WRITE" = true || { echo 'Explicit write confirmation required'; exit 1; } ;;
+            *) echo 'Invalid mode'; exit 1 ;;
+          esac
+      - name: Check out development branch
+        uses: actions/checkout@v4
+        with:
+          ref: feature/coinglass-api
+          persist-credentials: false
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+
+      - name: Install forecasting dependencies
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install pandas numpy scikit-learn yfinance
+
+      - name: Check source files
+        run: |
+          python -m py_compile daily_forecast_job.py forecast_backtest.py forecast_storage.py
+
+      - name: Confirm required Supabase secrets exist
+        env:
+          SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
+          SUPABASE_KEY: ${{ secrets.SUPABASE_KEY }}
+        run: |
+          test -n "$SUPABASE_URL" || { echo 'Missing SUPABASE_URL'; exit 1; }
+          test -n "$SUPABASE_KEY" || { echo 'Missing SUPABASE_KEY'; exit 1; }
+          echo 'Supabase credentials are configured.'
+
+      - name: Generate and save forecasts to Supabase
+        env:
+          MODE: ${{ inputs.mode }}
+          SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
+          SUPABASE_KEY: ${{ secrets.SUPABASE_KEY }}
+        run: |
+          if [[ "$MODE" == save ]]; then
+            python daily_forecast_job.py --asset both --save
+          else
+            python daily_forecast_job.py --asset both
+          fi
