@@ -21,10 +21,10 @@ on:
           - dry_run
           - save
       backend:
-        description: Stable backend (v2 is restricted to dry runs during migration)
+        description: Stable backend (v1 is available for rollback)
         required: true
         type: choice
-        default: forecast-stable-v1
+        default: forecast-stable-v2
         options:
           - forecast-stable-v1
           - forecast-stable-v2
@@ -52,22 +52,18 @@ jobs:
       - name: Validate backend selection
         shell: bash
         env:
-          BACKEND: ${{ inputs.backend || 'forecast-stable-v1' }}
+          BACKEND: ${{ inputs.backend || 'forecast-stable-v2' }}
         run: |
           case "$BACKEND" in
             forecast-stable-v1|forecast-stable-v2) ;;
             *) echo "Unsupported backend"; exit 1 ;;
           esac
-          if [[ "$BACKEND" == forecast-stable-v2 && "$SAVE_MODE" == true ]]; then
-            echo "Stable v2 is restricted to dry runs during migration."
-            exit 1
-          fi
           echo "Selected backend: $BACKEND"
 
       - name: Check out selected stable forecasting code
         uses: actions/checkout@v4
         with:
-          ref: ${{ inputs.backend || 'forecast-stable-v1' }}
+          ref: ${{ inputs.backend || 'forecast-stable-v2' }}
           persist-credentials: false
 
       - name: Set up Python
