@@ -1,0 +1,31 @@
+name: BTC ETH Forecast - Model Research
+on:
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  feature-research:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - name: Checkout development research code
+        uses: actions/checkout@v5
+        with:
+          ref: feature/coinglass-api
+          persist-credentials: false
+      - uses: actions/setup-python@v6
+        with:
+          python-version: '3.11'
+      - name: Install research dependencies
+        run: python -m pip install pandas numpy scikit-learn yfinance
+      - name: Validate source
+        run: python -m py_compile forecast_model_research.py forecast_backtest.py
+      - name: Run historical feature diagnostics
+        run: python forecast_model_research.py
+      - name: Upload research results
+        uses: actions/upload-artifact@v4
+        with:
+          name: phase3-feature-research
+          path: research_results/
+          if-no-files-found: error
+          retention-days: 30
