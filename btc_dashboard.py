@@ -8,8 +8,6 @@ import requests
 import plotly.graph_objects as go
 import re
 
-from sklearn.linear_model import LinearRegression
-from sklearn.ensemble import RandomForestRegressor
 
 st.set_page_config(page_title="Crypto Live Dashboard", layout="wide")
 
@@ -479,101 +477,14 @@ def _compact_usd(value):
 # funding, and recent ETF flows are heterogeneous signals. A score measures
 # their weighted directional lean; it does not forecast a success rate.
 # -----------------------------
-def compute_directional_outlook(ctx, zones, daily_closes, etf_history, oi_scale=True):
-    # Signed signal values are constrained to [-1, +1]. Zero is NOT used
-    # for missing data. That distinction keeps coverage honest.
-    components = []
-
-    def add(name, weight, signal, detail):
-        if signal is not None and np.isfinite(signal):
-            components.append({"name": name, "weight": weight,
-                               "signal": float(np.clip(signal, -1, 1)),
-                               "detail": detail})
-
-    # Latest daily data from Yahoo (including its potentially forming candle).
-    series = pd.Series(daily_closes).dropna().astype(float)
-    if len(series) >= 8 and series.iloc[-8] > 0 and series.iloc[-2] > 0:
-        p = float(series.iloc[-1])
-        d1 = p / float(series.iloc[-2]) - 1
-        d7 = p / float(series.iloc[-8]) - 1
-        # Scale: a 2% 1-day or 7% 7-day move saturates each subscore.
-        momentum = .6 * np.clip(d1 / .02, -1, 1) + .4 * np.clip(d7 / .07, -1, 1)
-        add("Price momentum", .35, momentum, f"1-day {d1:+.2%} · 7-day {d7:+.2%}")
-
-    if zones.get("valid") and zones.get("long") and zones.get("short"):
-        below, above = zones["long"], zones["short"]
-        db, da = abs(below["distance_pct"]), abs(above["distance_pct"])
-        if 0.15 <= db <= 25 and 0.15 <= da <= 25:
-            # Proximity-weighted *estimated* cluster pressure, capped so one
-            # far-away band cannot dominate the direction score.
-            up = max(0, above["usd"]) / max(da, 1)
-            down = max(0, below["usd"]) / max(db, 1)
-            if up+down > 0:
-                imbalance = (up-down)/(up+down)
-                add("Liquidation zones", .30, imbalance,
-                    f"Upper ${above['price']:,.0f} · lower ${below['price']:,.0f} (estimated)")
-
-    if ctx and ctx.get("funding_pct") is not None:
-        # Negative funding can signal shorts paying longs, but its
-        # relationship with next-day price is uncertain and often contrarian.
-        rate = float(ctx["funding_pct"])
-        add("Funding", .10, -np.clip(rate/.03, -1, 1), f"{rate:+.4f}% · contrarian heuristic")
-
-    if ctx and ctx.get("long_pct") is not None:
-        long_pct = float(ctx["long_pct"])
-        # Only strong account crowding contributes; the account count is not
-        # the same as total leveraged exposure in dollars.
-        bias = -np.clip((long_pct - 50)/35, -1, 1)
-        add("Long/short accounts", .10, bias,
-            f"{long_pct:.1f}% measured accounts long · contrarian heuristic")
-
-    if etf_history and len(etf_history) >= 7:
-        try:
-            latest_date = pd.Timestamp(etf_history[-1][0]).date()
-            age = (pd.Timestamp.now(tz='UTC').date() - latest_date).days
-            if 0 <= age <= 4:
-                seven = sum(float(v) for _, v in etf_history[-7:])
-                # BTC/ETH ETFs use different USD flow magnitudes. Normalize
-                # by each series' recent typical absolute daily flow instead
-                # of assuming BTC-scale dollars apply to ETH.
-                recent = [abs(float(v)) for _, v in etf_history[-30:]]
-                typical = max(float(np.median(recent)), 10)
-                raw = np.clip(seven / (7*typical), -1, 1)
-                add("ETF flows", .15, raw,
-                    f"7 sessions {seven:+,.1f}M · as of {latest_date}")
-        except (ValueError, TypeError, OverflowError):
-            pass
-
-    coverage = sum(c["weight"] for c in components)
-    if coverage < .65 or len(components) < 3:
-        return {"ready": False, "coverage": coverage, "components": components,
-                "reason": "Not enough current independent signals for a directional reading."}
-
-    signed = sum(c["weight"] * c["signal"] for c in components) / coverage
-    oi_delta = ctx.get("oi_change_pct") if ctx else None
-    if oi_scale and oi_delta is not None and np.isfinite(oi_delta):
-        # Higher OI can amplify existing pressure, but has NO direction itself.
-        amp = 1 + .10 * float(np.clip(oi_delta / 2.0, -1, 1))
-        signed *= amp
-    signed = float(np.clip(signed, -1, 1))
-    up_score = int(round(50 + 50*signed))
-    if up_score >= 57:
-        direction, icon = "Bullish lean", "↗"
-    elif up_score <= 43:
-        direction, icon = "Bearish lean", "↘"
-    else:
-        direction, icon = "Mixed / neutral", "↔"
-    return {"ready": True, "coverage": coverage, "components": components,
-            "up_score": up_score, "down_score": 100-up_score,
-            "direction": direction, "icon": icon, "signed": signed,
-            "oi_delta": oi_delta}
+from directional_score_core import compute_directional_outlook
 
 
 # -----------------------------
 # Sidebar
 # -----------------------------
 st.sidebar.title("⚙️ Settings")
-symbol = st.sidebar.selectbox("Asset", ["BTC-USD", "ETH-USD", "DIS"], index=0)
+symbol = st.sidebar.selectbox(     "Asset",     ["BTC-USD", "ETH-USD", "DIS"],     index=0 )
 
 # Asset labels
 ASSET_TICKER = symbol.replace("-USD", "")
@@ -586,13 +497,14 @@ period = st.sidebar.selectbox(
     index=3
 )
 
-predict_steps = st.sidebar.slider(
-    "Prediction Steps (future candles)",
-    min_value=10,
-    max_value=200,
-    value=60,
-    step=5
-)
+if symbol == "DIS":
+    predict_steps = st.sidebar.slider(
+        "Prediction Steps (future candles)",
+        min_value=10,
+        max_value=200,
+        value=60,
+        step=5
+    )
 
 # -----------------------------
 # Sidebar: Display Controls
@@ -616,6 +528,8 @@ show_indicators = st.sidebar.multiselect(
 )
 
 panel_options = ["Leverage & Liquidations", "Volume", "RSI", "OBV", "MACD", "AI Forecast"]
+if symbol in ("BTC-USD", "ETH-USD"):
+    panel_options.append("Optimized AI Forecasts")
 show_panels = st.sidebar.multiselect(
     "Panels to show",
     panel_options,
@@ -1231,425 +1145,23 @@ if "MACD" in show_panels:
         st.info("Not enough data for MACD.")
 
 # -----------------------------
-# AI Forecasts + Summary Panel (interpretable + action hint)
+# Phase 3 Forecasting & Backtesting
 # -----------------------------
 if "AI Forecast" in show_panels:
-    st.subheader("🤖 AI Forecasts")
+    from phase3_forecast_panel import render_phase3_forecast_panel
+    from phase3_backtest_panel import render_phase3_backtest_panel
 
-    def _trend_slope(y_vals: np.ndarray) -> float:
-        y_vals = np.asarray(y_vals, dtype=float)
-        if len(y_vals) < 3:
-            return 0.0
-        x = np.arange(len(y_vals), dtype=float)
-        m, _b = np.polyfit(x, y_vals, 1)
-        return float(m)
-
-    def _clamp(x, lo, hi):
-        return max(lo, min(hi, x))
-
-    def action_hint(bias_score, conf_score, agree, regime, flow, dist_pct):
-        # classify
-        if bias_score >= 60:
-            bias = "bull"
-        elif bias_score <= 40:
-            bias = "bear"
-        else:
-            bias = "neutral"
-
-        conf = "high" if conf_score >= 70 else ("med" if conf_score >= 45 else "low")
-
-        etf = None
-        if flow is not None and np.isfinite(flow):
-            etf = "in" if flow > 0 else ("out" if flow < 0 else "flat")
-
-        headline = "🧭 Action hint: Wait for clearer confirmation."
-        badge = "🟡"
-        bullets = [
-            "Signals are mixed. Use support/resistance and wait for a clean break or bounce.",
-            "Consider smaller position size (or paper trade) until confidence improves."
-        ]
-
-        if bias == "bull" and conf == "high" and agree and regime == "Bull":
-            badge = "🟢"
-            headline = "🧭 Action hint: Trend-following environment (bullish)."
-            bullets = [
-                "Prefer buy-the-dip setups near support or the SMA Long; avoid chasing spikes.",
-                "If price holds above the nearest support and AI stays bullish, trend continuation is more likely.",
-                "Use the nearest resistance (R1) as a first target/decision point."
-            ]
-            if etf == "in":
-                bullets.append("ETF flows are positive: institutional demand supports the uptrend.")
-            elif etf == "out":
-                bullets.append("ETF flows are negative: be more selective (expect pullbacks).")
-
-        elif bias == "bear" and conf == "high" and agree and regime == "Bear":
-            badge = "🔴"
-            headline = "🧭 Action hint: Downtrend environment (bearish)."
-            bullets = [
-                "Avoid adding risk on rallies; rallies often retrace back down in strong downtrends.",
-                "Look for lower highs near resistance; treat support breaks as risk warnings.",
-                "If price is below SMA Long and AI stays bearish, downside continuation is more likely."
-            ]
-            if etf == "out":
-                bullets.append("ETF flows are negative: distribution pressure can amplify downside moves.")
-            elif etf == "in":
-                bullets.append("ETF flows are positive: counter-trend bounce risk—be cautious.")
-
-        elif regime == "Range / Transition" or (conf == "low") or (not agree):
-            badge = "🟡"
-            headline = "🧭 Action hint: Choppy/range conditions—focus on risk control."
-            bullets = [
-                "In chop, indicators whipsaw—signals flip quickly. Smaller size and tighter risk limits help.",
-                "Use support as a bounce zone and resistance as a fade zone; avoid mid-range entries.",
-                "Wait for confirmation: a break + hold above resistance (bull) or below support (bear)."
-            ]
-            if etf == "in":
-                bullets.append("ETF flows are positive: chop could resolve upward—wait for breakout confirmation.")
-            elif etf == "out":
-                bullets.append("ETF flows are negative: chop could resolve downward—wait for breakdown confirmation.")
-
-        if dist_pct is not None and np.isfinite(dist_pct):
-            if bias == "bull" and dist_pct > 8:
-                bullets.append("Price is extended above SMA Long: consider waiting for a pullback rather than buying immediately.")
-            if bias == "bear" and dist_pct < -8:
-                bullets.append("Price is far below SMA Long: downside may be crowded—watch for sharp bounces near support.")
-
-        return headline, bullets, badge
+    render_phase3_forecast_panel(symbol)
+    render_phase3_backtest_panel(symbol, load_data)
 
 
-    if has_data(btc, ["Close"]) and len(btc) >= 25:
-
-        df = btc[["Close"]].dropna().copy()
-        df["t"] = np.arange(len(df))
-        X = df[["t"]]
-        y = df["Close"]
-
-        # Fit models
-        lr = LinearRegression().fit(X, y)
-        rf = RandomForestRegressor(n_estimators=200, random_state=42).fit(X, y)
-
-        # Forecast horizon (future candles)
-        steps = int(predict_steps)
-        future_t = np.arange(len(df), len(df) + steps).reshape(-1, 1)
-        lr_pred = lr.predict(future_t)
-        rf_pred = rf.predict(future_t)
-
-        # Match spacing to selected timeframe
-        if period == "1d":
-            freq = "5min"
-        elif period == "7d":
-            freq = "15min"
-        else:
-            freq = "1D"
-
-        future_dates = pd.date_range(df.index[-1], periods=steps + 1, freq=freq)[1:]
-
-        # Confidence band (LR residual std)
-        residuals = (y - lr.predict(X)).to_numpy(dtype=float)
-        resid_std = float(np.std(residuals)) if len(residuals) >= 3 else 0.0
-        upper = lr_pred + resid_std
-        lower = lr_pred - resid_std
-
-        # ---- Bias / confidence / agreement ----
-        tail = max(10, min(50, steps))
-        lr_slope = _trend_slope(lr_pred[-tail:])
-        rf_slope = _trend_slope(rf_pred[-tail:])
-
-        last_price = float(df["Close"].iloc[-1])
-        lr_slope_pct = (lr_slope / max(last_price, 1e-9)) * 100.0
-        rf_slope_pct = (rf_slope / max(last_price, 1e-9)) * 100.0
-
-        agree = (lr_slope_pct >= 0 and rf_slope_pct >= 0) or (lr_slope_pct <= 0 and rf_slope_pct <= 0)
-        agreement_label = "High ✅" if agree else "Low ❌"
-
-        recent_returns = df["Close"].pct_change().dropna().to_numpy(dtype=float)
-        vol = float(np.std(recent_returns)) if len(recent_returns) >= 3 else 0.0
-        vol_penalty = _clamp(1.0 - (vol * 80.0), 0.25, 1.0)
-        agreement_boost = 1.0 if agree else 0.7
-
-        macd_last = None
-        if has_data(btc, ["MACD"]) and btc["MACD"].notna().sum() >= 2:
-            macd_last = float(btc["MACD"].dropna().iloc[-1])
-        macd_bonus = 0.15 if (macd_last is not None and macd_last > 0) else (-0.15 if (macd_last is not None and macd_last < 0) else 0.0)
-
-        slope_combo = 0.6 * lr_slope_pct + 0.4 * rf_slope_pct
-        raw_bias = 50.0 + (slope_combo * 120.0) + (macd_bonus * 100.0)
-        bias_score = _clamp(raw_bias, 0.0, 100.0)
-
-        if bias_score >= 60:
-            bias_label = f"🟢 Bullish ({bias_score:.0f}%)"
-        elif bias_score <= 40:
-            bias_label = f"🔴 Bearish ({bias_score:.0f}%)"
-        else:
-            bias_label = f"🟡 Neutral ({bias_score:.0f}%)"
-
-        resid_pct = (resid_std / max(last_price, 1e-9)) * 100.0
-        resid_penalty = _clamp(1.0 - (resid_pct * 8.0), 0.25, 1.0)
-        conf_score = _clamp(100.0 * vol_penalty * resid_penalty * agreement_boost, 0.0, 100.0)
-
-        if conf_score >= 70:
-            conf_label = f"High ({conf_score:.0f}%)"
-            conf_emoji = "🟢"
-        elif conf_score >= 45:
-            conf_label = f"Medium ({conf_score:.0f}%)"
-            conf_emoji = "🟡"
-        else:
-            conf_label = f"Low ({conf_score:.0f}%)"
-            conf_emoji = "🔴"
-
-        # Expected range (simple)
-        exp_low = float(np.min(lower)) if len(lower) else np.nan
-        exp_high = float(np.max(upper)) if len(upper) else np.nan
-
-        # Pull other dashboard context if available
-        regime_val = regime if "regime" in locals() else "Unknown"
-        flow_val = flow if "flow" in locals() else None
-        dist_val = dist if "dist" in locals() else None
-
-        hint_headline, hint_bullets, hint_badge = action_hint(
-            bias_score=bias_score,
-            conf_score=conf_score,
-            agree=agree,
-            regime=regime_val,
-            flow=flow_val,
-            dist_pct=dist_val
-        )
-
-        # -----------------------------
-        # Render summary panel
-        # -----------------------------
-        with st.expander("📌 AI Forecast Summary (how to read this)", expanded=True):
-
-            c1, c2, c3, c4 = st.columns(4)
-            c1.metric("Bias", bias_label)
-            c2.metric("Heuristic confidence", f"{conf_emoji} {conf_label}")
-            c3.metric("Model Agreement", agreement_label)
-            c4.metric("Horizon", f"{steps} steps ({freq})")
-
-            if np.isfinite(exp_low) and np.isfinite(exp_high):
-                st.markdown(
-                    f"**Expected range (next {steps} steps):** "
-                    f"Low **${exp_low:,.0f}**  •  High **${exp_high:,.0f}**"
-                )
-            else:
-                st.caption("Expected range unavailable.")
-
-            st.markdown("---")
-            st.markdown(f"### {hint_badge} Action Hint")
-            st.markdown(f"**{hint_headline}**")
-            for bullet in hint_bullets:
-                st.markdown(f"- {bullet}")
-            st.caption("Live confidence is a heuristic score, not a validated probability. "
-                       "The live forecast above uses different models from the historical "
-                       "backtest below; backtest scores do not validate these live signals. "
-                       "Educational only — not financial advice.")
-
-        # -----------------------------
-        # Plot forecast (OUTSIDE expander)
-        # -----------------------------
-        figa, axa = plt.subplots(figsize=(12, 4))
-        axa.plot(df.index, df["Close"], label="Historical", linewidth=2)
-        axa.plot(future_dates, lr_pred, label="Linear Regression")
-        axa.plot(future_dates, rf_pred, label="Random Forest")
-
-        if resid_std > 0:
-            axa.fill_between(future_dates, lower, upper, alpha=0.15, label="Confidence Range (±1σ)")
-
-        axa.legend()
-        st.pyplot(figa)
-
-        # Phase 2: feature-based daily return forecasting and walk-forward evaluation.
-        # Independent of the selected chart timeframe and existing experimental live forecast.
-        with st.expander("🧪 AI Forecast Performance & Backtesting — Phase 3", expanded=False):
-            st.caption(
-                "Daily BTC/ETH historical simulations (1, 7, 30, 60 days). "
-                "At each forecast date, models train only on outcomes already known. "
-                "Returns are predicted from lagged price, volatility, momentum and volume features. "
-                "These are NOT archived live predictions or calibrated probabilities. "
-                "The momentum benchmark projects the preceding 7-day trend at a daily compounded rate. "
-                "The live forecast above uses separate models and is not validated by these tests."
-            )
-            from forecast_backtest import run_backtest
-
-            @st.cache_data(ttl=3600, show_spinner=False)
-            def get_daily_backtest_data(asset):
-                return load_data(asset, "5y")
-
-            if st.button("Run Phase 3 historical backtest", key=f"backtest_{symbol}"):
-                with st.spinner("Testing historical BTC/ETH forecasts..."):
-                    daily_data = get_daily_backtest_data(symbol)
-                    if daily_data.empty:
-                        st.error("Could not download daily history. Try again later.")
-                    else:
-                        scores, predictions = run_backtest(daily_data)
-                        if scores.empty:
-                            st.warning("Not enough daily history for this backtest.")
-                        else:
-                            st.session_state[f"backtest_scores_v3_{symbol}"] = scores
-                            st.session_state[f"backtest_preds_v3_{symbol}"] = predictions
-
-            scores = st.session_state.get(f"backtest_scores_v3_{symbol}")
-            predictions = st.session_state.get(f"backtest_preds_v3_{symbol}")
-            if scores is not None and not scores.empty and predictions is not None:
-                # Display-only improvements: no model refitting when switching charts or horizons.
-                def style_backtest_table(df):
-                    def error_style(value):
-                        try:
-                            number = float(str(value).split()[0])
-                        except (ValueError, TypeError, IndexError):
-                            return ""
-                        if number < -1e-9:
-                            return "color: #138a36; font-weight: bold"
-                        if number > 1e-9:
-                            return "color: #d94841; font-weight: bold"
-                        return ""
-
-                    def skill_style(value):
-                        try:
-                            number = float(str(value).replace('%', ''))
-                        except (ValueError, TypeError):
-                            return ""
-                        if number > 1e-9:
-                            return "color: #138a36; font-weight: bold"
-                        if number < -1e-9:
-                            return "color: #d94841; font-weight: bold"
-                        return ""
-
-                    return (df.style
-                            .map(error_style, subset=['Error vs baseline'])
-                            .map(skill_style, subset=['Model Skill']))
-
-                st.dataframe(style_backtest_table(scores), use_container_width=True, hide_index=True)
-                st.caption("**Model Skill:** percentage reduction in mean price error versus no-change "
-                           "(positive = better; negative = worse). **Error vs baseline:** difference "
-                           "in mean price error in percentage points (negative = better).")
-                horizon_counts = scores.groupby('Horizon')['Tests'].min().to_dict()
-                low_count = [f"{h}: {int(n)} tests" for h, n in horizon_counts.items() if int(n) < 30]
-                st.caption("Sample sizes: " + "; ".join(f"{h}: {int(n)} tests" for h, n in horizon_counts.items()))
-                if low_count:
-                    st.warning("Small historical sample: " + "; ".join(low_count) +
-                               ". Interpret directional accuracy cautiously.")
-                st.caption(
-                    "Lower absolute price/return error is better. A negative error vs baseline is an improvement. "
-                    "Direction accuracy measures "
-                    "up/down predictions; the no-change baseline makes no directional call, "
-                    "while 7-day momentum supplies a simple directional benchmark. "
-                    "Targets are spaced by horizon to avoid overlapping evaluation periods."
-                )
-                # Phase 3: diagnostics reuse completed predictions; no extra model fitting.
-                # Regimes depend only on the trailing 30-day return at forecast time.
-                with st.expander("🔎 Phase 3: When do predictions work?", expanded=False):
-                    st.caption(
-                        "**Regime at prediction date:** Bull = previous 30-day return above +10%; "
-                        "Bear = below −10%; otherwise Sideways / transition. "
-                        "These thresholds are simple historical labels, not a forecast of the next regime."
-                    )
-                    diag_h = st.selectbox("Diagnostic forecast horizon", [1, 7, 30, 60],
-                                          index=1, key=f"regime_horizon_{symbol}")
-                    dsub = predictions[predictions['Horizon'] == diag_h].copy()
-                    baseline_d = (dsub[dsub['Model'] == 'No-change baseline']
-                                  .set_index('Forecast date')['Absolute error %'])
-                    dsub['Baseline error %'] = dsub['Forecast date'].map(baseline_d)
-                    regime_rows = []
-                    for (regime_name, model_name), group in dsub.groupby(['Market regime', 'Model'], sort=True):
-                        n = len(group)
-                        mae = float(group['Absolute error %'].mean())
-                        base_mae = float(group['Baseline error %'].mean())
-                        skill = 100 * (1 - mae / base_mae) if base_mae > 0 else float('nan')
-                        directional = group['Direction correct'].dropna()
-                        regime_rows.append({
-                            'Market regime': regime_name, 'Model': model_name, 'Tests': n,
-                            'Price error': f'{mae:.2f}%',
-                            'Model Skill': f'{skill:+.1f}%' if np.isfinite(skill) else 'N/A',
-                            'Direction correct': (
-                                f'{100 * directional.astype(float).mean():.1f}%'
-                                if len(directional) else 'N/A'),
-                        })
-                    regime_df = pd.DataFrame(regime_rows)
-                    if not regime_df.empty:
-                        st.dataframe(regime_df, use_container_width=True, hide_index=True)
-                        if (regime_df['Tests'] < 15).any():
-                            st.warning('Some regimes have fewer than 15 forecasts. Their results are highly uncertain.')
-
-                    st.markdown('**Historical stability: earlier tests vs more recent tests**')
-                    st.caption(
-                        "Splits the already-completed forecasts into two chronological halves. "
-                        "This helps reveal whether a result depends on one market period."
-                    )
-                    stability = []
-                    for model_name, group in dsub.groupby('Model', sort=True):
-                        group = group.sort_values('Forecast date')
-                        midpoint = len(group) // 2
-                        for period_name, part in [('Earlier', group.iloc[:midpoint]),
-                                                  ('Recent', group.iloc[midpoint:])]:
-                            if part.empty:
-                                continue
-                            model_err = float(part['Absolute error %'].mean())
-                            base_err = float(part['Baseline error %'].mean())
-                            model_skill = (100 * (1 - model_err / base_err)
-                                           if base_err > 0 else float('nan'))
-                            stability.append({
-                                'Model': model_name, 'Period': period_name,
-                                'Tests': len(part), 'Price error': f'{model_err:.2f}%',
-                                'Model Skill': (f'{model_skill:+.1f}%'
-                                                if np.isfinite(model_skill) else 'N/A'),
-                            })
-                    if stability:
-                        st.dataframe(pd.DataFrame(stability), use_container_width=True,
-                                     hide_index=True)
-                    st.caption(
-                        "**Historical error sizes (not a future confidence interval):** "
-                        "For each model, the table below gives the median and 80th-percentile "
-                        "absolute return error across these completed tests. "
-                        "Past performance does not guarantee future coverage."
-                    )
-                    error_rows = []
-                    for model_name, group in dsub.groupby('Model', sort=True):
-                        if model_name == 'No-change baseline':
-                            continue
-                        errors = group['Return error (pp)'].dropna()
-                        if errors.empty:
-                            continue
-                        error_rows.append({
-                            'Model': model_name, 'Tests': len(errors),
-                            'Median absolute return error': f'{errors.quantile(0.5):.2f} pp',
-                            '80th-percentile absolute error': f'{errors.quantile(0.8):.2f} pp',
-                        })
-                    if error_rows:
-                        st.dataframe(pd.DataFrame(error_rows), use_container_width=True,
-                                     hide_index=True)
-                    st.caption('No new regressors are trained to generate these diagnostics.')
-
-                chosen_h = st.selectbox("Inspect forecast horizon (days)", [1, 7, 30, 60],
-                                        key=f"backtest_horizon_{symbol}")
-                subset = predictions[predictions['Horizon'] == chosen_h].copy()
-                if not subset.empty:
-                    view = st.radio("Backtest chart", ["Predicted vs actual returns (%)",
-                                                       "Predicted vs actual prices ($)"],
-                                    horizontal=True, key=f"backtest_view_{symbol}")
-                    if view == "Predicted vs actual returns (%)":
-                        chart = subset.pivot(index='Target date', columns='Model',
-                                             values='Predicted return %')
-                        actual = subset.drop_duplicates('Target date').set_index('Target date')
-                        chart = chart.join(actual[['Actual return %']]).sort_index()
-                        st.line_chart(chart, use_container_width=True)
-                        st.caption("Model returns are compared with actual BTC/ETH returns at "
-                                   "the same target dates. A zero return is the no-change baseline.")
-                    else:
-                        chart = subset.pivot(index='Target date', columns='Model',
-                                             values='Predicted price')
-                        actual = subset.drop_duplicates('Target date').set_index('Target date')
-                        chart = chart.join(actual[['Actual price']]).sort_index()
-                        st.line_chart(chart, use_container_width=True)
-                    st.download_button("Download Phase 3 predictions (CSV)",
-                                       predictions.to_csv(index=False).encode('utf-8'),
-                                       file_name=f"{ASSET_TICKER.lower()}_phase3_backtest.csv",
-                                       mime='text/csv', key=f"backtest_download_{symbol}")
-            else:
-                st.info("Click Run Phase 3 historical backtest to evaluate the models.")
 
 
-    else:
-        st.info("Not enough data for AI predictions yet (need ~25+ data points).")
 
-
+# Independent, read-only experimental forecasts. Never used in trading signals.
+if symbol in ("BTC-USD", "ETH-USD") and "Optimized AI Forecasts" in show_panels:
+    try:
+        from shadow_main_panel import render_shadow_main_panel
+        render_shadow_main_panel(symbol)
+    except Exception:
+        st.warning("Optimized forecast panel temporarily unavailable. Existing forecasts are unaffected.")
