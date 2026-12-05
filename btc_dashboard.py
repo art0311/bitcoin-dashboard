@@ -528,6 +528,8 @@ show_indicators = st.sidebar.multiselect(
 )
 
 panel_options = ["Leverage & Liquidations", "Volume", "RSI", "OBV", "MACD", "AI Forecast"]
+if symbol in ("BTC-USD", "ETH-USD"):
+    panel_options.append("Optimized AI Forecasts")
 show_panels = st.sidebar.multiselect(
     "Panels to show",
     panel_options,
@@ -1155,3 +1157,11 @@ if "AI Forecast" in show_panels:
 
 
 
+
+# Independent, read-only experimental forecasts. Never used in trading signals.
+if symbol in ("BTC-USD", "ETH-USD") and "Optimized AI Forecasts" in show_panels:
+    try:
+        from shadow_main_panel import render_shadow_main_panel
+        render_shadow_main_panel(symbol)
+    except Exception:
+        st.warning("Optimized forecast panel temporarily unavailable. Existing forecasts are unaffected.")
