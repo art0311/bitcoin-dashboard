@@ -1,0 +1,45 @@
+name: BTC ETH Forecast - Shadow Verification
+on:
+  workflow_dispatch:
+    inputs:
+      mode:
+        description: Verification mode
+        type: choice
+        options: [verify, dry_run]
+        default: verify
+permissions:
+  contents: read
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    env:
+      OMP_NUM_THREADS: '1'
+      OPENBLAS_NUM_THREADS: '1'
+      MKL_NUM_THREADS: '1'
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          ref: feature/coinglass-api
+          persist-credentials: false
+      - uses: actions/checkout@v5
+        with:
+          ref: 8692d6c378843c6c6743e0ec872017bf38ad02a6
+          path: frozen-engine
+          persist-credentials: false
+      - uses: actions/checkout@v5
+        with:
+          ref: d87e157812981c77382a9a5fdb4f3e3057ff9658
+          path: frozen-optimizer
+          persist-credentials: false
+      - uses: actions/setup-python@v6
+        with:
+          python-version: '3.11'
+      - run: python -m pip install numpy==2.4.6 pandas==3.1.2 scikit-learn==1.9.1 yfinance
+      - name: Run read-only shadow verification
+        env:
+          MODE: ${{ inputs.mode }}
+        run: |
+          cp frozen-optimizer/forecast_optimizer.py frozen-engine/
+          cp shadow_forecast_job.py frozen-engine/
+          python frozen-engine/shadow_forecast_job.py --mode "$MODE"
