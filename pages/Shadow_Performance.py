@@ -86,6 +86,19 @@ def compare(s,p,max_gap):
             results.append({'Candidate':candidate,'Comparator':model,'Matched N':len(m),'Shadow MAPE %':se,'Comparator MAPE %':pe,'Skill %':100*(1-se/pe) if pe>0 else np.nan,'Mean issuance gap h':gap.mean()})
     return pd.DataFrame(results)
 
+def candidate_label(candidate):
+    spec=CANDIDATES.get(candidate)
+    return f'{spec[1]}d · {spec[2]}' if spec else str(candidate)
+
+def sync_candidate_filter(state, asset, options):
+    """Reset on asset change; preserve intentional empty/subset selections otherwise."""
+    key='shadow_history_candidates'
+    if state.get('shadow_history_asset')!=asset or key not in state:
+        state[key]=list(options)
+    else:
+        state[key]=[c for c in state[key] if c in options]
+    state['shadow_history_asset']=asset
+
 def render_shadow_performance():
     st.title('Optimized AI Forecasts — Shadow Performance')
     st.caption('EXPERIMENTAL · Recorded forecasts only · UTC dates · No model training or database writes')
@@ -109,10 +122,14 @@ def render_shadow_performance():
         else:
             st.subheader('Latest complete saved forecasts')
             issue=latest.forecast_date.iloc[0]; st.caption(f'Origin candle: {latest.origin_date.iloc[0]} · Issued: {issue:%Y-%m-%d %H:%M UTC} · Delay: {latest.delay_hours.iloc[0]:.1f}h')
+            prices=latest.starting_price
+            common_price=prices.notna().all() and prices.nunique()==1
+            if common_price: st.markdown(f'**Starting price (completed candle): ${prices.iloc[0]:,.2f}**')
             if pd.Timestamp.now(tz='UTC')-issue>pd.Timedelta(hours=48): st.warning('Latest complete batch is older than 48 hours.')
             for col,(_,r) in zip(st.columns(len(latest)),latest.sort_values(['horizon_days','candidate_id']).iterrows()):
                 move=r.return_pct; icon='🟢' if move>0 else '🔴' if move<0 else '🟡'
                 col.metric(f'{r.horizon_days:g}d · {CANDIDATES[r.candidate_id][2]}',f'${r.predicted_price:,.2f}',f'{move:+.2f}%')
+                if not common_price: col.caption(f'Starting price: ${r.starting_price:,.2f}')
                 col.caption(f'{icon} Target close: {r.target_date:%Y-%m-%d %H:%M UTC}')
             st.caption('Color indicates predicted return direction, not calibrated confidence or a trading recommendation.')
     st.subheader('Prospective accuracy')
@@ -126,17 +143,21 @@ def render_shadow_performance():
         st.dataframe(stats.round(3),hide_index=True,use_container_width=True)
         st.warning('Descriptive results only. Small samples and overlapping forecast horizons limit reliability; no candidate is production-approved.')
         st.subheader('Predicted vs actual closing price')
-        candidate=st.selectbox('Candidate',sorted(e.candidate_id.unique()),key='shadow_chart_candidate')
+        candidate=st.selectbox('Candidate',sorted(e.candidate_id.unique()),key='shadow_chart_candidate_'+asset,format_func=candidate_label)
         chart=e[e.candidate_id.eq(candidate)].sort_values('target_date').set_index('target_date')[['predicted_price','actual_price']]
         st.line_chart(chart)
     st.subheader('Matched production comparisons')
-    gap=st.select_slider('Maximum issuance-time difference (hours)',options=[1,3,6,12,24],value=6,key='shadow_gap')
+    gap=st.select_slider('Maximum time difference between original and optimized forecasts',options=[1,3,6,12,24],value=6,format_func=lambda h:f'{h}h',key='shadow_gap')
+    st.caption(f'Only compare forecasts issued within {gap} hours of each other. Smaller values enforce closer timing but may reduce the number of comparisons. This filter does not change forecast prices or horizons.')
     st.caption('Matches same asset, origin, horizon, target and comparable starting/actual prices. Excludes ambiguous duplicate keys. Skill uses matched mean absolute percentage price error; positive is better.')
     comparison=compare(s,p,gap)
     if comparison.empty: st.info('No eligible matched evaluated forecasts yet for this timing filter.')
     else: st.dataframe(comparison.round(3),hide_index=True,use_container_width=True)
     st.subheader('Recorded shadow history')
-    ids=st.multiselect('Candidates',sorted(s.candidate_id.unique()),default=sorted(s.candidate_id.unique()),key='shadow_history_candidates')
+    options=sorted(s.candidate_id.unique())
+    sync_candidate_filter(st.session_state,asset,options)
+    ids=st.multiselect('Candidates',options,key='shadow_history_candidates',format_func=candidate_label)
+    st.caption('All available candidates are selected when you switch assets. Remove any candidate to narrow the history.')
     status=st.selectbox('Evaluation status',['All','Pending','Evaluated','Overdue'],key='shadow_history_status')
     h=s[s.candidate_id.isin(ids)].copy()
     if status=='Pending': h=h[h.actual_price.isna()]
@@ -144,6 +165,8 @@ def render_shadow_performance():
     elif status=='Overdue': h=h[h.actual_price.isna()&h.target_date.le(pd.Timestamp.now(tz='UTC'))]
     h=h.sort_values(['forecast_date','candidate_id'],ascending=[False,True])
     columns=['candidate_id','origin_date','forecast_date','horizon_days','target_date','starting_price','predicted_price','return_pct','actual_price','error_pct','delay_hours','evaluated_at']
+    if not ids: st.info('No candidates selected. Select one or more models above to display their forecast history.')
+    elif h.empty: st.info(f'No forecast records match the selected candidates and evaluation status ({status}).')
     st.dataframe(h[columns],hide_index=True,use_container_width=True)
     st.download_button('Download filtered shadow history (CSV)',h[columns].to_csv(index=False).encode(),'shadow_history_'+asset+'.csv','text/csv',key='shadow_download')
 
