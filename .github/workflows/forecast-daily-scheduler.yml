@@ -3,13 +3,8 @@ name: BTC ETH Forecast - Daily Scheduler
 # Put this workflow file ONLY on the default branch (main).
 # Its job explicitly checks out a stable forecasting branch, so it does NOT
 # replace or deploy the production Streamlit dashboard.
-# GitHub schedules can be delayed or occasionally skipped.
+# Automatic dispatch is provided by cron-job.org; manual dispatch remains available.
 on:
-  schedule:
-    # UTC: primary run and a four-hour-later recovery run.
-    # We avoid minute 0, which is a busier period for Actions runners.
-    - cron: '23 2 * * *'
-    - cron: '23 6 * * *'
   workflow_dispatch:
     inputs:
       mode:
@@ -45,8 +40,8 @@ jobs:
     env:
       SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
       SUPABASE_KEY: ${{ secrets.SUPABASE_KEY }}
-      # Scheduled runs save; manually triggered runs default to read-only.
-      SAVE_MODE: ${{ github.event_name == 'schedule' || inputs.mode == 'save' }}
+      # Only explicit save requests write; manual dispatch defaults to read-only.
+      SAVE_MODE: ${{ inputs.mode == 'save' }}
 
     steps:
       - name: Validate backend selection
@@ -61,13 +56,13 @@ jobs:
           echo "Selected backend: $BACKEND"
 
       - name: Check out selected stable forecasting code
-        uses: actions/checkout@v4
+        uses: actions/checkout@v5
         with:
           ref: ${{ inputs.backend || 'forecast-stable-v2' }}
           persist-credentials: false
 
       - name: Set up Python
-        uses: actions/setup-python@v5
+        uses: actions/setup-python@v6
         with:
           python-version: '3.11'
 
