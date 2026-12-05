@@ -1,0 +1,211 @@
+{
+  "version": "shadow-research-v1",
+  "status": "frozen_research_candidates_not_production_approved",
+  "selection_policy": "Preserve both V1 BTC60 finalists; use latest chronological fold price specification for each of BTC7, ETH30 and ETH60, not the retrospective best fold.",
+  "training_policy": "Reuse V1 engineered features and predictor with complete UTC candles, all 28 feature columns finite for training, matured labels only, minimum 180 eligible training rows before applying spec.window; window is eligible row count; daily refit, no retuning.",
+  "random_seed": 42,
+  "dependency_versions": {
+    "numpy": "2.4.6",
+    "pandas": "3.1.2",
+    "scikit-learn": "1.9.1"
+  },
+  "comparators": [
+    "original_ridge",
+    "original_forest",
+    "no_change",
+    "momentum"
+  ],
+  "candidates": [
+    {
+      "candidate_id": "btc60-v1-forest",
+      "asset": "BTC-USD",
+      "horizon_days": 60,
+      "selection_role": "price",
+      "source_archive": "phase3-automated-optimization.zip",
+      "source_archive_sha256": "d43c3ce23239db66c8243807c6b690f7088b9c2996ce2d328b2b96692d6ec9ea",
+      "source_commit": "8692d6c378843c6c6743e0ec872017bf38ad02a6",
+      "optimizer_commit": "d87e157812981c77382a9a5fdb4f3e3057ff9658",
+      "source_candidate_id": 137,
+      "source_fold": null,
+      "spec": {
+        "kind": "forest",
+        "features": [
+          "ret_1",
+          "ret_14",
+          "vol_7",
+          "sma_7_gap",
+          "sma_30_gap",
+          "volume_ratio",
+          "macd_hist",
+          "sma_50_gap",
+          "sma_200_gap",
+          "sma_50_200",
+          "adx14",
+          "rsi_change_7",
+          "ret_90",
+          "bb_position"
+        ],
+        "params": {
+          "n_estimators": 80,
+          "max_depth": 2,
+          "min_samples_leaf": 15,
+          "max_features": 1.0
+        },
+        "window": 0,
+        "shrink": 0.5
+      }
+    },
+    {
+      "candidate_id": "btc60-v1-boosting",
+      "asset": "BTC-USD",
+      "horizon_days": 60,
+      "selection_role": "direction",
+      "source_archive": "phase3-automated-optimization.zip",
+      "source_archive_sha256": "d43c3ce23239db66c8243807c6b690f7088b9c2996ce2d328b2b96692d6ec9ea",
+      "source_commit": "8692d6c378843c6c6743e0ec872017bf38ad02a6",
+      "optimizer_commit": "d87e157812981c77382a9a5fdb4f3e3057ff9658",
+      "source_candidate_id": 213,
+      "source_fold": null,
+      "spec": {
+        "kind": "hist",
+        "features": [
+          "sma_7_gap",
+          "sma_30_gap",
+          "volume_ratio",
+          "sma_50_gap",
+          "sma_50_200",
+          "adx14",
+          "rsi_change_7",
+          "ret_90",
+          "bb_position",
+          "volume_z30"
+        ],
+        "params": {
+          "max_iter": 120,
+          "learning_rate": 0.03,
+          "max_leaf_nodes": 15,
+          "min_samples_leaf": 30,
+          "l2_regularization": 0.0
+        },
+        "window": 0,
+        "shrink": 0.25
+      }
+    },
+    {
+      "candidate_id": "btc7-v2-extra",
+      "asset": "BTC-USD",
+      "horizon_days": 7,
+      "selection_role": "price",
+      "source_archive": "phase3-automated-optimization-v2.zip",
+      "source_archive_sha256": "2273ae01d366b57b9b25aa4133453814c186e890ee1b14e0ee1c3783f2a511c3",
+      "source_commit": "8692d6c378843c6c6743e0ec872017bf38ad02a6",
+      "optimizer_commit": "46da198f0678b57447ac6743eab38dd918c1be60",
+      "source_candidate_id": 116,
+      "source_fold": 2026,
+      "spec": {
+        "kind": "extra",
+        "features": [
+          "ret_30",
+          "vol_30",
+          "macd_gap",
+          "macd_hist",
+          "volume_change_7",
+          "sma_50_gap",
+          "sma_200_gap",
+          "adx14",
+          "bb_width",
+          "rsi_change_7",
+          "bb_position"
+        ],
+        "params": {
+          "n_estimators": 80,
+          "max_depth": 3,
+          "min_samples_leaf": 60,
+          "max_features": 0.5
+        },
+        "window": 365,
+        "shrink": 0.5
+      }
+    },
+    {
+      "candidate_id": "eth30-v2-forest",
+      "asset": "ETH-USD",
+      "horizon_days": 30,
+      "selection_role": "price",
+      "source_archive": "phase3-automated-optimization-v2.zip",
+      "source_archive_sha256": "2273ae01d366b57b9b25aa4133453814c186e890ee1b14e0ee1c3783f2a511c3",
+      "source_commit": "8692d6c378843c6c6743e0ec872017bf38ad02a6",
+      "optimizer_commit": "46da198f0678b57447ac6743eab38dd918c1be60",
+      "source_candidate_id": 13,
+      "source_fold": 2026,
+      "spec": {
+        "kind": "forest",
+        "features": [
+          "ret_7",
+          "ret_14",
+          "ret_30",
+          "vol_7",
+          "vol_30",
+          "sma_7_gap",
+          "sma_30_gap",
+          "volume_ratio",
+          "range_1",
+          "sma_200_gap",
+          "sma_50_200",
+          "atr20_pct",
+          "bb_width",
+          "vol_ratio_7_30",
+          "drawdown_90"
+        ],
+        "params": {
+          "n_estimators": 80,
+          "max_depth": 5,
+          "min_samples_leaf": 8,
+          "max_features": 0.5
+        },
+        "window": 0,
+        "shrink": 0.25
+      }
+    },
+    {
+      "candidate_id": "eth60-v2-forest",
+      "asset": "ETH-USD",
+      "horizon_days": 60,
+      "selection_role": "price",
+      "source_archive": "phase3-automated-optimization-v2.zip",
+      "source_archive_sha256": "2273ae01d366b57b9b25aa4133453814c186e890ee1b14e0ee1c3783f2a511c3",
+      "source_commit": "8692d6c378843c6c6743e0ec872017bf38ad02a6",
+      "optimizer_commit": "46da198f0678b57447ac6743eab38dd918c1be60",
+      "source_candidate_id": 13,
+      "source_fold": 2026,
+      "spec": {
+        "kind": "forest",
+        "features": [
+          "ret_7",
+          "ret_14",
+          "ret_30",
+          "vol_7",
+          "vol_30",
+          "sma_7_gap",
+          "sma_30_gap",
+          "volume_ratio",
+          "range_1",
+          "sma_200_gap",
+          "sma_50_200",
+          "atr20_pct",
+          "bb_width",
+          "vol_ratio_7_30",
+          "drawdown_90"
+        ],
+        "params": {
+          "n_estimators": 80,
+          "max_depth": 5,
+          "min_samples_leaf": 8,
+          "max_features": 0.5
+        },
+        "window": 0,
+        "shrink": 0.25
+      }
+    }
+  ]
+}
