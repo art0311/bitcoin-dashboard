@@ -1,0 +1,47 @@
+name: BTC ETH Forecast - Shadow Evaluation
+on:
+  workflow_dispatch:
+    inputs:
+      mode:
+        description: Evaluation mode
+        type: choice
+        options: [dry_run, save]
+        default: dry_run
+      confirm_write:
+        description: Authorize updates to matured shadow outcomes only
+        type: boolean
+        default: false
+permissions:
+  contents: read
+concurrency:
+  group: shadow-forecast-recording
+  cancel-in-progress: false
+jobs:
+  evaluate:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Validate write authorization
+        env:
+          MODE: ${{ inputs.mode }}
+          CONFIRM: ${{ inputs.confirm_write }}
+        run: |
+          if [[ "$MODE" == save && "$CONFIRM" != true ]]; then exit 1; fi
+      - uses: actions/checkout@v5
+        with:
+          ref: feature/coinglass-api
+          persist-credentials: false
+      - uses: actions/setup-python@v6
+        with:
+          python-version: '3.11'
+      - run: python -m pip install numpy==2.4.6 pandas==3.1.2 yfinance==1.8.0
+      - name: Evaluate matured shadow forecasts
+        env:
+          MODE: ${{ inputs.mode }}
+          CONFIRM: ${{ inputs.confirm_write }}
+          SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
+          SUPABASE_KEY: ${{ secrets.SUPABASE_KEY }}
+        run: |
+          args=()
+          if [[ "$CONFIRM" == true ]]; then args+=(--confirm-write); fi
+          python evaluate_shadow_forecasts.py --mode "$MODE" "${args[@]}"
