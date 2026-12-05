@@ -1,0 +1,76 @@
+name: BTC ETH Forecast - Shadow Daily Scheduler
+on:
+  workflow_dispatch:
+    inputs:
+      mode:
+        description: Daily shadow pipeline mode
+        type: choice
+        options: [dry_run, save]
+        default: dry_run
+      confirm_write:
+        description: Authorize shadow forecast inserts and matured outcome updates
+        type: boolean
+        default: false
+permissions:
+  contents: read
+concurrency:
+  group: shadow-forecast-recording
+  cancel-in-progress: false
+jobs:
+  record:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    env:
+      OMP_NUM_THREADS: '1'
+      OPENBLAS_NUM_THREADS: '1'
+      MKL_NUM_THREADS: '1'
+    steps:
+      - name: Validate write authorization
+        env:
+          MODE: ${{ inputs.mode }}
+          CONFIRM: ${{ inputs.confirm_write }}
+        run: |
+          case "$MODE" in dry_run|save) ;; *) exit 1 ;; esac
+          if [[ "$MODE" == save && "$CONFIRM" != true ]]; then exit 1; fi
+      - uses: actions/checkout@v5
+        with:
+          ref: feature/coinglass-api
+          persist-credentials: false
+      - uses: actions/checkout@v5
+        with:
+          ref: 8692d6c378843c6c6743e0ec872017bf38ad02a6
+          path: frozen-engine
+          persist-credentials: false
+      - uses: actions/checkout@v5
+        with:
+          ref: d87e157812981c77382a9a5fdb4f3e3057ff9658
+          path: frozen-optimizer
+          persist-credentials: false
+      - uses: actions/setup-python@v6
+        with:
+          python-version: '3.11'
+      - run: python -m pip install numpy==2.4.6 pandas==3.1.2 scikit-learn==1.9.1 yfinance==1.8.0
+      - name: Record shadow forecasts and evaluate matured outcomes
+        env:
+          MODE: ${{ inputs.mode }}
+          CONFIRM: ${{ inputs.confirm_write }}
+          SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
+          SUPABASE_KEY: ${{ secrets.SUPABASE_KEY }}
+        run: |
+          cp frozen-optimizer/forecast_optimizer.py frozen-engine/
+          cp shadow_forecast_job.py frozen-engine/
+          cp shadow_forecast_storage.py frozen-engine/
+          args=()
+          if [[ "$CONFIRM" == true ]]; then args+=(--confirm-write); fi
+          retry() {
+            if "$@"; then return 0; fi
+            echo "Attempt failed; retrying in 90 seconds."
+            sleep 90
+            "$@"
+          }
+          record_rc=0
+          evaluate_rc=0
+          retry python frozen-engine/shadow_forecast_storage.py --mode "$MODE" "${args[@]}" || record_rc=$?
+          retry python evaluate_shadow_forecasts.py --mode "$MODE" "${args[@]}" || evaluate_rc=$?
+          echo "Shadow pipeline: recording=$record_rc evaluation=$evaluate_rc"
+          if (( record_rc != 0 || evaluate_rc != 0 )); then exit 1; fi
