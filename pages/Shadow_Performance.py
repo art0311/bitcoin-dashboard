@@ -15,6 +15,9 @@ CANDIDATES={'btc60-v1-forest':('BTC-USD',60,'Optimized Random Forest'),
 'btc7-v2-extra':('BTC-USD',7,'Extra Trees'),
 'eth30-v2-forest':('ETH-USD',30,'Optimized Random Forest'),
 'eth60-v2-forest':('ETH-USD',60,'Optimized Random Forest')}
+HISTORICAL_EVIDENCE={'btc60-v1-forest': {'n': 14, 'correct': 9, 'bounds': None, 'last_target': '2026-10-12', 'first_origin': '2024-02-25', 'source_model': 'v1_frozen_forest'}, 'btc60-v1-boosting': {'n': 14, 'correct': 11, 'bounds': None, 'last_target': '2026-10-12', 'first_origin': '2024-02-25', 'source_model': 'v1_frozen_boosting'}, 'btc7-v2-extra': {'n': 47, 'correct': 28, 'bounds': [0.9292839652898418, 1.0524587756101833], 'last_target': '2026-11-29', 'first_origin': '2026-01-04', 'source_model': 'price_candidate'}, 'eth30-v2-forest': {'n': 21, 'correct': 15, 'bounds': [0.7610899457896232, 1.3255638762726951], 'last_target': '2026-11-11', 'first_origin': '2025-01-20', 'source_model': 'price_candidate'}, 'eth60-v2-forest': {'n': 9, 'correct': 5, 'bounds': None, 'last_target': '2026-10-12', 'first_origin': '2024-02-25', 'source_model': 'price_candidate'}}
+HISTORICAL_SOURCE_SHA256='2273ae01d366b57b9b25aa4133453814c186e890ee1b14e0ee1c3783f2a511c3'
+MIN_RANGE_SAMPLE=20
 MODELS=('Ridge Regression','Random Forest','No-change baseline','7-day momentum benchmark')
 SHADOW_FIELDS='id,candidate_id,asset,model_version,origin_date,forecast_date,horizon_days,target_date,starting_price,predicted_price,predicted_return,eligible_training_rows,actual_price,evaluated_at'
 PROD_FIELDS='id,asset,model,model_version,forecast_date,horizon_days,target_date,starting_price,predicted_price,actual_price,evaluated_at'
@@ -99,6 +102,42 @@ def sync_candidate_filter(state, asset, options):
         state[key]=[c for c in state[key] if c in options]
     state['shadow_history_asset']=asset
 
+def historical_range(candidate, price, origin):
+    """Fixed historical error quantiles; never calibrated future coverage."""
+    info=HISTORICAL_EVIDENCE.get(candidate)
+    if not info or info['n']<MIN_RANGE_SAMPLE or not info['bounds']:
+        return None
+    if pd.Timestamp(origin)<=pd.Timestamp(info['last_target']) or not np.isfinite(price) or price<=0:
+        return None
+    lo,hi=info['bounds']; return price*lo,price*hi
+
+def render_uncertainty(latest, history):
+    st.subheader('Forecast uncertainty and evidence')
+    st.caption('Historical error ranges use the 10th and 90th percentiles of actual/predicted closing-price ratios from exact frozen model configurations. These are retrospective estimates, not validated 80% prediction intervals or guarantees.')
+    for _,r in latest.sort_values(['horizon_days','candidate_id']).iterrows():
+        info=HISTORICAL_EVIDENCE.get(r.candidate_id)
+        if not info: continue
+        st.markdown('**'+candidate_label(r.candidate_id)+'**')
+        bounds=historical_range(r.candidate_id,r.predicted_price,r.origin_date)
+        if bounds: st.write(f'Historical error range: ${bounds[0]:,.2f} – ${bounds[1]:,.2f}')
+        else: st.caption(f'Historical range unavailable: requires at least {MIN_RANGE_SAMPLE} non-overlapping historical observations and a new forecast origin.')
+        st.caption(f'Historical directional accuracy: {info["correct"]}/{info["n"]} ({100*info["correct"]/info["n"]:.1f}%). Retrospective sample, not a probability for this forecast.')
+        live=history[history.evaluated & history.candidate_id.eq(r.candidate_id)].copy()
+        live=live[~live.duplicated(['origin_date','target_date'],keep=False)].sort_values('origin_close')
+        nonoverlap=[]; last=None
+        for _,v in live.iterrows():
+            if last is None or v.origin_close>=last:
+                nonoverlap.append(v); last=v.target_date
+        st.caption(f'Prospective evidence: {len(live)} evaluated forecasts; {len(nonoverlap)} non-overlapping observations. Directional confidence: not calibrated.')
+        if bounds:
+            tested=[]
+            for v in nonoverlap:
+                b=historical_range(v.candidate_id,v.predicted_price,v.origin_date)
+                if b: tested.append(b[0]<=v.actual_price<=b[1])
+            if tested: st.caption(f'Retrospective range coverage on live non-overlapping outcomes: {sum(tested)}/{len(tested)} ({100*sum(tested)/len(tested):.1f}%). Descriptive only.')
+            else: st.caption('Live range coverage: awaiting eligible matured outcomes.')
+    st.info('Evidence strength: not established for production use. Historical model selection reused these periods; non-overlapping observations can still be dependent. No calibrated confidence percentage is available.')
+
 def render_shadow_performance():
     st.title('Optimized AI Forecasts — Shadow Performance')
     st.caption('EXPERIMENTAL · Recorded forecasts only · UTC dates · No model training or database writes')
@@ -132,6 +171,7 @@ def render_shadow_performance():
                 if not common_price: col.caption(f'Starting price: ${r.starting_price:,.2f}')
                 col.caption(f'{icon} Target close: {r.target_date:%Y-%m-%d %H:%M UTC}')
             st.caption('Color indicates predicted return direction, not calibrated confidence or a trading recommendation.')
+            render_uncertainty(latest,s)
     st.subheader('Prospective accuracy')
     e=s[s.evaluated]
     if e.empty:
