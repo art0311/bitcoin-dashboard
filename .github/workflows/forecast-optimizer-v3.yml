@@ -1,0 +1,25 @@
+name: BTC ETH Forecast - Automated Optimization V3
+on:
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  replay:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          ref: feature/coinglass-api
+          persist-credentials: false
+      - uses: actions/setup-python@v6
+        with:
+          python-version: '3.11'
+      - name: Run verified historical ensemble research
+        run: python forecast_optimizer_v3.py --input phase3-automated-optimization-v2.zip --output results-v3
+      - uses: actions/upload-artifact@v6
+        with:
+          name: phase3-automated-optimization-v3
+          path: results-v3/
+          if-no-files-found: error
+          retention-days: 30
