@@ -111,6 +111,39 @@ def historical_range(candidate, price, origin):
         return None
     lo,hi=info['bounds']; return price*lo,price*hi
 
+def render_range_visual(start, prediction, bounds):
+    """Presentation only: plot the fixed historical bounds on a linear price axis."""
+    lo, hi = map(float, bounds)
+    start, prediction = float(start), float(prediction)
+    if not all(np.isfinite(v) and v > 0 for v in (lo, hi, start, prediction)) or hi < lo:
+        st.caption('Range visualization unavailable for invalid prices.')
+        return
+    left, right = min(lo, start, prediction), max(hi, start, prediction)
+    span = max(right-left, right*.001)
+    left -= span*.08; right += span*.08
+    def x(v): return 100*(v-left)/(right-left)
+    def price(v): return f'${v:,.2f}'
+    def change(v): return f'{100*(v/start-1):+.2f}%'
+    st.markdown(f"""
+    <div role="img" aria-label="Historical range {price(lo)} to {price(hi)}; predicted {price(prediction)}; starting {price(start)}" style="margin:12px 0 5px; padding:12px; border:1px solid rgba(128,128,128,.25); border-radius:8px;">
+      <div style="position:relative;height:56px;">
+        <div style="position:absolute;top:23px;left:0;right:0;height:12px;border-radius:6px;background:rgba(128,128,128,.12);"></div>
+        <div style="position:absolute;top:19px;left:{x(lo):.5f}%;width:{max(x(hi)-x(lo),0):.5f}%;height:20px;background:rgba(100,116,139,.32);border-radius:5px;"></div>
+        <div style="position:absolute;left:{x(start):.5f}%;top:5px;height:46px;border-left:2px dashed #94a3b8;"></div>
+        <div style="position:absolute;left:{x(prediction):.5f}%;top:7px;height:44px;border-left:3px solid #3b82f6;"></div>
+        <div style="position:absolute;left:{x(prediction):.5f}%;top:24px;width:10px;height:10px;border-radius:50%;background:#3b82f6;transform:translateX(-4px);"></div>
+      </div>
+      <div style="display:flex;flex-wrap:wrap;justify-content:space-between;gap:12px;font-size:0.85rem;">
+        <div>Lower bound<br><strong>{price(lo)}</strong><br>{change(lo)}</div>
+        <div style="text-align:right;">Upper bound<br><strong>{price(hi)}</strong><br>{change(hi)}</div>
+      </div>
+      <div style="display:flex;flex-wrap:wrap;gap:16px;margin-top:12px;font-size:0.85rem;">
+        <span><span style="color:#3b82f6;">●</span> Predicted: <strong>{price(prediction)}</strong></span>
+        <span><span style="color:#94a3b8;">┆</span> Starting: <strong>{price(start)}</strong></span>
+      </div>
+    </div>""", unsafe_allow_html=True)
+    st.caption('Historical error range only. Bound returns are relative to the starting candle price; future coverage is not established.')
+
 def render_uncertainty(latest, history):
     st.subheader('Forecast uncertainty and evidence')
     st.caption('Historical error ranges use the 10th and 90th percentiles of actual/predicted closing-price ratios from exact frozen model configurations. These are retrospective estimates, not validated 80% prediction intervals or guarantees.')
@@ -119,7 +152,9 @@ def render_uncertainty(latest, history):
         if not info: continue
         st.markdown('**'+candidate_label(r.candidate_id)+'**')
         bounds=historical_range(r.candidate_id,r.predicted_price,r.origin_date)
-        if bounds: st.write(f'Historical error range: ${bounds[0]:,.2f} – ${bounds[1]:,.2f}')
+        if bounds:
+            st.write('Historical error range')
+            render_range_visual(r.starting_price,r.predicted_price,bounds)
         else: st.caption(f'Historical range unavailable: requires at least {MIN_RANGE_SAMPLE} non-overlapping historical observations and a new forecast origin.')
         st.caption(f'Historical directional accuracy: {info["correct"]}/{info["n"]} ({100*info["correct"]/info["n"]:.1f}%). Retrospective sample, not a probability for this forecast.')
         live=history[history.evaluated & history.candidate_id.eq(r.candidate_id)].copy()
