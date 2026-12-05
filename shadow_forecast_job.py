@@ -43,7 +43,7 @@ def verify(config, archive):
             print(f"PASS {c['candidate_id']} {item['origin']} difference={abs(actual-expected):.3g}")
     print('Historical verification passed: 10 prefix-only comparisons. No forecasts saved.')
 
-def dry_run(config):
+def generate(config):
     import yfinance as yf
     start=datetime.now(timezone.utc); today=start.date(); rows=[]
     for asset in ['BTC-USD','ETH-USD']:
@@ -57,7 +57,11 @@ def dry_run(config):
     issued=datetime.now(timezone.utc)
     if issued.date()!=today or len(rows)!=5: raise ValueError('UTC rollover or incomplete batch; retry')
     for r in rows:
-        r['forecast_date']=issued.isoformat(); print(json.dumps(r,allow_nan=False))
+        r['forecast_date']=issued.isoformat()
+    return rows
+
+def dry_run(config):
+    for r in generate(config): print(json.dumps(r,allow_nan=False))
     print('Generated five current shadow forecasts. DRY RUN ONLY; no database writes.')
 
 def main():
