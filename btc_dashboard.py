@@ -2,7 +2,6 @@ import streamlit as st
 import pandas as pd
 import numpy as np
 import yfinance as yf
-import matplotlib.pyplot as plt
 from datetime import datetime, timezone
 import requests
 import plotly.graph_objects as go
@@ -871,52 +870,54 @@ else:
 # -----------------------------
 st.subheader("📈 Price + Indicators")
 
+def render_market_chart(fig, ylabel, height=355, legend=False):
+    """Presentation only: preserve the original indicator series and calculations."""
+    fig.update_layout(height=height, xaxis_title="Market time", yaxis_title=ylabel,
+                      hovermode="x unified", dragmode="zoom", showlegend=legend,
+                      margin=dict(l=45, r=25, t=25, b=85 if legend else 45),
+                      legend=dict(orientation="h", y=-0.20, x=0, font=dict(size=12)))
+    fig.update_xaxes(showline=False, mirror=False, showspikes=True,
+                     spikemode="across", spikesnap="cursor", spikedash="dot",
+                     spikethickness=1, spikecolor="#888888")
+    fig.update_yaxes(showline=False, mirror=False, tickformat=",.2f" if ylabel == "Price (USD)" else None)
+    st.plotly_chart(fig, use_container_width=True,
+                    config={"displayModeBar": True, "displaylogo": False, "scrollZoom": True})
+
+
 if has_data(btc, ["Close"]):
-    fig, ax = plt.subplots(figsize=(12, 5))
-    ax.plot(btc.index, btc["Close"], label="Price")
-
-    if "SMA Short" in show_indicators and "SMA_short" in btc.columns:
-        ax.plot(btc.index, btc["SMA_short"], label="SMA Short")
-    if "SMA Medium" in show_indicators and "SMA_medium" in btc.columns:
-        ax.plot(btc.index, btc["SMA_medium"], label="SMA Medium")
-    if "SMA Long" in show_indicators and "SMA_long" in btc.columns:
-        ax.plot(btc.index, btc["SMA_long"], label="SMA Long", linewidth=2.0)
-    if "VWAP" in show_indicators and "VWAP" in btc.columns:
-        ax.plot(btc.index, btc["VWAP"], label="VWAP", linestyle="--")
+    fig = go.Figure()
+    fig.add_trace(go.Scatter(x=btc.index, y=btc["Close"], name=f"{ASSET_TICKER} price",
+                             mode="lines", line=dict(color="#0068c9", width=2),
+                             hovertemplate="$%{y:,.2f}"))
+    for option, column, color in [("SMA Short", "SMA_short", "#83c9ff"),
+                                  ("SMA Medium", "SMA_medium", "#ff2b2b"),
+                                  ("SMA Long", "SMA_long", "#ffabab"),
+                                  ("VWAP", "VWAP", "#29b09d")]:
+        if option in show_indicators and column in btc.columns:
+            fig.add_trace(go.Scatter(x=btc.index, y=btc[column], name=option, mode="lines",
+                                     line=dict(color=color, width=2), hovertemplate="$%{y:,.2f}"))
     if "Bollinger Bands" in show_indicators:
-        if "BB_upper" in btc.columns:
-            ax.plot(btc.index, btc["BB_upper"], label="BB Upper", linestyle="--", alpha=0.5)
-        if "BB_lower" in btc.columns:
-            ax.plot(btc.index, btc["BB_lower"], label="BB Lower", linestyle="--", alpha=0.5)
-
+        for column, label, color in [("BB_upper", "BB Upper", "#83efb4"),
+                                     ("BB_lower", "BB Lower", "#ff8700")]:
+            if column in btc.columns:
+                fig.add_trace(go.Scatter(x=btc.index, y=btc[column], name=label, mode="lines",
+                                         line=dict(color=color, dash="dot"), hovertemplate="$%{y:,.2f}"))
     if "Support/Resistance" in show_indicators:
         price_now = float(btc["Close"].iloc[-1])
         nearest_support, nearest_resistance = nearest_sr_from_lists(price_now, supports, resistances)
-
         support_below = sorted([s for s in supports if np.isfinite(s) and s < price_now])[-3:]
         if not support_below and nearest_support is not None:
             support_below = [nearest_support]
-
-        for lvl in support_below:
-            ax.axhline(lvl, linestyle="--", linewidth=1.3, alpha=0.85, color="green")
-            ax.text(
-                btc.index[-1], lvl, f"S: {lvl:,.0f}",
-                va="center", ha="left", fontsize=9, color="green",
-                bbox=dict(facecolor="white", edgecolor="none", alpha=0.75, pad=2),
-            )
-
+        levels = [(lvl, "Support", "#12a86b") for lvl in support_below]
         if nearest_resistance is not None:
-            ax.axhline(nearest_resistance, linestyle="--", linewidth=2.0, alpha=0.95, color="red")
-            ax.text(
-                btc.index[-1], nearest_resistance, f"R: {nearest_resistance:,.0f}",
-                va="center", ha="left", fontsize=9, color="red",
-                bbox=dict(facecolor="white", edgecolor="none", alpha=0.75, pad=2),
-            )
-
-    ax.set_ylabel("USD")
-    ax.legend()
-    st.pyplot(fig)
-    plt.close(fig)
+            levels.append((nearest_resistance, "Resistance", "#ed5466"))
+        for lvl, label, color in levels:
+            # Use all displayed dates so levels appear in the unified hover box.
+            fig.add_trace(go.Scatter(x=btc.index, y=[lvl]*len(btc), mode="lines",
+                                     name=f"{label} · ${lvl:,.2f}",
+                                     line=dict(color=color, width=2.4, dash="dash"),
+                                     hovertemplate="$%{y:,.2f}"))
+    render_market_chart(fig, "Price (USD)", height=565, legend=True)
 else:
     st.info("Not enough data to plot price.")
 
@@ -1075,10 +1076,8 @@ if "Leverage & Liquidations" in show_panels:
 if "Volume" in show_panels:
     st.subheader("📊 Volume")
     if has_data(btc, ["Volume"]):
-        figv, axv = plt.subplots(figsize=(12, 3))
-        axv.bar(btc.index, btc["Volume"], alpha=0.6)
-        axv.set_ylabel("Volume")
-        st.pyplot(figv)
+        figv = go.Figure(go.Bar(x=btc.index, y=btc["Volume"], name="Volume", marker_color="#4b99d2"))
+        render_market_chart(figv, "Volume")
     else:
         st.info("Not enough data for volume.")
 
@@ -1094,13 +1093,11 @@ if "RSI" in show_panels:
     )
 
     if has_data(btc, ["RSI"]) and btc["RSI"].notna().sum() >= 2:
-        figr, axr = plt.subplots(figsize=(12, 3))
-        axr.plot(btc.index, btc["RSI"])
-        axr.axhline(70, linestyle="--")
-        axr.axhline(30, linestyle="--")
-        axr.set_ylim(0, 100)
-        axr.set_ylabel("RSI")
-        st.pyplot(figr)
+        figr = go.Figure(go.Scatter(x=btc.index, y=btc["RSI"], name="RSI", mode="lines", line=dict(color="#0068c9", width=2.5)))
+        figr.add_hline(y=70, line_dash="dash", line_color="#d66a65", annotation_text="70 · overbought", annotation_position="top left")
+        figr.add_hline(y=30, line_dash="dash", line_color="#3887b6", annotation_text="30 · oversold", annotation_position="bottom left")
+        figr.update_yaxes(range=[0, 100])
+        render_market_chart(figr, "RSI")
     else:
         st.info("Not enough data for RSI.")
 
@@ -1116,10 +1113,8 @@ if "OBV" in show_panels:
     )
 
     if has_data(btc, ["OBV"]) and btc["OBV"].notna().sum() >= 2:
-        figo, axo = plt.subplots(figsize=(12, 3))
-        axo.plot(btc.index, btc["OBV"])
-        axo.set_ylabel("OBV")
-        st.pyplot(figo)
+        figo = go.Figure(go.Scatter(x=btc.index, y=btc["OBV"], name="OBV", mode="lines", line=dict(color="#0068c9", width=2.5)))
+        render_market_chart(figo, "OBV")
     else:
         st.info("Not enough data for OBV.")
 
@@ -1135,12 +1130,12 @@ if "MACD" in show_panels:
     )
 
     if has_data(btc, ["MACD", "MACD_Signal", "MACD_Hist"]) and btc["MACD"].notna().sum() >= 2:
-        figm, axm = plt.subplots(figsize=(12, 3))
-        axm.plot(btc.index, btc["MACD"], label="MACD")
-        axm.plot(btc.index, btc["MACD_Signal"], label="Signal")
-        axm.bar(btc.index, btc["MACD_Hist"], alpha=0.3, label="Histogram")
-        axm.legend()
-        st.pyplot(figm)
+        figm = go.Figure()
+        figm.add_trace(go.Scatter(x=btc.index, y=btc["MACD"], name="MACD", mode="lines", line=dict(color="#0068c9", width=2.5)))
+        figm.add_trace(go.Scatter(x=btc.index, y=btc["MACD_Signal"], name="Signal", mode="lines", line=dict(color="#ff8700", width=2.2)))
+        figm.add_trace(go.Bar(x=btc.index, y=btc["MACD_Hist"], name="Histogram", marker_color=np.where(btc["MACD_Hist"] >= 0, "#12a86b", "#ed5466"), opacity=0.45))
+        figm.add_hline(y=0, line_color="gray", line_width=1)
+        render_market_chart(figm, "MACD", height=385, legend=True)
     else:
         st.info("Not enough data for MACD.")
 
