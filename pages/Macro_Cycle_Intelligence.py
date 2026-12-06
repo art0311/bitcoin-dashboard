@@ -3,6 +3,7 @@ from pathlib import Path
 import numpy as np
 import pandas as pd
 import plotly.express as px
+import plotly.graph_objects as go
 import streamlit as st
 from macro_cycle_live import refresh, current_forecasts
 
@@ -32,6 +33,51 @@ def score_band(v):
     if v > 40: return 'Moderate'
     if v > 20: return 'Weak'
     return 'Very weak'
+
+
+RULES = {
+    'Buy and hold':'Buy once at the start; keep BTC until the end.',
+    'DCA 12 months':'Invest initial cash in 12 monthly installments; then hold.',
+    'Calendar cycle':'Buy after midterm; exit 1,095 days after the midterm signal.',
+    'Accumulation / distribution':'Enter at accumulation >=70; exit at distribution >=70.',
+    'Technical AI':'Hold BTC when archived 365-day technical Forest forecast is positive; otherwise cash.',
+    'Cycle-aware AI':'Hold BTC when archived 365-day cycle-aware Forest forecast is positive; otherwise cash.',
+    'Hybrid':'Enter when accumulation >=70 and cycle-aware AI is positive; exit when distribution >=70 or AI is negative.'
+}
+COLORS = dict(zip(RULES, ['#1764ab','#56a5dc','#d97706','#db2777','#0d9488','#16a34a','#8b5cf6']))
+
+def replay_ledger(prices, trades, start, end, capital):
+    """Reconstruct archived fills, not new signals; capital scales the original $10k simulation."""
+    px=prices.loc[prices.date.between(pd.Timestamp(start),pd.Timestamp(end)),['date','close']].copy().sort_values('date')
+    if px.empty or px.date.duplicated().any() or not px.date.diff().dropna().eq(pd.Timedelta(days=1)).all():
+        raise ValueError('Incomplete archived price history')
+    t=trades.copy(); t['date']=pd.to_datetime(t.date)
+    if not t.date.isin(px.date).all(): raise ValueError('Trade outside price history')
+    t=t.merge(px,on='date',validate='many_to_one')
+    if not np.allclose(t.price,t.close,rtol=1e-9): raise ValueError('Archived fill price mismatch')
+    t['cash_change']=-t.notional-t.cost; t['btc_change']=t.notional/t.price
+    changes=t.groupby('date')[['cash_change','btc_change']].sum()
+    px=px.join(changes,on='date'); px[['cash_change','btc_change']]=px[['cash_change','btc_change']].fillna(0)
+    px['cash']=10000+px.cash_change.cumsum(); px['btc']=px.btc_change.cumsum()
+    if (px.cash < -1e-6).any() or (px.btc < -1e-9).any(): raise ValueError('Negative archived balance')
+    px['cash']=px.cash.clip(lower=0); px['btc']=px.btc.clip(lower=0)
+    px['value']=px.cash+px.btc*px.close
+    px['exposure']=100*px.btc*px.close/px.value
+    px['state']=np.select([px.btc<1e-9,px.cash<1e-6],['Cash','Hold BTC'],default='Hold BTC + cash')
+    if capital==0: px['state']='No capital'; px['exposure']=0.
+    px[['cash','btc','value']]*=capital/10000
+    return px
+
+def dollars(x): return f'${x:,.2f}'
+def pct(x): return f'{x:.2%}'
+def multiple(x): return f'{x:.2f}×'
+
+def show_table(df, winner=None, formats=None):
+    sty=df.style.format(formats or {},na_rep='—')
+    if winner and not df.empty:
+        sty=sty.apply(lambda s:['background-color: #166534; color: white' if v==df[winner].max() else '' for v in s],subset=[winner])
+    st.dataframe(sty,hide_index=True,use_container_width=True)
+
 
 def main():
     st.set_page_config(page_title='Macro Cycle Intelligence', layout='wide')
@@ -162,22 +208,103 @@ def main():
         else: st.info('No directional observations available.')
         st.caption('Overlapping horizons and very few independent cycles limit confidence. No-change benchmark has no directional call.')
     with tabs[4]:
+        st.subheader('Investment settings')
         capital=st.number_input('Hypothetical starting capital ($)',min_value=0.0,value=10000.0,step=1000.0)
         fee=st.selectbox('Transaction cost per side',[0.0025,0.005,0.01],index=1,format_func=lambda x:f'{x:.2%}')
         tax=st.checkbox('Illustrative realized gain tax (25% long-term, 35% short-term)')
+        st.caption('Capital and fee apply throughout. Tax applies only to the calendar-cycle and cumulative calendar sections; Phase 9F remains before tax.')
+        with st.expander('How the strategies work'):
+            for name,rule in RULES.items(): st.markdown(f'**{name}:** {rule}')
+            st.markdown('**Highest historical growth:** buy 90 days after midterm; sell in three installments from month 36. **Most consistent:** buy near midterm; sell in three installments from month 33. Installments are 30 days apart.')
+            st.caption('These are archived rules, not current trade recommendations. Highest growth and most consistent were selected using historical results.')
         names={'original':'Original','best_in_sample':'Highest historical growth','robust_in_sample':'Most consistent minimum return','buy_hold':'Buy and Hold'}
-        q=sensitivity[np.isclose(sensitivity.fee,fee)&sensitivity.tax.eq(tax)].copy(); q['Configuration']=q.strategy.map(names).fillna(q.strategy); q['Final value ($)']=q.multiple*capital
-        st.plotly_chart(px.bar(q,x='cycle',y='Final value ($)',color='Configuration',barmode='group').update_xaxes(type='category'),use_container_width=True)
-        st.caption('Each cycle is independently funded. Tax scenario is illustrative; unrealized holdings are not taxed, including Buy and Hold.')
-        st.dataframe(q[['Configuration','cycle','multiple','drawdown','Final value ($)']],hide_index=True,use_container_width=True)
+        q=sensitivity[np.isclose(sensitivity.fee,fee)&sensitivity.tax.eq(tax)].copy(); q['Configuration']=q.strategy.map(names).fillna(q.strategy); q['Final value ($)']=q.multiple*capital; q['Profit ($)']=q['Final value ($)']-capital
+        st.subheader('Individual four-year cycles')
+        cfg=st.multiselect('Calendar configurations to compare',list(names.values()),default=list(names.values()),key='calendar_filter')
+        qv=q[q.Configuration.isin(cfg)]
+        if not qv.empty:
+            st.plotly_chart(px.bar(qv,x='cycle',y='Final value ($)',color='Configuration',barmode='group',labels={'cycle':'Midterm year'}).update_xaxes(type='category'),use_container_width=True)
+            table=qv[['Configuration','cycle','multiple','drawdown','Final value ($)','Profit ($)']].rename(columns={'cycle':'Cycle','multiple':'Investment growth','drawdown':'Maximum drawdown'})
+            show_table(table,'Final value ($)',{'Investment growth':multiple,'Maximum drawdown':pct,'Final value ($)':dollars,'Profit ($)':dollars})
+            st.caption('Green cell marks highest selected final value across displayed cycles. Each cycle is independently funded. Tax scenario is illustrative; unrealized holdings are not taxed.')
+        else: st.info('Select at least one calendar configuration.')
+        st.subheader('Cumulative calendar investment simulator')
+        st.caption('Reinvest each selected configuration’s ending balance into its next complete election-to-election cycle. No new contributions; no mixing configurations. Includes selected fee and illustrative tax assumptions.')
+        cum=[]; totals=[]
+        for name in cfg:
+            rows=q[q.Configuration.eq(name)].sort_values('cycle'); balance=capital
+            if rows.empty: continue
+            cum.append({'Period':'Start','Configuration':name,'Portfolio value ($)':balance})
+            for _,row in rows.iterrows():
+                balance*=row.multiple; cum.append({'Period':f"{int(row.cycle)}–{int(row.cycle)+4}",'Configuration':name,'Portfolio value ($)':balance})
+            totals.append({'Configuration':name,'Final value ($)':balance,'Profit ($)':balance-capital,'Investment growth':float(rows.multiple.prod())})
+        if cum:
+            st.plotly_chart(px.line(pd.DataFrame(cum),x='Period',y='Portfolio value ($)',color='Configuration',markers=True,log_y=capital>0),use_container_width=True)
+            show_table(pd.DataFrame(totals),'Final value ($)',{'Final value ($)':dollars,'Profit ($)':dollars,'Investment growth':multiple})
+        st.caption('Compounded historical cycle multiples, not a daily replay or future projection. Buy and Hold here compounds separately simulated cycle purchases; it is not an uninterrupted holding benchmark. Under tax assumptions, untaxed ending holdings do not include any liquidation tax.')
+        st.divider()
         st.subheader('Phase 9F strategy comparison')
-        p=strategies[np.isclose(strategies.fee,fee)].copy(); p['Scaled final value ($)']=p.final*capital/10000
-        st.dataframe(p[['strategy','Scaled final value ($)','cagr','max_drawdown','trades']],hide_index=True,use_container_width=True)
-        st.caption('2018–2025 comparison, before taxes; starting near a cycle peak disadvantages Buy and Hold.')
-        if np.isclose(fee,.005):
-            e=equity.copy(); e.iloc[:,1:]=e.iloc[:,1:]*capital/10000
-            st.plotly_chart(px.line(e,x='date',y=list(e.columns[1:]),log_y=capital>0),use_container_width=True)
-        st.subheader('Forward selection test'); st.dataframe(forward,hide_index=True,use_container_width=True)
+        p=strategies[np.isclose(strategies.fee,fee)].copy(); p['Final value ($)']=p.final*capital/10000; p['Profit ($)']=p['Final value ($)']-capital
+        selected=st.multiselect('Strategies to display',list(RULES),default=['Calendar cycle'],key='strategy_filter')
+        p=p[p.strategy.isin(selected)]
+        if p.empty: st.info('Select at least one strategy to compare.')
+        else:
+            table=p[['strategy','Final value ($)','Profit ($)','cagr','max_drawdown','trades']].rename(columns={'strategy':'Strategy','cagr':'Annualized return','max_drawdown':'Maximum drawdown','trades':'Transactions'})
+            if capital==0: table[['Annualized return','Maximum drawdown']]=np.nan; table['Transactions']=0
+            show_table(table,'Final value ($)',{'Final value ($)':dollars,'Profit ($)':dollars,'Annualized return':pct,'Maximum drawdown':pct})
+            st.caption('2018–2025 archived comparison, before taxes; starting near a cycle peak disadvantages Buy and Hold. Green highlights the highest selected final value.')
+            c1,c2,c3=st.columns(3)
+            log=c1.checkbox('Log portfolio scale',value=True,key='strategy_log',disabled=capital==0)
+            markers=c2.checkbox('Show buy / sell markers',value=True,key='strategy_markers')
+            shade=c3.checkbox('Show holding / cash shading',value=True,key='strategy_shade')
+            try:
+                ledger=read('trades'); ledger=ledger[np.isclose(ledger.fee,fee)].copy()
+                ledger['date']=pd.to_datetime(ledger.date)
+                fig=go.Figure(); exposure=go.Figure(); events=[]; summaries=[]; periods=[]
+                for name in selected:
+                    row=p[p.strategy.eq(name)].iloc[0]; t=ledger[ledger.strategy.eq(name)].sort_values('date').copy()
+                    replay=replay_ledger(frozen,t,row.start,row.end,capital)
+                    if not np.isclose(replay.value.iloc[-1],row['Final value ($)'],rtol=1e-8,atol=1e-6): raise ValueError(f'Final value mismatch: {name}')
+                    fig.add_trace(go.Scatter(x=replay.date,y=replay.value,name=name,line=dict(color=COLORS[name],width=2),customdata=replay[['state','exposure']],hovertemplate='%{x|%Y-%m-%d}<br>Portfolio $%{y:,.2f}<br>%{customdata[0]}<br>BTC exposure %{customdata[1]:.1f}%<extra>%{fullData.name}</extra>'))
+                    exposure.add_trace(go.Scatter(x=replay.date,y=replay.exposure,name=name,line=dict(color=COLORS[name],width=2),hovertemplate='%{x|%Y-%m-%d}<br>BTC exposure %{y:.1f}%<extra>%{fullData.name}</extra>'))
+                    runs=replay.groupby(replay.state.ne(replay.state.shift()).cumsum(),sort=False)
+                    for _,run in runs:
+                        state=run.state.iloc[0]; start=run.date.iloc[0]; end=run.date.iloc[-1]
+                        periods.append({'Strategy':name,'From':start.date(),'Through':end.date(),'State':state,'Days':len(run)})
+                        if shade and len(selected)==1 and capital>0:
+                            fig.add_vrect(x0=start,x1=end+pd.Timedelta(days=1),fillcolor={'Cash':'#94a3b8','Hold BTC':'#16a34a','Hold BTC + cash':'#d97706'}[state],opacity=.10,line_width=0,layer='below')
+                    if capital>0:
+                        t['Action']=np.where(t.notional>0,'Buy','Sell'); t=t.merge(replay[['date','value','state']],on='date',validate='many_to_one')
+                        for action,color,symbol in [('Buy','#16a34a','triangle-up'),('Sell','#dc2626','triangle-down')]:
+                            tr=t[t.Action.eq(action)]
+                            if markers and not tr.empty:
+                                fig.add_trace(go.Scatter(x=tr.date,y=tr.value,mode='markers',name=f'{name} — {action}',marker=dict(color=color,symbol=symbol,size=12,line=dict(color='white',width=1)),customdata=tr[['price','notional']].assign(notional=lambda x:x.notional.abs()*capital/10000),hovertemplate='%{x|%Y-%m-%d}<br>Portfolio $%{y:,.2f}<br>BTC close $%{customdata[0]:,.2f}<br>Trade $%{customdata[1]:,.2f}<extra>%{fullData.name}</extra>'))
+                        for _,r in t.iterrows(): events.append({'Date':r.date.date(),'Strategy':name,'Action':r.Action,'BTC price ($)':r.price,'Trade value ($)':abs(r.notional)*capital/10000,'Fee ($)':r.cost*capital/10000,'Portfolio ($)':r.value,'After trade':r.state})
+                    last=replay.iloc[-1]
+                    summaries.append({'Strategy':name,'As of':last.date.date(),'End state':last.state,'BTC exposure (%)':last.exposure,'Cash ($)':last.cash,'Portfolio ($)':last.value,'Last action':f"{t.iloc[-1]['Action']} {t.iloc[-1].date:%Y-%m-%d}" if capital>0 and not t.empty else 'None','Next action':'Not evaluated (archive ends)'})
+                fig.update_layout(xaxis_title='Date',yaxis_title='Portfolio value ($)',yaxis_type='log' if log and capital>0 else 'linear',hovermode='closest',legend_title_text='Strategy / action')
+                fig.update_xaxes(rangeslider_visible=True)
+                st.plotly_chart(fig,use_container_width=True)
+                st.caption('▲ Green = executed buy; ▼ red = executed sell. Single-strategy shading: green = holding BTC, gray = cash, amber = partial BTC allocation. Shading is omitted for multiple strategies to avoid overlap. Markers are archived next-close fills, not predicted turning points.')
+                st.subheader('Holding versus cash timeline')
+                exposure.update_layout(yaxis_title='BTC exposure (%)',xaxis_title='Date',hovermode='x unified'); exposure.update_yaxes(range=[0,100])
+                st.plotly_chart(exposure,use_container_width=True)
+                st.caption('100% = fully invested, 0% = cash, intermediate = partial allocation. Exposure is calculated from archived balances and prices.')
+                st.subheader('State at end of historical backtest')
+                show_table(pd.DataFrame(summaries),formats={'BTC exposure (%)':'{:.1f}%','Cash ($)':dollars,'Portfolio ($)':dollars})
+                st.warning('These states are as of the archived backtest end, not current market positions. Next live AI or score action is unknown; see Cycle calendar for hypothetical calendar dates. No orders are generated.')
+                st.subheader('Buy / sell action history')
+                if events:
+                    ev=pd.DataFrame(events).sort_values(['Date','Strategy']); show_table(ev,formats={x:dollars for x in ['BTC price ($)','Trade value ($)','Fee ($)','Portfolio ($)']})
+                    st.download_button('Download selected trade history',ev.to_csv(index=False),'macro_strategy_trades.csv','text/csv')
+                else: st.info('No trades for the selected capital and strategies.')
+                with st.expander('Detailed holding and cash periods'):
+                    show_table(pd.DataFrame(periods))
+            except (OSError,ValueError,KeyError,IndexError) as exc:
+                st.error(f'Archived trade replay unavailable: {exc}. Check that macro_cycle_data/trades.csv was uploaded.')
+        st.subheader('Forward selection test')
+        ft=forward.rename(columns={'test_cycle':'Test cycle','delay':'Days until buying','exit_months':'Months until selling','buy_tranches':'Purchases','sell_tranches':'Sales','multiple':'Investment growth','drawdown':'Maximum drawdown'})
+        show_table(ft,formats={'Investment growth':multiple,'Maximum drawdown':pct})
         st.caption('Optimization won one of two forward-selection rounds. No configuration is validated for future use.')
     st.divider(); st.caption('Read-only Yahoo Finance refresh; no database writes, scheduler changes or trading execution. Historical research and experimental forecasts.')
 
