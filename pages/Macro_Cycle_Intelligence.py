@@ -79,6 +79,30 @@ def show_table(df, winner=None, formats=None):
     st.dataframe(sty,hide_index=True,use_container_width=True)
 
 
+def updated_turning_points(cycles, daily):
+    """Update only the open cycle using the same completed closes as the page."""
+    out = cycles.copy()
+    open_rows = out.index[out['retrospective_complete'].eq(False)]
+    if len(open_rows) != 1:
+        raise ValueError('Expected exactly one provisional cycle')
+    i = open_rows[0]
+    start = pd.Timestamp(out.at[i, 'peak'])
+    p = daily.loc[daily.date.ge(start), ['date', 'close']].sort_values('date').reset_index(drop=True)
+    if p.empty or p.date.iloc[0] != start or p.date.duplicated().any() or not p.date.diff().dropna().eq(pd.Timedelta(days=1)).all():
+        raise ValueError('Incomplete current-cycle price history')
+    if not np.isfinite(p.close).all() or p.close.le(0).any():
+        raise ValueError('Invalid current-cycle closing prices')
+    # If a new closing high occurs, restart the provisional drawdown from that high.
+    peak = p.loc[p.close.idxmax()]
+    low = p.loc[p.date.ge(peak.date)].sort_values(['close', 'date']).iloc[0]
+    for key, val in {'peak': peak.date.strftime('%Y-%m-%d'), 'peak_close': float(peak.close),
+                     'bottom': low.date.strftime('%Y-%m-%d'), 'bottom_close': float(low.close),
+                     'drawdown_pct': 100*(low.close/peak.close-1),
+                     'peak_to_bottom_days': (low.date-peak.date).days}.items():
+        out.at[i,key] = val
+    return out
+
+
 def main():
     st.set_page_config(page_title='Macro Cycle Intelligence', layout='wide')
     st.title('Bitcoin Macro Cycle Intelligence')
@@ -133,10 +157,15 @@ def main():
         st.dataframe(pd.DataFrame(dates),hide_index=True,use_container_width=True)
         st.caption('Mechanical hypothetical dates, not orders or predicted turning points. No orders are submitted.')
         st.subheader('Historical turning points')
-        table=cycles[['peak','peak_close','bottom','bottom_close','drawdown_pct','peak_to_bottom_days','retrospective_complete']].copy()
-        table.columns=['Peak date','Peak close ($)','Bottom date','Bottom close ($)','Drawdown (%)','Bear market days','Complete']
-        st.dataframe(table,hide_index=True,use_container_width=True,column_config={'Peak close ($)':st.column_config.NumberColumn(format='$%.2f'),'Bottom close ($)':st.column_config.NumberColumn(format='$%.2f'),'Drawdown (%)':st.column_config.NumberColumn(format='%.1f%%')})
-        st.caption('The latest bear-market low is provisional. Earlier turning points were identified retrospectively.')
+        try:
+            turning = updated_turning_points(cycles, d)
+            table = turning[['peak','peak_close','bottom','bottom_close','drawdown_pct','peak_to_bottom_days','retrospective_complete']].copy()
+            table.columns = ['Peak date','Peak close ($)','Bottom / observed low date','Bottom / observed low ($)','Drawdown (%)','Peak-to-low days','Complete']
+            styled = table.style.apply(lambda row: ['background-color: #fff3b0; color: #332900' if not row['Complete'] else '' for _ in row], axis=1)
+            st.dataframe(styled,hide_index=True,use_container_width=True,column_config={'Peak close ($)':st.column_config.NumberColumn(format='$%.2f'),'Bottom / observed low ($)':st.column_config.NumberColumn(format='$%.2f'),'Drawdown (%)':st.column_config.NumberColumn(format='%.1f%%')})
+            st.caption(f'Prices through {latest.date:%Y-%m-%d} UTC ({"latest completed candle" if fresh else "historical or stale snapshot"}). Yellow row = provisional current-cycle closing low, not a confirmed bottom. Completed cycles remain archived. Peak-to-low days count to the observed low, not to today. A new closing high resets the provisional drawdown.')
+        except (ValueError, KeyError) as exc:
+            st.warning(f'Current-cycle turning points unavailable: {exc}')
     with tabs[1]:
         st.subheader('Election-aligned price paths')
         selected=st.multiselect('Historical cycles to compare',['2014','2018','2022'],default=['2022'])
