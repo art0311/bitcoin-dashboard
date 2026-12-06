@@ -1,4 +1,4 @@
-"""Read-only Phase 9H research dashboard. No live orders, database or network calls."""
+"""Read-only Phase 9H research dashboard. No live orders or database writes; read-only market data refresh."""
 from pathlib import Path
 import numpy as np
 import pandas as pd
@@ -25,6 +25,13 @@ def forecasts(d):
 def select_config(df, config):
     keys = ['delay','exit_months','buy_tranches','sell_tranches']
     return df.loc[(df[keys] == pd.Series(config,index=keys)).all(axis=1)].copy()
+
+def score_band(v):
+    if v > 80: return 'Very strong'
+    if v > 60: return 'Strong'
+    if v > 40: return 'Moderate'
+    if v > 20: return 'Weak'
+    return 'Very weak'
 
 def main():
     st.set_page_config(page_title='Macro Cycle Intelligence', layout='wide')
@@ -57,9 +64,9 @@ def main():
     for col,label,key in zip(cols[1:],['Accumulation','Distribution','Recovery strength'],['accumulation','distribution','recovery_strength']):
         v=latest[key]; col.metric(label,f'{v:.1f}/100' if pd.notna(v) else 'Unavailable')
         if pd.notna(v):
-            color='green' if v>=60 else 'orange' if v>=40 else 'gray'
-            if key=='distribution' and v>=60: color='red'
-            col.markdown(f':{color}[● {"Strong" if v>=60 else "Moderate" if v>=40 else "Weak" if v>=20 else "Very weak"}]')
+            color='green' if v>60 else 'orange' if v>40 else 'red' if v>20 else 'gray'
+            if key=='distribution' and v>60: color='red'
+            col.markdown(f':{color}[● {score_band(v)}]')
             col.progress(float(np.clip(v/100,0,1)))
     a,di,r=latest.accumulation,latest.distribution,latest.recovery_strength
     phase=('Distribution conditions' if di>=60 else 'Accumulation / early recovery' if a>=60 and r>=50 else 'Accumulation conditions; recovery unconfirmed' if a>=60 else 'Recovery / expansion conditions' if r>=60 else 'Mixed / uncertain') if pd.notna([a,di,r]).all() else 'Unavailable'
@@ -114,19 +121,45 @@ def main():
         st.plotly_chart(px.line(p,x='date',y='close',log_y=True),use_container_width=True)
         st.caption('Phase 9D fixed heuristic rules. Distribution detection remains weak in recent cycles. Missing history is not filled.')
     with tabs[3]:
-        st.subheader('Archived chronological model evaluation')
         if fresh:
             try:
                 st.subheader('Experimental current directional forecasts')
-                st.dataframe(forecasts(d),hide_index=True,use_container_width=True)
+                current=forecasts(d)
+                if current.empty:
+                    st.info('Insufficient eligible training history for current forecasts.')
+                else:
+                    reference=nonoverlap.loc[nonoverlap.model.eq('Cycle-aware Forest'), ['horizon','n','direction_accuracy']].rename(columns={'horizon':'Horizon (days)'})
+                    current=current.merge(reference,on='Horizon (days)',how='left',validate='many_to_one')
+                    for col,(_,row) in zip(st.columns(len(current)),current.iterrows()):
+                        direction={'Up':('green','Bullish'),'Down':('red','Bearish'),'Flat':('gray','Neutral')}.get(row['Direction'],('gray','Unavailable'))
+                        col.markdown(f"**{int(row['Horizon (days)'])}-day outlook**")
+                        col.markdown(f':{direction[0]}[● {direction[1]}]')
+                        col.metric('Estimated model return',f"{row['Model return (%)']:+.2f}%")
+                        col.caption(f"Target candle: {row['Target candle']}")
+                        if pd.notna(row.direction_accuracy) and pd.notna(row.n):
+                            col.caption(f'Historical direction: {row.direction_accuracy:.1%} ({int(round(row.direction_accuracy*row.n))}/{int(row.n)} non-overlapping forecasts)')
+                        else: col.caption('Historical directional accuracy unavailable')
+                        col.caption(f"Training rows: {int(row['Training rows'])}")
+                    st.caption('Historical hit rates are not probabilities of the current forecast being correct.')
                 st.caption('Cycle-aware Random Forest, Phase 9E fixed configuration. Returns are uncalibrated model estimates; no price targets or saved forecasts.')
             except Exception as exc: st.warning(f'Forecast unavailable: {exc}')
         else: st.info('Current forecasts withheld until the latest completed candle passes the source check. Historical evaluation remains available.')
+        st.divider()
+        st.subheader('Archived chronological model evaluation')
         h=st.selectbox('Forecast horizon',[90,180,365,730],index=2)
         m=nonoverlap if st.checkbox('Non-overlapping observations',value=True) else metrics
         m=m[m.horizon.eq(h)].copy(); m['Directional accuracy (%)']=100*m.direction_accuracy
-        st.dataframe(m[['model','n','mape','Directional accuracy (%)']].rename(columns={'n':'Observations','mape':'Mean absolute price error (%)'}),hide_index=True,use_container_width=True)
-        st.plotly_chart(px.bar(m,x='model',y='Directional accuracy (%)').update_yaxes(range=[0,100]),use_container_width=True)
+        st.dataframe(m[['model','n','mape','Directional accuracy (%)']].rename(columns={'model':'Model','n':'Observations','mape':'Mean absolute price error (%)'}),hide_index=True,use_container_width=True,column_config={'Mean absolute price error (%)':st.column_config.NumberColumn(format='%.2f%%'),'Directional accuracy (%)':st.column_config.NumberColumn(format='%.2f%%')})
+        valid=m.dropna(subset=['Directional accuracy (%)']).copy()
+        if not valid.empty:
+            best=valid['Directional accuracy (%)'].max()
+            valid['Historical rank']=np.where(np.isclose(valid['Directional accuracy (%)'],best),'Highest direction accuracy','Other models')
+            fig=px.bar(valid,x='model',y='Directional accuracy (%)',color='Historical rank',color_discrete_map={'Highest direction accuracy':'#16a34a','Other models':'#64748b'},labels={'model':'Model'},hover_data={'n':True}).update_yaxes(range=[0,100])
+            fig.update_layout(showlegend=False)
+            st.plotly_chart(fig,use_container_width=True)
+            leaders=', '.join(valid.loc[np.isclose(valid['Directional accuracy (%)'],best),'model'])
+            st.caption(f'Highest historical directional accuracy in this selection: {leaders} ({best:.1f}%). Not a validated winner.')
+        else: st.info('No directional observations available.')
         st.caption('Overlapping horizons and very few independent cycles limit confidence. No-change benchmark has no directional call.')
     with tabs[4]:
         capital=st.number_input('Hypothetical starting capital ($)',min_value=0.0,value=10000.0,step=1000.0)
