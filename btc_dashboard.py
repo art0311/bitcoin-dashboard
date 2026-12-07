@@ -915,13 +915,13 @@ if has_data(btc, ["Close"]):
             # Label the rightmost point on the same trace, so legend toggles
             # hide both the line and its price label together.
             prefix = "S" if label == "Support" else "R"
-            end_label = f"{prefix}: ${lvl:,.2f}"
+            end_label = f"<b>{prefix}: ${lvl:,.2f}</b>"
             fig.add_trace(go.Scatter(x=btc.index, y=[lvl]*len(btc), mode="lines+text",
                                      name=f"{label} · ${lvl:,.2f}",
                                      line=dict(color=color, width=2.4, dash="dash"),
                                      text=[""]*(len(btc)-1)+[end_label],
                                      textposition="top left",
-                                     textfont=dict(color=color, size=12),
+                                     textfont=dict(color=color, size=16),
                                      hovertemplate="$%{y:,.2f}"))
     render_market_chart(fig, "Price (USD)", height=565, legend=True)
 else:
