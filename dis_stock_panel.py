@@ -203,8 +203,8 @@ def render_dis_stock_dashboard(period: str, predict_steps: int,
                 line=dict(color="#12a86b", width=2.4, dash="dash"),
                 hovertemplate="Support: $%{y:,.2f}<extra></extra>"))
             fig.add_annotation(x=df.index[-1], y=support, xanchor="right", yanchor="top",
-                               text=f"S ${support:,.2f}", showarrow=False,
-                               font=dict(color="#12a86b", size=12), yshift=-4)
+                               text=f"<b>S: ${support:,.2f}</b>", showarrow=False,
+                               font=dict(color="#12a86b", size=16), yshift=-4)
         if resistance is not None:
             fig.add_trace(go.Scatter(
                 x=[df.index[0], df.index[-1]], y=[resistance, resistance],
@@ -212,8 +212,8 @@ def render_dis_stock_dashboard(period: str, predict_steps: int,
                 line=dict(color="#ed5466", width=2.4, dash="dash"),
                 hovertemplate="Resistance: $%{y:,.2f}<extra></extra>"))
             fig.add_annotation(x=df.index[-1], y=resistance, xanchor="right", yanchor="bottom",
-                               text=f"R ${resistance:,.2f}", showarrow=False,
-                               font=dict(color="#ed5466", size=12), yshift=4)
+                               text=f"<b>R: ${resistance:,.2f}</b>", showarrow=False,
+                               font=dict(color="#ed5466", size=16), yshift=4)
         if support is None or resistance is None:
             st.caption("Support/resistance: no qualifying historical level on "
                        "one or both sides of the current price in this lookback.")
