@@ -125,29 +125,45 @@ def save_missing(rows: list[dict]):
     return len(inserted), len(rows)-len(inserted)
 
 
-def run(save=False, now=None):
+def run(save=False, now=None, allow_missing_candle=False):
     now = now or datetime.now(timezone.utc)
     if now.tzinfo is None:
         raise ValueError('Issue timestamp must be timezone aware')
     dashboard = load_dashboard_module()
-    daily = verified_daily_prices(now)
+    try:
+        daily = verified_daily_prices(now)
+    except RuntimeError as exc:
+        # Missing an otherwise expected candle is a normal upstream publication delay.
+        # Fail closed for saves and for all other integrity / network / schema failures.
+        if allow_missing_candle and not save and str(exc).startswith('Latest completed UTC candle missing:'):
+            print(f'SKIPPED_DATA: {exc}')
+            print('DRY RUN ONLY: no forecast generated and no Supabase writes.')
+            return 'skipped_data'
+        raise
     rows = build_rows(dashboard, daily, now)
     print(f'Verified completed UTC candle: {daily.date.iloc[-1].date()} | eligible future stage windows: {len(rows)}')
     for row in rows:
         print(f"  {row['stage']}: {row['earliest_utc']} to {row['latest_utc']} (middle {row['middle_utc']})")
     if not save:
-        print('DRY RUN: no database writes. Do not interpret historical analogs as trading instructions.')
-        return
+        print('DRY RUN VERIFIED: no database writes. Do not interpret historical analogs as trading instructions.')
+        return 'verified'
     inserted, skipped = save_missing(rows)
     print(f'SAVED: {inserted} new snapshot(s), {skipped} already present. Original rows never updated.')
+    return 'saved'
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--save', action='store_true', help='Append verified future-only forecasts to Supabase')
+    parser.add_argument('--allow-missing-candle', action='store_true',
+                        help='Dry-run only: report an unpublished expected candle as SKIPPED_DATA, not a failure')
     args = parser.parse_args()
+    if args.save and args.allow_missing_candle:
+        parser.error('--allow-missing-candle cannot be used with --save')
     try:
-        run(save=args.save)
+        status = run(save=args.save, allow_missing_candle=args.allow_missing_candle)
+        if status == 'skipped_data':
+            print('::notice title=Macro snapshot skipped::Yahoo has not supplied the expected completed UTC candle; no forecasts saved.')
         return 0
     except (RuntimeError, ValueError, KeyError, TypeError) as exc:
         print(f'SNAPSHOT NOT RECORDED: {exc}', file=sys.stderr)
