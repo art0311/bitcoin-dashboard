@@ -406,7 +406,7 @@ def render_decision_overview(signals, daily, fresh):
     """Human-readable summary. Current AI is separate from mechanical technical states."""
     last=signals.iloc[-1]
     state=adaptive_decision_snapshot(signals)
-    st.subheader('Market signal dashboard — Phase 9J Step 5')
+    st.subheader('Market signal dashboard — Phase 9J Step 7')
     st.caption(f'BTC observation: {last.date:%b %d, %Y} UTC close at ${last.close:,.2f}. '
                'Research states, not individualized trading instructions or certainty of a bottom/top.')
     if not fresh:
@@ -620,6 +620,114 @@ def render_cycle_zone_map(signals):
                'dated, forward-looking estimates before their targets occur.')
 
 
+
+# Phase 9J Step 7: retrospective timing diagnostics, not optimized entry/exit rules.
+def historical_timing_diagnostics(signals):
+    """Compare first point-in-time signal with hindsight low and subsequent high.
+
+    Only completed midterm-to-midterm cycles. Signal known at T close;
+    simulated actionable reference uses T+1 completed close. No live orders.
+    """
+    anchors=pd.to_datetime(['2014-11-04','2018-11-06','2022-11-08','2026-11-03'])
+    rows=[]
+    for start,end in zip(anchors[:-1],anchors[1:]):
+        z=signals.loc[signals.date.between(start,end)].reset_index(drop=True)
+        if len(z)<367 or z.date.iloc[0]!=start or z.date.iloc[-1]!=end:
+            continue
+        if not z.date.diff().dropna().eq(pd.Timedelta(days=1)).all():
+            continue
+        low_idx=int(z.close.idxmin()); low=z.iloc[low_idx]
+        after=z.iloc[low_idx:]; high=after.loc[after.close.idxmax()]
+        for key,label,reference in [('early_event','Accumulate',low),
+                                     ('recovery_entry_event','Recovery buy',low),
+                                     ('exit_event','Sell / exit watch',high)]:
+            # First signal on/after election for entries. An exit prior to cycle low
+            # is not considered an exit for the post-low rally.
+            candidates=z.loc[z[key] & (z.date.ge(low.date) if key=='exit_event' else True)]
+            row={'Cycle':int(start.year),'Signal':label,
+                 'Reference date':reference.date.date(),
+                 'Reference close ($)':round(float(reference.close),2),
+                 'First signal (UTC)':None,'Days vs reference':np.nan,
+                 'Signal close ($)':np.nan,'Next-close execution ($)':np.nan,
+                 'Execution price gap (%)':np.nan,'Post-signal peak upside (%)':np.nan,
+                 'Peak-to-execution decline (%)':np.nan,'Status':'No qualifying signal'}
+            if not candidates.empty:
+                at=int(candidates.index[0]); event=z.iloc[at]
+                row['First signal (UTC)']=event.date.date()
+                row['Days vs reference']=int((event.date-reference.date).days)
+                row['Signal close ($)']=round(float(event.close),2)
+                if at+1<len(z):
+                    trade=z.iloc[at+1]
+                    row['Next-close execution ($)']=round(float(trade.close),2)
+                    row['Execution price gap (%)']=round(100*(float(trade.close)/float(reference.close)-1),2)
+                    if key=='exit_event':
+                        if trade.date<=high.date:
+                            row['Post-signal peak upside (%)']=round(100*(float(high.close)/float(trade.close)-1),2)
+                            row['Status']='Before peak (possible missed upside)'
+                        else:
+                            row['Peak-to-execution decline (%)']=round(100*(float(trade.close)/float(high.close)-1),2)
+                            row['Status']='After peak (decline already occurred)'
+                    else:
+                        row['Status']='Before low' if event.date<low.date else 'On low' if event.date==low.date else 'After low'
+                else:
+                    row['Status']='No next-cycle candle for execution'
+            rows.append(row)
+    return pd.DataFrame(rows)
+
+
+def render_timing_accuracy(signals):
+    st.divider()
+    st.subheader('Buy / sell timing accuracy — Phase 9J Step 7')
+    st.caption('Historical diagnostic only. Purple bottom/top markers are known in hindsight, '
+               'not predictions. Signals come from rules available on their original candle; '
+               'possible execution uses the NEXT completed daily close. '
+               'No threshold tuning or order placement occurs here.')
+    t=historical_timing_diagnostics(signals)
+    if t.empty:
+        st.info('No completed, contiguous cycles available for timing diagnostics.')
+        return
+    cycle_name=st.session_state.get('zone_map_cycle','2022 cycle')
+    try: year=int(cycle_name[:4])
+    except (ValueError, TypeError): year=2022
+    available=sorted(t.Cycle.unique().tolist())
+    if year not in available:
+        st.info('The selected 2026 cycle is still in progress. Final timing errors cannot be measured until it completes. Historical completed cycles are shown below.')
+    else:
+        selected=t.loc[t.Cycle.eq(year)].copy()
+        st.markdown(f'**{year} historical cycle — first observed signals vs actual price extrema**')
+        st.dataframe(selected[['Signal','First signal (UTC)','Reference date','Days vs reference',
+                               'Next-close execution ($)','Execution price gap (%)','Status']],
+                     hide_index=True,use_container_width=True,
+                     column_config={'Next-close execution ($)':st.column_config.NumberColumn(format='$%.2f'),
+                                    'Execution price gap (%)':st.column_config.NumberColumn(format='%.2f%%'),
+                                    'Days vs reference':st.column_config.NumberColumn(format='%d days')})
+        exits=selected[selected.Signal.eq('Sell / exit watch')]
+        if not exits.empty:
+            e=exits.iloc[0]
+            if e.Status.startswith('No qualifying'):
+                st.warning('No sell/exit warning occurred after the cycle low. This rule did not identify a post-low exit opportunity.')
+            elif e.Status.startswith('Before peak'):
+                st.info(f"First exit warning was {abs(int(e['Days vs reference']))} days before the hindsight peak. "
+                        f"BTC subsequently rose {e['Post-signal peak upside (%)']:.1f}% from the next close to the peak. "
+                        'That is potential forgone upside if all BTC had been sold at the warning.')
+            elif e.Status.startswith('After peak'):
+                st.warning(f"First exit warning came {int(e['Days vs reference'])} days after the peak. "
+                           f"The next-close price was {abs(e['Peak-to-execution decline (%)']):.1f}% below the peak.")
+    st.markdown('**All completed cycles — first-signal comparison**')
+    st.dataframe(t[['Cycle','Signal','First signal (UTC)','Days vs reference',
+                    'Execution price gap (%)','Post-signal peak upside (%)',
+                    'Peak-to-execution decline (%)','Status']],
+                 hide_index=True,use_container_width=True,
+                 column_config={k:st.column_config.NumberColumn(format='%.2f%%')
+                                for k in ['Execution price gap (%)','Post-signal peak upside (%)',
+                                          'Peak-to-execution decline (%)']})
+    st.caption('Negative timing = signal before hindsight reference, positive = after. '
+               'Entry price gap is relative to the lowest cycle close; exit gap is relative '
+               'to the highest close following that low. Because trade references are next-day closes, '
+               'a signal on the exact low/high does not imply execution at that price. '
+               'The first exit is deliberately measured after the cycle low; this is a retrospective '
+               'diagnostic convention, NOT an executable selection rule. '               'Only three completed cycles are available; these observations cannot validate predictions.')
+
 def render_adaptive_calendar(daily, latest, fresh):
     x=adaptive_signals(daily)
     recent=x.loc[x.date.ge(pd.Timestamp('2026-11-03'))].copy()
@@ -630,6 +738,7 @@ def render_adaptive_calendar(daily, latest, fresh):
     with summary_tab:
         render_decision_overview(x,daily,fresh)
         render_cycle_zone_map(x)
+        render_timing_accuracy(x)
     now=recent.iloc[-1]
     with research_tab:
         st.caption('Two-stage mechanical signals; exit conditions are independent. Read-only; no orders.')
