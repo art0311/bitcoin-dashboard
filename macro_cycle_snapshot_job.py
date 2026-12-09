@@ -1,0 +1,158 @@
+"""Phase 9J Step 10: append-only BTC cycle-analog forecast snapshots.
+
+Run from repository root, on a trusted backend only:
+  python macro_cycle_snapshot_job.py              # dry-run, no database writes
+  python macro_cycle_snapshot_job.py --save       # requires Supabase secret and SQL table
+
+No Streamlit UI writes, orders, or scheduler modifications. The forecast
+is a historical-analog window, NOT an AI forecast or a price prediction.
+"""
+from __future__ import annotations
+
+import argparse
+from datetime import datetime, timezone, timedelta
+import importlib.util
+import json
+import os
+from pathlib import Path
+import sys
+from urllib.error import HTTPError, URLError
+from urllib.parse import urlencode
+from urllib.request import Request, urlopen
+
+import pandas as pd
+from macro_cycle_live import refresh
+
+ROOT = Path(__file__).resolve().parent
+TABLE = 'macro_cycle_forecast_snapshots'
+MODEL = 'historical_analog_first_signal_v1'
+STAGES = {'Recovery buy', 'Exit watch', 'Accumulate'}
+
+
+def load_dashboard_module():
+    page = ROOT / 'pages' / 'Macro_Cycle_Intelligence.py'
+    if not page.is_file():
+        raise RuntimeError(f'Missing dashboard source: {page}')
+    spec = importlib.util.spec_from_file_location('macro_cycle_dashboard_step10', page)
+    module = importlib.util.module_from_spec(spec)
+    sys.modules[spec.name] = module
+    spec.loader.exec_module(module)
+    for name in ('adaptive_signals', 'dated_forecast_rows'):
+        if not hasattr(module, name):
+            raise RuntimeError(f'Dashboard is missing required function: {name}')
+    return module
+
+
+def verified_daily_prices(now: datetime) -> pd.DataFrame:
+    path = ROOT / 'macro_cycle_data' / 'daily_indicators.csv'
+    if not path.is_file():
+        raise RuntimeError(f'Missing research price history: {path}')
+    frame = pd.read_csv(path, usecols=['date', 'close'])
+    frame.date = pd.to_datetime(frame.date)
+    frame = frame.sort_values('date')
+    if frame.date.isna().any() or frame.date.duplicated().any() or not frame.date.diff().dropna().eq(pd.Timedelta(days=1)).all():
+        raise RuntimeError('Historical research price dates are not contiguous')
+    indexed = frame.set_index('date')['close']
+    # Reuses the same overlap and daily completeness checks as the dashboard.
+    # Does not backfill guesses if Yahoo data is incomplete or mismatched.
+    refreshed, max_error = refresh(indexed)
+    expected = pd.Timestamp(now.date() - timedelta(days=1))
+    if refreshed.empty or pd.Timestamp(refreshed.date.iloc[-1]) != expected:
+        raise RuntimeError(f'Latest completed UTC candle missing: expected {expected.date()}, got '
+                           f'{refreshed.date.iloc[-1] if not refreshed.empty else "none"}. No snapshots saved.')
+    if max_error > 0.02:
+        raise RuntimeError(f'Cross-source discrepancy {max_error:.2%}; no snapshots saved')
+    return refreshed
+
+
+def build_rows(dashboard, daily, now: datetime) -> list[dict]:
+    sig = dashboard.adaptive_signals(daily)
+    rows = dashboard.dated_forecast_rows(sig, True, issue_time=now)
+    if rows.empty:
+        return []
+    asof = daily.date.iloc[-1].date().isoformat()
+    future = rows[rows.issue_status.eq('forward_forecast')].copy()
+    records = []
+    for row in future.to_dict('records'):
+        if row['stage'] not in STAGES or row['asof_candle_utc'] != asof:
+            raise RuntimeError('Bad generated forecast stage or observation candle')
+        records.append({
+            'asof_candle_utc': row['asof_candle_utc'],
+            'issued_at_utc': row['issued_at_utc'],
+            'cycle': int(row['cycle']),
+            'stage': row['stage'],
+            'earliest_utc': row['earliest_utc'],
+            'middle_utc': row['middle_utc'],
+            'latest_utc': row['latest_utc'],
+            'model_kind': row['model_kind'],
+            'historical_cycles': int(row['historical_cycles']),
+        })
+    return records
+
+
+def _request(method: str, query: dict | None = None, payload: list[dict] | None = None):
+    base, key = os.environ.get('SUPABASE_URL', '').rstrip('/'), os.environ.get('SUPABASE_KEY', '')
+    if not base.startswith('https://') or not key:
+        raise RuntimeError('SUPABASE_URL (https) and SUPABASE_KEY must be configured for --save')
+    url = f'{base}/rest/v1/{TABLE}'
+    if query:
+        url += '?' + urlencode(query)
+    headers = {'apikey': key, 'Authorization': f'Bearer {key}', 'Accept': 'application/json'}
+    if payload is not None:
+        headers['Content-Type'] = 'application/json'
+        headers['Prefer'] = 'resolution=ignore-duplicates,return=representation'
+    req = Request(url, data=json.dumps(payload).encode() if payload is not None else None,
+                  headers=headers, method=method)
+    try:
+        with urlopen(req, timeout=20) as response:
+            body = response.read()
+            return json.loads(body) if body else []
+    except HTTPError as exc:
+        detail = exc.read().decode('utf-8', errors='replace')[:400]
+        raise RuntimeError(f'Supabase HTTP {exc.code}: {detail}') from exc
+    except URLError as exc:
+        raise RuntimeError(f'Supabase connection failed: {exc.reason}') from exc
+
+
+def save_missing(rows: list[dict]):
+    if not rows:
+        return (0, 0)
+    # Unique SQL constraint provides final race-safe idempotency.
+    # PostgREST ignore-duplicates prevents reruns from rewriting old forecasts.
+    inserted = _request('POST', query={'on_conflict': 'asof_candle_utc,stage,model_kind'}, payload=rows)
+    if not isinstance(inserted, list):
+        raise RuntimeError('Unexpected database insert result')
+    return len(inserted), len(rows)-len(inserted)
+
+
+def run(save=False, now=None):
+    now = now or datetime.now(timezone.utc)
+    if now.tzinfo is None:
+        raise ValueError('Issue timestamp must be timezone aware')
+    dashboard = load_dashboard_module()
+    daily = verified_daily_prices(now)
+    rows = build_rows(dashboard, daily, now)
+    print(f'Verified completed UTC candle: {daily.date.iloc[-1].date()} | eligible future stage windows: {len(rows)}')
+    for row in rows:
+        print(f"  {row['stage']}: {row['earliest_utc']} to {row['latest_utc']} (middle {row['middle_utc']})")
+    if not save:
+        print('DRY RUN: no database writes. Do not interpret historical analogs as trading instructions.')
+        return
+    inserted, skipped = save_missing(rows)
+    print(f'SAVED: {inserted} new snapshot(s), {skipped} already present. Original rows never updated.')
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('--save', action='store_true', help='Append verified future-only forecasts to Supabase')
+    args = parser.parse_args()
+    try:
+        run(save=args.save)
+        return 0
+    except (RuntimeError, ValueError, KeyError, TypeError) as exc:
+        print(f'SNAPSHOT NOT RECORDED: {exc}', file=sys.stderr)
+        return 1
+
+
+if __name__ == '__main__':
+    sys.exit(main())
