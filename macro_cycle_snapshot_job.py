@@ -43,7 +43,7 @@ def load_dashboard_module():
     return module
 
 
-def verified_daily_prices(now: datetime) -> pd.DataFrame:
+def verified_daily_prices(now: datetime, preview_stale: bool = False) -> pd.DataFrame:
     path = ROOT / 'macro_cycle_data' / 'daily_indicators.csv'
     if not path.is_file():
         raise RuntimeError(f'Missing research price history: {path}')
@@ -57,9 +57,17 @@ def verified_daily_prices(now: datetime) -> pd.DataFrame:
     # Does not backfill guesses if Yahoo data is incomplete or mismatched.
     refreshed, max_error = refresh(indexed)
     expected = pd.Timestamp(now.date() - timedelta(days=1))
-    if refreshed.empty or pd.Timestamp(refreshed.date.iloc[-1]) != expected:
-        raise RuntimeError(f'Latest completed UTC candle missing: expected {expected.date()}, got '
-                           f'{refreshed.date.iloc[-1] if not refreshed.empty else "none"}. No snapshots saved.')
+    if refreshed.empty:
+        raise RuntimeError('No completed UTC candles returned; no snapshots saved.')
+    last = pd.Timestamp(refreshed.date.iloc[-1]).normalize()
+    if last != expected:
+        lag = (expected - last).days
+        if preview_stale and 1 <= lag <= 7:
+            print(f'HISTORICAL_PREVIEW ONLY: expected {expected.date()}, latest available {last.date()} '
+                  f'({lag} day(s) behind). No writes permitted.')
+        else:
+            raise RuntimeError(f'Latest completed UTC candle missing: expected {expected.date()}, got '
+                               f'{last}. No snapshots saved.')
     if max_error > 0.02:
         raise RuntimeError(f'Cross-source discrepancy {max_error:.2%}; no snapshots saved')
     return refreshed
@@ -125,13 +133,15 @@ def save_missing(rows: list[dict]):
     return len(inserted), len(rows)-len(inserted)
 
 
-def run(save=False, now=None, allow_missing_candle=False):
+def run(save=False, now=None, allow_missing_candle=False, preview_stale=False):
     now = now or datetime.now(timezone.utc)
     if now.tzinfo is None:
         raise ValueError('Issue timestamp must be timezone aware')
+    if preview_stale and (save or allow_missing_candle):
+        raise ValueError('Historical preview cannot be combined with save or allow-missing-candle')
     dashboard = load_dashboard_module()
     try:
-        daily = verified_daily_prices(now)
+        daily = verified_daily_prices(now, preview_stale=preview_stale)
     except RuntimeError as exc:
         # Missing an otherwise expected candle is a normal upstream publication delay.
         # Fail closed for saves and for all other integrity / network / schema failures.
@@ -144,6 +154,9 @@ def run(save=False, now=None, allow_missing_candle=False):
     print(f'Verified completed UTC candle: {daily.date.iloc[-1].date()} | eligible future stage windows: {len(rows)}')
     for row in rows:
         print(f"  {row['stage']}: {row['earliest_utc']} to {row['latest_utc']} (middle {row['middle_utc']})")
+    if preview_stale:
+        print('HISTORICAL_PREVIEW COMPLETE: calculations only; source is stale, no forecasts saved or verified as current.')
+        return 'historical_preview'
     if not save:
         print('DRY RUN VERIFIED: no database writes. Do not interpret historical analogs as trading instructions.')
         return 'verified'
@@ -157,11 +170,18 @@ def main():
     parser.add_argument('--save', action='store_true', help='Append verified future-only forecasts to Supabase')
     parser.add_argument('--allow-missing-candle', action='store_true',
                         help='Dry-run only: report an unpublished expected candle as SKIPPED_DATA, not a failure')
+    parser.add_argument('--preview-stale', action='store_true',
+                        help='Dry-run only: preview calculations on source up to 7 days stale; NEVER save')
     args = parser.parse_args()
+    if args.save and args.preview_stale:
+        parser.error('--preview-stale cannot be used with --save')
+    if args.allow_missing_candle and args.preview_stale:
+        parser.error('--preview-stale cannot be combined with --allow-missing-candle')
     if args.save and args.allow_missing_candle:
         parser.error('--allow-missing-candle cannot be used with --save')
     try:
-        status = run(save=args.save, allow_missing_candle=args.allow_missing_candle)
+        status = run(save=args.save, allow_missing_candle=args.allow_missing_candle,
+                     preview_stale=args.preview_stale)
         if status == 'skipped_data':
             print('::notice title=Macro snapshot skipped::Yahoo has not supplied the expected completed UTC candle; no forecasts saved.')
         return 0
