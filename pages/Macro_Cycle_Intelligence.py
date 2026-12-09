@@ -1,4 +1,4 @@
-"""Read-only Phase 9J staged signals, chronological validation, and robustness research."""
+"""Read-only Phase 9J staged signals, concise decision overview, and robustness research."""
 from pathlib import Path
 import numpy as np
 import pandas as pd
@@ -287,7 +287,7 @@ def adaptive_sensitivity(daily, fee):
 
 def render_robustness(daily, signals, fee):
     st.divider()
-    st.subheader('Signal quality & robustness — Phase 9J Step 4')
+    st.subheader('Signal quality & robustness — Phase 9J Steps 4–5')
     st.caption('Retrospective research only. Outcomes are measured from the NEXT completed daily close after the signal. '
                'Open 2026-cycle outcomes are withheld until their full horizon has elapsed. '
                'Overlapping observations are dependent, and these thresholds were not selected out of sample.')
@@ -345,114 +345,188 @@ def render_robustness(daily, signals, fee):
            'Cycles fully exited':('Exited fully','sum')})
     with st.expander('Across-cycle sensitivity summary (all nine settings)'):
         st.dataframe(grouped,hide_index=True,use_container_width=True)
+    st.markdown('**Cycle holdout stress test (retrospective, not truly out-of-sample)**')
+    st.caption('For each completed cycle, select a threshold pair using only the OTHER two cycles, then report its '
+               'result on the withheld cycle. The nine candidate settings and signal designs were already inspected '
+               'in this project, so these are diagnostics rather than prospective validation.')
+    holdout=[]
+    for strategy_name in ('Early accumulation','Recovery confirmation'):
+        data=sensitivity[sensitivity.Strategy.eq(strategy_name)]
+        for withheld in sorted(data.Cycle.unique()):
+            train=data[data.Cycle.ne(withheld)]
+            candidates=train.groupby(['Accumulation threshold','Recovery threshold'],as_index=False).agg(
+                **{'Training worst growth (x)':('Growth (x)','min'),
+                   'Training median growth (x)':('Growth (x)','median')})
+            candidates=candidates.sort_values(['Training worst growth (x)','Training median growth (x)',
+                                                'Accumulation threshold','Recovery threshold'],
+                                               ascending=[False,False,True,True])
+            best=candidates.iloc[0]
+            chosen=data[(data.Cycle.eq(withheld)) &
+                        (data['Accumulation threshold'].eq(best['Accumulation threshold'])) &
+                        (data['Recovery threshold'].eq(best['Recovery threshold']))].iloc[0]
+            base=data[(data.Cycle.eq(withheld)) &
+                      (data['Accumulation threshold'].eq(65)) &
+                      (data['Recovery threshold'].eq(50))].iloc[0]
+            holdout.append({'Withheld cycle':withheld,'Strategy':strategy_name,
+                            'Selected accumulation':int(best['Accumulation threshold']),
+                            'Selected recovery':int(best['Recovery threshold']),
+                            'Holdout growth (x)':float(chosen['Growth (x)']),
+                            'Fixed baseline growth (x)':float(base['Growth (x)']),
+                            'Difference (x)':float(chosen['Growth (x)']-base['Growth (x)'])})
+    with st.expander('Cross-cycle threshold transfer — additional Step 5 diagnostic'):
+        st.dataframe(pd.DataFrame(holdout),hide_index=True,use_container_width=True,
+                     column_config={c:st.column_config.NumberColumn(format='%.2fx') for c in
+                                    ['Holdout growth (x)','Fixed baseline growth (x)','Difference (x)']})
+        st.caption('This is not a walk-forward AI evaluation: parameters were chosen from a small, already examined '
+                   'set of historical cycles. A future untouched cycle is needed for genuine prospective validation.')
     st.warning('Sensitivity is IN SAMPLE: nine nearby parameter sets were examined on the same historical cycles. '
                'This is not forward validation and does not establish a winning strategy or reliably predict future entries/exits. '
                'Unentered strategies remain cash; unexited BTC remains marked to market. No trades are generated.')
 
-def render_adaptive_ai(daily, fresh):
-    """Show fresh forecasts separately; never apply today's predictions to past cycles."""
-    st.markdown('**Current cycle-aware AI outlook (separate confirmation)**')
+def adaptive_decision_snapshot(signals):
+    """Plain-language research states from the LAST observed candle, never personalized orders."""
+    row=signals.iloc[-1]
+    early=bool(row.early_confirmed)
+    recovery=bool(row.recovery_confirmed and row.recent_early)
+    exit_alert=bool(row.exit_confirmed)
+    if exit_alert:
+        return {'accumulate':'Paused', 'buy':'Not confirmed', 'hold':'Review exit risk',
+                'sell':'EXIT WATCH', 'reason':'Distribution and reversal/overheating rules confirmed.'}
+    if recovery:
+        return {'accumulate':'Recovery underway', 'buy':'BUY SETUP', 'hold':'Monitor trend',
+                'sell':'No exit signal', 'reason':'Two-candle recovery conditions followed an earlier accumulation episode.'}
+    if early:
+        return {'accumulate':'ACCUMULATE ZONE', 'buy':'Await recovery', 'hold':'HOLD / MONITOR',
+                'sell':'No exit signal', 'reason':'Oversold/deep drawdown conditions; recovery remains unconfirmed.'}
+    return {'accumulate':'Not confirmed', 'buy':'Not confirmed', 'hold':'HOLD / MONITOR',
+            'sell':'No exit signal', 'reason':'No active two-candle entry or exit confirmation.'}
+
+
+def render_decision_overview(signals, daily, fresh):
+    """Human-readable summary. Current AI is separate from mechanical technical states."""
+    last=signals.iloc[-1]
+    state=adaptive_decision_snapshot(signals)
+    st.subheader('Market signal dashboard — Phase 9J Step 5')
+    st.caption(f'BTC observation: {last.date:%b %d, %Y} UTC close at ${last.close:,.2f}. '
+               'Research states, not individualized trading instructions or certainty of a bottom/top.')
     if not fresh:
-        st.info('AI confirmation withheld: source has not passed the current completed UTC candle check.')
-        return
-    try:
-        outlook=forecasts(daily)
-    except (ValueError,KeyError,TypeError,IndexError) as exc:
-        st.warning(f'Current AI outlook unavailable: {exc}')
-        return
-    if outlook.empty:
-        st.info('Insufficient eligible history for current forecasts.')
-        return
-    rows=[{'Horizon':f"{int(r['Horizon (days)'])} days",'Direction':r['Direction'],
-           'Model return (uncalibrated)':f"{r['Model return (%)']:+.2f}%",
-           'Target UTC candle':str(r['Target candle']),'Training rows':int(r['Training rows'])}
-          for _,r in outlook.sort_values('Horizon (days)').iterrows()]
-    st.dataframe(pd.DataFrame(rows),hide_index=True,use_container_width=True)
-    st.caption('Experimental cycle-aware Random Forest estimates, not probabilities or independently validated trade triggers. Historical signals never use these current forecasts.')
+        st.warning('HISTORICAL / STALE SNAPSHOT — do not treat the signals below as current trading alerts.')
+    a,b,c,d=st.columns(4)
+    for col,title,key in ((a,'Accumulate','accumulate'),(b,'Buy confirmation','buy'),
+                          (c,'Hold / monitor','hold'),(d,'Sell / exit','sell')):
+        col.markdown(f'**{title}**')
+        col.markdown(f'#### {state[key]}')
+    st.caption(state['reason'] + ' These states do not assume whether you already own BTC. '
+               'HOLD / MONITOR means no model exit trigger, not a guarantee against losses.')
+    st.markdown('**AI predictions — separate model outlook**')
+    if not fresh:
+        st.info('Predictions are withheld because the latest completed UTC candle has not passed freshness validation.')
+    else:
+        try:
+            outlook=forecasts(daily)
+            if outlook.empty:
+                st.info('No eligible cycle-aware forecasts for the latest candle.')
+            else:
+                cols=st.columns(len(outlook))
+                for col,(_,prediction) in zip(cols,outlook.sort_values('Horizon (days)').iterrows()):
+                    with col:
+                        horizon=int(prediction['Horizon (days)'])
+                        direction={'Up':'Bullish','Down':'Bearish','Flat':'Neutral'}.get(prediction['Direction'],'Unavailable')
+                        st.metric(f'{horizon}-day prediction',direction,
+                                  f"{prediction['Model return (%)']:+.1f}% model estimate",delta_color='off')
+                        st.caption(f"Target candle: {prediction['Target candle']}")
+                st.caption('Uncalibrated cycle-aware Random Forest estimates, not probabilities or price targets. '
+                           'Agreement between model horizons is not independent confirmation of a trade.')
+        except (ValueError,KeyError,TypeError,IndexError) as exc:
+            st.warning(f'Current AI forecast unavailable: {exc}')
+    st.markdown('**What could change the signal?**')
+    st.markdown('- **Buy confirmation:** sustained recovery strength, RSI recovery, and price above a rising 30-day average after accumulation.\n'
+                '- **Sell / exit watch:** sustained high distribution plus trend breakdown or overheating.\n'
+                '- **Accumulate zone:** may persist during further price declines; it is not a bottom prediction.')
 
 
 def render_adaptive_calendar(daily, latest, fresh):
-    st.subheader('Adaptive entry / exit intelligence — experimental')
-    st.caption('Two stages: early accumulation and recovery confirmation; exit conditions are independent. All historical signals use data available at that candle. Read-only; no orders.')
     x=adaptive_signals(daily)
     recent=x.loc[x.date.ge(pd.Timestamp('2026-11-03'))].copy()
     if recent.empty:
         st.info('No completed current-cycle candles available.')
         return
+    summary_tab, research_tab = st.tabs(['Simple signals & predictions', 'Detailed research & backtesting'])
+    with summary_tab:
+        render_decision_overview(x,daily,fresh)
     now=recent.iloc[-1]
-    if not fresh:
-        st.warning('This is a historical snapshot, not verified current conditions.')
-    labels=[('Early accumulation',now.early_confirmed),('Recovery confirmation',now.recovery_entry_event),('Exit conditions',now.exit_confirmed)]
-    columns=st.columns(3)
-    for col,(name,on) in zip(columns,labels):
-        col.metric(name,'Confirmed' if on else 'Not confirmed')
-    st.caption('Recovery confirmation also requires an early-accumulation episode in the preceding 180 days. An isolated recovery condition does not automatically constitute an entry.')
-    checks=[('Accumulation >= 65',now.accumulation,now.accumulation>=65),
-            ('Drawdown <= -20%',now.drawdown_pct,now.drawdown_pct<=-20),
-            ('Weekly RSI <= 35 OR recovery strength <= 30',now.weekly_rsi14,
-             now.weekly_rsi14<=35 or now.recovery_strength<=30),
-            ('Distribution < 65',now.distribution,now.distribution<65),
-            ('Recovery strength >= 50',now.recovery_strength,now.recovery_strength>=50),
-            ('Weekly RSI 35–70',now.weekly_rsi14,35<=now.weekly_rsi14<=70),
-            ('Price above rising SMA30',now.close,bool(now.trend_recovered)),
-            ('Exit: distribution >=70',now.distribution,now.distribution>=70),
-            ('Exit: breakdown OR RSI >70',now.weekly_rsi14,bool(now.trend_breakdown or now.weekly_rsi14>70))]
-    st.dataframe(pd.DataFrame([{'Condition':k,'Observed':round(float(v),1) if pd.notna(v) else None,'Met':bool(ok)}
-                               for k,v,ok in checks]),hide_index=True,use_container_width=True)
-    st.caption('Stage/exit confirmation requires two consecutive completed daily candles. Research thresholds are provisional, not optimized or proven. An oversold RSI can stay low while price declines.')
-    render_adaptive_ai(daily,fresh)
-    st.subheader('Observed 2026-cycle signals')
-    events=recent.loc[recent[['early_event','recovery_entry_event','exit_event']].any(axis=1)].copy()
-    if events.empty:
-        st.info('No confirmed NEW stage-change event yet since November 3, 2026. No future transaction date is assigned.')
-    else:
-        records=[]
-        for _,r in events.iterrows():
-            for key,label in [('early_event','Early accumulation'),('recovery_entry_event','Recovery confirmation'),('exit_event','Exit conditions')]:
-                if r[key]: records.append({'UTC signal candle':r.date.date(),'Condition':label,'BTC close ($)':round(r.close,2)})
-        st.dataframe(pd.DataFrame(records).iloc[::-1],hide_index=True,use_container_width=True)
-    fig=go.Figure()
-    fig.add_trace(go.Scatter(x=recent.date,y=recent.close,mode='lines',name='BTC close',line=dict(width=2)))
-    for key,label,color,symbol in [('early_event','Early accumulation','#eab308','circle'),
-                                   ('recovery_entry_event','Recovery confirmed','#16a34a','triangle-up'),
-                                   ('exit_event','Exit conditions','#dc2626','triangle-down')]:
-        e=recent.loc[recent[key]]
-        if not e.empty:
-            fig.add_trace(go.Scatter(x=e.date,y=e.close,mode='markers',name=label,marker=dict(color=color,size=13,symbol=symbol),
-                                    hovertemplate='%{x|%Y-%m-%d}<br>BTC $%{y:,.2f}<extra>'+label+'</extra>'))
-    fig.update_layout(xaxis_title='Completed candle (UTC)',yaxis_title='BTC close ($)',hovermode='x unified')
-    st.plotly_chart(fig,use_container_width=True)
-    st.caption('Markers are stage observations, not fills, exact bottoms or tops. Signals change with future completed candles; no future dates are forecast.')
-    st.divider()
-    st.subheader('Historical validation — common election-to-election windows')
-    st.caption('Compare all three original calendar rules against early accumulation and recovery confirmation on identical completed cycles. Initial $10,000 per cycle, no contributions, cash earns 0%, fees on both sides, no taxes. All hypothetical fills occur at NEXT completed daily close; ending BTC is marked to market, not sold.')
-    fee=st.selectbox('Test transaction fee per side',[0.0025,0.005,0.01],index=1,format_func=lambda v:f'{v:.2%}',key='adaptive_fee')
-    history,curves,trades=adaptive_backtest(x,fee)
-    if history.empty:
-        st.warning('No complete historical election-to-election windows in the loaded data. A fair strategy comparison cannot be shown.')
-        return
-    names=list(CONFIGS)+['Early accumulation','Recovery confirmation']
-    selected=st.multiselect('Strategies to compare',names,default=names,key='adaptive_comparison')
-    displayed=history.loc[history.Strategy.isin(selected)].copy()
-    if displayed.empty:
-        st.info('Select at least one strategy.')
-        return
-    st.dataframe(displayed,hide_index=True,use_container_width=True,column_config={
-        'Final ($)':st.column_config.NumberColumn(format='$%.2f'),
-        'Growth (x)':st.column_config.NumberColumn(format='%.2fx'),
-        'Annualized return (%)':st.column_config.NumberColumn(format='%.2f%%'),
-        'Max drawdown (%)':st.column_config.NumberColumn(format='%.2f%%')})
-    plot=curves.loc[curves.Strategy.isin(selected)].copy()
-    chosen_cycle=st.selectbox('Cycle to chart',sorted(plot.Cycle.unique()),key='adaptive_cycle')
-    fig=px.line(plot.loc[plot.Cycle.eq(chosen_cycle)],x='Date',y='Value ($)',color='Strategy',
-                title=f'Portfolio value: {chosen_cycle} to next midterm')
-    fig.update_layout(hovermode='x unified');fig.update_xaxes(rangeslider_visible=True)
-    st.plotly_chart(fig,use_container_width=True)
-    if not trades.empty:
-        with st.expander('Historical simulated transactions (next-close fills)'):
-            st.dataframe(trades.loc[trades.Strategy.isin(selected)],hide_index=True,use_container_width=True)
-    st.warning('Research-only comparison. The adaptive thresholds were chosen heuristically, are not out-of-sample validated, and may never generate an exit. No AI forecasts are backfilled into historical decisions. This test does not establish superior future performance.')
-    render_robustness(daily,x,fee)
+    with research_tab:
+        st.caption('Two-stage mechanical signals; exit conditions are independent. Read-only; no orders.')
+        labels=[('Early accumulation',now.early_confirmed),('Recovery confirmation',now.recovery_entry_event),('Exit conditions',now.exit_confirmed)]
+        columns=st.columns(3)
+        for col,(name,on) in zip(columns,labels):
+            col.metric(name,'Confirmed' if on else 'Not confirmed')
+        st.caption('Recovery confirmation also requires an early-accumulation episode in the preceding 180 days. An isolated recovery condition does not automatically constitute an entry.')
+        checks=[('Accumulation >= 65',now.accumulation,now.accumulation>=65),
+                ('Drawdown <= -20%',now.drawdown_pct,now.drawdown_pct<=-20),
+                ('Weekly RSI <= 35 OR recovery strength <= 30',now.weekly_rsi14,
+                 now.weekly_rsi14<=35 or now.recovery_strength<=30),
+                ('Distribution < 65',now.distribution,now.distribution<65),
+                ('Recovery strength >= 50',now.recovery_strength,now.recovery_strength>=50),
+                ('Weekly RSI 35–70',now.weekly_rsi14,35<=now.weekly_rsi14<=70),
+                ('Price above rising SMA30',now.close,bool(now.trend_recovered)),
+                ('Exit: distribution >=70',now.distribution,now.distribution>=70),
+                ('Exit: breakdown OR RSI >70',now.weekly_rsi14,bool(now.trend_breakdown or now.weekly_rsi14>70))]
+        st.dataframe(pd.DataFrame([{'Condition':k,'Observed':round(float(v),1) if pd.notna(v) else None,'Met':bool(ok)}
+                                   for k,v,ok in checks]),hide_index=True,use_container_width=True)
+        st.caption('Stage/exit confirmation requires two consecutive completed daily candles. Research thresholds are provisional, not optimized or proven. An oversold RSI can stay low while price declines.')
+        st.subheader('Observed 2026-cycle signals')
+        events=recent.loc[recent[['early_event','recovery_entry_event','exit_event']].any(axis=1)].copy()
+        if events.empty:
+            st.info('No confirmed NEW stage-change event yet since November 3, 2026. No future transaction date is assigned.')
+        else:
+            records=[]
+            for _,r in events.iterrows():
+                for key,label in [('early_event','Early accumulation'),('recovery_entry_event','Recovery confirmation'),('exit_event','Exit conditions')]:
+                    if r[key]: records.append({'UTC signal candle':r.date.date(),'Condition':label,'BTC close ($)':round(r.close,2)})
+            st.dataframe(pd.DataFrame(records).iloc[::-1],hide_index=True,use_container_width=True)
+        fig=go.Figure()
+        fig.add_trace(go.Scatter(x=recent.date,y=recent.close,mode='lines',name='BTC close',line=dict(width=2)))
+        for key,label,color,symbol in [('early_event','Early accumulation','#eab308','circle'),
+                                       ('recovery_entry_event','Recovery confirmed','#16a34a','triangle-up'),
+                                       ('exit_event','Exit conditions','#dc2626','triangle-down')]:
+            e=recent.loc[recent[key]]
+            if not e.empty:
+                fig.add_trace(go.Scatter(x=e.date,y=e.close,mode='markers',name=label,marker=dict(color=color,size=13,symbol=symbol),
+                                        hovertemplate='%{x|%Y-%m-%d}<br>BTC $%{y:,.2f}<extra>'+label+'</extra>'))
+        fig.update_layout(xaxis_title='Completed candle (UTC)',yaxis_title='BTC close ($)',hovermode='x unified')
+        st.plotly_chart(fig,use_container_width=True)
+        st.caption('Markers are stage observations, not fills, exact bottoms or tops. Signals change with future completed candles; no future dates are forecast.')
+        st.divider()
+        st.subheader('Historical validation — common election-to-election windows')
+        st.caption('Compare all three original calendar rules against early accumulation and recovery confirmation on identical completed cycles. Initial $10,000 per cycle, no contributions, cash earns 0%, fees on both sides, no taxes. All hypothetical fills occur at NEXT completed daily close; ending BTC is marked to market, not sold.')
+        fee=st.selectbox('Test transaction fee per side',[0.0025,0.005,0.01],index=1,format_func=lambda v:f'{v:.2%}',key='adaptive_fee')
+        history,curves,trades=adaptive_backtest(x,fee)
+        if history.empty:
+            st.warning('No complete historical election-to-election windows in the loaded data. A fair strategy comparison cannot be shown.')
+            return
+        names=list(CONFIGS)+['Early accumulation','Recovery confirmation']
+        selected=st.multiselect('Strategies to compare',names,default=names,key='adaptive_comparison')
+        displayed=history.loc[history.Strategy.isin(selected)].copy()
+        if displayed.empty:
+            st.info('Select at least one strategy.')
+            return
+        st.dataframe(displayed,hide_index=True,use_container_width=True,column_config={
+            'Final ($)':st.column_config.NumberColumn(format='$%.2f'),
+            'Growth (x)':st.column_config.NumberColumn(format='%.2fx'),
+            'Annualized return (%)':st.column_config.NumberColumn(format='%.2f%%'),
+            'Max drawdown (%)':st.column_config.NumberColumn(format='%.2f%%')})
+        plot=curves.loc[curves.Strategy.isin(selected)].copy()
+        chosen_cycle=st.selectbox('Cycle to chart',sorted(plot.Cycle.unique()),key='adaptive_cycle')
+        fig=px.line(plot.loc[plot.Cycle.eq(chosen_cycle)],x='Date',y='Value ($)',color='Strategy',
+                    title=f'Portfolio value: {chosen_cycle} to next midterm')
+        fig.update_layout(hovermode='x unified');fig.update_xaxes(rangeslider_visible=True)
+        st.plotly_chart(fig,use_container_width=True)
+        if not trades.empty:
+            with st.expander('Historical simulated transactions (next-close fills)'):
+                st.dataframe(trades.loc[trades.Strategy.isin(selected)],hide_index=True,use_container_width=True)
+        st.warning('Research-only comparison. The adaptive thresholds were chosen heuristically, are not out-of-sample validated, and may never generate an exit. No AI forecasts are backfilled into historical decisions. This test does not establish superior future performance.')
+        render_robustness(daily,x,fee)
 
 def main():
     st.set_page_config(page_title='Macro Cycle Intelligence', layout='wide')
