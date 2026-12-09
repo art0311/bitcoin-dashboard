@@ -445,6 +445,181 @@ def render_decision_overview(signals, daily, fresh):
                 '- **Accumulate zone:** may persist during further price declines; it is not a bottom prediction.')
 
 
+
+
+# Phase 9J Step 6: point-in-time market-state map with explicitly retrospective
+# reference lows/highs. No revised historical rules or artificial future dates.
+def build_zone_map(signals, start, end):
+    """Derive state from chronological signals; never from later price extrema."""
+    x=signals.loc[signals.date.between(start,end)].copy().reset_index(drop=True)
+    if x.empty:
+        return x,pd.DataFrame()
+    phase='HOLD / WAIT'
+    phases=[]
+    for _,r in x.iterrows():
+        # Confirmed conditions represent what was known at this candle close.
+        if bool(r.exit_event):
+            phase='SELL / EXIT WATCH'
+        elif bool(r.recovery_entry_event):
+            phase='BUY CONFIRMED'
+        elif bool(r.early_confirmed):
+            phase='BUY / ACCUMULATE'
+        elif phase=='BUY CONFIRMED':
+            phase='HOLD / MONITOR'
+        elif phase=='BUY / ACCUMULATE':
+            phase='HOLD / WAIT'
+        elif phase=='SELL / EXIT WATCH':
+            phase='HOLD / WAIT'
+        phases.append(phase)
+    x['Zone']=phases
+    blocks=[]
+    for _,g in x.groupby(x.Zone.ne(x.Zone.shift()).cumsum(),sort=False):
+        blocks.append({'Zone':g.Zone.iloc[0], 'Start (UTC)':g.date.iloc[0].date(),
+                       'End (UTC)':g.date.iloc[-1].date(), 'Days':len(g),
+                       'Start BTC ($)':float(g.close.iloc[0]),
+                       'End BTC ($)':float(g.close.iloc[-1])})
+    return x,pd.DataFrame(blocks)
+
+
+def render_cycle_zone_map(signals):
+    st.divider()
+    st.subheader('Cycle zone map — when did buying, holding and selling conditions appear?')
+    st.caption('Shaded areas show point-in-time **research states** from the rules already in use; '
+               'dots show first confirmed events. Historical best prices are hindsight references, '
+               'NOT signals that could have been known on those dates.')
+    cycles={'2014 cycle':'2014-11-04','2018 cycle':'2018-11-06',
+            '2022 cycle':'2022-11-08','2026 cycle (in progress)':'2026-11-03'}
+    chosen=st.selectbox('Historical cycle to inspect',list(cycles),index=2,key='zone_map_cycle')
+    start=pd.Timestamp(cycles[chosen])
+    dates=list(map(pd.Timestamp,cycles.values()))
+    next_dates=[date for date in dates if date>start]
+    complete=bool(next_dates and signals.date.iloc[-1]>=next_dates[0])
+    end=next_dates[0] if complete else signals.date.iloc[-1]
+    z,blocks=build_zone_map(signals,start,end)
+    if z.empty or z.date.iloc[0]!=start:
+        st.info('The selected cycle does not have complete starting price/indicator data.')
+        return
+    colors={'BUY / ACCUMULATE':'rgba(234,179,8,0.19)',
+            'BUY CONFIRMED':'rgba(22,163,74,0.22)',
+            'HOLD / MONITOR':'rgba(59,130,246,0.10)',
+            'HOLD / WAIT':'rgba(148,163,184,0.08)',
+            'SELL / EXIT WATCH':'rgba(220,38,38,0.18)'}
+    fig=go.Figure()
+    fig.add_trace(go.Scatter(x=z.date,y=z.close,mode='lines',name='BTC completed close',
+                             line=dict(color='#2563eb',width=2),
+                             hovertemplate='%{x|%b %d, %Y} UTC<br>Close $%{y:,.2f}<extra></extra>'))
+    for _,b in blocks.iterrows():
+        fig.add_vrect(x0=pd.Timestamp(b['Start (UTC)']),
+                      x1=pd.Timestamp(b['End (UTC)'])+pd.Timedelta(days=1),
+                      fillcolor=colors[b.Zone],line_width=0,layer='below')
+    for key,name,color,symbol in [('early_event','Early accumulation','#ca8a04','circle'),
+                                  ('recovery_entry_event','Recovery-confirmed buy','#16a34a','triangle-up'),
+                                  ('exit_event','Exit warning','#dc2626','triangle-down')]:
+        e=z.loc[z[key]]
+        if not e.empty:
+            fig.add_trace(go.Scatter(x=e.date,y=e.close,mode='markers',name=name,
+                                     marker=dict(color=color,size=12,symbol=symbol,line=dict(color='white',width=1)),
+                                     hovertemplate='%{x|%b %d, %Y} UTC<br>BTC $%{y:,.2f}<extra>'+name+'</extra>'))
+    if complete:
+        # Retrospective optimum for *this exact window*: earliest minimum close,
+        # followed by the largest closing price after that low. Not tradeable foresight.
+        lowrow=z.loc[z.close.idxmin()]
+        after=z.loc[z.date.ge(lowrow.date)]
+        highrow=after.loc[after.close.idxmax()]
+        for row,label,symbol in [(lowrow,'Hindsight lowest close','star'),
+                                  (highrow,'Hindsight highest close after low','star-diamond')]:
+            fig.add_trace(go.Scatter(x=[row.date],y=[row.close],mode='markers',name=label,
+                                     marker=dict(color='#7c3aed',symbol=symbol,size=16,line=dict(color='white',width=1)),
+                                     hovertemplate='%{x|%b %d, %Y} UTC<br>$%{y:,.2f}<extra>'+label+'</extra>'))
+    else:
+        st.warning('2026 is still unfolding. Any observed low could be replaced; no final hindsight bottom/top or future zone date is assigned.')
+    fig.update_layout(height=440,hovermode='x unified',margin=dict(t=18,b=20,l=15,r=15),
+                      xaxis_title='Completed UTC candle',yaxis_title='BTC close ($)',
+                      legend=dict(orientation='h',y=-0.32))
+    fig.update_xaxes(rangeslider_visible=True)
+    st.plotly_chart(fig,use_container_width=True)
+    st.caption('Yellow shading = accumulation, green = buy confirmation, blue = hold/monitor, '
+               'gray = wait, red = exit watch. These are experimental conditions, not investment instructions. '
+               'A zone boundary becomes known only after its confirming candle closes; no same-close execution is assumed.')
+    if not blocks.empty:
+        left,right=st.columns(2)
+        with left:
+            st.markdown('**Observed zone start and end dates**')
+            recent_blocks=blocks.iloc[::-1].head(12)
+            st.dataframe(recent_blocks,hide_index=True,use_container_width=True,
+                         column_config={'Start BTC ($)':st.column_config.NumberColumn(format='$%.2f'),
+                                        'End BTC ($)':st.column_config.NumberColumn(format='$%.2f')})
+        with right:
+            st.markdown('**Historical signal timing versus realized prices**')
+            if complete:
+                lowrow=z.loc[z.close.idxmin()]
+                highrow=z.loc[z.date.ge(lowrow.date)].sort_values(['close','date'],ascending=[False,True]).iloc[0]
+                checks=[]
+                for key,name,ref in [('early_event','First accumulate signal',lowrow),
+                                     ('recovery_entry_event','First recovery buy',lowrow),
+                                     ('exit_event','First exit warning',highrow)]:
+                    event=z.loc[z[key]]
+                    if event.empty:
+                        checks.append({'Event':name,'Signal date':'No signal','Days vs reference':None,
+                                       'Price vs reference (%)':None})
+                    else:
+                        first=event.iloc[0]
+                        checks.append({'Event':name,'Signal date':str(first.date.date()),
+                                       'Days vs reference':int((first.date-ref.date).days),
+                                       'Price vs reference (%)':100*(float(first.close)/float(ref.close)-1)})
+                st.dataframe(pd.DataFrame(checks),hide_index=True,use_container_width=True,
+                             column_config={'Price vs reference (%)':st.column_config.NumberColumn(format='%.1f%%')})
+                st.caption(f"Retrospective lowest close: {lowrow.date:%b %d, %Y} (${lowrow.close:,.2f}); "
+                           f"highest close after that low: {highrow.date:%b %d, %Y} (${highrow.close:,.2f}). "
+                           'Negative days = signal before reference, positive = after. '
+                           'These are first signals in the selected window, not hindsight-picked closest signals.')
+            else:
+                st.info('Historical signal-vs-bottom/top error is available for completed cycles only. '
+                        'For 2026, continue recording signals and compare once outcomes mature.')
+    # Historical analog timing is descriptive and conditional. It never assigns an order.
+    st.markdown('**When have these zones started in previous cycles?**')
+    analog=[]
+    events_to_show=[('early_event','Accumulate'),('recovery_entry_event','Recovery buy'),('exit_event','Exit watch')]
+    anchors=[pd.Timestamp('2014-11-04'),pd.Timestamp('2018-11-06'),
+             pd.Timestamp('2022-11-08'),pd.Timestamp('2026-11-03')]
+    for left,right in zip(anchors[:-1],anchors[1:]):
+        part=signals.loc[signals.date.between(left,right)]
+        if part.empty or part.date.iloc[0]!=left or part.date.iloc[-1]!=right:
+            continue
+        for key,label in events_to_show:
+            found=part.loc[part[key]]
+            if not found.empty:
+                d=found.date.iloc[0]
+                analog.append({'Cycle':str(left.year),'Zone':label,'First signal (UTC)':d.date(),
+                               'Days after midterm':int((d-left).days)})
+    if analog:
+        adf=pd.DataFrame(analog)
+        st.dataframe(adf,hide_index=True,use_container_width=True)
+        estimates=[]
+        base=anchors[-1]
+        for _,label in events_to_show:
+            a=adf.loc[adf.Zone.eq(label),'Days after midterm']
+            if len(a)<2: continue
+            offsets=sorted(a.astype(int).tolist())
+            med=int(np.median(offsets))
+            estimates.append({'Zone':label,'Past cycles with signal':len(offsets),
+                              'Earliest analog':(base+pd.Timedelta(days=min(offsets))).date(),
+                              'Median analog':(base+pd.Timedelta(days=med)).date(),
+                              'Latest analog':(base+pd.Timedelta(days=max(offsets))).date()})
+        if estimates:
+            st.markdown('**2026 calendar analog — illustrative, NOT a forecast**')
+            st.dataframe(pd.DataFrame(estimates),hide_index=True,use_container_width=True)
+            st.caption('Dates shift prior-cycle first-signal offsets onto November 3, 2026. '
+                       'Only two or three historical cycles may contribute; any forecast precision would be misleading. '
+                       'These dates can be in the past or future and do not supersede observed current-cycle signals. '
+                       'They are not validated predictions, market-bottom dates, or trading instructions.')
+    else:
+        st.info('Not enough complete historical cycles to derive timing analogs.')
+    st.caption('Rules and thresholds are unchanged by this chart. Selecting a cycle is a visual research comparison, '
+               'not tuning or evidence of forecast accuracy. Genuine prediction-error tracking requires saving '
+               'dated, forward-looking estimates before their targets occur.')
+
+
 def render_adaptive_calendar(daily, latest, fresh):
     x=adaptive_signals(daily)
     recent=x.loc[x.date.ge(pd.Timestamp('2026-11-03'))].copy()
@@ -454,6 +629,7 @@ def render_adaptive_calendar(daily, latest, fresh):
     summary_tab, research_tab = st.tabs(['Simple signals & predictions', 'Detailed research & backtesting'])
     with summary_tab:
         render_decision_overview(x,daily,fresh)
+        render_cycle_zone_map(x)
     now=recent.iloc[-1]
     with research_tab:
         st.caption('Two-stage mechanical signals; exit conditions are independent. Read-only; no orders.')
