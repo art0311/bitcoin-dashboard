@@ -406,7 +406,7 @@ def render_decision_overview(signals, daily, fresh):
     """Human-readable summary. Current AI is separate from mechanical technical states."""
     last=signals.iloc[-1]
     state=adaptive_decision_snapshot(signals)
-    st.subheader('Market signal dashboard — Phase 9J Step 7')
+    st.subheader('Market signal dashboard — Phase 9J Step 8')
     st.caption(f'BTC observation: {last.date:%b %d, %Y} UTC close at ${last.close:,.2f}. '
                'Research states, not individualized trading instructions or certainty of a bottom/top.')
     if not fresh:
@@ -728,6 +728,129 @@ def render_timing_accuracy(signals):
                'The first exit is deliberately measured after the cycle low; this is a retrospective '
                'diagnostic convention, NOT an executable selection rule. '               'Only three completed cycles are available; these observations cannot validate predictions.')
 
+# Phase 9J Step 8: dated, read-only historical analog scenario windows.
+# These are NOT fitted price forecasts or persisted predictions.
+def historical_zone_analog(signals):
+    """First qualifying events in each complete midterm cycle, using only old cycles."""
+    boundaries=pd.to_datetime(['2014-11-04','2018-11-06','2022-11-08','2026-11-03'])
+    event_types=[('early_event','Accumulate'),
+                 ('recovery_entry_event','Recovery buy'),
+                 ('exit_event','Exit watch')]
+    rows=[]
+    for start,end in zip(boundaries[:-1],boundaries[1:]):
+        cycle=signals.loc[(signals.date>=start)&(signals.date<end)]
+        expected_days=(end-start).days
+        if (len(cycle)!=expected_days or cycle.empty or cycle.date.iloc[0]!=start
+                or cycle.date.iloc[-1]!=end-pd.Timedelta(days=1)):
+            continue
+        for col,label in event_types:
+            found=cycle.loc[cycle[col]]
+            if not found.empty:
+                first=found.date.iloc[0]
+                rows.append({'Cycle':int(start.year),'Stage':label,
+                             'Offset':int((first-start).days)})
+    historical=pd.DataFrame(rows,columns=['Cycle','Stage','Offset'])
+    if historical.empty:
+        return historical,pd.DataFrame()
+    base=pd.Timestamp('2026-11-03')
+    outlook=[]
+    for label in ['Accumulate','Recovery buy','Exit watch']:
+        sample=historical.loc[historical.Stage.eq(label),'Offset'].astype(int)
+        if len(sample)<2:
+            continue
+        offsets=sample.sort_values().to_numpy()
+        outlook.append({'Stage':label,'Cycles observed':len(sample),
+                        'Earliest':base+pd.Timedelta(days=int(offsets[0])),
+                        'Middle':base+pd.Timedelta(days=int(np.median(offsets))),
+                        'Latest':base+pd.Timedelta(days=int(offsets[-1]))})
+    return historical,pd.DataFrame(outlook)
+
+
+def render_forward_cycle_outlook(signals, fresh):
+    """Simple schedule analog; observed signals always take precedence over analog dates."""
+    st.divider()
+    st.subheader('2026–2030 cycle outlook — historical timing scenarios')
+    st.caption('Projected **date windows** are formed from first signals in completed 2014, 2018, '
+               'and 2022 cycles. They are not a fitted probability forecast, price forecast, '
+               'or buy/sell instruction. A band can expire without a signal.')
+    history,windows=historical_zone_analog(signals)
+    if windows.empty:
+        st.info('Fewer than two complete historical observations for each stage. No timing windows can be estimated.')
+        return
+    base=pd.Timestamp('2026-11-03')
+    last=signals.date.iloc[-1]
+    current=signals.loc[signals.date.ge(base)]
+    stage_cols={'Accumulate':'early_event','Recovery buy':'recovery_entry_event','Exit watch':'exit_event'}
+    observed={}
+    for stage,col in stage_cols.items():
+        seen=current.loc[current[col]]
+        observed[stage]=seen.date.iloc[0] if not seen.empty else None
+    colors={'Accumulate':'#d8a51b','Recovery buy':'#16a34a','Hold / monitor':'#3b82f6','Exit watch':'#dc2626'}
+    fig=go.Figure()
+    chart_rows=['Exit watch','Hold / monitor','Recovery buy','Accumulate']
+    points=[]
+    for _,r in windows.iterrows():
+        fig.add_trace(go.Scatter(x=[r.Earliest,r.Latest],y=[r.Stage,r.Stage],
+                                 mode='lines',line=dict(color=colors[r.Stage],width=18),
+                                 opacity=.48,showlegend=False,
+                                 hovertemplate=f'{r.Stage} historical-analog range<br>%{{x|%b %d, %Y}}<extra></extra>'))
+        points.append((r.Middle,r.Stage,colors[r.Stage]))
+    # Hold begins only *conditional on* a recovery buy; its end is not predicted.
+    recovery=windows.loc[windows.Stage.eq('Recovery buy')]
+    if not recovery.empty:
+        rr=recovery.iloc[0]
+        hold_start=rr.Middle+pd.Timedelta(days=1)
+        points.append((hold_start,'Hold / monitor',colors['Hold / monitor']))
+    for day,stage,color in points:
+        fig.add_trace(go.Scatter(x=[day],y=[stage],mode='markers',
+                                 marker=dict(color=color,size=13,symbol='diamond'),showlegend=False,
+                                 hovertemplate='%{y}<br>Middle historical date: %{x|%b %d, %Y}<extra></extra>'))
+    for stage,day in observed.items():
+        if day is not None:
+            fig.add_trace(go.Scatter(x=[day],y=[stage],mode='markers+text',
+                                     text=['Observed'],textposition='top center',
+                                     marker=dict(symbol='circle',color='#111827',size=12,
+                                                 line=dict(color='white',width=2)),showlegend=False,
+                                     hovertemplate='Actually observed: %{x|%b %d, %Y}<extra>'+stage+'</extra>'))
+    fig.add_vline(x=last,line=dict(color='#64748b',dash='dash',width=2))
+    fig.update_layout(height=320,margin=dict(l=10,r=10,t=24,b=25),
+                      yaxis=dict(categoryorder='array',categoryarray=list(reversed(chart_rows))),
+                      xaxis=dict(title='UTC dates',range=[base,pd.Timestamp('2030-11-05')]),
+                      showlegend=False)
+    st.plotly_chart(fig,use_container_width=True)
+    rows=[]
+    for _,r in windows.iterrows():
+        actual=observed[r.Stage]
+        if actual is not None:
+            status=f'Observed {actual:%b %d, %Y}'
+        elif last>r.Latest:
+            status='Analog window passed; no event'
+        elif last>=r.Earliest:
+            status='Inside analog window; no event'
+        else:
+            status='Analog window ahead'
+        rows.append({'Stage':r.Stage,'Earlier analog':r.Earliest.date(),
+                     'Middle analog':r.Middle.date(),'Later analog':r.Latest.date(),
+                     'Past cycles':int(r['Cycles observed']),'2026 observed status':status})
+    if not recovery.empty:
+        rr=recovery.iloc[0]
+        rows.insert(2,{'Stage':'Hold / monitor',
+                       'Earlier analog':(rr.Earliest+pd.Timedelta(days=1)).date(),
+                       'Middle analog':(rr.Middle+pd.Timedelta(days=1)).date(),
+                       'Later analog':(rr.Latest+pd.Timedelta(days=1)).date(),
+                       'Past cycles':int(rr['Cycles observed']),
+                       '2026 observed status':'Conditional after recovery buy; no end date estimated'})
+    st.dataframe(pd.DataFrame(rows),hide_index=True,use_container_width=True)
+    if not fresh:
+        st.warning(f'Observed data ends {last:%b %d, %Y} UTC and is not freshness-verified. '
+                   'Treat this as a historical research snapshot, not a current cycle alert.')
+    st.caption('Diamonds = middle historical analog date. Black dots = actual 2026 rule triggers. '
+               'Bands are earliest-to-latest dates from a tiny sample, NOT statistical confidence intervals. '
+               'Hold timing is a conditional illustration (one day after recovery), not an independent '
+               'forecast. The chart refreshes with completed candles but does not save dated predictions. '
+               'Step 9 will address durable forecast history and later accuracy measurement.')
+
+
 def render_adaptive_calendar(daily, latest, fresh):
     x=adaptive_signals(daily)
     recent=x.loc[x.date.ge(pd.Timestamp('2026-11-03'))].copy()
@@ -737,6 +860,7 @@ def render_adaptive_calendar(daily, latest, fresh):
     summary_tab, research_tab = st.tabs(['Simple signals & predictions', 'Detailed research & backtesting'])
     with summary_tab:
         render_decision_overview(x,daily,fresh)
+        render_forward_cycle_outlook(x,fresh)
         render_cycle_zone_map(x)
         render_timing_accuracy(x)
     now=recent.iloc[-1]
