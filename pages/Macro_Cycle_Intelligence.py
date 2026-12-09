@@ -1,4 +1,4 @@
-"""Read-only Phase 9J staged signals and chronological validation dashboard. No live orders or database writes; read-only market data refresh."""
+"""Read-only Phase 9J staged signals, chronological validation, and robustness research."""
 from pathlib import Path
 import numpy as np
 import pandas as pd
@@ -109,7 +109,7 @@ def updated_turning_points(cycles, daily):
 ADAPTIVE_NAME = 'Adaptive Market Signals (experimental)'
 
 
-def adaptive_signals(daily):
+def adaptive_signals(daily, accumulation_min=65, recovery_min=50):
     """Historical point-in-time technical research; no present-day AI projected backward."""
     required = ['date','close','accumulation','distribution','recovery_strength','weekly_rsi14','drawdown_pct']
     missing = [c for c in required if c not in daily.columns]
@@ -126,11 +126,11 @@ def adaptive_signals(daily):
     x['trend_recovered'] = x.close.gt(x.sma30) & x.sma30_rising
     x['trend_breakdown'] = x.close.lt(x.sma30) & ~x.sma30_rising
     # Stage 1 identifies depressed/oversold conditions, NOT a confirmed bottom.
-    x['early_ready'] = (x.accumulation.ge(65) & x.drawdown_pct.le(-20)
+    x['early_ready'] = (x.accumulation.ge(accumulation_min) & x.drawdown_pct.le(-20)
                         & x.distribution.lt(65)
                         & (x.weekly_rsi14.le(35) | x.recovery_strength.le(30)))
     # Stage 2 looks for recovery; no requirement that an accumulation score remains high.
-    x['recovery_ready'] = (x.recovery_strength.ge(50)
+    x['recovery_ready'] = (x.recovery_strength.ge(recovery_min)
                            & x.weekly_rsi14.ge(35) & x.weekly_rsi14.le(70)
                            & x.trend_recovered & x.distribution.lt(65))
     x['exit_ready'] = x.distribution.ge(70) & (x.trend_breakdown | x.weekly_rsi14.gt(70))
@@ -218,6 +218,136 @@ def adaptive_backtest(x, fee):
             chart['Cycle']=str(left.year); curves.append(chart); trades.extend(events)
     return pd.DataFrame(summary), pd.concat(curves,ignore_index=True) if curves else pd.DataFrame(), pd.DataFrame(trades)
 
+
+
+# Phase 9J Step 4: descriptive forward-outcome diagnostics and threshold robustness.
+# Forward outcomes are retrospective measurements, NEVER forecasts or trade fills.
+def adaptive_forward_outcomes(signals, horizons=(30, 90, 180)):
+    """Measure next-close entry prices and subsequent observed close-to-close outcomes.
+
+    For a signal on T, hypothetical entry is T+1. A h-day result requires the
+    observed candle on T+1+h. Partial current-cycle outcomes are censored.
+    The interim adverse excursion uses daily *closing* prices, not intraday lows.
+    """
+    x=signals.reset_index(drop=True)
+    events=[('Early accumulation','early_event'),
+            ('Recovery confirmation','recovery_entry_event'),
+            ('Distribution / exit','exit_event')]
+    records=[]
+    for name,key in events:
+        for signal_i in np.flatnonzero(x[key].to_numpy(dtype=bool)):
+            signal=x.iloc[signal_i]
+            for horizon in horizons:
+                end_i=signal_i+1+horizon
+                eligible=end_i<len(x)
+                entry_i=signal_i+1
+                base={'Signal':name,'Signal date':signal.date.date(),
+                      'Signal close ($)':float(signal.close),
+                      'Horizon (days)':horizon,'Status':'Observed' if eligible else 'Pending / censored',
+                      'Entry close T+1 ($)':float(x.close.iloc[entry_i]) if entry_i<len(x) else np.nan,
+                      'Forward return (%)':np.nan,'Worst interim close (%)':np.nan,
+                      'Best interim close (%)':np.nan}
+                if eligible:
+                    entry=float(x.close.iloc[entry_i])
+                    path=x.close.iloc[entry_i:end_i+1].astype(float)
+                    base['Forward return (%)']=100*(float(path.iloc[-1])/entry-1)
+                    base['Worst interim close (%)']=100*(float(path.min())/entry-1)
+                    base['Best interim close (%)']=100*(float(path.max())/entry-1)
+                records.append(base)
+    return pd.DataFrame(records,columns=['Signal','Signal date','Signal close ($)',
+         'Horizon (days)','Status','Entry close T+1 ($)','Forward return (%)',
+         'Worst interim close (%)','Best interim close (%)'])
+
+
+def adaptive_sensitivity(daily, fee):
+    """Small PREDECLARED 3x3 neighborhood around the original fixed thresholds.
+
+    Every variant shares the same completed election windows, fee and fill rule.
+    This is an in-sample fragility diagnostic, NOT a parameter optimizer.
+    """
+    rows=[]
+    for accumulation_min in (60,65,70):
+        for recovery_min in (45,50,55):
+            signals=adaptive_signals(daily,accumulation_min,recovery_min)
+            for left,right in zip(pd.to_datetime(['2014-11-04','2018-11-06','2022-11-08']),
+                                  pd.to_datetime(['2018-11-06','2022-11-08','2026-11-03'])):
+                for strategy in ('Early accumulation','Recovery confirmation'):
+                    result,_=_simulate_cycle(signals,left,right,strategy,fee)
+                    if result is not None:
+                        rows.append({'Accumulation threshold':accumulation_min,
+                                     'Recovery threshold':recovery_min,
+                                     'Cycle':str(left.year),'Strategy':strategy,
+                                     'Growth (x)':result['Growth (x)'],
+                                     'Max drawdown (%)':result['Max drawdown (%)'],
+                                     'Entered':result['Entered'],
+                                     'Exited fully':result['Exited fully'],
+                                     'Trades':result['Trades']})
+    return pd.DataFrame(rows)
+
+
+def render_robustness(daily, signals, fee):
+    st.divider()
+    st.subheader('Signal quality & robustness — Phase 9J Step 4')
+    st.caption('Retrospective research only. Outcomes are measured from the NEXT completed daily close after the signal. '
+               'Open 2026-cycle outcomes are withheld until their full horizon has elapsed. '
+               'Overlapping observations are dependent, and these thresholds were not selected out of sample.')
+    outcomes=adaptive_forward_outcomes(signals)
+    if outcomes.empty:
+        st.info('No historical stage-change events are available to evaluate.')
+    else:
+        observed=outcomes[outcomes.Status.eq('Observed')]
+        summary=[]
+        for (signal,horizon),group in observed.groupby(['Signal','Horizon (days)'],sort=False):
+            summary.append({'Signal':signal,'Horizon (days)':horizon,
+                            'Observations':len(group),
+                            'Median forward return (%)':group['Forward return (%)'].median(),
+                            'Positive outcomes (%)':100*group['Forward return (%)'].gt(0).mean(),
+                            'Median worst interim close (%)':group['Worst interim close (%)'].median()})
+        st.markdown('**Historical forward outcomes after signals**')
+        if summary:
+            st.dataframe(pd.DataFrame(summary),hide_index=True,use_container_width=True,
+                         column_config={c:st.column_config.NumberColumn(format='%.2f%%') for c in
+                            ['Median forward return (%)','Positive outcomes (%)','Median worst interim close (%)']})
+        else:
+            st.info('No events have yet matured into complete forward observations.')
+        with st.expander('Individual signal follow-through, including pending observations'):
+            st.dataframe(outcomes.sort_values(['Signal date','Horizon (days)'],ascending=[False,True]),
+                         hide_index=True,use_container_width=True)
+        st.caption('A positive return after an exit signal means BTC appreciated after the warning; it is not a profitable short trade. '
+                   'Worst interim close is measured relative to the next-candle entry close, not the candle low.')
+
+    st.markdown('**Threshold sensitivity: neighboring entry rules**')
+    st.caption('Fixed settings tested: accumulation score 60 / 65 / 70 and recovery score 45 / 50 / 55. '
+               'Other rules and exit conditions remain unchanged. These are historical stress tests, not suggested new thresholds.')
+    sensitivity=adaptive_sensitivity(daily,fee)
+    if sensitivity.empty:
+        st.info('Complete election-to-election windows are unavailable for sensitivity testing.')
+        return
+    strategy=st.selectbox('Adaptive strategy to stress-test',
+                          ['Early accumulation','Recovery confirmation'],key='adaptive_robust_strategy')
+    cycle=st.selectbox('Cycle for sensitivity comparison',
+                       sorted(sensitivity.Cycle.unique()),key='adaptive_robust_cycle')
+    selected=sensitivity[sensitivity.Strategy.eq(strategy)&sensitivity.Cycle.eq(cycle)].copy()
+    selected['Baseline rules']=selected['Accumulation threshold'].eq(65) & selected['Recovery threshold'].eq(50)
+    st.dataframe(selected,hide_index=True,use_container_width=True,
+                 column_config={'Growth (x)':st.column_config.NumberColumn(format='%.2fx'),
+                                'Max drawdown (%)':st.column_config.NumberColumn(format='%.2f%%')})
+    fig=px.line(selected.sort_values(['Accumulation threshold','Recovery threshold']),
+                x='Recovery threshold',y='Growth (x)',color='Accumulation threshold',markers=True,
+                title=f'In-sample sensitivity: {strategy}, {cycle} cycle')
+    fig.update_layout(hovermode='x unified')
+    st.plotly_chart(fig,use_container_width=True)
+    grouped=sensitivity.groupby(['Strategy','Accumulation threshold','Recovery threshold'],as_index=False).agg(
+        Cycles=('Cycle','nunique'),
+        **{'Worst cycle growth (x)':('Growth (x)','min'),
+           'Median cycle growth (x)':('Growth (x)','median'),
+           'Cycles entered':('Entered','sum'),
+           'Cycles fully exited':('Exited fully','sum')})
+    with st.expander('Across-cycle sensitivity summary (all nine settings)'):
+        st.dataframe(grouped,hide_index=True,use_container_width=True)
+    st.warning('Sensitivity is IN SAMPLE: nine nearby parameter sets were examined on the same historical cycles. '
+               'This is not forward validation and does not establish a winning strategy or reliably predict future entries/exits. '
+               'Unentered strategies remain cash; unexited BTC remains marked to market. No trades are generated.')
 
 def render_adaptive_ai(daily, fresh):
     """Show fresh forecasts separately; never apply today's predictions to past cycles."""
@@ -322,6 +452,7 @@ def render_adaptive_calendar(daily, latest, fresh):
         with st.expander('Historical simulated transactions (next-close fills)'):
             st.dataframe(trades.loc[trades.Strategy.isin(selected)],hide_index=True,use_container_width=True)
     st.warning('Research-only comparison. The adaptive thresholds were chosen heuristically, are not out-of-sample validated, and may never generate an exit. No AI forecasts are backfilled into historical decisions. This test does not establish superior future performance.')
+    render_robustness(daily,x,fee)
 
 def main():
     st.set_page_config(page_title='Macro Cycle Intelligence', layout='wide')
