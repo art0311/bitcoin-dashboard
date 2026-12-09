@@ -1,0 +1,49 @@
+name: BTC Macro Cycle Snapshot - DEV Preflight
+
+# Install on feature/coinglass-api at .github/workflows/macro-cycle-snapshot-preflight.yml
+# No schedule yet. First validate dry-run and SQL schema, then enable save manually.
+on:
+  push:
+    branches:
+      - feature/coinglass-api
+    paths:
+      - 'macro_cycle_snapshot_job.py'
+      - 'macro_cycle_live.py'
+      - 'pages/Macro_Cycle_Intelligence.py'
+      - '.github/workflows/macro-cycle-snapshot-preflight.yml'
+  workflow_dispatch:
+    inputs:
+      mode:
+        description: 'Dry-run first; save needs Supabase table and secrets'
+        required: true
+        type: choice
+        default: dry_run
+        options:
+          - dry_run
+          - save
+permissions:
+  contents: read
+concurrency:
+  group: btc-macro-snapshot-dev
+  cancel-in-progress: false
+jobs:
+  snapshot:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    env:
+      SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
+      SUPABASE_KEY: ${{ secrets.SUPABASE_KEY }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - name: Install dependencies
+        run: python -m pip install --disable-pip-version-check pandas numpy plotly streamlit scikit-learn yfinance
+      - name: Compile job and dashboard
+        run: python -m py_compile macro_cycle_snapshot_job.py macro_cycle_live.py pages/Macro_Cycle_Intelligence.py
+      - name: Verify latest UTC candle and preview future-only forecasts
+        run: python macro_cycle_snapshot_job.py
+      - name: Save once validated (append-only, idempotent)
+        if: inputs.mode == 'save'
+        run: python macro_cycle_snapshot_job.py --save
