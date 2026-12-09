@@ -7,12 +7,13 @@ name: BTC Macro Cycle Snapshot - Manual Test
   workflow_dispatch:
     inputs:
       mode:
-        description: 'dry_run = preview only; save = append validated snapshots to Supabase'
+        description: 'dry_run = strict check; historical_preview = stale-data calculation only; save = verified Supabase insert'
         required: true
         type: choice
         default: dry_run
         options:
           - dry_run
+          - historical_preview
           - save
 
 permissions:
@@ -56,6 +57,10 @@ jobs:
       - name: Dry run - no database writes
         if: inputs.mode == 'dry_run'
         run: python macro_cycle_snapshot_job.py --allow-missing-candle
+
+      - name: Historical preview - calculations only, NEVER writes
+        if: inputs.mode == 'historical_preview'
+        run: python macro_cycle_snapshot_job.py --preview-stale
 
       - name: Save validated forward snapshots (manual only)
         if: inputs.mode == 'save'
