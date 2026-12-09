@@ -1,7 +1,7 @@
 name: BTC Macro Cycle Snapshot - DEV Preflight
 
 # Install on feature/coinglass-api at .github/workflows/macro-cycle-snapshot-preflight.yml
-# No schedule yet. First validate dry-run and SQL schema, then enable save manually.
+# No schedule or save capability yet. Dry-run only until SQL schema is verified.
 on:
   push:
     branches:
@@ -12,15 +12,7 @@ on:
       - 'pages/Macro_Cycle_Intelligence.py'
       - '.github/workflows/macro-cycle-snapshot-preflight.yml'
   workflow_dispatch:
-    inputs:
-      mode:
-        description: 'Dry-run first; save needs Supabase table and secrets'
-        required: true
-        type: choice
-        default: dry_run
-        options:
-          - dry_run
-          - save
+
 permissions:
   contents: read
 concurrency:
@@ -30,9 +22,6 @@ jobs:
   snapshot:
     runs-on: ubuntu-latest
     timeout-minutes: 20
-    env:
-      SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
-      SUPABASE_KEY: ${{ secrets.SUPABASE_KEY }}
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
@@ -43,7 +32,6 @@ jobs:
       - name: Compile job and dashboard
         run: python -m py_compile macro_cycle_snapshot_job.py macro_cycle_live.py pages/Macro_Cycle_Intelligence.py
       - name: Verify latest UTC candle and preview future-only forecasts
-        run: python macro_cycle_snapshot_job.py
-      - name: Save once validated (append-only, idempotent)
-        if: inputs.mode == 'save'
-        run: python macro_cycle_snapshot_job.py --save
+        # A delayed upstream candle is an explicit no-write SKIPPED_DATA result.
+        # Other failures (invalid source, source mismatch, missing columns, etc.) still fail.
+        run: python macro_cycle_snapshot_job.py --allow-missing-candle
