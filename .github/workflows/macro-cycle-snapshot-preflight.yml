@@ -1,7 +1,7 @@
 name: BTC Macro Cycle Snapshot - DEV Preflight
 
-# Install on feature/coinglass-api at .github/workflows/macro-cycle-snapshot-preflight.yml
-# No schedule or save capability yet. Dry-run only until SQL schema is verified.
+# DEV only. Pushes never write forecasts. Explicit manual save uses the
+# existing Supabase service-role secret and fail-closed candle validation.
 on:
   push:
     branches:
@@ -12,26 +12,53 @@ on:
       - 'pages/Macro_Cycle_Intelligence.py'
       - '.github/workflows/macro-cycle-snapshot-preflight.yml'
   workflow_dispatch:
+    inputs:
+      mode:
+        description: 'Choose dry_run for verification; save inserts valid new snapshots'
+        required: true
+        type: choice
+        default: dry_run
+        options:
+          - dry_run
+          - save
 
 permissions:
   contents: read
+
+# Prevent simultaneous DEV preflight/save runs from racing each other.
 concurrency:
   group: btc-macro-snapshot-dev
   cancel-in-progress: false
+
 jobs:
   snapshot:
     runs-on: ubuntu-latest
     timeout-minutes: 20
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
+      - name: Check out DEV source
+        uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Set up Python
+        uses: actions/setup-python@v5
         with:
           python-version: '3.11'
       - name: Install dependencies
         run: python -m pip install --disable-pip-version-check pandas numpy plotly streamlit scikit-learn yfinance
       - name: Compile job and dashboard
         run: python -m py_compile macro_cycle_snapshot_job.py macro_cycle_live.py pages/Macro_Cycle_Intelligence.py
-      - name: Verify latest UTC candle and preview future-only forecasts
-        # A delayed upstream candle is an explicit no-write SKIPPED_DATA result.
-        # Other failures (invalid source, source mismatch, missing columns, etc.) still fail.
+
+      - name: Dry-run preview (no database writes)
+        if: github.event_name != 'workflow_dispatch' || inputs.mode == 'dry_run'
         run: python macro_cycle_snapshot_job.py --allow-missing-candle
+
+      - name: Save verified forward forecasts (manual dispatch only)
+        if: github.event_name == 'workflow_dispatch' && inputs.mode == 'save'
+        env:
+          SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
+          SUPABASE_KEY: ${{ secrets.SUPABASE_KEY }}
+        run: |
+          test -n "$SUPABASE_URL" || { echo 'Missing SUPABASE_URL secret'; exit 1; }
+          test -n "$SUPABASE_KEY" || { echo 'Missing SUPABASE_KEY secret'; exit 1; }
+          echo 'MANUAL SAVE MODE: checking exact completed candle before any database write.'
+          python macro_cycle_snapshot_job.py --save
