@@ -1,5 +1,6 @@
 """Read-only Phase 9J staged signals, concise decision overview, and robustness research."""
 from pathlib import Path
+from io import BytesIO
 import numpy as np
 import pandas as pd
 import plotly.express as px
@@ -406,7 +407,7 @@ def render_decision_overview(signals, daily, fresh):
     """Human-readable summary. Current AI is separate from mechanical technical states."""
     last=signals.iloc[-1]
     state=adaptive_decision_snapshot(signals)
-    st.subheader('Market signal dashboard — Phase 9J Step 8')
+    st.subheader('Market signal dashboard — Phase 9J Step 9')
     st.caption(f'BTC observation: {last.date:%b %d, %Y} UTC close at ${last.close:,.2f}. '
                'Research states, not individualized trading instructions or certainty of a bottom/top.')
     if not fresh:
@@ -848,7 +849,186 @@ def render_forward_cycle_outlook(signals, fresh):
                'Bands are earliest-to-latest dates from a tiny sample, NOT statistical confidence intervals. '
                'Hold timing is a conditional illustration (one day after recovery), not an independent '
                'forecast. The chart refreshes with completed candles but does not save dated predictions. '
-               'Step 9 will address durable forecast history and later accuracy measurement.')
+               'Step 9 offers manual dated forecast snapshots and later timing comparison.')
+
+
+
+# Phase 9J Step 9: portable, user-managed forecast history.
+# Neither Streamlit session state nor its file system is durable storage.
+# This feature NEVER writes to Supabase, GitHub, or the server disk.
+FORECAST_COLUMNS = ['schema_version', 'issued_at_utc', 'asof_candle_utc', 'cycle',
+                    'stage', 'earliest_utc', 'middle_utc', 'latest_utc',
+                    'issue_status', 'model_kind', 'historical_cycles']
+FORECAST_STAGES = {'Accumulate': 'early_event', 'Recovery buy': 'recovery_entry_event',
+                   'Exit watch': 'exit_event'}
+
+
+def dated_forecast_rows(signals, freshness_verified, issue_time=None):
+    """Freeze analog windows as they were visible at issue time; do not backdate."""
+    issued = pd.Timestamp.now(tz='UTC') if issue_time is None else pd.Timestamp(issue_time)
+    if issued.tzinfo is None:
+        issued = issued.tz_localize('UTC')
+    else:
+        issued = issued.tz_convert('UTC')
+    issued = issued.floor('s')
+    cutoff = pd.Timestamp(signals.date.iloc[-1]).normalize()
+    _, windows = historical_zone_analog(signals.loc[signals.date.le(cutoff)])
+    observed = signals[signals.date.ge(pd.Timestamp('2026-11-03')) & signals.date.le(cutoff)]
+    rows = []
+    for _, r in windows.iterrows():
+        stage = str(r['Stage'])
+        past_events = observed.loc[observed[FORECAST_STAGES[stage]]]
+        if not past_events.empty:
+            status = 'already_observed'
+        elif r.Earliest <= cutoff:
+            status = 'window_started_or_passed'
+        elif not freshness_verified:
+            status = 'unverified_snapshot'
+        else:
+            status = 'forward_forecast'
+        rows.append({'schema_version': 1, 'issued_at_utc': issued.isoformat(),
+                     'asof_candle_utc': cutoff.date().isoformat(), 'cycle': 2026,
+                     'stage': stage,
+                     'earliest_utc': pd.Timestamp(r.Earliest).date().isoformat(),
+                     'middle_utc': pd.Timestamp(r.Middle).date().isoformat(),
+                     'latest_utc': pd.Timestamp(r.Latest).date().isoformat(),
+                     'issue_status': status,
+                     'model_kind': 'historical_analog_first_signal_v1',
+                     'historical_cycles': int(r['Cycles observed'])})
+    return pd.DataFrame(rows, columns=FORECAST_COLUMNS)
+
+
+def validate_forecast_ledger(df):
+    """Fail closed on a malformed or conflicting imported ledger."""
+    if not set(FORECAST_COLUMNS).issubset(df.columns):
+        raise ValueError('Uploaded CSV is missing forecast ledger columns.')
+    if len(df) > 50000:
+        raise ValueError('Forecast ledger is unexpectedly large.')
+    df = df[FORECAST_COLUMNS].copy()
+    for c in ['issued_at_utc', 'asof_candle_utc', 'earliest_utc', 'middle_utc', 'latest_utc']:
+        dt = pd.to_datetime(df[c], utc=True, errors='coerce')
+        if dt.isna().any():
+            raise ValueError(f'Invalid date in {c}.')
+    if not df['schema_version'].astype(str).eq('1').all():
+        raise ValueError('Unknown forecast ledger schema version.')
+    if not df['cycle'].astype(str).eq('2026').all():
+        raise ValueError('Unexpected cycle in forecast ledger.')
+    if not df['stage'].isin(FORECAST_STAGES).all():
+        raise ValueError('Unknown stage in forecast ledger.')
+    if not df['issue_status'].isin(['already_observed', 'window_started_or_passed',
+                                   'unverified_snapshot', 'forward_forecast']).all():
+        raise ValueError('Unknown ledger status.')
+    if not df['model_kind'].eq('historical_analog_first_signal_v1').all():
+        raise ValueError('Unexpected model identifier.')
+    earliest = pd.to_datetime(df.earliest_utc, utc=True)
+    middle = pd.to_datetime(df.middle_utc, utc=True)
+    latest = pd.to_datetime(df.latest_utc, utc=True)
+    issued = pd.to_datetime(df.issued_at_utc, utc=True)
+    candle = pd.to_datetime(df.asof_candle_utc, utc=True)
+    if not ((earliest <= middle) & (middle <= latest)).all():
+        raise ValueError('Forecast window dates are out of order.')
+    if (candle > issued.dt.normalize()).any():
+        raise ValueError('A forecast is dated before its latest observation.')
+    forward = df.issue_status.eq('forward_forecast')
+    if (earliest[forward] <= candle[forward]).any():
+        raise ValueError('A forward forecast predates its observation cutoff.')
+    if df.duplicated(['asof_candle_utc', 'stage']).any():
+        raise ValueError('Duplicate observation candle and stage in ledger.')
+    return df.sort_values(['issued_at_utc', 'stage']).reset_index(drop=True)
+
+
+def evaluate_forecast_ledger(ledger, signals):
+    """Score only actual subsequent events; an unresolved future forecast remains pending."""
+    evaluated = []
+    last = pd.Timestamp(signals.date.iloc[-1]).normalize()
+    for _, row in ledger.iterrows():
+        status = row.issue_status
+        if status != 'forward_forecast':
+            outcome = 'Not scored — ' + status.replace('_', ' ')
+            event_date = None
+            error = None
+        else:
+            cutoff = pd.Timestamp(row.asof_candle_utc).normalize()
+            # An event on the cutoff is already known and is never scored as a prediction.
+            future = signals.loc[(signals.date > cutoff) & (signals.date <= last)]
+            event = future.loc[future[FORECAST_STAGES[row.stage]]]
+            if not event.empty:
+                event_date = pd.Timestamp(event.date.iloc[0]).normalize()
+                middle = pd.Timestamp(row.middle_utc).normalize()
+                earliest = pd.Timestamp(row.earliest_utc).normalize()
+                latest = pd.Timestamp(row.latest_utc).normalize()
+                error = (event_date - middle).days
+                outcome = ('Within predicted window' if earliest <= event_date <= latest
+                           else 'Earlier than window' if event_date < earliest else 'Later than window')
+            elif last > pd.Timestamp(row.latest_utc).normalize():
+                outcome, event_date, error = 'Window elapsed — no event yet', None, None
+            else:
+                outcome, event_date, error = 'Pending', None, None
+        evaluated.append({'Issued (UTC)': row.issued_at_utc,
+                          'Observed through': row.asof_candle_utc,
+                          'Stage': row.stage,
+                          'Predicted middle': row.middle_utc,
+                          'Forecast range': f'{row.earliest_utc} to {row.latest_utc}',
+                          'Actual signal date': event_date.date().isoformat() if event_date is not None else '—',
+                          'Timing error (days)': error,
+                          'Status': outcome})
+    return pd.DataFrame(evaluated)
+
+
+def render_forecast_tracking(signals, fresh):
+    st.divider()
+    st.subheader('Forecast history & timing accuracy — Phase 9J Step 9')
+    st.caption('Save a dated copy of the historical-analog windows, then bring the CSV back on a later visit '
+               'to compare with newly observed signals. The saved rows are never recalculated or rewritten.')
+    current = dated_forecast_rows(signals, fresh)
+    if current.empty:
+        st.info('No eligible historical-analog windows available to snapshot.')
+        return
+    if not fresh:
+        st.warning('Freshness check has not passed. You may export a diagnostic snapshot, but it is '
+                   'marked unverified and will NOT count toward forecast accuracy.')
+    previous_file = st.file_uploader('Load previously downloaded forecast history (optional)',
+                                     type=['csv'], key='cycle_forecast_ledger_upload')
+    try:
+        if previous_file is None:
+            ledger = pd.DataFrame(columns=FORECAST_COLUMNS)
+        else:
+            ledger = validate_forecast_ledger(pd.read_csv(BytesIO(previous_file.getvalue()),
+                                                          dtype=str, keep_default_na=False))
+        # Exporting is the only action. Nothing is written to server or user accounts.
+        already = set(zip(ledger.asof_candle_utc, ledger.stage))
+        new_rows = current.loc[~current.apply(lambda r: (r.asof_candle_utc, r.stage) in already, axis=1)]
+        combined = validate_forecast_ledger(pd.concat([ledger, new_rows], ignore_index=True))
+    except (ValueError, KeyError, TypeError, pd.errors.ParserError) as exc:
+        st.error(f'Cannot use the uploaded forecast history: {exc}')
+        return
+    status = current[['stage', 'middle_utc', 'earliest_utc', 'latest_utc',
+                      'issue_status']].rename(columns={'stage':'Stage', 'middle_utc':'Middle analog',
+                      'earliest_utc':'Earliest analog', 'latest_utc':'Latest analog',
+                      'issue_status':'Can this be scored later?'})
+    st.dataframe(status, hide_index=True, use_container_width=True)
+    st.download_button('Download updated forecast history CSV',
+                       combined.to_csv(index=False).encode('utf-8'),
+                       file_name='macro_cycle_forecast_history.csv', mime='text/csv',
+                       key='download_cycle_forecast_ledger')
+    st.caption('This is a MANUAL export/import workflow. Browser refreshes and deployments do not preserve '
+               'the exported snapshots automatically. Save the CSV externally and upload the same file '
+               'before downloading an updated version. Do not mistake an unverified snapshot for a live prediction.')
+    if not ledger.empty:
+        st.markdown('**Previously saved predictions vs. later actual signals**')
+        results = evaluate_forecast_ledger(ledger, signals)
+        st.dataframe(results.sort_values('Issued (UTC)', ascending=False),
+                     hide_index=True, use_container_width=True)
+        scored = results[results.Status.isin(['Within predicted window',
+                                              'Earlier than window', 'Later than window'])]
+        if not scored.empty:
+            st.metric('Scored forward stage predictions', len(scored))
+            st.caption(f'{scored.Status.eq("Within predicted window").sum()} had a realized first signal '
+                       'within the saved analog date window. This counts signal timing, not market tops/bottoms '
+                       'or investment profitability.')
+    else:
+        st.info('No prior saved forecasts loaded. Download the first snapshot now; on a future visit, '
+                'upload it to compare original predictions with later signals.')
 
 
 def render_adaptive_calendar(daily, latest, fresh):
@@ -861,6 +1041,7 @@ def render_adaptive_calendar(daily, latest, fresh):
     with summary_tab:
         render_decision_overview(x,daily,fresh)
         render_forward_cycle_outlook(x,fresh)
+        render_forecast_tracking(x,fresh)
         render_cycle_zone_map(x)
         render_timing_accuracy(x)
     now=recent.iloc[-1]
