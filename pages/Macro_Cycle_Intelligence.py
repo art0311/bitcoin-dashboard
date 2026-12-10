@@ -135,6 +135,21 @@ def adaptive_signals(daily, accumulation_min=65, recovery_min=50):
                            & x.weekly_rsi14.ge(35) & x.weekly_rsi14.le(70)
                            & x.trend_recovered & x.distribution.lt(65))
     x['exit_ready'] = x.distribution.ge(70) & (x.trend_breakdown | x.weekly_rsi14.gt(70))
+    # Alternative EXIT-WATCH research diagnostics, separate from the existing exit rule.
+    # Both use only information available through the observation candle; neither
+    # alters historical trades, the main decision signal, or calendar simulations.
+    rolling90=x.close.rolling(90,min_periods=90).max()
+    sma90=x.close.rolling(90,min_periods=90).mean()
+    x['alt_trend_ready']=(x.close.le(rolling90*0.80) &
+                          x.close.lt(sma90) & sma90.lt(sma90.shift(14)))
+    # Momentum fading after a previously overheated weekly reading.
+    had_overheated=x.weekly_rsi14.shift(1).rolling(180,min_periods=180).max().ge(65)
+    x['alt_momentum_ready']=(had_overheated & x.weekly_rsi14.lt(55) &
+                             x.close.lt(sma90))
+    for key in ['alt_trend','alt_momentum']:
+        ready=x[f'{key}_ready'].fillna(False)
+        confirmed=ready & ready.shift(1,fill_value=False)
+        x[f'{key}_event']=confirmed & ~confirmed.shift(1,fill_value=False)
     for kind in ['early','recovery','exit']:
         ready=x[f'{kind}_ready']
         x[f'{kind}_confirmed']=ready & ready.shift(1,fill_value=False)
@@ -561,15 +576,14 @@ def render_cycle_zone_map(signals):
                                      ('exit_event','First exit warning',highrow)]:
                     event=z.loc[z[key]]
                     if event.empty:
-                        checks.append({'Event':name,'Signal date':'No signal','Days vs reference':None,
-                                       'Price vs reference (%)':None})
+                        checks.append({'Event':name,'Signal date':'No warning triggered','Days vs reference':'Not applicable',
+                                       'Price vs reference (%)':'Not applicable'})
                     else:
                         first=event.iloc[0]
                         checks.append({'Event':name,'Signal date':str(first.date.date()),
-                                       'Days vs reference':int((first.date-ref.date).days),
-                                       'Price vs reference (%)':100*(float(first.close)/float(ref.close)-1)})
-                st.dataframe(pd.DataFrame(checks),hide_index=True,use_container_width=True,
-                             column_config={'Price vs reference (%)':st.column_config.NumberColumn(format='%.1f%%')})
+                                       'Days vs reference':f"{int((first.date-ref.date).days):+d} days",
+                                       'Price vs reference (%)':f"{100*(float(first.close)/float(ref.close)-1):+.1f}%"})
+                st.dataframe(pd.DataFrame(checks),hide_index=True,use_container_width=True)
                 st.caption(f"Retrospective lowest close: {lowrow.date:%b %d, %Y} (${lowrow.close:,.2f}); "
                            f"highest close after that low: {highrow.date:%b %d, %Y} (${highrow.close:,.2f}). "
                            'Negative days = signal before reference, positive = after. '
@@ -620,6 +634,94 @@ def render_cycle_zone_map(signals):
                'not tuning or evidence of forecast accuracy. Genuine prediction-error tracking requires saving '
                'dated, forward-looking estimates before their targets occur.')
 
+
+
+# Step 11: explicit exit-warning diagnostics. No parameters are fitted to these cycles.
+EXIT_DIAGNOSTICS = [
+    ('Existing distribution exit', 'exit_event'),
+    ('Trend breakdown watch (90d)', 'alt_trend_event'),
+    ('Momentum fade watch (weekly RSI)', 'alt_momentum_event'),
+]
+
+
+def exit_warning_comparison(signals):
+    """Compare each warning's first point-in-time event against a hindsight peak.
+
+    Use completed midterm windows to measure, but never to trigger the warnings.
+    This table is not a simulated sale or a recommendation.
+    """
+    anchors=pd.to_datetime(['2014-11-04','2018-11-06','2022-11-08','2026-11-03'])
+    rows=[]
+    last=signals.date.iloc[-1]
+    for k,left in enumerate(anchors):
+        right=anchors[k+1] if k+1<len(anchors) else None
+        complete=right is not None and last>=right
+        stop=right if complete else last
+        x=signals.loc[signals.date.between(left,stop)].reset_index(drop=True)
+        if x.empty or x.date.iloc[0]!=left:
+            continue
+        if complete:
+            low=x.loc[x.close.idxmin()]
+            post=x.loc[x.date.ge(low.date)]
+            peak=post.loc[post.close.idxmax()]
+        else:
+            low=peak=None
+        for label,key in EXIT_DIAGNOSTICS:
+            # For completed cycles, compare the *first* post-low warning with the
+            # post-low peak; for the active cycle only display observed first warning.
+            subset=x.loc[x[key]]
+            if complete:
+                subset=subset.loc[subset.date.ge(low.date)]
+            event=subset.iloc[0] if not subset.empty else None
+            status=('No warning triggered' if event is None else
+                    'In progress — not scored' if not complete else
+                    'Before peak' if event.date<peak.date else
+                    'On peak' if event.date==peak.date else 'After peak')
+            result={'Cycle':int(left.year),'Rule':label,
+                    'Cycle status':'Completed' if complete else 'In progress',
+                    'First warning (UTC)':event.date.date() if event is not None else None,
+                    'Signal close ($)':float(event.close) if event is not None else None,
+                    'Days vs peak':None,'Next-close gap vs peak (%)':None,
+                    'Peak upside after warning (%)':None,
+                    'Status':status}
+            if complete and event is not None:
+                result['Days vs peak']=int((event.date-peak.date).days)
+                nextday=x.loc[x.date.gt(event.date)].head(1)
+                if not nextday.empty:
+                    filled=float(nextday.close.iloc[0])
+                    result['Next-close gap vs peak (%)']=100*(filled/float(peak.close)-1)
+                    if event.date<peak.date:
+                        result['Peak upside after warning (%)']=100*(float(peak.close)/filled-1)
+            rows.append(result)
+    return pd.DataFrame(rows)
+
+
+def render_exit_diagnostics(signals):
+    st.subheader('Sell / exit warning diagnostics — experimental comparison')
+    st.caption('We preserve the original distribution rule and compare two independent '
+               'candidate warnings: a 20% retreat from the past 90-day closing high '
+               'below a declining 90-day average; and a weekly RSI fade below 55 '
+               'after a prior reading of at least 65. Both require two daily closes. '
+               'These are research alerts, NOT automatic sells or validated improvements.')
+    results=exit_warning_comparison(signals)
+    if results.empty:
+        st.info('Not enough continuous cycle history to compare exit warnings.')
+        return
+    st.dataframe(results,hide_index=True,use_container_width=True,
+                 column_config={
+                     'Signal close ($)':st.column_config.NumberColumn(format='$%.2f'),
+                     'Next-close gap vs peak (%)':st.column_config.NumberColumn(format='%.1f%%'),
+                     'Peak upside after warning (%)':st.column_config.NumberColumn(format='%.1f%%'),
+                 })
+    active=results.loc[results.Cycle.eq(2026)]
+    if not active.empty:
+        st.caption('2026 is in progress. The table shows observed warnings only; '
+                   'no future peak date, missed-upside score, or exit prediction is assigned.')
+    st.caption('Missing timing/price figures mean not applicable or not yet measurable. '
+               'For completed cycles, retrospective comparisons reference the lowest '
+               'closing price and subsequent highest close. These definitions are '
+               'for evaluation only; they are not available to the trading rules. '
+               'Three completed cycles are insufficient to validate a new exit method.')
 
 
 # Phase 9J Step 7: retrospective timing diagnostics, not optimized entry/exit rules.
@@ -714,14 +816,35 @@ def render_timing_accuracy(signals):
             elif e.Status.startswith('After peak'):
                 st.warning(f"First exit warning came {int(e['Days vs reference'])} days after the peak. "
                            f"The next-close price was {abs(e['Peak-to-execution decline (%)']):.1f}% below the peak.")
-    st.markdown('**All completed cycles — first-signal comparison**')
-    st.dataframe(t[['Cycle','Signal','First signal (UTC)','Days vs reference',
-                    'Execution price gap (%)','Post-signal peak upside (%)',
-                    'Peak-to-execution decline (%)','Status']],
-                 hide_index=True,use_container_width=True,
-                 column_config={k:st.column_config.NumberColumn(format='%.2f%%')
-                                for k in ['Execution price gap (%)','Post-signal peak upside (%)',
-                                          'Peak-to-execution decline (%)']})
+    st.markdown('**All cycles — signal timing (2026 remains in progress)**')
+    shown=t[['Cycle','Signal','First signal (UTC)','Days vs reference',
+             'Execution price gap (%)','Post-signal peak upside (%)',
+             'Peak-to-execution decline (%)','Status']].copy()
+    # Display strings to distinguish a genuine lack of signal from a metric
+    # that doesn't apply to a before-/after-peak observation.
+    shown['First signal (UTC)']=shown['First signal (UTC)'].map(
+        lambda v: 'No warning triggered' if pd.isna(v) else str(v))
+    for col in ['Execution price gap (%)','Post-signal peak upside (%)','Peak-to-execution decline (%)']:
+        shown[col]=shown[col].map(lambda v: 'Not applicable' if pd.isna(v) else f'{v:+.2f}%')
+    shown['Days vs reference']=shown['Days vs reference'].map(
+        lambda v: 'Not applicable' if pd.isna(v) else f'{int(v):+d} days')
+    if signals.date.iloc[-1]>=pd.Timestamp('2026-11-03'):
+        current=signals.loc[signals.date.ge(pd.Timestamp('2026-11-03'))]
+        new=[]
+        for col,label in [('early_event','Accumulate'),
+                          ('recovery_entry_event','Recovery buy'),
+                          ('exit_event','Sell / exit watch')]:
+            events=current.loc[current[col]]
+            new.append({'Cycle':2026,'Signal':label,
+                        'First signal (UTC)':str(events.date.iloc[0].date()) if not events.empty else 'Not triggered yet',
+                        'Days vs reference':'Pending cycle completion',
+                        'Execution price gap (%)':'Pending cycle completion',
+                        'Post-signal peak upside (%)':'Not applicable',
+                        'Peak-to-execution decline (%)':'Not applicable',
+                        'Status':'In progress — not scored'})
+        shown=pd.concat([shown,pd.DataFrame(new)],ignore_index=True)
+    st.dataframe(shown,hide_index=True,use_container_width=True)
+    render_exit_diagnostics(signals)
     st.caption('Negative timing = signal before hindsight reference, positive = after. '
                'Entry price gap is relative to the lowest cycle close; exit gap is relative '
                'to the highest close following that low. Because trade references are next-day closes, '
