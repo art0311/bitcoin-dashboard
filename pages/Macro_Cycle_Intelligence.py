@@ -764,75 +764,75 @@ def render_exit_diagnostics(signals):
                    'no future peak date, missed-upside score, or exit prediction is assigned.')
 
 
-st.divider()
-st.subheader('Step 12 — Full-cycle exit-warning research')
-st.caption('All confirmed warning episodes, not only the first. These rules are frozen '
-           'research diagnostics; the original main SELL signal is unchanged.')
-event_details=full_cycle_exit_events(signals)
-if event_details.empty:
-    st.info('No complete historical windows are available for event diagnostics.')
-else:
-    chosen=st.selectbox('Inspect warnings from cycle', 
-                        [int(v) for v in sorted(event_details['Cycle'].unique(),reverse=True)],
-                        index=1 if 2022 in event_details.Cycle.unique() and
-                               sorted(event_details['Cycle'].unique(),reverse=True)[1]==2022 else 0,
-                        key='exit_full_cycle_selector')
-    selected=event_details.loc[event_details.Cycle.eq(chosen)].copy()
-    st.markdown('**Summary — warning counts**')
-    counts=(selected.groupby(['Rule','Context'],dropna=False)
-            .size().unstack(fill_value=0).reset_index())
-    st.dataframe(counts,hide_index=True,use_container_width=True)
-    st.caption('Mature-cycle = at least 540 days after the midterm election; '
-               'an elapsed-calendar filter, NOT knowledge of the future cycle peak. '
-               'Early warnings are classified as correction/watch diagnostics, '
-               'not automatically interpreted as final exits.')
-    st.markdown('**Warning episodes and what BTC did afterward**')
-    show=selected[['Rule','Context','Warning date','BTC close ($)','Days vs hindsight peak',
-                   '30d return (%)','90d return (%)','180d return (%)','Status']].copy()
-    for col in ['30d return (%)','90d return (%)','180d return (%)']:
-        show[col]=show[col].map(lambda v: 'Pending' if pd.isna(v) else f'{v:+.1f}%')
-    show['Days vs hindsight peak']=show['Days vs hindsight peak'].map(
-        lambda v: 'Not established' if pd.isna(v) else f'{int(v):+d} days')
-    st.dataframe(show,hide_index=True,use_container_width=True,
-                 column_config={'BTC close ($)':st.column_config.NumberColumn(format='$%.2f')})
-    if chosen==2022:
-        st.markdown('**2022 cycle: warnings around the 2025 peak**')
-        post=selected.loc[selected['Warning date'].between(
-            pd.Timestamp('2024-10-06'),pd.Timestamp('2026-10-06'))]
-        if post.empty:
-            st.warning('No qualifying warnings in the 12 months before or after '
-                       'the October 6, 2025 hindsight peak. These tested rules '
-                       'failed to warn during this interval.')
-        else:
-            st.dataframe(post[['Rule','Context','Warning date','BTC close ($)',
-                               'Days vs hindsight peak','Status']],
-                         hide_index=True,use_container_width=True)
-    st.caption('30/90/180-day returns are subsequent BTC close-to-close price changes, '
-               'not portfolio returns or proof a warning was useful. Pending outcomes '
-               'are not filled with future information. All event definitions operate '
-               'on previously observed candles.')
-    if chosen in [2014,2018,2022]:
-        cycle_start=pd.Timestamp(f'{chosen}-11-01')
-        cycle_end=pd.Timestamp(f'{chosen+4}-11-30')
-        points=signals.loc[signals.date.between(cycle_start,cycle_end)]
-        if not points.empty:
-            figure=go.Figure()
-            figure.add_trace(go.Scatter(
-                x=points.date,y=points.close,mode='lines',
-                line=dict(color='#3b82f6',width=2),name='BTC daily close'))
-            palette={'Existing distribution exit':'#dc2626',
-                     'Trend breakdown watch (90d)':'#d97706',
-                     'Momentum fade watch (weekly RSI)':'#8b5cf6'}
-            for label,color in palette.items():
-                events=selected[selected.Rule.eq(label)]
-                if not events.empty:
-                    figure.add_trace(go.Scatter(
-                        x=events['Warning date'],y=events['BTC close ($)'],
-                        mode='markers',name=label,
-                        marker=dict(symbol='triangle-down',size=10,color=color)))
-            figure.update_layout(height=410,hovermode='x unified',
-                                 xaxis_title='UTC date',yaxis_title='BTC close ($)')
-            st.plotly_chart(figure,use_container_width=True)
+    st.divider()
+    st.subheader('Step 12 — Full-cycle exit-warning research')
+    st.caption('All confirmed warning episodes, not only the first. These rules are frozen '
+               'research diagnostics; the original main SELL signal is unchanged.')
+    event_details=full_cycle_exit_events(signals)
+    if event_details.empty:
+        st.info('No complete historical windows are available for event diagnostics.')
+    else:
+        chosen=st.selectbox('Inspect warnings from cycle', 
+                            [int(v) for v in sorted(event_details['Cycle'].unique(),reverse=True)],
+                            index=([int(v) for v in sorted(event_details['Cycle'].unique(),reverse=True)].index(2022)
+                                   if 2022 in event_details.Cycle.unique() else 0),
+                            key='exit_full_cycle_selector')
+        selected=event_details.loc[event_details.Cycle.eq(chosen)].copy()
+        st.markdown('**Summary — warning counts**')
+        counts=(selected.groupby(['Rule','Context'],dropna=False)
+                .size().unstack(fill_value=0).reset_index())
+        st.dataframe(counts,hide_index=True,use_container_width=True)
+        st.caption('Mature-cycle = at least 540 days after the midterm election; '
+                   'an elapsed-calendar filter, NOT knowledge of the future cycle peak. '
+                   'Early warnings are classified as correction/watch diagnostics, '
+                   'not automatically interpreted as final exits.')
+        st.markdown('**Warning episodes and what BTC did afterward**')
+        show=selected[['Rule','Context','Warning date','BTC close ($)','Days vs hindsight peak',
+                       '30d return (%)','90d return (%)','180d return (%)','Status']].copy()
+        for col in ['30d return (%)','90d return (%)','180d return (%)']:
+            show[col]=show[col].map(lambda v: 'Pending' if pd.isna(v) else f'{v:+.1f}%')
+        show['Days vs hindsight peak']=show['Days vs hindsight peak'].map(
+            lambda v: 'Not established' if pd.isna(v) else f'{int(v):+d} days')
+        st.dataframe(show,hide_index=True,use_container_width=True,
+                     column_config={'BTC close ($)':st.column_config.NumberColumn(format='$%.2f')})
+        if chosen==2022:
+            st.markdown('**2022 cycle: warnings around the 2025 peak**')
+            post=selected.loc[selected['Warning date'].between(
+                pd.Timestamp('2024-10-06'),pd.Timestamp('2026-10-06'))]
+            if post.empty:
+                st.warning('No qualifying warnings in the 12 months before or after '
+                           'the October 6, 2025 hindsight peak. These tested rules '
+                           'failed to warn during this interval.')
+            else:
+                st.dataframe(post[['Rule','Context','Warning date','BTC close ($)',
+                                   'Days vs hindsight peak','Status']],
+                             hide_index=True,use_container_width=True)
+        st.caption('30/90/180-day returns are subsequent BTC close-to-close price changes, '
+                   'not portfolio returns or proof a warning was useful. Pending outcomes '
+                   'are not filled with future information. All event definitions operate '
+                   'on previously observed candles.')
+        if chosen in [2014,2018,2022]:
+            cycle_start=pd.Timestamp(f'{chosen}-11-01')
+            cycle_end=pd.Timestamp(f'{chosen+4}-11-30')
+            points=signals.loc[signals.date.between(cycle_start,cycle_end)]
+            if not points.empty:
+                figure=go.Figure()
+                figure.add_trace(go.Scatter(
+                    x=points.date,y=points.close,mode='lines',
+                    line=dict(color='#3b82f6',width=2),name='BTC daily close'))
+                palette={'Existing distribution exit':'#dc2626',
+                         'Trend breakdown watch (90d)':'#d97706',
+                         'Momentum fade watch (weekly RSI)':'#8b5cf6'}
+                for label,color in palette.items():
+                    events=selected[selected.Rule.eq(label)]
+                    if not events.empty:
+                        figure.add_trace(go.Scatter(
+                            x=events['Warning date'],y=events['BTC close ($)'],
+                            mode='markers',name=label,
+                            marker=dict(symbol='triangle-down',size=10,color=color)))
+                figure.update_layout(height=410,hovermode='x unified',
+                                     xaxis_title='UTC date',yaxis_title='BTC close ($)')
+                st.plotly_chart(figure,use_container_width=True)
     st.caption('Missing timing/price figures mean not applicable or not yet measurable. '
                'For completed cycles, retrospective comparisons reference the lowest '
                'closing price and subsequent highest close. These definitions are '
