@@ -1,0 +1,74 @@
+name: BTC Macro Cycle Snapshot - Daily Scheduler
+
+# Install ONLY on main. Scheduled runs check out DEV source and do not deploy Streamlit.
+# Scheduled writes begin after this file is committed on main.
+on:
+  schedule:
+    # UTC: 09:23 = 01:23 PST / 02:23 PDT; recovery four hours later.
+    - cron: '23 9 * * *'
+    - cron: '23 13 * * *'
+
+permissions:
+  contents: read
+
+# Share concurrency with the tested manual snapshot workflow.
+concurrency:
+  group: btc-macro-cycle-snapshot-manual
+  cancel-in-progress: false
+
+jobs:
+  snapshot:
+    name: Record validated BTC cycle snapshots
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    env:
+      SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
+      SUPABASE_KEY: ${{ secrets.SUPABASE_KEY }}
+
+    steps:
+      - name: Check out DEV-tested snapshot source
+        uses: actions/checkout@v4
+        with:
+          ref: feature/coinglass-api
+          persist-credentials: false
+
+      - name: Confirm source branch
+        shell: bash
+        run: |
+          test "$(git branch --show-current)" = "feature/coinglass-api" || {
+            echo "ERROR: Expected DEV source branch"; exit 1;
+          }
+          echo "DEV source commit: $(git rev-parse --short HEAD)"
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+
+      - name: Install dependencies
+        run: python -m pip install --disable-pip-version-check pandas numpy plotly streamlit scikit-learn yfinance
+
+      - name: Compile snapshot job
+        run: python -m py_compile macro_cycle_snapshot_job.py macro_cycle_live.py pages/Macro_Cycle_Intelligence.py
+
+      - name: Validate completed UTC candle and save only if available
+        shell: bash
+        run: |
+          set -euo pipefail
+          test -n "$SUPABASE_URL" || { echo "ERROR: Missing SUPABASE_URL"; exit 1; }
+          test -n "$SUPABASE_KEY" || { echo "ERROR: Missing SUPABASE_KEY"; exit 1; }
+
+          # Dry-run outputs a verified marker or a missing-candle marker.
+          # Other errors fail the job; they are never silently ignored.
+          python macro_cycle_snapshot_job.py --allow-missing-candle 2>&1 | tee cycle_preflight.log
+          if grep -q 'SKIPPED_DATA:' cycle_preflight.log; then
+            echo "SKIPPED_DATA: Nothing saved; recovery run will retry."
+            exit 0
+          fi
+          if ! grep -q 'DRY RUN VERIFIED' cycle_preflight.log; then
+            echo "ERROR: Candle verification not confirmed; refusing save."
+            exit 1
+          fi
+
+          echo "Verified completed candle; saving eligible future snapshots."
+          python macro_cycle_snapshot_job.py --save
