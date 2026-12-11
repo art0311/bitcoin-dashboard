@@ -424,33 +424,42 @@ def adaptive_decision_snapshot(signals):
 
 
 def render_decision_overview(signals, daily, fresh):
-    """Compact research dashboard, with forecasts clearly separate from observed states."""
+    """One primary cycle condition with two supporting checks, directly below BTC price."""
     last=signals.iloc[-1]
     state=adaptive_decision_snapshot(signals)
-    st.subheader('BTC cycle dashboard')
-    st.caption(f'Completed BTC candle: {last.date:%b %d, %Y} UTC · ${last.close:,.2f} · '
-               'Research signals, not trading instructions.')
+    st.subheader('BTC cycle assessment')
     if not fresh:
-        st.warning('STALE DATA — signals and predictions are not current.')
-    a,b,c=st.columns(3)
+        st.warning(f'Historical snapshot through {last.date:%b %d, %Y} UTC — not a current trading alert.')
+
     if state['sell']=='EXIT WATCH':
-        buy_label='Paused'
-    elif state['accumulate']=='ACCUMULATE ZONE':
-        buy_label='Accumulation zone'
+        headline='EXIT WATCH'
+        detail='Existing distribution and reversal conditions confirmed.'
     elif state['buy']=='BUY SETUP':
-        buy_label='Recovery confirmed'
+        headline='RECOVERY BUY SETUP'
+        detail='Recovery conditions confirmed following an accumulation episode.'
+    elif state['accumulate']=='ACCUMULATE ZONE':
+        headline='ACCUMULATION ZONE'
+        detail='Depressed conditions observed; a sustained recovery has NOT been confirmed.'
     else:
-        buy_label='Not confirmed'
-    a.metric('BUY / ACCUMULATE',buy_label)
-    b.metric('HOLD / MONITOR',state['hold'])
-    c.metric('SELL / EXIT WATCH',state['sell'])
-    st.caption('Buying-zone and recovery confirmations are different research states. '
-               'No confirmed sell rule does NOT establish that holding is safe.')
+        headline='WAIT / MONITOR'
+        detail='No qualifying new entry or exit condition is confirmed.'
+    a,b,c=st.columns([2.2,1,1])
+    with a:
+        st.caption('PRIMARY MARKET CONDITION')
+        st.markdown(f'### {headline}')
+        st.caption(detail)
+    with b:
+        st.caption('RECOVERY CONFIRMATION')
+        st.markdown('**Confirmed**' if state['buy']=='BUY SETUP' else '**Not confirmed**')
+    with c:
+        st.caption('SELL / EXIT RISK')
+        st.markdown('**Exit watch**' if state['sell']=='EXIT WATCH' else '**No confirmed exit**')
+    st.caption('A market condition is not a trade instruction. No exit signal does not establish that holding is safe.')
     with st.expander('Why these signals?'):
         st.write(state['reason'])
         st.markdown('- **Accumulation:** depressed conditions can persist during further declines.\n'
                     '- **Recovery buy:** requires sustained momentum and trend confirmation after accumulation.\n'
-                    '- **Exit watch:** requires distribution plus reversal/overheating; its historical accuracy is weak.')
+                    '- **Exit watch:** requires distribution and reversal/overheating; historical accuracy remains weak.')
     st.markdown('**AI outlook**')
     if not fresh:
         st.info('AI forecasts withheld until the latest completed UTC candle passes freshness validation.')
@@ -467,11 +476,10 @@ def render_decision_overview(signals, daily, fresh):
                         direction={'Up':'Bullish','Down':'Bearish','Flat':'Neutral'}.get(prediction['Direction'],'Unavailable')
                         st.metric(f'{horizon}-day',direction,
                                   f"{prediction['Model return (%)']:+.1f}% estimated",delta_color='off')
-                        st.caption(f"To {prediction['Target candle']}")
-                st.caption('Uncalibrated Random Forest estimates. Not probabilities, price targets, or independent trade confirmations.')
+                        st.caption(f"Target candle: {prediction['Target candle']}")
+                st.caption('Uncalibrated Random Forest estimates, not probabilities, price targets or independent entry confirmations.')
         except (ValueError,KeyError,TypeError,IndexError) as exc:
             st.warning(f'AI outlook unavailable: {exc}')
-
 
 
 # Phase 9J Step 6: point-in-time market-state map with explicitly retrospective
@@ -1046,11 +1054,23 @@ def render_forward_cycle_outlook(signals, fresh):
                                  opacity=.48,showlegend=False,
                                  hovertemplate=f'{r.Stage} historical-analog range<br>%{{x|%b %d, %Y}}<extra></extra>'))
         points.append((r.Middle,r.Stage,colors[r.Stage]))
-    # Hold begins only *conditional on* a recovery buy; its end is not predicted.
+    # Conditional HOLD illustration: begins after the recovery middle analog.
+    # Its illustrated endpoint is the earliest EXIT-WATCH analog, not a forecast
+    # that holding remains safe until then. Show with a dashed line for distinction.
     recovery=windows.loc[windows.Stage.eq('Recovery buy')]
+    exit_analog=windows.loc[windows.Stage.eq('Exit watch')]
     if not recovery.empty:
         rr=recovery.iloc[0]
         hold_start=rr.Middle+pd.Timedelta(days=1)
+        if not exit_analog.empty:
+            illustrative_end=exit_analog.iloc[0].Earliest
+            if illustrative_end>hold_start:
+                fig.add_trace(go.Scatter(
+                    x=[hold_start,illustrative_end],y=['Hold / monitor']*2,
+                    mode='lines',line=dict(color=colors['Hold / monitor'],width=12,dash='dot'),
+                    opacity=.55,showlegend=False,
+                    hovertemplate='Conditional hold illustration, NOT a predicted safe holding interval'
+                                  '<br>%{x|%b %d, %Y}<extra></extra>'))
         points.append((hold_start,'Hold / monitor',colors['Hold / monitor']))
     for day,stage,color in points:
         fig.add_trace(go.Scatter(x=[day],y=[stage],mode='markers',
@@ -1063,12 +1083,17 @@ def render_forward_cycle_outlook(signals, fresh):
                                      marker=dict(symbol='circle',color='#111827',size=12,
                                                  line=dict(color='white',width=2)),showlegend=False,
                                      hovertemplate='Actually observed: %{x|%b %d, %Y}<extra>'+stage+'</extra>'))
-    fig.add_vline(x=last,line=dict(color='#64748b',dash='dash',width=2))
-    fig.update_layout(height=320,margin=dict(l=10,r=10,t=24,b=25),
+    fig.add_vline(x=last,line=dict(color='#111827',dash='dash',width=2))
+    fig.add_annotation(x=last,y=1.12,xref='x',yref='paper',text='LAST OBSERVED CANDLE',
+                       showarrow=False,font=dict(size=10,color='#475569'))
+    fig.update_layout(height=300,margin=dict(l=10,r=10,t=24,b=25),
                       yaxis=dict(categoryorder='array',categoryarray=list(reversed(chart_rows))),
                       xaxis=dict(title='UTC dates',range=[base,pd.Timestamp('2030-11-05')]),
                       showlegend=False)
     st.plotly_chart(fig,use_container_width=True)
+    st.caption('Yellow = accumulation · Green = recovery buy · Dotted blue = **conditional** holding '
+               'illustration (NOT a predicted safe period) · Red = exit-watch analog. '
+               'Black dot = observed signal; vertical line = last completed candle.')
     rows=[]
     for _,r in windows.iterrows():
         actual=observed[r.Stage]
@@ -1098,9 +1123,8 @@ def render_forward_cycle_outlook(signals, fresh):
                    'Treat this as a historical research snapshot, not a current cycle alert.')
     st.caption('Diamonds = middle historical analog date. Black dots = actual 2026 rule triggers. '
                'Bands are earliest-to-latest dates from a tiny sample, NOT statistical confidence intervals. '
-               'Hold timing is a conditional illustration (one day after recovery), not an independent '
-               'forecast. The chart refreshes with completed candles but does not save dated predictions. '
-               'Step 9 offers manual dated forecast snapshots and later timing comparison.')
+               'The hold illustration is conditional and has no predicted end. '
+               'Saved forecasts are read from Supabase in the next section.')
 
 
 
@@ -1363,9 +1387,8 @@ def render_adaptive_calendar(daily, latest, fresh):
     if recent.empty:
         st.info('No completed current-cycle candles available.')
         return
-    summary_tab, research_tab = st.tabs(['Simple signals & predictions', 'Detailed research & backtesting'])
+    summary_tab, research_tab = st.tabs(['Cycle timeline & saved forecasts', 'Detailed research & backtesting'])
     with summary_tab:
-        render_decision_overview(x,daily,fresh)
         render_forward_cycle_outlook(x,fresh)
         render_forecast_tracking(x,fresh)
     now=recent.iloc[-1]
@@ -1472,6 +1495,12 @@ def main():
     else: st.warning(f'Historical snapshot through {latest.date:%Y-%m-%d} UTC — not live market data. Source prices have not been independently cross-validated. Scores are not probabilities or trade instructions.')
     st.metric('BTC last completed UTC close' if fresh else 'BTC historical close',
               f'${latest.close:,.2f}')
+    # Primary signals appear immediately after price; all calendar options remain available.
+    try:
+        current_signals=adaptive_signals(d)
+        render_decision_overview(current_signals,d,fresh)
+    except (ValueError,KeyError,TypeError,IndexError) as exc:
+        st.warning(f'Cycle assessment unavailable: {exc}')
     with st.expander('Technical indicator details (accumulation, distribution, RSI and drawdown)'):
         cols=st.columns(3)
         for col,label,key in zip(cols,['Accumulation','Distribution','Recovery strength'],
@@ -1488,13 +1517,14 @@ def main():
                                    [f'{latest.weekly_rsi14:.2f}',f'{latest.drawdown_pct:.1f}%',
                                     str(int(latest.days_since_ath)),str(int(latest.days_from_nearest_midterm))]):
             col.metric(label,value)
-    tabs=st.tabs(['Cycle calendar','Historical overlay','Score history','AI research','Strategy simulator'])
+    tabs=st.tabs(['Cycle outlook','Historical overlay','Score history','AI research','Strategy simulator'])
     with tabs[0]:
-        st.subheader('2026–2030 calendar scenarios')
         election=pd.Timestamp('2026-11-03'); end=pd.Timestamp('2030-11-05')
-        st.progress(float(np.clip((latest.date-election).days/(end-election).days,0,1)))
-        st.caption('Calendar elapsed as of displayed candle; not a measured market phase.')
-        choice=st.selectbox('Calendar configuration', list(CONFIGS) + [ADAPTIVE_NAME], index=len(CONFIGS))
+        choice=st.selectbox('Cycle view', [ADAPTIVE_NAME] + list(CONFIGS), index=0)
+        if choice != ADAPTIVE_NAME:
+            st.subheader('2026–2030 calendar scenarios')
+            st.progress(float(np.clip((latest.date-election).days/(end-election).days,0,1)))
+            st.caption('Calendar elapsed as of displayed candle; not a measured market phase.')
         if choice == ADAPTIVE_NAME:
             try:
                 render_adaptive_calendar(d, latest, fresh)
