@@ -461,6 +461,8 @@ def fetch_modeled_liquidation_zones(ticker):
         return result
 
 from blockmetric_liquidation import fetch_modeled_liquidation_zones
+from liquidation_zone_view import render_liquidation_zones
+
 
 def _compact_usd(value):
     if value is None:
@@ -1031,36 +1033,9 @@ if "Leverage & Liquidations" in show_panels:
                        "or validated on future returns.")
         st.divider()
 
-        st.markdown("**Estimated liquidation zones (24h model)**")
-        if zones["valid"]:
-            z1, z2 = st.columns(2)
-            with z1:
-                level = zones["long"]
-                if level:
-                    st.metric("▼ Longs at risk below", f"${level['price']:,.0f}",
-                              delta=f"{level['distance_pct']:+.2f}% vs model price", delta_color="off")
-                    st.caption(f"Estimated cluster: {_compact_usd(level['usd'])}")
-                else:
-                    st.metric("▼ Longs at risk below", "N/A")
-            with z2:
-                level = zones["short"]
-                if level:
-                    st.metric("▲ Shorts at risk above", f"${level['price']:,.0f}",
-                              delta=f"{level['distance_pct']:+.2f}% vs model price", delta_color="off")
-                    st.caption(f"Estimated cluster: {_compact_usd(level['usd'])}")
-                else:
-                    st.metric("▲ Shorts at risk above", "N/A")
-            st.caption(f"[Swolecharts modeled liquidation levels]"
-                       f"(https://swolecharts.com/liquidation-map/{ASSET_TICKER})"
-                       f" · snapshot {zones['asof']} · reference ${zones['price']:,.0f}"
-                       f" · model {zones['version']}")
-        else:
-            st.caption("Live modeled zones unavailable: " + zones["reason"])
-            st.markdown(f"[View the free {ASSET_TICKER} liquidation map]"
-                        f"(https://swolecharts.com/liquidation-map/{ASSET_TICKER})")
-        st.caption("Clusters are estimates, not actual orders or predicted price targets. "
-                   "Different providers cover different markets.")
-
+       
+        
+        render_liquidation_zones(zones, ASSET_TICKER)
         with st.expander("📖 How to read these indicators", expanded=False):
             st.markdown("**Funding:** A positive rate means longs pay shorts; a negative rate "
                         "means shorts pay longs. It reflects the perpetual futures market, "
