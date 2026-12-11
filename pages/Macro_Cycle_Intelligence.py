@@ -1,6 +1,11 @@
 """Read-only Phase 9J staged signals, concise decision overview, and robustness research."""
 from pathlib import Path
 from io import BytesIO
+import os
+import json
+from urllib.request import Request, urlopen
+from urllib.parse import urlencode
+from urllib.error import HTTPError, URLError
 import numpy as np
 import pandas as pd
 import plotly.express as px
@@ -1214,61 +1219,134 @@ def evaluate_forecast_ledger(ledger, signals):
     return pd.DataFrame(evaluated)
 
 
+@st.cache_data(ttl=900, show_spinner=False)
+def read_macro_snapshots(base_url, secret_key):
+    """Read-only PostgREST GET; server-side credentials; no database changes."""
+    if not base_url.startswith('https://') or not secret_key:
+        raise ValueError('Missing valid server-side Supabase connection settings')
+    columns='asof_candle_utc,issued_at_utc,cycle,stage,earliest_utc,middle_utc,latest_utc,model_kind,historical_cycles'
+    records=[]
+    page_size=500
+    # Paginate from oldest to newest so the original is never dropped by
+    # a default PostgREST row limit. Stop explicitly if the safety cap is reached.
+    for offset in range(0,10000,page_size):
+        query=urlencode({'select':columns,'cycle':'eq.2026',
+                         'model_kind':'eq.historical_analog_first_signal_v1',
+                         'order':'asof_candle_utc.asc,stage.asc',
+                         'limit':str(page_size),'offset':str(offset)})
+        endpoint=f"{base_url.rstrip('/')}/rest/v1/macro_cycle_forecast_snapshots?{query}"
+        request=Request(endpoint, headers={'apikey':secret_key,'Authorization':f'Bearer {secret_key}',
+                                           'Accept':'application/json'}, method='GET')
+        try:
+            with urlopen(request,timeout=15) as response:
+                batch=json.load(response)
+        except (HTTPError,URLError,TimeoutError) as exc:
+            # Never print request headers or credentials in UI errors.
+            raise RuntimeError('Supabase history read failed. Check server-side credentials and SELECT permission.') from exc
+        if not isinstance(batch,list):
+            raise ValueError('Supabase returned an unexpected history response.')
+        records.extend(batch)
+        if len(batch)<page_size:
+            return records
+    raise ValueError('Forecast history exceeds the 10,000-row safety cap; paginate or archive before displaying.')
+
+
+def read_macro_credentials():
+    """Secrets remain server-side. Requires trusted Streamlit secrets, not browser input."""
+    try:
+        sec=st.secrets
+        base=os.environ.get('MACRO_SUPABASE_URL') or sec.get('MACRO_SUPABASE_URL') or sec.get('SUPABASE_URL')
+        key=os.environ.get('MACRO_SUPABASE_READ_KEY') or sec.get('MACRO_SUPABASE_READ_KEY')
+    except (FileNotFoundError,KeyError):
+        base=key=None
+    if not base or not key:
+        return None
+    return str(base),str(key)
+
+
+def macro_snapshot_summary(records, signals):
+    """Immutable original/latest comparison. No invented scoring of pending events."""
+    if not records:
+        return pd.DataFrame(),pd.DataFrame(),pd.DataFrame()
+    data=pd.DataFrame(records)
+    expected={'asof_candle_utc','issued_at_utc','cycle','stage','earliest_utc',
+              'middle_utc','latest_utc','model_kind','historical_cycles'}
+    if not expected.issubset(data.columns):
+        raise ValueError('Forecast history is missing required fields.')
+    for c in ['asof_candle_utc','earliest_utc','middle_utc','latest_utc']:
+        data[c]=pd.to_datetime(data[c],errors='raise').dt.normalize()
+    data['issued_at_utc']=pd.to_datetime(data.issued_at_utc,utc=True,errors='raise')
+    if not ((data.earliest_utc<=data.middle_utc)&(data.middle_utc<=data.latest_utc)).all():
+        raise ValueError('Forecast history has invalid date ranges.')
+    data=data.sort_values(['asof_candle_utc','issued_at_utc','stage']).reset_index(drop=True)
+    rows=[]
+    for stage,g in data.groupby('stage',sort=False):
+        first=g.iloc[0]; latest=g.iloc[-1]
+        shift=int((latest.middle_utc-first.middle_utc).days)
+        rows.append({'Stage':stage,
+                     'Original middle':first.middle_utc.strftime('%b %d, %Y'),
+                     'Latest middle':latest.middle_utc.strftime('%b %d, %Y'),
+                     'Change':('No change' if shift==0 else f'{abs(shift)} days '+('later' if shift>0 else 'earlier')),
+                     'Latest range':f"{latest.earliest_utc:%b %d, %Y} – {latest.latest_utc:%b %d, %Y}",
+                     'Original observation':first.asof_candle_utc.date(),
+                     'Latest observation':latest.asof_candle_utc.date(),
+                     'Snapshots':len(g)})
+    overview=pd.DataFrame(rows)
+    # Only score the ORIGINAL saved forecast for each stage. No backdating.
+    earliest=data.drop_duplicates(['stage'],keep='first').copy()
+    for c in ['asof_candle_utc','earliest_utc','middle_utc','latest_utc']:
+        earliest[c]=earliest[c].dt.strftime('%Y-%m-%d')
+    earliest['issued_at_utc']=earliest.issued_at_utc.dt.strftime('%Y-%m-%dT%H:%M:%SZ')
+    earliest['schema_version']=1
+    earliest['issue_status']='forward_forecast'
+    ledger=earliest.rename(columns={'stage':'stage'})
+    ledger=ledger[FORECAST_COLUMNS]
+    scored=evaluate_forecast_ledger(ledger,signals)
+    details=data[['asof_candle_utc','stage','earliest_utc','middle_utc','latest_utc']].copy()
+    for c in ['asof_candle_utc','earliest_utc','middle_utc','latest_utc']:
+        details[c]=details[c].dt.strftime('%Y-%m-%d')
+    details=details.rename(columns={'asof_candle_utc':'Source candle','stage':'Stage',
+                                   'earliest_utc':'Window starts','middle_utc':'Middle',
+                                   'latest_utc':'Window ends'})
+    return overview,scored,details.sort_values('Source candle',ascending=False)
+
+
 def render_forecast_tracking(signals, fresh):
     st.divider()
-    st.subheader('Forecast history & timing accuracy — Phase 9J Step 9')
-    st.caption('Save a dated copy of the historical-analog windows, then bring the CSV back on a later visit '
-               'to compare with newly observed signals. The saved rows are never recalculated or rewritten.')
-    current = dated_forecast_rows(signals, fresh)
-    if current.empty:
-        st.info('No eligible historical-analog windows available to snapshot.')
+    st.subheader('Saved cycle forecasts — original vs latest')
+    st.caption('Automatic Supabase history · read-only · historical timing analogs, not price targets or trade instructions.')
+    credentials=read_macro_credentials()
+    if credentials is None:
+        st.info('Forecast history is not connected in this Streamlit deployment. '
+                'Set server-side MACRO_SUPABASE_URL and MACRO_SUPABASE_READ_KEY '
+                'in the DEV app secrets to enable the read-only view. '
+                'No database write permissions are required.')
         return
-    if not fresh:
-        st.warning('Freshness check has not passed. You may export a diagnostic snapshot, but it is '
-                   'marked unverified and will NOT count toward forecast accuracy.')
-    previous_file = st.file_uploader('Load previously downloaded forecast history (optional)',
-                                     type=['csv'], key='cycle_forecast_ledger_upload')
     try:
-        if previous_file is None:
-            ledger = pd.DataFrame(columns=FORECAST_COLUMNS)
-        else:
-            ledger = validate_forecast_ledger(pd.read_csv(BytesIO(previous_file.getvalue()),
-                                                          dtype=str, keep_default_na=False))
-        # Exporting is the only action. Nothing is written to server or user accounts.
-        already = set(zip(ledger.asof_candle_utc, ledger.stage))
-        new_rows = current.loc[~current.apply(lambda r: (r.asof_candle_utc, r.stage) in already, axis=1)]
-        combined = validate_forecast_ledger(pd.concat([ledger, new_rows], ignore_index=True))
-    except (ValueError, KeyError, TypeError, pd.errors.ParserError) as exc:
-        st.error(f'Cannot use the uploaded forecast history: {exc}')
+        records=read_macro_snapshots(*credentials)
+        overview,scored,history=macro_snapshot_summary(records,signals)
+    except (RuntimeError,ValueError,TypeError,KeyError,OverflowError) as exc:
+        st.warning(f'Forecast history unavailable: {exc}')
         return
-    status = current[['stage', 'middle_utc', 'earliest_utc', 'latest_utc',
-                      'issue_status']].rename(columns={'stage':'Stage', 'middle_utc':'Middle analog',
-                      'earliest_utc':'Earliest analog', 'latest_utc':'Latest analog',
-                      'issue_status':'Can this be scored later?'})
-    st.dataframe(status, hide_index=True, use_container_width=True)
-    st.download_button('Download updated forecast history CSV',
-                       combined.to_csv(index=False).encode('utf-8'),
-                       file_name='macro_cycle_forecast_history.csv', mime='text/csv',
-                       key='download_cycle_forecast_ledger')
-    st.caption('This is a MANUAL export/import workflow. Browser refreshes and deployments do not preserve '
-               'the exported snapshots automatically. Save the CSV externally and upload the same file '
-               'before downloading an updated version. Do not mistake an unverified snapshot for a live prediction.')
-    if not ledger.empty:
-        st.markdown('**Previously saved predictions vs. later actual signals**')
-        results = evaluate_forecast_ledger(ledger, signals)
-        st.dataframe(results.sort_values('Issued (UTC)', ascending=False),
-                     hide_index=True, use_container_width=True)
-        scored = results[results.Status.isin(['Within predicted window',
-                                              'Earlier than window', 'Later than window'])]
-        if not scored.empty:
-            st.metric('Scored forward stage predictions', len(scored))
-            st.caption(f'{scored.Status.eq("Within predicted window").sum()} had a realized first signal '
-                       'within the saved analog date window. This counts signal timing, not market tops/bottoms '
-                       'or investment profitability.')
-    else:
-        st.info('No prior saved forecasts loaded. Download the first snapshot now; on a future visit, '
-                'upload it to compare original predictions with later signals.')
-
+    if overview.empty:
+        st.info('No saved macro forecasts yet. The scheduler will add forecasts when a valid UTC candle is available.')
+        return
+    st.dataframe(overview[['Stage','Original middle','Latest middle','Change','Latest range']],
+                 hide_index=True,use_container_width=True)
+    st.caption(f"{len(records):,} snapshots loaded · latest saved candle: "
+               f"{overview['Latest observation'].max():%b %d, %Y}. "
+               'Original dates are preserved, never overwritten.')
+    if not fresh:
+        st.warning('The dashboard price feed is not freshness-verified; historical outcomes may lag.')
+    st.markdown('**Original forecast accuracy**')
+    shown=scored[['Stage','Forecast range','Actual signal date','Timing error (days)','Status']].copy()
+    shown['Timing error (days)']=shown['Timing error (days)'].map(
+        lambda v:'Pending' if pd.isna(v) else f'{int(v):+d} days')
+    st.dataframe(shown,hide_index=True,use_container_width=True)
+    st.caption('Pending means the predicted window has not yet been resolved. Accuracy is measured '
+               'against later confirmed zone signals, not actual BTC market bottoms or tops.')
+    with st.expander('View all saved forecast snapshots'):
+        st.dataframe(history,hide_index=True,use_container_width=True)
 
 def render_adaptive_calendar(daily, latest, fresh):
     x=adaptive_signals(daily)
