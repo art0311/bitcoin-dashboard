@@ -460,6 +460,7 @@ def fetch_modeled_liquidation_zones(ticker):
         result["reason"] = f"Liquidation data request unavailable ({type(exc).__name__})."
         return result
 
+from blockmetric_liquidation import fetch_modeled_liquidation_zones
 
 def _compact_usd(value):
     if value is None:
