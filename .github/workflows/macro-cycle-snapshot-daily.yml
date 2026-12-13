@@ -51,24 +51,10 @@ jobs:
       - name: Compile snapshot job
         run: python -m py_compile macro_cycle_snapshot_job.py macro_cycle_live.py pages/Macro_Cycle_Intelligence.py
 
-      - name: Validate completed UTC candle and save only if available
+      - name: Recover missing BTC snapshot candles and save validated records
         shell: bash
         run: |
           set -euo pipefail
           test -n "$SUPABASE_URL" || { echo "ERROR: Missing SUPABASE_URL"; exit 1; }
           test -n "$SUPABASE_KEY" || { echo "ERROR: Missing SUPABASE_KEY"; exit 1; }
-
-          # Dry-run outputs a verified marker or a missing-candle marker.
-          # Other errors fail the job; they are never silently ignored.
-          python macro_cycle_snapshot_job.py --allow-missing-candle 2>&1 | tee cycle_preflight.log
-          if grep -q 'SKIPPED_DATA:' cycle_preflight.log; then
-            echo "SKIPPED_DATA: Nothing saved; recovery run will retry."
-            exit 0
-          fi
-          if ! grep -q 'DRY RUN VERIFIED' cycle_preflight.log; then
-            echo "ERROR: Candle verification not confirmed; refusing save."
-            exit 1
-          fi
-
-          echo "Verified completed candle; saving eligible future snapshots."
-          python macro_cycle_snapshot_job.py --save
+          python macro_cycle_snapshot_job.py --catch-up --save
