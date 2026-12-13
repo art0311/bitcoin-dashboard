@@ -1255,7 +1255,7 @@ def read_macro_snapshots(base_url, secret_key):
     """Read-only PostgREST GET; server-side credentials; no database changes."""
     if not base_url.startswith('https://') or not secret_key:
         raise ValueError('Missing valid server-side Supabase connection settings')
-    columns='asof_candle_utc,issued_at_utc,cycle,stage,earliest_utc,middle_utc,latest_utc,model_kind,historical_cycles'
+    columns='asof_candle_utc,issued_at_utc,cycle,stage,earliest_utc,middle_utc,latest_utc,model_kind,historical_cycles,record_origin'
     records=[]
     page_size=500
     # Paginate from oldest to newest so the original is never dropped by
@@ -1309,10 +1309,15 @@ def macro_snapshot_summary(records, signals):
     data['issued_at_utc']=pd.to_datetime(data.issued_at_utc,utc=True,errors='raise')
     if not ((data.earliest_utc<=data.middle_utc)&(data.middle_utc<=data.latest_utc)).all():
         raise ValueError('Forecast history has invalid date ranges.')
+    data['record_origin']=data['record_origin'].fillna('recorded')
+    if not data.record_origin.isin(['recorded','reconstructed']).all():
+        raise ValueError('Unknown forecast provenance in snapshot history.')
     data=data.sort_values(['asof_candle_utc','issued_at_utc','stage']).reset_index(drop=True)
     rows=[]
     for stage,g in data.groupby('stage',sort=False):
-        first=g.iloc[0]; latest=g.iloc[-1]
+        original_recordings=g.loc[g.record_origin.eq('recorded')].sort_values('issued_at_utc')
+        first=original_recordings.iloc[0] if not original_recordings.empty else g.iloc[0]
+        latest=g.iloc[-1]
         shift=int((latest.middle_utc-first.middle_utc).days)
         rows.append({'Stage':stage,
                      'Original middle':first.middle_utc.strftime('%b %d, %Y'),
@@ -1324,21 +1329,27 @@ def macro_snapshot_summary(records, signals):
                      'Snapshots':len(g)})
     overview=pd.DataFrame(rows)
     # Only score the ORIGINAL saved forecast for each stage. No backdating.
-    earliest=data.drop_duplicates(['stage'],keep='first').copy()
+    recorded=data.loc[data.record_origin.eq('recorded')].sort_values('issued_at_utc')
+    earliest=pd.concat([recorded, data.loc[data.record_origin.eq('reconstructed')]], ignore_index=True)
+    earliest=earliest.drop_duplicates(['stage'],keep='first').copy()
     for c in ['asof_candle_utc','earliest_utc','middle_utc','latest_utc']:
         earliest[c]=earliest[c].dt.strftime('%Y-%m-%d')
     earliest['issued_at_utc']=earliest.issued_at_utc.dt.strftime('%Y-%m-%dT%H:%M:%SZ')
     earliest['schema_version']=1
-    earliest['issue_status']='forward_forecast'
+    earliest['issue_status']=earliest.record_origin.map({'recorded':'forward_forecast',
+                                                         'reconstructed':'unverified_snapshot'})
     ledger=earliest.rename(columns={'stage':'stage'})
     ledger=ledger[FORECAST_COLUMNS]
     scored=evaluate_forecast_ledger(ledger,signals)
-    details=data[['asof_candle_utc','stage','earliest_utc','middle_utc','latest_utc']].copy()
+    details=data[['asof_candle_utc','stage','earliest_utc','middle_utc','latest_utc','record_origin','issued_at_utc']].copy()
     for c in ['asof_candle_utc','earliest_utc','middle_utc','latest_utc']:
         details[c]=details[c].dt.strftime('%Y-%m-%d')
     details=details.rename(columns={'asof_candle_utc':'Source candle','stage':'Stage',
                                    'earliest_utc':'Window starts','middle_utc':'Middle',
-                                   'latest_utc':'Window ends'})
+                                   'latest_utc':'Window ends',
+                                   'record_origin':'Record type','issued_at_utc':'Actually recorded (UTC)'})
+    details['Record type']=details['Record type'].map({'recorded':'Recorded','reconstructed':'Reconstructed later'})
+    details['Actually recorded (UTC)']=details['Actually recorded (UTC)'].dt.strftime('%Y-%m-%d %H:%M UTC')
     return overview,scored,details.sort_values('Source candle',ascending=False)
 
 
@@ -1364,6 +1375,10 @@ def render_forecast_tracking(signals, fresh):
         return
     st.dataframe(overview[['Stage','Latest range','Change']],
                  hide_index=True,use_container_width=True)
+    reconstructed=sum(r.get('record_origin')=='reconstructed' for r in records)
+    if reconstructed:
+        st.info(f'{reconstructed} reconstructed snapshot(s) were calculated later from historical candles; '
+                'they are not contemporaneous predictions and are excluded from original issuance accuracy.')
     st.caption(f"{len(records):,} snapshots loaded · latest saved candle: "
                f"{overview['Latest observation'].max():%b %d, %Y}. "
                'Original dates are preserved, never overwritten.')
