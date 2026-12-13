@@ -33,6 +33,10 @@ from directional_score_storage import (
 MODEL_VERSION = 'directional-heuristic-v1'
 
 
+class InsufficientSignalsSkip(RuntimeError):
+    """Expected ETH data-quality gate: do not issue a directional record."""
+
+
 def checked_asset(symbol: str, save: bool = False) -> AssetConfig:
     """Allow ETH saves only when explicitly opted into shadow recording.
 
@@ -136,7 +140,10 @@ def capture(asset: AssetConfig, save: bool = False):
         f'zones={zones.get("valid")}, etf_sessions={len(etf)}'
     )
     if not outlook['ready']:
-        raise RuntimeError('Directional score not ready: ' + outlook['reason'])
+        reason = 'Directional score not ready: ' + str(outlook['reason'])
+        if asset.symbol == 'ETH':
+            raise InsufficientSignalsSkip(reason)
+        raise RuntimeError(reason)
 
     # Fixed half-hour bucket for retries/deduplication. Actual issuance is never backdated.
     bucket = issued_at.replace(
@@ -261,6 +268,11 @@ def main():
         if not args.evaluate_only:
             try:
                 capture(asset, args.save)
+            except InsufficientSignalsSkip as e:
+                # Expected ETH source-quality skip is not a failed workflow.
+                # Evaluation of previously recorded forecasts still proceeds.
+                print('ETH_CAPTURE_SKIPPED_DATA:', e)
+                print('No new ETH directional prediction saved; minimum signal requirements unchanged.')
             except (RuntimeError, ValueError, StoreError) as e:
                 print('CAPTURE ERROR:', e, file=sys.stderr)
                 errors.append(str(e))
