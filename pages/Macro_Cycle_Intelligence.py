@@ -12,6 +12,7 @@ import plotly.express as px
 import plotly.graph_objects as go
 import streamlit as st
 from macro_cycle_live import refresh, current_forecasts
+from macro_exit_intelligence import build_exit_risk
 
 DATA = Path(__file__).resolve().parents[1] / 'macro_cycle_data'
 
@@ -1408,6 +1409,38 @@ def render_adaptive_calendar(daily, latest, fresh):
         render_forecast_tracking(x,fresh)
     now=recent.iloc[-1]
     with research_tab:
+        st.subheader('Phase 9K — Multi-signal EXIT risk (experimental)')
+        st.caption('Early research prototype. Separates potential corrections from mature-cycle exit risk; '
+                   'NOT an automatic sell decision, verified peak forecast, or calibrated probability. '
+                   'No Supabase writes. Existing original signals and forecasts remain unchanged.')
+        try:
+            exit_risk = build_exit_risk(daily)
+            exit_now = exit_risk.iloc[-1]
+            metrics_9k = st.columns(4)
+            metrics_9k[0].metric('Exit-risk state', str(exit_now.exit_risk_state))
+            metrics_9k[1].metric('Independent warnings', f'{int(exit_now.independent_warnings)}/3')
+            metrics_9k[2].metric('Cycle maturity',
+                                  'Mature watch' if bool(exit_now.mature_cycle) else 'Early cycle')
+            metrics_9k[3].metric('90-day close drawdown',
+                                  f'{exit_now.drawdown_90d_pct:.1f}%' if pd.notna(exit_now.drawdown_90d_pct) else 'Not ready')
+            explanations = pd.DataFrame([
+                {'Signal': 'Distribution >= 70', 'Present': bool(exit_now.distribution_warning)},
+                {'Signal': 'Below declining SMA90', 'Present': bool(exit_now.trend_warning)},
+                {'Signal': 'Weekly RSI fade after overheating', 'Present': bool(exit_now.momentum_warning)},
+                {'Signal': 'At least 20% off prior 90-day closing high', 'Present': bool(exit_now.drawdown_warning)},
+            ])
+            st.dataframe(explanations, hide_index=True, use_container_width=True)
+            with st.expander('EXIT risk state transitions — chronological research'):
+                events_9k = exit_risk.loc[exit_risk.state_change].tail(40)
+                st.dataframe(events_9k[['date','close','days_since_midterm',
+                                        'independent_warnings','exit_risk_state']],
+                             hide_index=True, use_container_width=True)
+            st.caption('Two completed daily candles required. Mature-cycle filter: >=540 days '
+                       'from the last midterm; it is a heuristic and can miss early exits. '
+                       'A green/no-warning classification does not establish safety.')
+        except (ValueError, KeyError, TypeError, IndexError) as exc:
+            st.warning(f'9K exit research unavailable: {exc}')
+        st.divider()
         render_cycle_zone_map(x)
         render_timing_accuracy(x)
         st.caption('Two-stage mechanical signals; exit conditions are independent. Read-only; no orders.')
