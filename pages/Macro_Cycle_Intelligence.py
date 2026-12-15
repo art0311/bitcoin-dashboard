@@ -13,6 +13,7 @@ import plotly.graph_objects as go
 import streamlit as st
 from macro_cycle_live import refresh, current_forecasts
 from macro_exit_intelligence import build_exit_risk
+from macro_exit_validation import evaluate_exit_history
 
 DATA = Path(__file__).resolve().parents[1] / 'macro_cycle_data'
 
@@ -1435,6 +1436,32 @@ def render_adaptive_calendar(daily, latest, fresh):
                 st.dataframe(events_9k[['date','close','days_since_midterm',
                                         'independent_warnings','exit_risk_state']],
                              hide_index=True, use_container_width=True)
+            st.markdown('**Phase 9K — Step 2: Historical exit-risk validation**')
+            st.caption('Retrospective scoring of the unchanged Step 1 classifier. '
+                       'A historical cycle peak is identified only after the cycle ends; '
+                       'it is never used to generate warnings. Counts refer to transitions '
+                       'into Elevated / High risk, not every day spent in those states.')
+            summary_9k, episodes_9k = evaluate_exit_history(exit_risk)
+            if summary_9k.empty:
+                st.info('No complete historical cycles in the current dataset for 9K validation.')
+            else:
+                st.dataframe(summary_9k, hide_index=True, use_container_width=True,
+                             column_config={
+                                 'Peak close ($)': st.column_config.NumberColumn(format='$%.2f'),
+                             })
+                with st.expander('Phase 9K — historical warning episodes and subsequent returns'):
+                    if episodes_9k.empty:
+                        st.info('No elevated/high exit warnings during completed historical cycles.')
+                    else:
+                        st.dataframe(episodes_9k, hide_index=True, use_container_width=True,
+                                     column_config={
+                                         'BTC close ($)': st.column_config.NumberColumn(format='$%.2f'),
+                                     })
+                st.caption('Early alerts >180 days before the hindsight peak are potential '
+                           'false alarms, not automatically proven false signals. '
+                           'No nearby alert indicates a missed advance-warning opportunity '
+                           'under this 180-day test. Forward returns are hindsight outcomes, '
+                           'not inputs to the signal. The ongoing 2026 cycle is excluded.')
             st.caption('Two completed daily candles required. Mature-cycle filter: >=540 days '
                        'from the last midterm; it is a heuristic and can miss early exits. '
                        'A green/no-warning classification does not establish safety.')
