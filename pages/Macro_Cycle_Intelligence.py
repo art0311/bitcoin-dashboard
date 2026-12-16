@@ -31,6 +31,7 @@ from macro_exit_bear_stages import (build_bear_stages, current_stage_audit,
 from macro_exit_episode_research import (build_early_episode_levels, latest_conditions,
                                          completed_cycle_episodes, LEVEL_COLORS)
 from macro_exit_episode_outcomes import evaluate_first_warning_paths, episode_paths
+from macro_exit_recovery_intelligence import checkpoint_observations
 
 DATA = Path(__file__).resolve().parents[1] / 'macro_cycle_data'
 
@@ -2199,6 +2200,60 @@ def render_adaptive_calendar(daily, latest, fresh):
                        'only for retrospective scoring. Incomplete follow-ups are not treated as '
                        'negative outcomes. Three previously examined cycles are insufficient '
                        'to validate a future SELL strategy. No Supabase or production changes.')
+            st.markdown('**Phase 9K — Step 17: Recovery strength and failed-rally research**')
+            st.caption('Observe each distinct Step 15 first-warning episode after 7, 14, or 30 '
+                       'completed daily closes. Indicators at each checkpoint use only data known '
+                       'on that date. Subsequent 90-day returns are retrospective labels, NOT '
+                       'inputs, forecasts, or executable SELL instructions.')
+            detail_17, summary_17 = checkpoint_observations(watch_15, detail_16)
+            if detail_17.empty:
+                st.info('No completed-cycle checkpoint observations to evaluate.')
+            else:
+                st.markdown('**Historical outcomes by checkpoint and observed recovery state**')
+                st.dataframe(summary_17, hide_index=True, use_container_width=True)
+                st.caption('Checkpoints from one warning episode are correlated and should not '
+                           'be counted as independent cases. Incomplete future windows are excluded '
+                           'from outcome medians rather than treated as losses or zeros.')
+                latest_17 = detail_17.loc[detail_17['Observation days'].eq(30)]
+                with st.expander('Step 17 — checkpoint conditions and subsequent 90-day price paths'):
+                    st.dataframe(detail_17, hide_index=True, use_container_width=True)
+                with st.expander('Step 17 — explore recovery versus failed-rally outcomes by cycle'):
+                    options_17 = sorted(detail_17.Cycle.astype(int).unique().tolist())
+                    chosen_17 = st.selectbox('Historical cycle for Step 17', options_17,
+                                             index=len(options_17)-1, key='exit_step17_cycle')
+                    horizon_17 = st.selectbox('Checkpoint days for Step 17', [7,14,30],
+                                              index=2, key='exit_step17_days')
+                    view_17 = detail_17.loc[detail_17.Cycle.eq(chosen_17) &
+                                            detail_17['Observation days'].eq(horizon_17)].copy()
+                    if view_17.empty:
+                        st.info('No observations for this combination.')
+                    else:
+                        fig_17 = go.Figure()
+                        shades_17 = {'Recovery strengthening':'#16a34a',
+                                     'Recovery failing':'#dc2626',
+                                     'Mixed / developing':'#eab308'}
+                        for state_17, group_17 in view_17.groupby('Checkpoint state', sort=True):
+                            completed_17 = group_17.loc[group_17['Next 90d complete']]
+                            if not completed_17.empty:
+                                fig_17.add_trace(go.Scatter(
+                                    x=completed_17['Observation date'],
+                                    y=completed_17['Next 90d final return (%)'],
+                                    mode='markers', name=state_17,
+                                    marker=dict(color=shades_17.get(state_17,'#94a3b8'),size=11),
+                                    customdata=completed_17[['Episode']].to_numpy(),
+                                    hovertemplate='Checkpoint %{x}<br>Episode %{customdata[0]}'
+                                                  '<br>Next 90d final return %{y:+.1f}%<extra>%{fullData.name}</extra>'))
+                        fig_17.add_hline(y=0, line_dash='dot', line_color='#94a3b8')
+                        fig_17.update_layout(height=390,margin=dict(l=10,r=10,t=10,b=10),
+                                             xaxis_title='Checkpoint date (completed daily candle)',
+                                             yaxis_title='Retrospective next-90d BTC return (%)',
+                                             legend=dict(orientation='h',y=-.3))
+                        st.plotly_chart(fig_17,use_container_width=True)
+                st.caption('The 7/14/30-day research states describe observable conditions after '
+                           'an earlier warning; comparisons use three previously studied cycles. '
+                           'The 2025 cycle is not an unseen holdout; this study is exploratory.')
+            st.caption('Step 17 makes no changes to Step 1–16 signals, BTC/ETH dashboards, '
+                       'Supabase snapshots, scheduled workflows, or production.')
             st.caption('Regime definitions were designed after observing prior cycles; '
                        'this is exploratory descriptive research, not independent validation. '
                        'No Supabase writes, changed live signals, or scheduled jobs.')
