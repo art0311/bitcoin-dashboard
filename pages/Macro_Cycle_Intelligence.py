@@ -17,6 +17,7 @@ from macro_exit_validation import evaluate_exit_history
 from macro_exit_early_warning import build_early_top_watch, evaluate_early_top_watch
 from macro_exit_model_comparison import build_candidate_comparison, evaluate_candidate_comparison, MODEL_NAMES
 from macro_exit_confirmation import build_confirmations, evaluate_confirmations, CONFIRMATION_NAMES
+from macro_exit_structure import build_structure_candidates, evaluate_structure_candidates, STRUCTURE_NAMES
 
 DATA = Path(__file__).resolve().parents[1] / 'macro_cycle_data'
 
@@ -1591,6 +1592,41 @@ def render_adaptive_calendar(daily, latest, fresh):
                         st.info('No alerts in completed cycles for the Step 5 candidates.')
                     else:
                         st.dataframe(confirm_episodes, hide_index=True, use_container_width=True)
+            st.markdown('**Phase 9K — Step 6: Persistence, trend structure, and price-damage research**')
+            st.caption('Does a longer-lived trend warning or SMA30/SMA90 structure reduce noise? '
+                       'All new signals use current/prior daily candles only. Drawdown is measured '
+                       'against already-observed 90/365-day highs, never the eventual peak.')
+            structure_9k = build_structure_candidates(comparison_9k)
+            newest_6 = structure_9k.iloc[-1]
+            cols_6 = st.columns(3)
+            cols_6[0].metric('Latest observed drawdown from 90d high',
+                             f'{float(newest_6.drawdown_from_90d_observed_high_pct):.1f}%')
+            cols_6[1].metric('Latest observed drawdown from 365d high',
+                             f'{float(newest_6.drawdown_from_365d_observed_high_pct):.1f}%')
+            cols_6[2].metric('Consecutive trend + maturity days',
+                             str(int(newest_6.trend_watch_run_days)))
+            st.dataframe(pd.DataFrame([
+                {'Candidate': name, 'Current watch': bool(newest_6[name]),
+                 'New alert on latest candle': bool(newest_6[name + ' alert'])}
+                for name in STRUCTURE_NAMES
+            ]), hide_index=True, use_container_width=True)
+            structure_summary, structure_events, structure_cross = evaluate_structure_candidates(structure_9k)
+            if structure_summary.empty:
+                st.info('Step 6 needs completed historical cycles before scoring.')
+            else:
+                st.markdown('**Cross-cycle Step 6 comparison**')
+                st.dataframe(structure_cross, hide_index=True, use_container_width=True)
+                with st.expander('Step 6 — cycle-by-cycle warning timing'):
+                    st.dataframe(structure_summary, hide_index=True, use_container_width=True)
+                with st.expander('Step 6 — price damage at alert and forward outcomes'):
+                    if structure_events.empty:
+                        st.info('No Step 6 candidate alerts in completed cycles.')
+                    else:
+                        st.dataframe(structure_events, hide_index=True, use_container_width=True)
+                st.caption('A reduction in the number of alerts is not automatically better: '
+                           'check whether warnings become late or miss peaks. Future BTC returns '
+                           'and hindsight peaks are evaluation labels only. Three cycles do not '
+                           'demonstrate reliable out-of-sample prediction.')
             st.caption('Step 5 is read-only and experimental. Three historical cycles cannot '
                        'demonstrate out-of-sample reliability. Step 1–4 baseline signals '
                        'and production workflows are unchanged.')
