@@ -19,6 +19,7 @@ from macro_exit_model_comparison import build_candidate_comparison, evaluate_can
 from macro_exit_confirmation import build_confirmations, evaluate_confirmations, CONFIRMATION_NAMES
 from macro_exit_structure import build_structure_candidates, evaluate_structure_candidates, STRUCTURE_NAMES
 from macro_exit_outcomes import evaluate_warning_outcomes, CANDIDATES as STEP7_CANDIDATES
+from macro_exit_robustness import build_robustness_grid, score_robustness, chronological_holdouts
 
 DATA = Path(__file__).resolve().parents[1] / 'macro_cycle_data'
 
@@ -1656,6 +1657,42 @@ def render_adaptive_calendar(daily, latest, fresh):
                            'alerts still count toward watch duration. Cycle-end-censored episode lengths '
                            'are observational, not completed episode durations. Three historical cycles '
                            'are insufficient to establish out-of-sample reliability.')
+            st.markdown('**Phase 9K — Step 8: Robustness, sensitivity, and chronological holdouts**')
+            st.caption('Fixed research grid: persistence 3–7 consecutive days and maturity '
+                       '450/540/630 days. Each candidate uses a 45-day alert cooldown. '
+                       'All candidate signals use current and earlier candles only; '
+                       'future cycle peaks are used ONLY to score historical warnings.')
+            robustness_9k = build_robustness_grid(comparison_9k)
+            robust_cycle, robust_grid = score_robustness(robustness_9k)
+            if robust_cycle.empty:
+                st.info('Step 8 needs completed historical cycles to score sensitivity.')
+            else:
+                predefined = robust_grid.loc[
+                    robust_grid['Persistence (days)'].eq(5) &
+                    robust_grid['Maturity (days)'].eq(540)]
+                st.markdown('**Predefined five-day / 540-day reference**')
+                st.dataframe(predefined, hide_index=True, use_container_width=True)
+                st.markdown('**Full fixed-parameter sensitivity grid**')
+                st.dataframe(robust_grid, hide_index=True, use_container_width=True)
+                st.caption('Premature alerts are >180 days before the final hindsight peak, '
+                           'not necessarily failed warnings. Median 90-day upside is a '
+                           'retrospective maximum, not an achievable return. Sideways market '
+                           'means a 90-day close range <=20% and absolute 90-day return <=10%.')
+                st.markdown('**Chronological train-earlier / test-later evaluation**')
+                st.caption('The candidate selected using completed earlier cycles is evaluated '
+                           'on the next cycle. This is a small-sample retrospective holdout, '
+                           'NOT an independent live or statistically reliable validation. '
+                           'No parameters are changed in the existing live model.')
+                holds_8 = chronological_holdouts(robust_cycle)
+                if holds_8.empty:
+                    st.info('Need at least two completed historical cycles for holdout comparison.')
+                else:
+                    st.dataframe(holds_8, hide_index=True, use_container_width=True)
+                with st.expander('Step 8 — per-cycle sensitivity details'):
+                    st.dataframe(robust_cycle, hide_index=True, use_container_width=True)
+            st.caption('Step 8 is read-only and does not select or promote a live SELL signal. '
+                       'Three completed cycles and in-sample parameter comparisons are insufficient '
+                       'to establish predictive reliability.')
             st.caption('Step 5 is read-only and experimental. Three historical cycles cannot '
                        'demonstrate out-of-sample reliability. Step 1–4 baseline signals '
                        'and production workflows are unchanged.')
