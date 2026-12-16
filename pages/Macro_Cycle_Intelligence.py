@@ -18,6 +18,7 @@ from macro_exit_early_warning import build_early_top_watch, evaluate_early_top_w
 from macro_exit_model_comparison import build_candidate_comparison, evaluate_candidate_comparison, MODEL_NAMES
 from macro_exit_confirmation import build_confirmations, evaluate_confirmations, CONFIRMATION_NAMES
 from macro_exit_structure import build_structure_candidates, evaluate_structure_candidates, STRUCTURE_NAMES
+from macro_exit_outcomes import evaluate_warning_outcomes, CANDIDATES as STEP7_CANDIDATES
 
 DATA = Path(__file__).resolve().parents[1] / 'macro_cycle_data'
 
@@ -1627,6 +1628,34 @@ def render_adaptive_calendar(daily, latest, fresh):
                            'check whether warnings become late or miss peaks. Future BTC returns '
                            'and hindsight peaks are evaluation labels only. Three cycles do not '
                            'demonstrate reliable out-of-sample prediction.')
+            st.markdown('**Phase 9K — Step 7: Exit-watch usefulness and false-exit exposure**')
+            st.caption('Compare the unchanged Step 5 baseline and the Step 6 five-day persistence candidate. '
+                       'At-alert price damage uses only known previous closes; future price paths and '
+                       'cycle peaks are strictly retrospective evaluation labels. This is not a sell strategy.')
+            outcomes_cycles, outcomes_alerts, outcomes_cross = evaluate_warning_outcomes(structure_9k)
+            if outcomes_cycles.empty:
+                st.info('Step 7 needs completed historical cycles to assess warning outcomes.')
+            else:
+                st.markdown('**Cross-cycle warning quality**')
+                st.dataframe(outcomes_cross, hide_index=True, use_container_width=True)
+                st.caption('Premature means over 180 days before the eventual hindsight peak; it is NOT '
+                           'a proven false signal. Missed upside is the maximum subsequent closing-price '
+                           'gain over 90 days, not an achievable trading return. Incomplete follow-up '
+                           'windows are excluded from return medians rather than counted as zero.')
+                st.markdown('**Signal stability and cycle-by-cycle timing**')
+                st.dataframe(outcomes_cycles, hide_index=True, use_container_width=True)
+                with st.expander('Step 7 — each warning: price damage, possible missed upside, and forward drawdowns'):
+                    if outcomes_alerts.empty:
+                        st.info('No alerts in completed historical cycles.')
+                    else:
+                        chosen_7 = st.selectbox('Step 7 candidate', STEP7_CANDIDATES,
+                                                index=1, key='exit_step7_candidate')
+                        st.dataframe(outcomes_alerts.loc[outcomes_alerts.Candidate.eq(chosen_7)],
+                                     hide_index=True, use_container_width=True)
+                st.caption('Watch episodes describe consecutive active-state runs; cooldown-suppressed '
+                           'alerts still count toward watch duration. Cycle-end-censored episode lengths '
+                           'are observational, not completed episode durations. Three historical cycles '
+                           'are insufficient to establish out-of-sample reliability.')
             st.caption('Step 5 is read-only and experimental. Three historical cycles cannot '
                        'demonstrate out-of-sample reliability. Step 1–4 baseline signals '
                        'and production workflows are unchanged.')
