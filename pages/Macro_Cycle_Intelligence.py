@@ -28,6 +28,8 @@ from macro_exit_transition import (build_transition_audit, bearish_audit_table,
                                    transition_event_study, TRANSITION_COLORS)
 from macro_exit_bear_stages import (build_bear_stages, current_stage_audit,
                                     stage_event_study, STAGE_COLORS)
+from macro_exit_episode_research import (build_early_episode_levels, latest_conditions,
+                                         completed_cycle_episodes, LEVEL_COLORS)
 
 DATA = Path(__file__).resolve().parents[1] / 'macro_cycle_data'
 
@@ -2074,6 +2076,73 @@ def render_adaptive_calendar(daily, latest, fresh):
                        'Cycles and future outcomes never enter stage classification. '
                        'Repeated events and overlapping windows are not independent samples. '
                        'No existing signals, prior regimes, Supabase rows, or scheduled jobs change.')
+            st.markdown('**Phase 9K — Step 15: Early trend weakness & distinct bear episodes**')
+            st.caption('Separate point-in-time early weakness from unchanged Step 14 Stage A/B. '
+                       'An episode is a retrospective grouping of nonzero warning days, '
+                       'with 30 fully quiet days required between independent episodes. '
+                       'Grouping is never an input to a live warning or a SELL recommendation.')
+            watch_15 = build_early_episode_levels(bear_14)
+            last_15 = watch_15.iloc[-1]
+            metric_15 = st.columns(4)
+            metric_15[0].metric('Current research severity', str(last_15.step15_label))
+            metric_15[1].metric('30-day return',
+                 f'{last_15.step15_30d_return_pct:+.1f}%' if pd.notna(last_15.step15_30d_return_pct) else 'N/A')
+            metric_15[2].metric('90-day observed drawdown',
+                 f'{last_15.step15_90d_drawdown_pct:+.1f}%' if pd.notna(last_15.step15_90d_drawdown_pct) else 'N/A')
+            metric_15[3].metric('SMA30 trend (10d)',
+                 f'{last_15.step15_sma30_slope10_pct:+.1f}%' if pd.notna(last_15.step15_sma30_slope10_pct) else 'N/A')
+            st.markdown('**Early weakness conditions — most recent completed candle**')
+            st.dataframe(latest_conditions(watch_15), hide_index=True, use_container_width=True)
+            st.caption('Early weakness requires close below a declining SMA30, 30-day '
+                       'return <=−3%, 90-day drawdown >=8%, three completed daily candles. '
+                       'Stage A/B are copied without modification from Step 14. '
+                       'This model was proposed after observing previous cycles, not validated out of sample.')
+            episodes_15, summary_15 = completed_cycle_episodes(watch_15)
+            st.markdown('**Completed-cycle comparison — distinct deterioration episodes**')
+            if summary_15.empty:
+                st.info('No fully observed completed-cycle deterioration episodes available.')
+            else:
+                st.dataframe(summary_15, hide_index=True, use_container_width=True)
+            with st.expander('Step 15 — first entry per episode, A/B timing and forward outcomes'):
+                if episodes_15.empty:
+                    st.info('No completed episodes to evaluate.')
+                else:
+                    st.dataframe(episodes_15, hide_index=True, use_container_width=True)
+            with st.expander('Step 15 — BTC price and first warnings by episode'):
+                from macro_exit_validation import CYCLE_BOUNDS as STEP15_BOUNDS
+                completed_15 = [key_15 for key_15,(begin_15,end_15) in STEP15_BOUNDS.items()
+                                if watch_15.date.iloc[0] <= pd.Timestamp(begin_15)
+                                and watch_15.date.iloc[-1] >= pd.Timestamp(end_15)-pd.Timedelta(days=1)]
+                if not completed_15:
+                    st.info('No fully observed completed cycle to chart.')
+                else:
+                    selected_15 = st.selectbox('Completed cycle for Step 15', completed_15,
+                                             index=len(completed_15)-1, key='exit_step15_cycle')
+                    begin_15,end_15 = STEP15_BOUNDS[selected_15]
+                    series_15 = watch_15.loc[watch_15.date.ge(pd.Timestamp(begin_15)) &
+                                             watch_15.date.lt(pd.Timestamp(end_15))]
+                    fig_15 = go.Figure()
+                    fig_15.add_trace(go.Scatter(x=series_15.date, y=series_15.close,
+                                                 name='BTC daily close', mode='lines',
+                                                 line=dict(color='#60a5fa',width=2)))
+                    prior_level_15 = series_15.step15_level.shift(1, fill_value=0)
+                    for level_15, name_15 in ((1,'Early weakness'),(2,'Stage A'),(3,'Stage B')):
+                        crossings_15 = series_15.loc[series_15.step15_level.ge(level_15) &
+                                                      prior_level_15.lt(level_15)]
+                        if not crossings_15.empty:
+                            fig_15.add_trace(go.Scatter(x=crossings_15.date,y=crossings_15.close,
+                                              name=name_15,mode='markers',
+                                              marker=dict(color=LEVEL_COLORS[level_15],size=9),
+                                              hovertemplate='%{x|%Y-%m-%d} | $%{y:,.0f}<extra>%{fullData.name}</extra>'))
+                    fig_15.update_layout(height=440,margin=dict(l=10,r=10,t=10,b=10),
+                                         xaxis_title='Completed candle date',yaxis_title='BTC close (USD)',
+                                         legend=dict(orientation='h',y=-.3))
+                    st.plotly_chart(fig_15,use_container_width=True)
+            st.caption('Step 15 uses observed price history only for its point-in-time '
+                       'classifications. Episode-level first Stage A/B dates and 30/90-day '
+                       'returns are retrospective analysis, not forecast inputs. '
+                       'One episode may include multiple warning transitions. '
+                       'Results come from three previously examined cycles and are not independent validation.')
             st.caption('Regime definitions were designed after observing prior cycles; '
                        'this is exploratory descriptive research, not independent validation. '
                        'No Supabase writes, changed live signals, or scheduled jobs.')
