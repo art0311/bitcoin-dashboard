@@ -14,6 +14,7 @@ import streamlit as st
 from macro_cycle_live import refresh, current_forecasts
 from macro_exit_intelligence import build_exit_risk
 from macro_exit_validation import evaluate_exit_history
+from macro_exit_early_warning import build_early_top_watch, evaluate_early_top_watch
 
 DATA = Path(__file__).resolve().parents[1] / 'macro_cycle_data'
 
@@ -1462,6 +1463,41 @@ def render_adaptive_calendar(daily, latest, fresh):
                            'No nearby alert indicates a missed advance-warning opportunity '
                            'under this 180-day test. Forward returns are hindsight outcomes, '
                            'not inputs to the signal. The ongoing 2026 cycle is excluded.')
+            st.markdown('**Phase 9K — Step 3: Early cycle-top watch (candidate model)**')
+            st.caption('Separate PRE-breakdown candidate: momentum exhaustion near a recent high, '
+                       'plus distribution pressure and/or trend deceleration, with a two-candle '
+                       'confirmation and a >=360-day maturity hypothesis. Not a SELL order. '
+                       'Thresholds were not fitted to the historical peaks; keep Step 2 as baseline.')
+            early_9k = build_early_top_watch(exit_risk)
+            early_now = early_9k.iloc[-1]
+            metrics_early = st.columns(3)
+            metrics_early[0].metric('Early top watch', str(early_now.early_top_state))
+            metrics_early[1].metric('Momentum exhaustion',
+                                    'Yes' if bool(early_now.momentum_exhaustion) else 'No')
+            metrics_early[2].metric('Supporting conditions',
+                                    f'{int(early_now.trend_deceleration) + int(early_now.distribution_pressure)}/2')
+            detail_early = pd.DataFrame([
+                {'Condition': 'Near 90-day close high (within 15%)', 'Present': bool(early_now.near_high)},
+                {'Condition': 'Weekly RSI faded >=10 after prior >=70', 'Present': bool(early_now.momentum_exhaustion)},
+                {'Condition': '30-day return deceleration', 'Present': bool(early_now.trend_deceleration)},
+                {'Condition': 'Distribution >=60', 'Present': bool(early_now.distribution_pressure)},
+                {'Condition': 'At least 360 days since midterm', 'Present': bool(early_now.cycle_eligible)},
+            ])
+            st.dataframe(detail_early, hide_index=True, use_container_width=True)
+            early_summary, early_episodes = evaluate_early_top_watch(early_9k)
+            if early_summary.empty:
+                st.info('Step 3 needs complete archived cycles before scoring.')
+            else:
+                st.markdown('**Early-watch historical evaluation — compare with Step 2 above**')
+                st.dataframe(early_summary, hide_index=True, use_container_width=True)
+                with st.expander('Step 3 early-watch episodes and forward returns'):
+                    if early_episodes.empty:
+                        st.info('No qualifying early-top watch transitions in completed cycles.')
+                    else:
+                        st.dataframe(early_episodes, hide_index=True, use_container_width=True)
+            st.caption('A peak is known only in hindsight. Premature alerts are potential false '
+                       'alarms; alert counts and 30/90/180d returns are exploratory, not '
+                       'out-of-sample performance. The ongoing cycle is excluded.')
             st.caption('Two completed daily candles required. Mature-cycle filter: >=540 days '
                        'from the last midterm; it is a heuristic and can miss early exits. '
                        'A green/no-warning classification does not establish safety.')
