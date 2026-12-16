@@ -34,6 +34,7 @@ from macro_exit_episode_outcomes import evaluate_first_warning_paths, episode_pa
 from macro_exit_recovery_intelligence import checkpoint_observations
 from macro_exit_recovery_validation import evaluate_recovery_checkpoint_timing, test_step17_consistency
 from macro_exit_recovery_balance import evaluate_recovery_balance
+from macro_exit_recovery_step20 import evaluate_step20
 
 DATA = Path(__file__).resolve().parents[1] / 'macro_cycle_data'
 
@@ -2351,6 +2352,41 @@ def render_adaptive_calendar(daily, latest, fresh):
                            'daily-start returns overlap and can differ from event-date returns '
                            'for reasons unrelated to signal quality. All checkpoints are '
                            'correlated repeated observations; no execution, fees, or taxes modeled.')
+            st.markdown('**Phase 9K — Step 20: Frozen 30-day recovery audit & context-matched benchmarks**')
+            st.caption('Step 17/18 recovery rules are FROZEN at the 30-day checkpoint. '
+                       'For each completed historical episode, controls use the same cycle, '
+                       'SMA90 side, and similar *observed* 90-day drawdown and 30-day return. '
+                       'Comparison outcomes are hindsight labels only; this is not a trade simulation.')
+            controls_20, independent_20, per_cycle_20, heldout_20, preview_20 = \
+                evaluate_step20(watch_15, detail_18)
+            if per_cycle_20.empty:
+                st.info('No completed historical 30-day checkpoint episodes available for Step 20.')
+            else:
+                count_20 = int(controls_20['Benchmark available'].sum()) if not controls_20.empty else 0
+                k20 = st.columns(3)
+                k20[0].metric('Completed 30-day episodes',len(controls_20))
+                k20[1].metric('Context-matched comparisons',count_20)
+                k20[2].metric('90-day-spaced episodes',len(independent_20))
+                st.markdown('**Cycle-by-cycle fixed-rule audit — 30-day observations**')
+                st.dataframe(per_cycle_20,hide_index=True,use_container_width=True)
+                st.caption('The context benchmark requires >=5 similar eligible daily starts, '
+                           'within +/-10 percentage points of both observed 90-day drawdown '
+                           'and 30-day return, on the same SMA90 side and >90 days from the '
+                           'warning date. Unmatched cases remain missing, not zero.')
+                st.markdown('**Train-earlier / report-later fixed-rule stability**')
+                st.dataframe(heldout_20,hide_index=True,use_container_width=True)
+                st.caption('No model is trained, selected or adjusted here; the later cycle is '
+                           'NOT an unseen holdout, because all three have already influenced research.')
+                with st.expander('Step 20 — each episode and its context-matched daily-start comparison'):
+                    st.dataframe(controls_20,hide_index=True,use_container_width=True)
+                with st.expander('Step 20 — 90-day-spaced episode sensitivity'):
+                    st.dataframe(independent_20,hide_index=True,use_container_width=True)
+            st.markdown('**Prospective shadow-tracking schema (preview only)**')
+            st.dataframe(preview_20,hide_index=True,use_container_width=True)
+            st.caption('No live 30-day classification is issued by this preview. '
+                       'Future shadow recording requires explicit episode-anchoring rules, '
+                       'deduplication and separate approval. No Supabase writes, '
+                       'existing signal changes, workflow changes, or PROD changes.')
             st.caption('Step 19 is a read-only retrospective audit, not a live SELL decision or '
                        'new calibrated probability. Rules from Steps 1–18, Supabase snapshots, '
                        'schedules, and PROD files remain unchanged.')
