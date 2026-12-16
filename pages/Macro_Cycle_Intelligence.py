@@ -30,6 +30,7 @@ from macro_exit_bear_stages import (build_bear_stages, current_stage_audit,
                                     stage_event_study, STAGE_COLORS)
 from macro_exit_episode_research import (build_early_episode_levels, latest_conditions,
                                          completed_cycle_episodes, LEVEL_COLORS)
+from macro_exit_episode_outcomes import evaluate_first_warning_paths, episode_paths
 
 DATA = Path(__file__).resolve().parents[1] / 'macro_cycle_data'
 
@@ -2143,6 +2144,61 @@ def render_adaptive_calendar(daily, latest, fresh):
                        'returns are retrospective analysis, not forecast inputs. '
                        'One episode may include multiple warning transitions. '
                        'Results come from three previously examined cycles and are not independent validation.')
+            st.markdown('**Phase 9K — Step 16: First-warning outcomes & recovery versus deterioration**')
+            st.caption('Each row begins at the FIRST warning of one Step 15 deterioration episode. '
+                       'All 30/90/180-day outcomes are hindsight measurements only. '
+                       'Recovery means BTC revisited the observed 90-day closing high that existed '
+                       'when the warning began; sustained deterioration is a separate 180-day proxy. '
+                       'Warnings and all earlier research rules are unchanged.')
+            detail_16, summary_16 = evaluate_first_warning_paths(watch_15)
+            if detail_16.empty:
+                st.info('No completed-cycle first-warning episodes available for Step 16.')
+            else:
+                st.markdown('**Completed-cycle comparison — outcomes after first warning**')
+                st.dataframe(summary_16, hide_index=True, use_container_width=True)
+                completed_16 = detail_16.loc[detail_16['180d follow-up complete']]
+                metrics_16 = st.columns(4)
+                metrics_16[0].metric('Distinct episodes', len(detail_16))
+                metrics_16[1].metric('Complete 180-day paths', len(completed_16))
+                metrics_16[2].metric('Recovered prior 90-day high',
+                                     int(completed_16['180d episode outcome'].eq('Recovered prior 90d high').sum()))
+                metrics_16[3].metric('Sustained deterioration',
+                                     int(completed_16['180d episode outcome'].eq('Sustained deterioration').sum()))
+                st.caption('Other completed paths are Mixed / neither; incomplete paths remain unresolved. '
+                           'A recovery can occur after substantial temporary downside. '
+                           'These categories are research diagnostics, not future forecasts or trade signals.')
+                with st.expander('Step 16 — each episode, historical peak distance and 30/90/180-day outcomes'):
+                    st.dataframe(detail_16, hide_index=True, use_container_width=True)
+                with st.expander('Step 16 — normalized BTC price path after first warning'):
+                    options_16 = sorted(detail_16.Cycle.astype(int).unique().tolist())
+                    chosen_16 = st.selectbox('Completed cycle for Step 16', options_16,
+                                             index=len(options_16)-1, key='exit_step16_cycle')
+                    trajectories_16 = episode_paths(watch_15, detail_16, chosen_16)
+                    if trajectories_16.empty:
+                        st.info('No episode trajectories available for this cycle.')
+                    else:
+                        fig_16 = go.Figure()
+                        colors_16 = {'Recovered prior 90d high':'#16a34a',
+                                     'Sustained deterioration':'#dc2626',
+                                     'Mixed / neither':'#f59e0b',
+                                     'Unresolved — incomplete follow-up':'#94a3b8'}
+                        for (episode_id_16, outcome_16), subset_16 in trajectories_16.groupby(['Episode','Outcome'],sort=True):
+                            fig_16.add_trace(go.Scatter(
+                                x=subset_16['Day'], y=subset_16['Return from warning (%)'],
+                                mode='lines', name=f'Episode {episode_id_16}: {outcome_16}',
+                                line=dict(color=colors_16.get(outcome_16,'#64748b'),width=1.8),
+                                hovertemplate='Day %{x} | %{y:+.1f}%<extra>%{fullData.name}</extra>'))
+                        fig_16.add_hline(y=0, line_dash='dot', line_color='#94a3b8')
+                        fig_16.update_layout(height=430, margin=dict(l=10,r=10,t=10,b=10),
+                                             xaxis_title='Completed daily candles since first warning',
+                                             yaxis_title='BTC return from warning close (%)',
+                                             legend=dict(orientation='h', y=-.35))
+                        st.plotly_chart(fig_16, use_container_width=True)
+            st.caption('Step 16 groups distinct historical episodes using the unchanged 30-quiet-day '
+                       'rule. Future closes, recovery labels, and hindsight cycle peaks are used '
+                       'only for retrospective scoring. Incomplete follow-ups are not treated as '
+                       'negative outcomes. Three previously examined cycles are insufficient '
+                       'to validate a future SELL strategy. No Supabase or production changes.')
             st.caption('Regime definitions were designed after observing prior cycles; '
                        'this is exploratory descriptive research, not independent validation. '
                        'No Supabase writes, changed live signals, or scheduled jobs.')
