@@ -21,6 +21,7 @@ from macro_exit_structure import build_structure_candidates, evaluate_structure_
 from macro_exit_outcomes import evaluate_warning_outcomes, CANDIDATES as STEP7_CANDIDATES
 from macro_exit_robustness import build_robustness_grid, score_robustness, chronological_holdouts
 from macro_exit_adaptive import build_adaptive_watches, evaluate_adaptive_watches, TIERS as STEP9_TIERS, TIER_COLORS as STEP9_COLORS
+from macro_exit_escalation import evaluate_escalation, latest_transition_history
 
 DATA = Path(__file__).resolve().parents[1] / 'macro_cycle_data'
 
@@ -1745,6 +1746,63 @@ def render_adaptive_calendar(daily, latest, fresh):
                                         yaxis_title='BTC close (USD)',
                                         legend=dict(orientation='h',y=-.25))
                     st.plotly_chart(fig_9, use_container_width=True)
+            st.markdown('**Phase 9K — Step 10: Tier escalation and historical outcomes**')
+            st.caption('Read-only evaluation of the unchanged Step 9 tiers. An episode begins '
+                       'when severity rises above zero and ends when it returns to zero. '
+                       'Escalation, maximum future returns, and completed-cycle peak dates '
+                       'are retrospective labels, NEVER inputs to a real-time warning.')
+            episodes_10, cycles_10, tiers_10 = evaluate_escalation(adaptive_9k)
+            if cycles_10.empty:
+                st.info('Step 10 requires completed historical cycles to evaluate escalation.')
+            else:
+                st.markdown('**Completed-cycle watch behavior**')
+                st.dataframe(cycles_10, hide_index=True, use_container_width=True)
+                st.markdown('**Outcome by highest tier ultimately reached (hindsight grouping)**')
+                st.caption('Episodes are grouped by the maximum tier reached later in that '
+                           'episode; this is NOT information available at the original '
+                           'caution date. Forward return statistics omit incomplete windows.')
+                st.dataframe(tiers_10, hide_index=True, use_container_width=True)
+                with st.expander('Step 10 — each watch episode and 7/30/90-day price outcomes'):
+                    st.dataframe(episodes_10, hide_index=True, use_container_width=True)
+                with st.expander('Step 10 — severity timeline by completed cycle'):
+                    cycle_10 = st.selectbox('Cycle for Step 10 timeline',
+                         sorted(cycles_10.Cycle.unique()),
+                         index=len(cycles_10.Cycle.unique()) - 1,
+                         key='exit_step10_cycle')
+                    from macro_exit_validation import CYCLE_BOUNDS as STEP10_BOUNDS
+                    b10, e10 = STEP10_BOUNDS[int(cycle_10)]
+                    part_10 = adaptive_9k.loc[
+                        adaptive_9k.date.ge(pd.Timestamp(b10)) &
+                        adaptive_9k.date.lt(pd.Timestamp(e10))]
+                    graphic_10 = go.Figure()
+                    graphic_10.add_trace(go.Scatter(x=part_10.date, y=part_10.close,
+                        name='BTC daily close', mode='lines',
+                        line=dict(color='#60a5fa', width=2)))
+                    for level_10, tier_10 in enumerate(STEP9_TIERS, 1):
+                        state_10 = part_10.loc[part_10.step9_severity.eq(level_10)]
+                        graphic_10.add_trace(go.Scatter(x=state_10.date, y=state_10.close,
+                            name=tier_10 + ' days', mode='markers',
+                            marker=dict(color=STEP9_COLORS[tier_10], size=4, opacity=.55),
+                            hovertemplate='%{x|%Y-%m-%d} | $%{y:,.0f}<extra>%{fullData.name}</extra>'))
+                    peak_10 = part_10.loc[part_10.close.idxmax()]
+                    graphic_10.add_vline(x=peak_10.date.timestamp() * 1000,
+                        line_dash='dot', line_color='#94a3b8')
+                    graphic_10.update_layout(height=420,
+                        margin=dict(l=10,r=10,t=10,b=10),
+                        xaxis_title='Completed candle date',
+                        yaxis_title='BTC close (USD)',
+                        legend=dict(orientation='h',y=-.25))
+                    st.plotly_chart(graphic_10, use_container_width=True)
+            with st.expander('Step 10 — latest point-in-time tier transitions'):
+                changes_10 = latest_transition_history(adaptive_9k)
+                if changes_10.empty:
+                    st.info('No tier transitions observed in loaded candles.')
+                else:
+                    st.dataframe(changes_10, hide_index=True, use_container_width=True)
+            st.caption('A fade-out is not proof of a false alarm; an escalation is not proof '
+                       'of an accurate top forecast. Only three completed cycles are '
+                       'available. This step does not place trades, change thresholds, '
+                       'rewrite snapshots, or modify automated jobs.')
             st.caption('Step 9 is an observational warning ladder, not a validated forecast '
                        'or trade instruction. Thresholds were designed after inspecting prior '
                        'cycles, including 2025; those cycles are NOT truly unseen holdouts. '
