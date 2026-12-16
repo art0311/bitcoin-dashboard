@@ -1,0 +1,59 @@
+name: BTC Recovery Shadow - Manual Step 22
+
+# Place this workflow on MAIN so Run workflow appears; it checks out DEV source.
+# No schedule and no push trigger. Production forecasts are untouched.
+'on':
+  workflow_dispatch:
+    inputs:
+      mode:
+        description: 'Dry-run, activate live prospective tracking, or save eligible events'
+        required: true
+        type: choice
+        default: dry_run
+        options:
+          - dry_run
+          - activate
+          - save
+permissions:
+  contents: read
+concurrency:
+  group: btc-recovery-shadow-manual
+  cancel-in-progress: false
+jobs:
+  shadow:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - name: Check out DEV research source
+        uses: actions/checkout@v4
+        with:
+          ref: feature/coinglass-api
+          persist-credentials: false
+      - name: Verify DEV checkout
+        run: |
+          git branch --show-current
+          test "$(git branch --show-current)" = 'feature/coinglass-api'
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - name: Install dependencies
+        run: python -m pip install --disable-pip-version-check pandas numpy scikit-learn yfinance
+      - name: Compile shadow and original modules
+        run: |
+          python -m py_compile macro_recovery_shadow_job.py macro_exit_recovery_step21.py macro_exit_episode_research.py macro_exit_bear_stages.py macro_exit_transition.py macro_exit_regime.py macro_cycle_snapshot_job.py
+      - name: Dry run (no database calls)
+        if: inputs.mode == 'dry_run'
+        run: python macro_recovery_shadow_job.py --dry-run
+      - name: Activate prospective tracking once (no forecast issued)
+        if: inputs.mode == 'activate'
+        env:
+          SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
+          SUPABASE_KEY: ${{ secrets.SUPABASE_KEY }}
+        run: python macro_recovery_shadow_job.py --activate
+      - name: Capture new anchor and mature prior checkpoints (manual only)
+        if: inputs.mode == 'save'
+        env:
+          SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
+          SUPABASE_KEY: ${{ secrets.SUPABASE_KEY }}
+        run: python macro_recovery_shadow_job.py --save
