@@ -32,6 +32,7 @@ from macro_exit_episode_research import (build_early_episode_levels, latest_cond
                                          completed_cycle_episodes, LEVEL_COLORS)
 from macro_exit_episode_outcomes import evaluate_first_warning_paths, episode_paths
 from macro_exit_recovery_intelligence import checkpoint_observations
+from macro_exit_recovery_validation import evaluate_recovery_checkpoint_timing, test_step17_consistency
 
 DATA = Path(__file__).resolve().parents[1] / 'macro_cycle_data'
 
@@ -2252,6 +2253,62 @@ def render_adaptive_calendar(daily, latest, fresh):
                 st.caption('The 7/14/30-day research states describe observable conditions after '
                            'an earlier warning; comparisons use three previously studied cycles. '
                            'The 2025 cycle is not an unseen holdout; this study is exploratory.')
+            st.markdown('**Phase 9K — Step 18: Recovery checkpoint timing and stability validation**')
+            st.caption('Compare the same unchanged Step 17 recovery rules at 21, 30, and 45 '
+                       'completed closes after each Step 15 first warning. Every checkpoint '
+                       'uses only its own or earlier candles; subsequent 90-day outcomes are '
+                       'retrospective labels. The BTC hold return is the baseline, not a trading simulation.')
+            detail_18, cycles_18, summary_18, transitions_18 = evaluate_recovery_checkpoint_timing(watch_15, detail_16)
+            if detail_18.empty:
+                st.info('No completed-cycle checkpoint episodes available for Step 18.')
+            else:
+                # A fixed day-30 parity check prevents silently changing Step 17.
+                test_step17_consistency(watch_15, detail_16)
+                st.markdown('**Cross-cycle checkpoint comparison — subsequent 90-day BTC hold returns**')
+                st.dataframe(summary_18, hide_index=True, use_container_width=True)
+                st.markdown('**Cycle-by-cycle checkpoint comparison**')
+                st.dataframe(cycles_18, hide_index=True, use_container_width=True)
+                st.markdown('**Within-episode warning stability**')
+                st.dataframe(transitions_18, hide_index=True, use_container_width=True)
+                st.caption('An episode appears at several checkpoints; those repeated observations '
+                           'are correlated, not independent samples. Unfinished 90-day windows '
+                           'are excluded from return medians, not counted as flat returns.')
+                with st.expander('Step 18 — all checkpoint states, conditions and forward outcomes'):
+                    st.dataframe(detail_18, hide_index=True, use_container_width=True)
+                with st.expander('Step 18 — compare recovery states within an individual cycle'):
+                    opts_18 = sorted(detail_18.Cycle.astype(int).unique().tolist())
+                    chosen_18 = st.selectbox('Historical cycle for Step 18', opts_18,
+                                             index=len(opts_18)-1,key='exit_step18_cycle')
+                    complete_18 = detail_18.loc[detail_18.Cycle.eq(chosen_18) &
+                                                  detail_18['Next 90d complete']].copy()
+                    if complete_18.empty:
+                        st.info('No completed 90-day follow-up for the selected cycle.')
+                    else:
+                        fig_18 = go.Figure()
+                        colors_18 = {'Recovery strengthening':'#16a34a',
+                                     'Recovery failing':'#dc2626',
+                                     'Mixed / developing':'#eab308'}
+                        for state_18, grouped_18 in complete_18.groupby('Checkpoint state',sort=True):
+                            fig_18.add_trace(go.Scatter(
+                                x=grouped_18['Observation days'],
+                                y=grouped_18['Next 90d final return (%)'],
+                                mode='markers',name=state_18,
+                                marker=dict(color=colors_18.get(state_18,'#94a3b8'),size=11,opacity=.8),
+                                customdata=grouped_18[['Episode','Observation date']].to_numpy(),
+                                hovertemplate='Day %{x} | Episode %{customdata[0]}'
+                                              '<br>Observed %{customdata[1]}'
+                                              '<br>Next 90d BTC hold: %{y:+.1f}%<extra>%{fullData.name}</extra>'))
+                        fig_18.add_hline(y=0,line_color='#94a3b8',line_dash='dot')
+                        fig_18.update_layout(height=420,margin=dict(l=10,r=10,t=10,b=10),
+                                             xaxis=dict(title='Observation day after first warning',
+                                                        tickmode='array',tickvals=[21,30,45]),
+                                             yaxis_title='Next 90-day BTC hold return (%)',
+                                             legend=dict(orientation='h',y=-.3))
+                        st.plotly_chart(fig_18,use_container_width=True)
+            st.caption('Step 18 is an exploratory sensitivity test, not a new SELL signal. '
+                       'Historical cycles, including 2025, were previously examined; these are '
+                       'not independent holdouts. No Step 1–17 signal rules, production files, '
+                       'Supabase snapshots, or scheduled workflows are changed.')
             st.caption('Step 17 makes no changes to Step 1–16 signals, BTC/ETH dashboards, '
                        'Supabase snapshots, scheduled workflows, or production.')
             st.caption('Regime definitions were designed after observing prior cycles; '
