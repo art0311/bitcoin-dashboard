@@ -2,11 +2,13 @@
 
 No schedule; never executes trades; does not alter existing macro forecasts.
 Modes: --dry-run (no DB access), --activate (one-time DB server timestamp),
---save (capture only a newly observed live anchor, mature stored checkpoints).
+--save (capture qualifying post-activation anchors, mature stored checkpoints).
 
-A historical replay anchor is NEVER inserted. The first eligible anchor must
-be (a) strictly after the persisted activation date and (b) exactly the most
-recent verified completed UTC candle. Missing anchors are not backdated.
+Late delivery: post-activation anchors missed by a scheduler delay can be
+recorded when first discovered, with original episode_anchor_utc and actual
+Supabase server-side observed_at_utc. They are explicitly logged LATE_DISCOVERED
+and must NEVER be presented as forecasts originally issued on the anchor day.
+Historical/pre-activation anchors are NEVER inserted. No auto-trading.
 """
 from __future__ import annotations
 
@@ -14,13 +16,14 @@ import argparse
 from datetime import datetime, timedelta, timezone
 import json
 import os
+from pathlib import Path
 from urllib.error import HTTPError, URLError
 from urllib.parse import urlencode
 from urllib.request import Request, urlopen
 
 import pandas as pd
 
-from macro_cycle_snapshot_job import verified_daily_prices
+from macro_cycle_live import refresh
 from macro_exit_regime import build_regime_context
 from macro_exit_transition import build_transition_audit
 from macro_exit_bear_stages import build_bear_stages
@@ -100,13 +103,36 @@ def build_watch(daily):
 
 
 def load_verified(now, strict):
-    # Reuse the macro scheduler's source-overlap and no-incomplete-candle rules.
-    daily = verified_daily_prices(now, preview_stale=not strict)
-    last = pd.Timestamp(daily.date.iloc[-1]).date()
+    """Reuse macro source refresh and validation, but allow late Yahoo candles.
+
+    The standard snapshot job has a different, write-sensitive freshness policy;
+    this shadow job instead uses verified *completed* contiguous candles and
+    explicitly labels any late-discovered episode by its real first-seen time.
+    """
+    history_path = Path(__file__).resolve().parent / 'macro_cycle_data' / 'daily_indicators.csv'
+    if not history_path.is_file():
+        raise RuntimeError('Missing original macro daily price history')
+    history = pd.read_csv(history_path, usecols=['date', 'close'])
+    history['date'] = pd.to_datetime(history.date)
+    history = history.sort_values('date')
+    if (history.date.isna().any() or history.date.duplicated().any()
+            or not history.date.diff().dropna().eq(pd.Timedelta(days=1)).all()):
+        raise RuntimeError('Original daily research price history invalid')
+    refreshed, overlap_error = refresh(history.set_index('date')['close'])
+    if refreshed.empty or overlap_error > .02:
+        raise RuntimeError('Missing validated candles or cross-source disagreement')
+    last = pd.Timestamp(refreshed.date.iloc[-1]).date()
     expected = now.date() - timedelta(days=1)
-    if strict and last != expected:
-        raise RuntimeError(f'Completed candle stale: expected {expected}, found {last}; no writes')
-    return daily, build_watch(daily)
+    lag = (expected - last).days
+    if lag < 0:
+        raise RuntimeError('A future or incomplete daily candle was returned')
+    if lag > 14:
+        # Do not produce a false real-time forecast from very stale data.
+        # Scheduler may retry on the next run; no new writes on this invocation.
+        print(f'SHADOW_SOURCE_STALE: expected={expected} verified={last} lag={lag}; no writes')
+        return None, None
+    print(f'SHADOW_SOURCE_VERIFIED: expected={expected} latest={last} lag={lag} day(s)')
+    return refreshed, build_watch(refreshed)
 
 
 def pending_events():
@@ -137,29 +163,42 @@ def process_saved(now, daily, watch):
     event_rows = pending_events()
     print(f'LIVE_SHADOW: activation={cut.isoformat()}, verified_candle={asof}, existing_events={len(event_rows)}')
     anchors = observed_episode_anchors(watch)
-    # Only first warning ON THE LATEST VERIFIED CANDLE can create a new live row.
-    # If prior warnings happened while the workflow was inactive, they are not
-    # backfilled or misrepresented as prospective observations.
-    if not anchors.empty:
-        latest_anchor = anchors.iloc[-1]
-        anchor_day = pd.Timestamp(latest_anchor['Episode anchor UTC']).date()
-        if anchor_day == asof and anchor_day > cut.date():
-            new = {
-                'record_key':str(latest_anchor['Deterministic record key']),
-                'model_kind':VERSION,'asset':'BTC',
-                'episode_anchor_utc':str(anchor_day),
-                'anchor_severity':int(latest_anchor['Anchor severity']),
-                'checkpoint_due_utc':str(anchor_day+timedelta(days=OBSERVATION_DAYS)),
-                'outcome_due_utc':str(anchor_day+timedelta(days=OBSERVATION_DAYS+OUTCOME_DAYS)),
-            }
-            result = query_db(EVENTS,'POST', {'on_conflict':'record_key'}, new,
-                              'resolution=ignore-duplicates,return=representation')
-            if not isinstance(result,list):
-                raise RuntimeError('Unexpected insert response')
-            print('ANCHOR_SAVED' if result else 'ANCHOR_ALREADY_PRESENT', anchor_day)
-        else:
-            print('NO_NEW_ELIGIBLE_ANCHOR: latest replay anchor', anchor_day,
-                  '(history is never backfilled)')
+    # Preserve every qualifying post-activation anchor, even if an earlier
+    # scheduled GitHub run was skipped or Yahoo delivered the candle late.
+    # observed_at_utc is a database DEFAULT now(), never the historical anchor.
+    # No pre-activation episode is eligible. Database unique keys prevent
+    # duplicate rows under retries or concurrent manual/scheduled runs.
+    existing_keys = {str(ev['record_key']) for ev in event_rows}
+    captured = 0
+    for _, candidate in anchors.iterrows():
+        anchor_day = pd.Timestamp(candidate['Episode anchor UTC']).date()
+        if anchor_day <= cut.date() or anchor_day > asof:
+            continue
+        key = str(candidate['Deterministic record key'])
+        if key in existing_keys:
+            continue
+        new = {
+            'record_key': key,
+            'model_kind': VERSION, 'asset': 'BTC',
+            'episode_anchor_utc': str(anchor_day),
+            'anchor_severity': int(candidate['Anchor severity']),
+            'checkpoint_due_utc': str(anchor_day + timedelta(days=OBSERVATION_DAYS)),
+            'outcome_due_utc': str(anchor_day + timedelta(days=OBSERVATION_DAYS + OUTCOME_DAYS)),
+        }
+        result = query_db(EVENTS, 'POST', {'on_conflict': 'record_key'}, new,
+                          'resolution=ignore-duplicates,return=representation')
+        if not isinstance(result, list):
+            raise RuntimeError('Unexpected anchor insert response')
+        late = anchor_day < asof
+        status = ('LATE_ANCHOR_DISCOVERED' if late else 'ANCHOR_SAVED') if result else 'ANCHOR_ALREADY_PRESENT'
+        print(f'{status}: anchor={anchor_day}, first_observed_now={now.isoformat()}, '
+              f'verified_asof={asof}; no backdated issuance')
+        if result:
+            captured += len(result)
+            existing_keys.add(key)
+            event_rows.extend(result)
+    if not captured:
+        print('NO_NEW_ELIGIBLE_ANCHOR: all observed anchors pre-activation or already saved')
     index_for_date = {pd.Timestamp(d).date():i for i,d in enumerate(watch.date)}
     for ev in event_rows:
         key = str(ev['record_key'])
@@ -221,6 +260,9 @@ def main():
         return
     now = datetime.now(timezone.utc)
     daily, watch = load_verified(now, strict=args.save)
+    if daily is None:
+        print('SHADOW_DEFERRED: verified price source is more than 14 days behind')
+        return
     anchors = observed_episode_anchors(watch)
     recent = anchors.tail(1).to_dict('records') if not anchors.empty else []
     print(f'MODEL={VERSION} VERIFIED_CANDLE={pd.Timestamp(daily.date.iloc[-1]).date()} '
