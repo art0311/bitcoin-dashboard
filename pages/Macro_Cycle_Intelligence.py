@@ -35,6 +35,7 @@ from macro_exit_recovery_intelligence import checkpoint_observations
 from macro_exit_recovery_validation import evaluate_recovery_checkpoint_timing, test_step17_consistency
 from macro_exit_recovery_balance import evaluate_recovery_balance
 from macro_exit_recovery_step20 import evaluate_step20
+from macro_exit_recovery_step21 import evaluate_step21
 
 DATA = Path(__file__).resolve().parents[1] / 'macro_cycle_data'
 
@@ -2387,6 +2388,34 @@ def render_adaptive_calendar(daily, latest, fresh):
                        'Future shadow recording requires explicit episode-anchoring rules, '
                        'deduplication and separate approval. No Supabase writes, '
                        'existing signal changes, workflow changes, or PROD changes.')
+            st.markdown('**Phase 9K — Step 21: Frozen 30-day recovery shadow protocol (read-only)**')
+            st.caption('A chronological episode state machine identifies first warning anchors '
+                       'using only completed daily candles. The original Step 17 day-30 rule is '
+                       'unchanged. This preview is a historical replay, not an issued forecast. '
+                       'No live recording is enabled or backdated.')
+            preview_21, anchors_21, chronological_21, parity_21 = evaluate_step21(
+                watch_15, detail_18, per_cycle_20)
+            st.markdown('**Prospective recording protocol — preview, no issuance**')
+            st.dataframe(preview_21,hide_index=True,use_container_width=True)
+            st.markdown('**Correct chronological comparison — only earlier cycles**')
+            if chronological_21.empty:
+                st.info('No completed earlier-cycle reference records available.')
+            else:
+                st.dataframe(chronological_21,hide_index=True,use_container_width=True)
+            st.caption('The first historical cycle has no earlier reference. '
+                       'All three cycles have already influenced our research; '
+                       'these reports are NOT independent out-of-sample validation.')
+            count_parity_21 = int(parity_21.Match.sum()) if not parity_21.empty else 0
+            st.metric('Frozen Step 17/18 checkpoint parity',
+                      f'{count_parity_21}/{len(parity_21)} historical checkpoints')
+            with st.expander('Step 21 — historical replay anchors (not issued forecasts)'):
+                st.dataframe(anchors_21,hide_index=True,use_container_width=True)
+            with st.expander('Step 21 — individual frozen checkpoint parity audit'):
+                st.dataframe(parity_21,hide_index=True,use_container_width=True)
+            st.caption('A future live recorder requires separate approval, a first anchor '
+                       'observed after activation, durable deduplication, and maturity checks. '
+                       'This version has no database/network calls and does not schedule jobs, '
+                       'alter production, or change existing BUY/HOLD/EXIT conditions.')
             st.caption('Step 19 is a read-only retrospective audit, not a live SELL decision or '
                        'new calibrated probability. Rules from Steps 1–18, Supabase snapshots, '
                        'schedules, and PROD files remain unchanged.')
