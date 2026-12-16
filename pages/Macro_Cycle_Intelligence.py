@@ -15,6 +15,7 @@ from macro_cycle_live import refresh, current_forecasts
 from macro_exit_intelligence import build_exit_risk
 from macro_exit_validation import evaluate_exit_history
 from macro_exit_early_warning import build_early_top_watch, evaluate_early_top_watch
+from macro_exit_model_comparison import build_candidate_comparison, evaluate_candidate_comparison, MODEL_NAMES
 
 DATA = Path(__file__).resolve().parents[1] / 'macro_cycle_data'
 
@@ -1498,6 +1499,62 @@ def render_adaptive_calendar(daily, latest, fresh):
             st.caption('A peak is known only in hindsight. Premature alerts are potential false '
                        'alarms; alert counts and 30/90/180d returns are exploratory, not '
                        'out-of-sample performance. The ongoing cycle is excluded.')
+            st.markdown('**Phase 9K — Step 4: Competing exit-watch models (research only)**')
+            st.caption('Three causal hypotheses compared using identical retrospective 180-day windows. '
+                       'Momentum Step 3 remains unchanged; trend deterioration and cycle-aware '
+                       'distribution are independent candidates. None is a SELL order or validated probability.')
+            comparison_9k = build_candidate_comparison(exit_risk, early_9k)
+            compare_now = comparison_9k.iloc[-1]
+            st.dataframe(pd.DataFrame([
+                {'Candidate': name, 'Current watch': bool(compare_now[name]),
+                 'New alert today': bool(compare_now[name + ' alert'])}
+                for name in MODEL_NAMES
+            ]), hide_index=True, use_container_width=True)
+            compare_summary, compare_episodes = evaluate_candidate_comparison(comparison_9k)
+            if compare_summary.empty:
+                st.info('Step 4 requires completed historical cycles for evaluation.')
+            else:
+                st.dataframe(compare_summary, hide_index=True, use_container_width=True)
+                st.caption('Premature = >180 days before hindsight peak, not automatically a false alarm. '
+                           'Three cycles alone cannot establish out-of-sample accuracy.')
+                cycle_options = sorted(compare_summary.Cycle.unique())
+                chosen = st.selectbox('Historical cycle — BTC close and warning markers',
+                                      cycle_options, index=len(cycle_options)-1,
+                                      key='exit_step4_cycle')
+                from macro_exit_validation import CYCLE_BOUNDS
+                begin, finish = CYCLE_BOUNDS[int(chosen)]
+                section = comparison_9k.loc[(comparison_9k.date >= pd.Timestamp(begin)) &
+                                            (comparison_9k.date < pd.Timestamp(finish))]
+                if not section.empty:
+                    fig = go.Figure()
+                    fig.add_trace(go.Scatter(x=section.date, y=section.close,
+                                             name='BTC daily close', mode='lines',
+                                             line=dict(color='#60a5fa', width=2)))
+                    peak = section.loc[section.close.idxmax()]
+                    fig.add_trace(go.Scatter(x=[peak.date], y=[peak.close], mode='markers',
+                                             name='Peak (hindsight only)',
+                                             marker=dict(color='#e11d48', symbol='star', size=13)))
+                    for name, color, shape in zip(MODEL_NAMES,
+                                                   ('#eab308', '#a855f7', '#f97316'),
+                                                   ('circle', 'diamond', 'triangle-up')):
+                        hits = section.loc[section[name + ' alert']]
+                        fig.add_trace(go.Scatter(x=hits.date, y=hits.close, mode='markers',
+                                                 name=name,
+                                                 marker=dict(color=color, symbol=shape, size=9),
+                                                 hovertemplate='%{x|%Y-%m-%d} | $%{y:,.0f}<extra>%{fullData.name}</extra>'))
+                    fig.update_layout(height=430, margin=dict(l=10, r=10, t=15, b=10),
+                                      hovermode='closest', xaxis_title='Date',
+                                      yaxis_title='BTC close (USD)',
+                                      legend=dict(orientation='h', y=-.25))
+                    st.plotly_chart(fig, use_container_width=True)
+                with st.expander('Step 4 alerts — timing and 30/90/180-day subsequent returns'):
+                    if compare_episodes.empty:
+                        st.info('No historical candidate alerts.')
+                    else:
+                        st.dataframe(compare_episodes, hide_index=True, use_container_width=True)
+            st.caption('Research only: no modifications to Step 1–3 signals, Supabase, '
+                       'original forecasts, or automated workflows. Peak and subsequent returns '
+                       'are hindsight evaluation labels only.')
             st.caption('Two completed daily candles required. Mature-cycle filter: >=540 days '
                        'from the last midterm; it is a heuristic and can miss early exits. '
                        'A green/no-warning classification does not establish safety.')
