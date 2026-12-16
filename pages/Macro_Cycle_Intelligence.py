@@ -1848,6 +1848,7 @@ def render_adaptive_calendar(daily, latest, fresh):
                               help=f'{n_11} non-overlapping historical experiments, NOT a forecast')
                     with st.expander('Step 11 — inspect the hypothetical windows'):
                         st.dataframe(cash_11, hide_index=True, use_container_width=True)
+            st.success("PHASE 9K STEP 12 — DEPLOYMENT CHECK")
             st.markdown('**Phase 9K — Step 12: Market regime and cycle-context research**')
             st.caption('Experimental, descriptive price-based regimes computed from current and prior '
                        'completed daily closes only. Regimes are NOT independently validated, '
