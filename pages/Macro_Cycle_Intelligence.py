@@ -20,6 +20,7 @@ from macro_exit_confirmation import build_confirmations, evaluate_confirmations,
 from macro_exit_structure import build_structure_candidates, evaluate_structure_candidates, STRUCTURE_NAMES
 from macro_exit_outcomes import evaluate_warning_outcomes, CANDIDATES as STEP7_CANDIDATES
 from macro_exit_robustness import build_robustness_grid, score_robustness, chronological_holdouts
+from macro_exit_adaptive import build_adaptive_watches, evaluate_adaptive_watches, TIERS as STEP9_TIERS, TIER_COLORS as STEP9_COLORS
 
 DATA = Path(__file__).resolve().parents[1] / 'macro_cycle_data'
 
@@ -1690,6 +1691,64 @@ def render_adaptive_calendar(daily, latest, fresh):
                     st.dataframe(holds_8, hide_index=True, use_container_width=True)
                 with st.expander('Step 8 — per-cycle sensitivity details'):
                     st.dataframe(robust_cycle, hide_index=True, use_container_width=True)
+            st.markdown('**Phase 9K — Step 9: Adaptive caution and exit-watch tiers (research)**')
+            st.caption('Three fixed, nested point-in-time caution levels: 3-day / 450-day early '
+                       'caution, 5-day / 540-day persistent deterioration, and 6-day / '
+                       '630-day elevated exit watch. We do not automatically classify '
+                       'the highest level as a SELL. Each tier has its own 45-day alert '
+                       'cooldown; states update on completed daily candles regardless of cooldown.')
+            adaptive_9k = build_adaptive_watches(robustness_9k)
+            latest_9 = adaptive_9k.iloc[-1]
+            indicators_9 = st.columns(3)
+            indicators_9[0].metric('Adaptive research state', str(latest_9.step9_state))
+            indicators_9[1].metric('Risk severity (0–3)', str(int(latest_9.step9_severity)))
+            indicators_9[2].metric('Escalation on latest candle',
+                                   'Yes' if bool(latest_9.step9_escalated) else 'No')
+            st.dataframe(pd.DataFrame([
+                {'Research tier': tier, 'Current watch': bool(latest_9.step9_severity >= level),
+                 'New alert today': bool(latest_9[tier+' alert']),
+                 'State change today': bool(latest_9.step9_changed)}
+                for level, tier in enumerate(STEP9_TIERS, 1)
+            ]), hide_index=True, use_container_width=True)
+            step9_cycles, step9_summary, step9_events = evaluate_adaptive_watches(adaptive_9k)
+            if step9_summary.empty:
+                st.info('Step 9 needs completed historical cycles for retrospective scoring.')
+            else:
+                st.markdown('**Fixed-tier historical comparison**')
+                st.dataframe(step9_summary, hide_index=True, use_container_width=True)
+                with st.expander('Step 9 — warning timing by completed cycle'):
+                    st.dataframe(step9_cycles, hide_index=True, use_container_width=True)
+                with st.expander('Step 9 — individual alert outcomes and missed-upside exposure'):
+                    st.dataframe(step9_events, hide_index=True, use_container_width=True)
+                with st.expander('Step 9 — historical price and severity timeline'):
+                    cycle_9 = st.selectbox('Completed cycle for adaptive tier review',
+                                           sorted(step9_cycles.Cycle.unique()),
+                                           index=len(step9_cycles.Cycle.unique())-1,
+                                           key='exit_step9_cycle')
+                    from macro_exit_validation import CYCLE_BOUNDS as STEP9_BOUNDS
+                    begin_9, end_9 = STEP9_BOUNDS[int(cycle_9)]
+                    segment_9 = adaptive_9k.loc[
+                        (adaptive_9k.date >= pd.Timestamp(begin_9)) &
+                        (adaptive_9k.date < pd.Timestamp(end_9))]
+                    fig_9 = go.Figure()
+                    fig_9.add_trace(go.Scatter(x=segment_9.date, y=segment_9.close,
+                                              mode='lines', name='BTC close',
+                                              line=dict(color='#60a5fa',width=2)))
+                    for tier_9 in STEP9_TIERS:
+                        hits_9 = segment_9.loc[segment_9[tier_9+' alert']]
+                        fig_9.add_trace(go.Scatter(x=hits_9.date, y=hits_9.close,
+                                                  mode='markers', name=tier_9,
+                                                  marker=dict(color=STEP9_COLORS[tier_9],size=9),
+                                                  hovertemplate='%{x|%Y-%m-%d} | $%{y:,.0f}<extra>%{fullData.name}</extra>'))
+                    fig_9.update_layout(height=420, margin=dict(l=10,r=10,t=10,b=10),
+                                        hovermode='closest', xaxis_title='Date',
+                                        yaxis_title='BTC close (USD)',
+                                        legend=dict(orientation='h',y=-.25))
+                    st.plotly_chart(fig_9, use_container_width=True)
+            st.caption('Step 9 is an observational warning ladder, not a validated forecast '
+                       'or trade instruction. Thresholds were designed after inspecting prior '
+                       'cycles, including 2025; those cycles are NOT truly unseen holdouts. '
+                       'No existing signal, stored snapshot, or scheduler is changed.')
             st.caption('Step 8 is read-only and does not select or promote a live SELL signal. '
                        'Three completed cycles and in-sample parameter comparisons are insufficient '
                        'to establish predictive reliability.')
