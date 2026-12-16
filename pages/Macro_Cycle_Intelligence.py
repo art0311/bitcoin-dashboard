@@ -23,6 +23,7 @@ from macro_exit_robustness import build_robustness_grid, score_robustness, chron
 from macro_exit_adaptive import build_adaptive_watches, evaluate_adaptive_watches, TIERS as STEP9_TIERS, TIER_COLORS as STEP9_COLORS
 from macro_exit_escalation import evaluate_escalation, latest_transition_history
 from macro_exit_decision_quality import evaluate_activation_quality, illustrative_30d_cash_comparison
+from macro_exit_regime import build_regime_context, evaluate_regime_activations, regime_histories, REGIME_COLORS
 
 DATA = Path(__file__).resolve().parents[1] / 'macro_cycle_data'
 
@@ -1847,6 +1848,72 @@ def render_adaptive_calendar(daily, latest, fresh):
                               help=f'{n_11} non-overlapping historical experiments, NOT a forecast')
                     with st.expander('Step 11 — inspect the hypothetical windows'):
                         st.dataframe(cash_11, hide_index=True, use_container_width=True)
+            st.markdown('**Phase 9K — Step 12: Market regime and cycle-context research**')
+            st.caption('Experimental, descriptive price-based regimes computed from current and prior '
+                       'completed daily closes only. Regimes are NOT independently validated, '
+                       'market-top predictors, trading instructions, or probabilities. '
+                       'Step 9 tier thresholds and Step 11 activation dates are unchanged.')
+            regime_12 = build_regime_context(adaptive_9k)
+            latest_12 = regime_12.iloc[-1]
+            cols_12 = st.columns(4)
+            cols_12[0].metric('Observed market regime', str(latest_12.regime_context))
+            cols_12[1].metric('Vs. SMA90',
+                 f'{float(latest_12.regime_vs_sma90_pct):+.1f}%' if pd.notna(latest_12.regime_vs_sma90_pct) else 'N/A')
+            cols_12[2].metric('Vs. SMA180',
+                 f'{float(latest_12.regime_vs_sma180_pct):+.1f}%' if pd.notna(latest_12.regime_vs_sma180_pct) else 'N/A')
+            cols_12[3].metric('Observed 365d drawdown',
+                 f'{float(latest_12.regime_365d_drawdown_pct):.1f}%' if pd.notna(latest_12.regime_365d_drawdown_pct) else 'N/A')
+            st.caption('Bull-market correction requires price weakness with partial long-trend support; '
+                       'possible transition requires near-high short-trend deterioration after long-trend strength; '
+                       'established bearish deterioration requires broader sustained breakdown. '
+                       'Unclassified means ambiguous or insufficient context—not safety.')
+            joined_12, summary_12, cycles_regime_12 = evaluate_regime_activations(regime_12, events_11)
+            if summary_12.empty:
+                st.info('No completed, regime-qualified activation windows for Step 12.')
+            else:
+                st.markdown('**90-day outcomes by regime KNOWN at warning activation**')
+                st.dataframe(summary_12, hide_index=True, use_container_width=True)
+                st.markdown('**Regime context across completed cycles**')
+                st.dataframe(cycles_regime_12, hide_index=True, use_container_width=True)
+                st.caption('The same event may enter multiple tiers; rows are not independent samples. '
+                           'Sustained-downside and rebound definitions come from Step 11. '
+                           'Forward returns are hindsight outcomes, NOT regime inputs.')
+            with st.expander('Step 12 — individual warning activations with same-day regimes'):
+                if joined_12.empty:
+                    st.info('No completed-cycle warning activations available.')
+                else:
+                    st.dataframe(joined_12, hide_index=True, use_container_width=True)
+            with st.expander('Step 12 — BTC price and market-regime timeline'):
+                regime_history_12 = regime_histories(regime_12)
+                cycle_opts_12 = (sorted(regime_history_12.Cycle.astype(int).unique().tolist())
+                                 if not regime_history_12.empty else [])
+                if not cycle_opts_12:
+                    st.info('Historical cycles are not complete in the loaded data.')
+                else:
+                    chosen_12 = st.selectbox('Completed cycle for Step 12', cycle_opts_12,
+                                            index=len(cycle_opts_12)-1, key='exit_step12_cycle')
+                    from macro_exit_validation import CYCLE_BOUNDS as STEP12_BOUNDS
+                    begin_12, end_12 = STEP12_BOUNDS[chosen_12]
+                    part_12 = regime_12.loc[(regime_12.date >= pd.Timestamp(begin_12)) &
+                                              (regime_12.date < pd.Timestamp(end_12))]
+                    fig_12 = go.Figure()
+                    fig_12.add_trace(go.Scatter(x=part_12.date, y=part_12.close,
+                        name='BTC daily close', mode='lines',
+                        line=dict(color='#60a5fa', width=2)))
+                    for state_12, color_12 in REGIME_COLORS.items():
+                        subset_12 = part_12.loc[part_12.regime_context.eq(state_12)]
+                        if not subset_12.empty:
+                            fig_12.add_trace(go.Scatter(x=subset_12.date, y=subset_12.close,
+                                name=state_12, mode='markers',
+                                marker=dict(color=color_12, size=4, opacity=.65),
+                                hovertemplate='%{x|%Y-%m-%d} | $%{y:,.0f}<extra>%{fullData.name}</extra>'))
+                    fig_12.update_layout(height=440, margin=dict(l=10,r=10,t=10,b=10),
+                        xaxis_title='Completed candle date', yaxis_title='BTC close (USD)',
+                        legend=dict(orientation='h', y=-.3))
+                    st.plotly_chart(fig_12, use_container_width=True)
+            st.caption('Regime definitions were designed after observing prior cycles; '
+                       'this is exploratory descriptive research, not independent validation. '
+                       'No Supabase writes, changed live signals, or scheduled jobs.')
             st.caption('The 2025 cycle has already influenced research choices and is NOT an unseen '
                        'holdout. Step 11 is exploratory; three completed cycles cannot validate '
                        'future SELL decisions. Existing snapshots, schedulers and signal thresholds '
