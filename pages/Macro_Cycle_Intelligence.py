@@ -16,6 +16,7 @@ from macro_exit_intelligence import build_exit_risk
 from macro_exit_validation import evaluate_exit_history
 from macro_exit_early_warning import build_early_top_watch, evaluate_early_top_watch
 from macro_exit_model_comparison import build_candidate_comparison, evaluate_candidate_comparison, MODEL_NAMES
+from macro_exit_confirmation import build_confirmations, evaluate_confirmations, CONFIRMATION_NAMES
 
 DATA = Path(__file__).resolve().parents[1] / 'macro_cycle_data'
 
@@ -1552,6 +1553,47 @@ def render_adaptive_calendar(daily, latest, fresh):
                         st.info('No historical candidate alerts.')
                     else:
                         st.dataframe(compare_episodes, hide_index=True, use_container_width=True)
+            st.markdown('**Phase 9K — Step 5: Trend confirmation and alert-noise research**')
+            st.caption('Compare unchanged Step 4 trend deterioration with three causal '
+                       'confirmation hypotheses. Two completed candles for new confirmation '
+                       'states; 45-day alert cooldown to avoid repeated notifications. '
+                       'No trade orders, tuning against peaks, or Supabase writes.')
+            confirmation_9k = build_confirmations(comparison_9k)
+            current_5 = confirmation_9k.iloc[-1]
+            st.dataframe(pd.DataFrame([
+                {'Candidate': name, 'Current watch': bool(current_5[name]),
+                 'New alert on latest candle': bool(current_5[name + ' alert'])}
+                for name in CONFIRMATION_NAMES
+            ]), hide_index=True, use_container_width=True)
+            confirm_summary, confirm_episodes = evaluate_confirmations(confirmation_9k)
+            if confirm_summary.empty:
+                st.info('Step 5 needs complete historical cycles for comparison.')
+            else:
+                st.dataframe(confirm_summary, hide_index=True, use_container_width=True)
+                st.caption('A promising confirmation should reduce premature alerts '
+                           'without losing meaningful advance warnings. Peak proximity '
+                           'and forward returns are hindsight scoring only, never inputs.')
+                grouped = confirm_summary.groupby('Candidate', sort=False).agg(
+                    cycles_with_advance_warning=('Advance warning found','sum'),
+                    premature_alerts=('Premature (>180d)','sum'),
+                    nearby_alerts=('Within 180d before peak','sum'),
+                    post_peak_alerts=('After peak','sum'),
+                ).reset_index().rename(columns={
+                    'cycles_with_advance_warning':'Cycles warned',
+                    'premature_alerts':'Premature alerts',
+                    'nearby_alerts':'Nearby alerts',
+                    'post_peak_alerts':'Post-peak alerts',
+                })
+                st.markdown('**Cross-cycle comparison**')
+                st.dataframe(grouped, hide_index=True, use_container_width=True)
+                with st.expander('Step 5 — warning dates, peak distance, and 30/90/180-day returns'):
+                    if confirm_episodes.empty:
+                        st.info('No alerts in completed cycles for the Step 5 candidates.')
+                    else:
+                        st.dataframe(confirm_episodes, hide_index=True, use_container_width=True)
+            st.caption('Step 5 is read-only and experimental. Three historical cycles cannot '
+                       'demonstrate out-of-sample reliability. Step 1–4 baseline signals '
+                       'and production workflows are unchanged.')
             st.caption('Research only: no modifications to Step 1–3 signals, Supabase, '
                        'original forecasts, or automated workflows. Peak and subsequent returns '
                        'are hindsight evaluation labels only.')
