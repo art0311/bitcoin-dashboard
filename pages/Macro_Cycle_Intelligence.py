@@ -12,18 +12,6 @@ import plotly.express as px
 import plotly.graph_objects as go
 import streamlit as st
 from macro_cycle_live import refresh, current_forecasts
-from macro_exit_intelligence import build_exit_risk
-from macro_exit_validation import evaluate_exit_history
-from macro_exit_early_warning import build_early_top_watch, evaluate_early_top_watch
-from macro_exit_model_comparison import build_candidate_comparison, evaluate_candidate_comparison, MODEL_NAMES
-from macro_exit_confirmation import build_confirmations, evaluate_confirmations, CONFIRMATION_NAMES
-from macro_exit_structure import build_structure_candidates, evaluate_structure_candidates, STRUCTURE_NAMES
-from macro_exit_outcomes import evaluate_warning_outcomes, CANDIDATES as STEP7_CANDIDATES
-from macro_exit_robustness import build_robustness_grid, score_robustness, chronological_holdouts
-from macro_exit_adaptive import build_adaptive_watches, evaluate_adaptive_watches, TIERS as STEP9_TIERS, TIER_COLORS as STEP9_COLORS
-from macro_exit_escalation import evaluate_escalation, latest_transition_history
-from macro_exit_decision_quality import evaluate_activation_quality, illustrative_30d_cash_comparison
-from macro_exit_regime import build_regime_context, evaluate_regime_activations, regime_histories, REGIME_COLORS
 
 DATA = Path(__file__).resolve().parents[1] / 'macro_cycle_data'
 
@@ -1267,7 +1255,7 @@ def read_macro_snapshots(base_url, secret_key):
     """Read-only PostgREST GET; server-side credentials; no database changes."""
     if not base_url.startswith('https://') or not secret_key:
         raise ValueError('Missing valid server-side Supabase connection settings')
-    columns='asof_candle_utc,issued_at_utc,cycle,stage,earliest_utc,middle_utc,latest_utc,model_kind,historical_cycles,record_origin'
+    columns='asof_candle_utc,issued_at_utc,cycle,stage,earliest_utc,middle_utc,latest_utc,model_kind,historical_cycles'
     records=[]
     page_size=500
     # Paginate from oldest to newest so the original is never dropped by
@@ -1321,15 +1309,10 @@ def macro_snapshot_summary(records, signals):
     data['issued_at_utc']=pd.to_datetime(data.issued_at_utc,utc=True,errors='raise')
     if not ((data.earliest_utc<=data.middle_utc)&(data.middle_utc<=data.latest_utc)).all():
         raise ValueError('Forecast history has invalid date ranges.')
-    data['record_origin']=data['record_origin'].fillna('recorded')
-    if not data.record_origin.isin(['recorded','reconstructed']).all():
-        raise ValueError('Unknown forecast provenance in snapshot history.')
     data=data.sort_values(['asof_candle_utc','issued_at_utc','stage']).reset_index(drop=True)
     rows=[]
     for stage,g in data.groupby('stage',sort=False):
-        original_recordings=g.loc[g.record_origin.eq('recorded')].sort_values('issued_at_utc')
-        first=original_recordings.iloc[0] if not original_recordings.empty else g.iloc[0]
-        latest=g.iloc[-1]
+        first=g.iloc[0]; latest=g.iloc[-1]
         shift=int((latest.middle_utc-first.middle_utc).days)
         rows.append({'Stage':stage,
                      'Original middle':first.middle_utc.strftime('%b %d, %Y'),
@@ -1341,27 +1324,21 @@ def macro_snapshot_summary(records, signals):
                      'Snapshots':len(g)})
     overview=pd.DataFrame(rows)
     # Only score the ORIGINAL saved forecast for each stage. No backdating.
-    recorded=data.loc[data.record_origin.eq('recorded')].sort_values('issued_at_utc')
-    earliest=pd.concat([recorded, data.loc[data.record_origin.eq('reconstructed')]], ignore_index=True)
-    earliest=earliest.drop_duplicates(['stage'],keep='first').copy()
+    earliest=data.drop_duplicates(['stage'],keep='first').copy()
     for c in ['asof_candle_utc','earliest_utc','middle_utc','latest_utc']:
         earliest[c]=earliest[c].dt.strftime('%Y-%m-%d')
     earliest['issued_at_utc']=earliest.issued_at_utc.dt.strftime('%Y-%m-%dT%H:%M:%SZ')
     earliest['schema_version']=1
-    earliest['issue_status']=earliest.record_origin.map({'recorded':'forward_forecast',
-                                                         'reconstructed':'unverified_snapshot'})
+    earliest['issue_status']='forward_forecast'
     ledger=earliest.rename(columns={'stage':'stage'})
     ledger=ledger[FORECAST_COLUMNS]
     scored=evaluate_forecast_ledger(ledger,signals)
-    details=data[['asof_candle_utc','stage','earliest_utc','middle_utc','latest_utc','record_origin','issued_at_utc']].copy()
+    details=data[['asof_candle_utc','stage','earliest_utc','middle_utc','latest_utc']].copy()
     for c in ['asof_candle_utc','earliest_utc','middle_utc','latest_utc']:
         details[c]=details[c].dt.strftime('%Y-%m-%d')
     details=details.rename(columns={'asof_candle_utc':'Source candle','stage':'Stage',
                                    'earliest_utc':'Window starts','middle_utc':'Middle',
-                                   'latest_utc':'Window ends',
-                                   'record_origin':'Record type','issued_at_utc':'Actually recorded (UTC)'})
-    details['Record type']=details['Record type'].map({'recorded':'Recorded','reconstructed':'Reconstructed later'})
-    details['Actually recorded (UTC)']=details['Actually recorded (UTC)'].dt.strftime('%Y-%m-%d %H:%M UTC')
+                                   'latest_utc':'Window ends'})
     return overview,scored,details.sort_values('Source candle',ascending=False)
 
 
@@ -1387,10 +1364,6 @@ def render_forecast_tracking(signals, fresh):
         return
     st.dataframe(overview[['Stage','Latest range','Change']],
                  hide_index=True,use_container_width=True)
-    reconstructed=sum(r.get('record_origin')=='reconstructed' for r in records)
-    if reconstructed:
-        st.info(f'{reconstructed} reconstructed snapshot(s) were calculated later from historical candles; '
-                'they are not contemporaneous predictions and are excluded from original issuance accuracy.')
     st.caption(f"{len(records):,} snapshots loaded · latest saved candle: "
                f"{overview['Latest observation'].max():%b %d, %Y}. "
                'Original dates are preserved, never overwritten.')
@@ -1420,524 +1393,6 @@ def render_adaptive_calendar(daily, latest, fresh):
         render_forecast_tracking(x,fresh)
     now=recent.iloc[-1]
     with research_tab:
-        st.subheader('Phase 9K — Multi-signal EXIT risk (experimental)')
-        st.caption('Early research prototype. Separates potential corrections from mature-cycle exit risk; '
-                   'NOT an automatic sell decision, verified peak forecast, or calibrated probability. '
-                   'No Supabase writes. Existing original signals and forecasts remain unchanged.')
-        try:
-            exit_risk = build_exit_risk(daily)
-            exit_now = exit_risk.iloc[-1]
-            metrics_9k = st.columns(4)
-            metrics_9k[0].metric('Exit-risk state', str(exit_now.exit_risk_state))
-            metrics_9k[1].metric('Independent warnings', f'{int(exit_now.independent_warnings)}/3')
-            metrics_9k[2].metric('Cycle maturity',
-                                  'Mature watch' if bool(exit_now.mature_cycle) else 'Early cycle')
-            metrics_9k[3].metric('90-day close drawdown',
-                                  f'{exit_now.drawdown_90d_pct:.1f}%' if pd.notna(exit_now.drawdown_90d_pct) else 'Not ready')
-            explanations = pd.DataFrame([
-                {'Signal': 'Distribution >= 70', 'Present': bool(exit_now.distribution_warning)},
-                {'Signal': 'Below declining SMA90', 'Present': bool(exit_now.trend_warning)},
-                {'Signal': 'Weekly RSI fade after overheating', 'Present': bool(exit_now.momentum_warning)},
-                {'Signal': 'At least 20% off prior 90-day closing high', 'Present': bool(exit_now.drawdown_warning)},
-            ])
-            st.dataframe(explanations, hide_index=True, use_container_width=True)
-            with st.expander('EXIT risk state transitions — chronological research'):
-                events_9k = exit_risk.loc[exit_risk.state_change].tail(40)
-                st.dataframe(events_9k[['date','close','days_since_midterm',
-                                        'independent_warnings','exit_risk_state']],
-                             hide_index=True, use_container_width=True)
-            st.markdown('**Phase 9K — Step 2: Historical exit-risk validation**')
-            st.caption('Retrospective scoring of the unchanged Step 1 classifier. '
-                       'A historical cycle peak is identified only after the cycle ends; '
-                       'it is never used to generate warnings. Counts refer to transitions '
-                       'into Elevated / High risk, not every day spent in those states.')
-            summary_9k, episodes_9k = evaluate_exit_history(exit_risk)
-            if summary_9k.empty:
-                st.info('No complete historical cycles in the current dataset for 9K validation.')
-            else:
-                st.dataframe(summary_9k, hide_index=True, use_container_width=True,
-                             column_config={
-                                 'Peak close ($)': st.column_config.NumberColumn(format='$%.2f'),
-                             })
-                with st.expander('Phase 9K — historical warning episodes and subsequent returns'):
-                    if episodes_9k.empty:
-                        st.info('No elevated/high exit warnings during completed historical cycles.')
-                    else:
-                        st.dataframe(episodes_9k, hide_index=True, use_container_width=True,
-                                     column_config={
-                                         'BTC close ($)': st.column_config.NumberColumn(format='$%.2f'),
-                                     })
-                st.caption('Early alerts >180 days before the hindsight peak are potential '
-                           'false alarms, not automatically proven false signals. '
-                           'No nearby alert indicates a missed advance-warning opportunity '
-                           'under this 180-day test. Forward returns are hindsight outcomes, '
-                           'not inputs to the signal. The ongoing 2026 cycle is excluded.')
-            st.markdown('**Phase 9K — Step 3: Early cycle-top watch (candidate model)**')
-            st.caption('Separate PRE-breakdown candidate: momentum exhaustion near a recent high, '
-                       'plus distribution pressure and/or trend deceleration, with a two-candle '
-                       'confirmation and a >=360-day maturity hypothesis. Not a SELL order. '
-                       'Thresholds were not fitted to the historical peaks; keep Step 2 as baseline.')
-            early_9k = build_early_top_watch(exit_risk)
-            early_now = early_9k.iloc[-1]
-            metrics_early = st.columns(3)
-            metrics_early[0].metric('Early top watch', str(early_now.early_top_state))
-            metrics_early[1].metric('Momentum exhaustion',
-                                    'Yes' if bool(early_now.momentum_exhaustion) else 'No')
-            metrics_early[2].metric('Supporting conditions',
-                                    f'{int(early_now.trend_deceleration) + int(early_now.distribution_pressure)}/2')
-            detail_early = pd.DataFrame([
-                {'Condition': 'Near 90-day close high (within 15%)', 'Present': bool(early_now.near_high)},
-                {'Condition': 'Weekly RSI faded >=10 after prior >=70', 'Present': bool(early_now.momentum_exhaustion)},
-                {'Condition': '30-day return deceleration', 'Present': bool(early_now.trend_deceleration)},
-                {'Condition': 'Distribution >=60', 'Present': bool(early_now.distribution_pressure)},
-                {'Condition': 'At least 360 days since midterm', 'Present': bool(early_now.cycle_eligible)},
-            ])
-            st.dataframe(detail_early, hide_index=True, use_container_width=True)
-            early_summary, early_episodes = evaluate_early_top_watch(early_9k)
-            if early_summary.empty:
-                st.info('Step 3 needs complete archived cycles before scoring.')
-            else:
-                st.markdown('**Early-watch historical evaluation — compare with Step 2 above**')
-                st.dataframe(early_summary, hide_index=True, use_container_width=True)
-                with st.expander('Step 3 early-watch episodes and forward returns'):
-                    if early_episodes.empty:
-                        st.info('No qualifying early-top watch transitions in completed cycles.')
-                    else:
-                        st.dataframe(early_episodes, hide_index=True, use_container_width=True)
-            st.caption('A peak is known only in hindsight. Premature alerts are potential false '
-                       'alarms; alert counts and 30/90/180d returns are exploratory, not '
-                       'out-of-sample performance. The ongoing cycle is excluded.')
-            st.markdown('**Phase 9K — Step 4: Competing exit-watch models (research only)**')
-            st.caption('Three causal hypotheses compared using identical retrospective 180-day windows. '
-                       'Momentum Step 3 remains unchanged; trend deterioration and cycle-aware '
-                       'distribution are independent candidates. None is a SELL order or validated probability.')
-            comparison_9k = build_candidate_comparison(exit_risk, early_9k)
-            compare_now = comparison_9k.iloc[-1]
-            st.dataframe(pd.DataFrame([
-                {'Candidate': name, 'Current watch': bool(compare_now[name]),
-                 'New alert today': bool(compare_now[name + ' alert'])}
-                for name in MODEL_NAMES
-            ]), hide_index=True, use_container_width=True)
-            compare_summary, compare_episodes = evaluate_candidate_comparison(comparison_9k)
-            if compare_summary.empty:
-                st.info('Step 4 requires completed historical cycles for evaluation.')
-            else:
-                st.dataframe(compare_summary, hide_index=True, use_container_width=True)
-                st.caption('Premature = >180 days before hindsight peak, not automatically a false alarm. '
-                           'Three cycles alone cannot establish out-of-sample accuracy.')
-                cycle_options = sorted(compare_summary.Cycle.unique())
-                chosen = st.selectbox('Historical cycle — BTC close and warning markers',
-                                      cycle_options, index=len(cycle_options)-1,
-                                      key='exit_step4_cycle')
-                from macro_exit_validation import CYCLE_BOUNDS
-                begin, finish = CYCLE_BOUNDS[int(chosen)]
-                section = comparison_9k.loc[(comparison_9k.date >= pd.Timestamp(begin)) &
-                                            (comparison_9k.date < pd.Timestamp(finish))]
-                if not section.empty:
-                    fig = go.Figure()
-                    fig.add_trace(go.Scatter(x=section.date, y=section.close,
-                                             name='BTC daily close', mode='lines',
-                                             line=dict(color='#60a5fa', width=2)))
-                    peak = section.loc[section.close.idxmax()]
-                    fig.add_trace(go.Scatter(x=[peak.date], y=[peak.close], mode='markers',
-                                             name='Peak (hindsight only)',
-                                             marker=dict(color='#e11d48', symbol='star', size=13)))
-                    for name, color, shape in zip(MODEL_NAMES,
-                                                   ('#eab308', '#a855f7', '#f97316'),
-                                                   ('circle', 'diamond', 'triangle-up')):
-                        hits = section.loc[section[name + ' alert']]
-                        fig.add_trace(go.Scatter(x=hits.date, y=hits.close, mode='markers',
-                                                 name=name,
-                                                 marker=dict(color=color, symbol=shape, size=9),
-                                                 hovertemplate='%{x|%Y-%m-%d} | $%{y:,.0f}<extra>%{fullData.name}</extra>'))
-                    fig.update_layout(height=430, margin=dict(l=10, r=10, t=15, b=10),
-                                      hovermode='closest', xaxis_title='Date',
-                                      yaxis_title='BTC close (USD)',
-                                      legend=dict(orientation='h', y=-.25))
-                    st.plotly_chart(fig, use_container_width=True)
-                with st.expander('Step 4 alerts — timing and 30/90/180-day subsequent returns'):
-                    if compare_episodes.empty:
-                        st.info('No historical candidate alerts.')
-                    else:
-                        st.dataframe(compare_episodes, hide_index=True, use_container_width=True)
-            st.markdown('**Phase 9K — Step 5: Trend confirmation and alert-noise research**')
-            st.caption('Compare unchanged Step 4 trend deterioration with three causal '
-                       'confirmation hypotheses. Two completed candles for new confirmation '
-                       'states; 45-day alert cooldown to avoid repeated notifications. '
-                       'No trade orders, tuning against peaks, or Supabase writes.')
-            confirmation_9k = build_confirmations(comparison_9k)
-            current_5 = confirmation_9k.iloc[-1]
-            st.dataframe(pd.DataFrame([
-                {'Candidate': name, 'Current watch': bool(current_5[name]),
-                 'New alert on latest candle': bool(current_5[name + ' alert'])}
-                for name in CONFIRMATION_NAMES
-            ]), hide_index=True, use_container_width=True)
-            confirm_summary, confirm_episodes = evaluate_confirmations(confirmation_9k)
-            if confirm_summary.empty:
-                st.info('Step 5 needs complete historical cycles for comparison.')
-            else:
-                st.dataframe(confirm_summary, hide_index=True, use_container_width=True)
-                st.caption('A promising confirmation should reduce premature alerts '
-                           'without losing meaningful advance warnings. Peak proximity '
-                           'and forward returns are hindsight scoring only, never inputs.')
-                grouped = confirm_summary.groupby('Candidate', sort=False).agg(
-                    cycles_with_advance_warning=('Advance warning found','sum'),
-                    premature_alerts=('Premature (>180d)','sum'),
-                    nearby_alerts=('Within 180d before peak','sum'),
-                    post_peak_alerts=('After peak','sum'),
-                ).reset_index().rename(columns={
-                    'cycles_with_advance_warning':'Cycles warned',
-                    'premature_alerts':'Premature alerts',
-                    'nearby_alerts':'Nearby alerts',
-                    'post_peak_alerts':'Post-peak alerts',
-                })
-                st.markdown('**Cross-cycle comparison**')
-                st.dataframe(grouped, hide_index=True, use_container_width=True)
-                with st.expander('Step 5 — warning dates, peak distance, and 30/90/180-day returns'):
-                    if confirm_episodes.empty:
-                        st.info('No alerts in completed cycles for the Step 5 candidates.')
-                    else:
-                        st.dataframe(confirm_episodes, hide_index=True, use_container_width=True)
-            st.markdown('**Phase 9K — Step 6: Persistence, trend structure, and price-damage research**')
-            st.caption('Does a longer-lived trend warning or SMA30/SMA90 structure reduce noise? '
-                       'All new signals use current/prior daily candles only. Drawdown is measured '
-                       'against already-observed 90/365-day highs, never the eventual peak.')
-            structure_9k = build_structure_candidates(comparison_9k)
-            newest_6 = structure_9k.iloc[-1]
-            cols_6 = st.columns(3)
-            cols_6[0].metric('Latest observed drawdown from 90d high',
-                             f'{float(newest_6.drawdown_from_90d_observed_high_pct):.1f}%')
-            cols_6[1].metric('Latest observed drawdown from 365d high',
-                             f'{float(newest_6.drawdown_from_365d_observed_high_pct):.1f}%')
-            cols_6[2].metric('Consecutive trend + maturity days',
-                             str(int(newest_6.trend_watch_run_days)))
-            st.dataframe(pd.DataFrame([
-                {'Candidate': name, 'Current watch': bool(newest_6[name]),
-                 'New alert on latest candle': bool(newest_6[name + ' alert'])}
-                for name in STRUCTURE_NAMES
-            ]), hide_index=True, use_container_width=True)
-            structure_summary, structure_events, structure_cross = evaluate_structure_candidates(structure_9k)
-            if structure_summary.empty:
-                st.info('Step 6 needs completed historical cycles before scoring.')
-            else:
-                st.markdown('**Cross-cycle Step 6 comparison**')
-                st.dataframe(structure_cross, hide_index=True, use_container_width=True)
-                with st.expander('Step 6 — cycle-by-cycle warning timing'):
-                    st.dataframe(structure_summary, hide_index=True, use_container_width=True)
-                with st.expander('Step 6 — price damage at alert and forward outcomes'):
-                    if structure_events.empty:
-                        st.info('No Step 6 candidate alerts in completed cycles.')
-                    else:
-                        st.dataframe(structure_events, hide_index=True, use_container_width=True)
-                st.caption('A reduction in the number of alerts is not automatically better: '
-                           'check whether warnings become late or miss peaks. Future BTC returns '
-                           'and hindsight peaks are evaluation labels only. Three cycles do not '
-                           'demonstrate reliable out-of-sample prediction.')
-            st.markdown('**Phase 9K — Step 7: Exit-watch usefulness and false-exit exposure**')
-            st.caption('Compare the unchanged Step 5 baseline and the Step 6 five-day persistence candidate. '
-                       'At-alert price damage uses only known previous closes; future price paths and '
-                       'cycle peaks are strictly retrospective evaluation labels. This is not a sell strategy.')
-            outcomes_cycles, outcomes_alerts, outcomes_cross = evaluate_warning_outcomes(structure_9k)
-            if outcomes_cycles.empty:
-                st.info('Step 7 needs completed historical cycles to assess warning outcomes.')
-            else:
-                st.markdown('**Cross-cycle warning quality**')
-                st.dataframe(outcomes_cross, hide_index=True, use_container_width=True)
-                st.caption('Premature means over 180 days before the eventual hindsight peak; it is NOT '
-                           'a proven false signal. Missed upside is the maximum subsequent closing-price '
-                           'gain over 90 days, not an achievable trading return. Incomplete follow-up '
-                           'windows are excluded from return medians rather than counted as zero.')
-                st.markdown('**Signal stability and cycle-by-cycle timing**')
-                st.dataframe(outcomes_cycles, hide_index=True, use_container_width=True)
-                with st.expander('Step 7 — each warning: price damage, possible missed upside, and forward drawdowns'):
-                    if outcomes_alerts.empty:
-                        st.info('No alerts in completed historical cycles.')
-                    else:
-                        chosen_7 = st.selectbox('Step 7 candidate', STEP7_CANDIDATES,
-                                                index=1, key='exit_step7_candidate')
-                        st.dataframe(outcomes_alerts.loc[outcomes_alerts.Candidate.eq(chosen_7)],
-                                     hide_index=True, use_container_width=True)
-                st.caption('Watch episodes describe consecutive active-state runs; cooldown-suppressed '
-                           'alerts still count toward watch duration. Cycle-end-censored episode lengths '
-                           'are observational, not completed episode durations. Three historical cycles '
-                           'are insufficient to establish out-of-sample reliability.')
-            st.markdown('**Phase 9K — Step 8: Robustness, sensitivity, and chronological holdouts**')
-            st.caption('Fixed research grid: persistence 3–7 consecutive days and maturity '
-                       '450/540/630 days. Each candidate uses a 45-day alert cooldown. '
-                       'All candidate signals use current and earlier candles only; '
-                       'future cycle peaks are used ONLY to score historical warnings.')
-            robustness_9k = build_robustness_grid(comparison_9k)
-            robust_cycle, robust_grid = score_robustness(robustness_9k)
-            if robust_cycle.empty:
-                st.info('Step 8 needs completed historical cycles to score sensitivity.')
-            else:
-                predefined = robust_grid.loc[
-                    robust_grid['Persistence (days)'].eq(5) &
-                    robust_grid['Maturity (days)'].eq(540)]
-                st.markdown('**Predefined five-day / 540-day reference**')
-                st.dataframe(predefined, hide_index=True, use_container_width=True)
-                st.markdown('**Full fixed-parameter sensitivity grid**')
-                st.dataframe(robust_grid, hide_index=True, use_container_width=True)
-                st.caption('Premature alerts are >180 days before the final hindsight peak, '
-                           'not necessarily failed warnings. Median 90-day upside is a '
-                           'retrospective maximum, not an achievable return. Sideways market '
-                           'means a 90-day close range <=20% and absolute 90-day return <=10%.')
-                st.markdown('**Chronological train-earlier / test-later evaluation**')
-                st.caption('The candidate selected using completed earlier cycles is evaluated '
-                           'on the next cycle. This is a small-sample retrospective holdout, '
-                           'NOT an independent live or statistically reliable validation. '
-                           'No parameters are changed in the existing live model.')
-                holds_8 = chronological_holdouts(robust_cycle)
-                if holds_8.empty:
-                    st.info('Need at least two completed historical cycles for holdout comparison.')
-                else:
-                    st.dataframe(holds_8, hide_index=True, use_container_width=True)
-                with st.expander('Step 8 — per-cycle sensitivity details'):
-                    st.dataframe(robust_cycle, hide_index=True, use_container_width=True)
-            st.markdown('**Phase 9K — Step 9: Adaptive caution and exit-watch tiers (research)**')
-            st.caption('Three fixed, nested point-in-time caution levels: 3-day / 450-day early '
-                       'caution, 5-day / 540-day persistent deterioration, and 6-day / '
-                       '630-day elevated exit watch. We do not automatically classify '
-                       'the highest level as a SELL. Each tier has its own 45-day alert '
-                       'cooldown; states update on completed daily candles regardless of cooldown.')
-            adaptive_9k = build_adaptive_watches(robustness_9k)
-            latest_9 = adaptive_9k.iloc[-1]
-            indicators_9 = st.columns(3)
-            indicators_9[0].metric('Adaptive research state', str(latest_9.step9_state))
-            indicators_9[1].metric('Risk severity (0–3)', str(int(latest_9.step9_severity)))
-            indicators_9[2].metric('Escalation on latest candle',
-                                   'Yes' if bool(latest_9.step9_escalated) else 'No')
-            st.dataframe(pd.DataFrame([
-                {'Research tier': tier, 'Current watch': bool(latest_9.step9_severity >= level),
-                 'New alert today': bool(latest_9[tier+' alert']),
-                 'State change today': bool(latest_9.step9_changed)}
-                for level, tier in enumerate(STEP9_TIERS, 1)
-            ]), hide_index=True, use_container_width=True)
-            step9_cycles, step9_summary, step9_events = evaluate_adaptive_watches(adaptive_9k)
-            if step9_summary.empty:
-                st.info('Step 9 needs completed historical cycles for retrospective scoring.')
-            else:
-                st.markdown('**Fixed-tier historical comparison**')
-                st.dataframe(step9_summary, hide_index=True, use_container_width=True)
-                with st.expander('Step 9 — warning timing by completed cycle'):
-                    st.dataframe(step9_cycles, hide_index=True, use_container_width=True)
-                with st.expander('Step 9 — individual alert outcomes and missed-upside exposure'):
-                    st.dataframe(step9_events, hide_index=True, use_container_width=True)
-                with st.expander('Step 9 — historical price and severity timeline'):
-                    cycle_9 = st.selectbox('Completed cycle for adaptive tier review',
-                                           sorted(step9_cycles.Cycle.unique()),
-                                           index=len(step9_cycles.Cycle.unique())-1,
-                                           key='exit_step9_cycle')
-                    from macro_exit_validation import CYCLE_BOUNDS as STEP9_BOUNDS
-                    begin_9, end_9 = STEP9_BOUNDS[int(cycle_9)]
-                    segment_9 = adaptive_9k.loc[
-                        (adaptive_9k.date >= pd.Timestamp(begin_9)) &
-                        (adaptive_9k.date < pd.Timestamp(end_9))]
-                    fig_9 = go.Figure()
-                    fig_9.add_trace(go.Scatter(x=segment_9.date, y=segment_9.close,
-                                              mode='lines', name='BTC close',
-                                              line=dict(color='#60a5fa',width=2)))
-                    for tier_9 in STEP9_TIERS:
-                        hits_9 = segment_9.loc[segment_9[tier_9+' alert']]
-                        fig_9.add_trace(go.Scatter(x=hits_9.date, y=hits_9.close,
-                                                  mode='markers', name=tier_9,
-                                                  marker=dict(color=STEP9_COLORS[tier_9],size=9),
-                                                  hovertemplate='%{x|%Y-%m-%d} | $%{y:,.0f}<extra>%{fullData.name}</extra>'))
-                    fig_9.update_layout(height=420, margin=dict(l=10,r=10,t=10,b=10),
-                                        hovermode='closest', xaxis_title='Date',
-                                        yaxis_title='BTC close (USD)',
-                                        legend=dict(orientation='h',y=-.25))
-                    st.plotly_chart(fig_9, use_container_width=True)
-            st.markdown('**Phase 9K — Step 10: Tier escalation and historical outcomes**')
-            st.caption('Read-only evaluation of the unchanged Step 9 tiers. An episode begins '
-                       'when severity rises above zero and ends when it returns to zero. '
-                       'Escalation, maximum future returns, and completed-cycle peak dates '
-                       'are retrospective labels, NEVER inputs to a real-time warning.')
-            episodes_10, cycles_10, tiers_10 = evaluate_escalation(adaptive_9k)
-            if cycles_10.empty:
-                st.info('Step 10 requires completed historical cycles to evaluate escalation.')
-            else:
-                st.markdown('**Completed-cycle watch behavior**')
-                st.dataframe(cycles_10, hide_index=True, use_container_width=True)
-                st.markdown('**Outcome by highest tier ultimately reached (hindsight grouping)**')
-                st.caption('Episodes are grouped by the maximum tier reached later in that '
-                           'episode; this is NOT information available at the original '
-                           'caution date. Forward return statistics omit incomplete windows.')
-                st.dataframe(tiers_10, hide_index=True, use_container_width=True)
-                with st.expander('Step 10 — each watch episode and 7/30/90-day price outcomes'):
-                    st.dataframe(episodes_10, hide_index=True, use_container_width=True)
-                with st.expander('Step 10 — severity timeline by completed cycle'):
-                    cycle_10 = st.selectbox('Cycle for Step 10 timeline',
-                         sorted(cycles_10.Cycle.unique()),
-                         index=len(cycles_10.Cycle.unique()) - 1,
-                         key='exit_step10_cycle')
-                    from macro_exit_validation import CYCLE_BOUNDS as STEP10_BOUNDS
-                    b10, e10 = STEP10_BOUNDS[int(cycle_10)]
-                    part_10 = adaptive_9k.loc[
-                        adaptive_9k.date.ge(pd.Timestamp(b10)) &
-                        adaptive_9k.date.lt(pd.Timestamp(e10))]
-                    graphic_10 = go.Figure()
-                    graphic_10.add_trace(go.Scatter(x=part_10.date, y=part_10.close,
-                        name='BTC daily close', mode='lines',
-                        line=dict(color='#60a5fa', width=2)))
-                    for level_10, tier_10 in enumerate(STEP9_TIERS, 1):
-                        state_10 = part_10.loc[part_10.step9_severity.eq(level_10)]
-                        graphic_10.add_trace(go.Scatter(x=state_10.date, y=state_10.close,
-                            name=tier_10 + ' days', mode='markers',
-                            marker=dict(color=STEP9_COLORS[tier_10], size=4, opacity=.55),
-                            hovertemplate='%{x|%Y-%m-%d} | $%{y:,.0f}<extra>%{fullData.name}</extra>'))
-                    peak_10 = part_10.loc[part_10.close.idxmax()]
-                    graphic_10.add_vline(x=peak_10.date.timestamp() * 1000,
-                        line_dash='dot', line_color='#94a3b8')
-                    graphic_10.update_layout(height=420,
-                        margin=dict(l=10,r=10,t=10,b=10),
-                        xaxis_title='Completed candle date',
-                        yaxis_title='BTC close (USD)',
-                        legend=dict(orientation='h',y=-.25))
-                    st.plotly_chart(graphic_10, use_container_width=True)
-            with st.expander('Step 10 — latest point-in-time tier transitions'):
-                changes_10 = latest_transition_history(adaptive_9k)
-                if changes_10.empty:
-                    st.info('No tier transitions observed in loaded candles.')
-                else:
-                    st.dataframe(changes_10, hide_index=True, use_container_width=True)
-            st.caption('A fade-out is not proof of a false alarm; an escalation is not proof '
-                       'of an accurate top forecast. Only three completed cycles are '
-                       'available. This step does not place trades, change thresholds, '
-                       'rewrite snapshots, or modify automated jobs.')
-            st.markdown('**Phase 9K — Step 11: At-activation decision-quality research**')
-            st.caption('Compare warnings at the ACTUAL day each severity threshold was first crossed, '
-                       'not by the highest level reached later. Future prices are retrospective outcomes '
-                       'only; no signal rules or stored data are modified.')
-            events_11, quality_11, cycle_quality_11 = evaluate_activation_quality(adaptive_9k)
-            if events_11.empty:
-                st.info('Step 11 requires complete historical cycles and qualifying alert crossings.')
-            else:
-                st.markdown('**Cross-cycle quality measured at tier activation**')
-                st.dataframe(quality_11, hide_index=True, use_container_width=True)
-                st.caption('A sustained-downside proxy means BTC fell at least 20% at some point '
-                           'in 90 days and remained at least 10% below the activation close on day 90. '
-                           'A rebound proxy means at least 20% upside during 90 days AND a positive '
-                           'day-90 return. Both definitions are retrospective, arbitrary diagnostic '
-                           'labels, NOT market-top predictions. Incomplete windows are omitted.')
-                st.markdown('**Outcome comparison by completed cycle**')
-                st.dataframe(cycle_quality_11, hide_index=True, use_container_width=True)
-                with st.expander('Step 11 — every level crossing and 7/30/90-day path'):
-                    sel_11 = st.selectbox('Tier to inspect at activation',
-                        ['All tiers', 'Early caution', 'Persistent deterioration', 'Elevated exit watch'],
-                        key='exit_step11_tier')
-                    visible_11 = events_11 if sel_11 == 'All tiers' else events_11.loc[
-                        events_11['Tier entered'].eq(sel_11)]
-                    st.dataframe(visible_11, hide_index=True, use_container_width=True)
-                st.markdown('**Illustrative 30-day cash-vs-hold diagnostic (Level 3 only)**')
-                st.caption('This is NOT a trade recommendation or executable backtest. '
-                           'For each non-overlapping Elevated Exit Watch activation, the toy comparison '
-                           'assumes acting at the NEXT completed daily close and re-entering '
-                           '30 closes later. Cash earns zero; assumed 0.2% per leg covers fees/slippage. '
-                           'No taxes, funding, spread variation, or intraday execution are modeled. '
-                           'The same fixed 30-day window is used regardless of what prices later did.')
-                cash_11 = illustrative_30d_cash_comparison(adaptive_9k,
-                                                           tier=3, one_way_cost_pct=.2)
-                if cash_11.empty:
-                    st.info('No complete 30-day hypothetical comparison windows.')
-                else:
-                    avg_11 = cash_11['Cash minus hold (% points)'].mean()
-                    n_11 = len(cash_11)
-                    st.metric('Average cash-minus-hold over complete 30d experiments',
-                              f'{avg_11:+.2f} percentage points',
-                              help=f'{n_11} non-overlapping historical experiments, NOT a forecast')
-                    with st.expander('Step 11 — inspect the hypothetical windows'):
-                        st.dataframe(cash_11, hide_index=True, use_container_width=True)
-            st.success("PHASE 9K STEP 12 — DEPLOYMENT CHECK")
-            st.markdown('**Phase 9K — Step 12: Market regime and cycle-context research**')
-            st.caption('Experimental, descriptive price-based regimes computed from current and prior '
-                       'completed daily closes only. Regimes are NOT independently validated, '
-                       'market-top predictors, trading instructions, or probabilities. '
-                       'Step 9 tier thresholds and Step 11 activation dates are unchanged.')
-            regime_12 = build_regime_context(adaptive_9k)
-            latest_12 = regime_12.iloc[-1]
-            cols_12 = st.columns(4)
-            cols_12[0].metric('Observed market regime', str(latest_12.regime_context))
-            cols_12[1].metric('Vs. SMA90',
-                 f'{float(latest_12.regime_vs_sma90_pct):+.1f}%' if pd.notna(latest_12.regime_vs_sma90_pct) else 'N/A')
-            cols_12[2].metric('Vs. SMA180',
-                 f'{float(latest_12.regime_vs_sma180_pct):+.1f}%' if pd.notna(latest_12.regime_vs_sma180_pct) else 'N/A')
-            cols_12[3].metric('Observed 365d drawdown',
-                 f'{float(latest_12.regime_365d_drawdown_pct):.1f}%' if pd.notna(latest_12.regime_365d_drawdown_pct) else 'N/A')
-            st.caption('Bull-market correction requires price weakness with partial long-trend support; '
-                       'possible transition requires near-high short-trend deterioration after long-trend strength; '
-                       'established bearish deterioration requires broader sustained breakdown. '
-                       'Unclassified means ambiguous or insufficient context—not safety.')
-            joined_12, summary_12, cycles_regime_12 = evaluate_regime_activations(regime_12, events_11)
-            if summary_12.empty:
-                st.info('No completed, regime-qualified activation windows for Step 12.')
-            else:
-                st.markdown('**90-day outcomes by regime KNOWN at warning activation**')
-                st.dataframe(summary_12, hide_index=True, use_container_width=True)
-                st.markdown('**Regime context across completed cycles**')
-                st.dataframe(cycles_regime_12, hide_index=True, use_container_width=True)
-                st.caption('The same event may enter multiple tiers; rows are not independent samples. '
-                           'Sustained-downside and rebound definitions come from Step 11. '
-                           'Forward returns are hindsight outcomes, NOT regime inputs.')
-            with st.expander('Step 12 — individual warning activations with same-day regimes'):
-                if joined_12.empty:
-                    st.info('No completed-cycle warning activations available.')
-                else:
-                    st.dataframe(joined_12, hide_index=True, use_container_width=True)
-            with st.expander('Step 12 — BTC price and market-regime timeline'):
-                regime_history_12 = regime_histories(regime_12)
-                cycle_opts_12 = (sorted(regime_history_12.Cycle.astype(int).unique().tolist())
-                                 if not regime_history_12.empty else [])
-                if not cycle_opts_12:
-                    st.info('Historical cycles are not complete in the loaded data.')
-                else:
-                    chosen_12 = st.selectbox('Completed cycle for Step 12', cycle_opts_12,
-                                            index=len(cycle_opts_12)-1, key='exit_step12_cycle')
-                    from macro_exit_validation import CYCLE_BOUNDS as STEP12_BOUNDS
-                    begin_12, end_12 = STEP12_BOUNDS[chosen_12]
-                    part_12 = regime_12.loc[(regime_12.date >= pd.Timestamp(begin_12)) &
-                                              (regime_12.date < pd.Timestamp(end_12))]
-                    fig_12 = go.Figure()
-                    fig_12.add_trace(go.Scatter(x=part_12.date, y=part_12.close,
-                        name='BTC daily close', mode='lines',
-                        line=dict(color='#60a5fa', width=2)))
-                    for state_12, color_12 in REGIME_COLORS.items():
-                        subset_12 = part_12.loc[part_12.regime_context.eq(state_12)]
-                        if not subset_12.empty:
-                            fig_12.add_trace(go.Scatter(x=subset_12.date, y=subset_12.close,
-                                name=state_12, mode='markers',
-                                marker=dict(color=color_12, size=4, opacity=.65),
-                                hovertemplate='%{x|%Y-%m-%d} | $%{y:,.0f}<extra>%{fullData.name}</extra>'))
-                    fig_12.update_layout(height=440, margin=dict(l=10,r=10,t=10,b=10),
-                        xaxis_title='Completed candle date', yaxis_title='BTC close (USD)',
-                        legend=dict(orientation='h', y=-.3))
-                    st.plotly_chart(fig_12, use_container_width=True)
-            st.caption('Regime definitions were designed after observing prior cycles; '
-                       'this is exploratory descriptive research, not independent validation. '
-                       'No Supabase writes, changed live signals, or scheduled jobs.')
-            st.caption('The 2025 cycle has already influenced research choices and is NOT an unseen '
-                       'holdout. Step 11 is exploratory; three completed cycles cannot validate '
-                       'future SELL decisions. Existing snapshots, schedulers and signal thresholds '
-                       'are untouched.')
-            st.caption('Step 9 is an observational warning ladder, not a validated forecast '
-                       'or trade instruction. Thresholds were designed after inspecting prior '
-                       'cycles, including 2025; those cycles are NOT truly unseen holdouts. '
-                       'No existing signal, stored snapshot, or scheduler is changed.')
-            st.caption('Step 8 is read-only and does not select or promote a live SELL signal. '
-                       'Three completed cycles and in-sample parameter comparisons are insufficient '
-                       'to establish predictive reliability.')
-            st.caption('Step 5 is read-only and experimental. Three historical cycles cannot '
-                       'demonstrate out-of-sample reliability. Step 1–4 baseline signals '
-                       'and production workflows are unchanged.')
-            st.caption('Research only: no modifications to Step 1–3 signals, Supabase, '
-                       'original forecasts, or automated workflows. Peak and subsequent returns '
-                       'are hindsight evaluation labels only.')
-            st.caption('Two completed daily candles required. Mature-cycle filter: >=540 days '
-                       'from the last midterm; it is a heuristic and can miss early exits. '
-                       'A green/no-warning classification does not establish safety.')
-        except (ValueError, KeyError, TypeError, IndexError) as exc:
-            st.warning(f'9K exit research unavailable: {exc}')
-        st.divider()
         render_cycle_zone_map(x)
         render_timing_accuracy(x)
         st.caption('Two-stage mechanical signals; exit conditions are independent. Read-only; no orders.')
