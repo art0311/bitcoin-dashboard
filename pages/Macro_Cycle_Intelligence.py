@@ -33,6 +33,7 @@ from macro_exit_episode_research import (build_early_episode_levels, latest_cond
 from macro_exit_episode_outcomes import evaluate_first_warning_paths, episode_paths
 from macro_exit_recovery_intelligence import checkpoint_observations
 from macro_exit_recovery_validation import evaluate_recovery_checkpoint_timing, test_step17_consistency
+from macro_exit_recovery_balance import evaluate_recovery_balance
 
 DATA = Path(__file__).resolve().parents[1] / 'macro_cycle_data'
 
@@ -2305,6 +2306,54 @@ def render_adaptive_calendar(daily, latest, fresh):
                                              yaxis_title='Next 90-day BTC hold return (%)',
                                              legend=dict(orientation='h',y=-.3))
                         st.plotly_chart(fig_18,use_container_width=True)
+            st.markdown('**Phase 9K — Step 19: Cycle-balanced and matched-episode recovery validation**')
+            st.caption('Use exactly the same episodes with complete future 90-day paths at '
+                       'all three 21/30/45-day checkpoints. Each state is calculated using '
+                       'only information available by its checkpoint. Later BTC returns are '
+                       'retrospective scoring labels, never inputs to the states.')
+            matched_19, reference_19, by_cycle_19, balance_19, matrix_19, paired_19 = \
+                evaluate_recovery_balance(watch_15, detail_18)
+            if matched_19.empty:
+                st.info('No episodes with complete matching 90-day follow-ups at all three checkpoints.')
+            else:
+                s19 = st.columns(3)
+                s19[0].metric('Matched historical episodes',
+                              len(matched_19[['Cycle','Episode']].drop_duplicates()))
+                s19[1].metric('Checkpoints per episode', 3)
+                s19[2].metric('Cycles represented', int(matched_19.Cycle.nunique()))
+                st.markdown('**Cycle-balanced comparison — equally weighted cycle medians**')
+                st.dataframe(balance_19, hide_index=True, use_container_width=True)
+                st.caption('An equal-cycle mean averages available within-cycle median BTC returns, '
+                           'not episode counts. If fewer than 3 cycles represent a state, '
+                           'that state is NOT a cross-cycle validation result.')
+                st.markdown('**Full recovery-state transition matrix — matched episodes**')
+                choices_19 = ['21 → 30', '30 → 45', '21 → 45']
+                pick_19 = st.selectbox('Checkpoint transition to examine', choices_19,
+                                        key='exit_step19_transition')
+                a19, b19 = [int(z.strip()) for z in pick_19.split('→')]
+                transition_19 = matrix_19.loc[matrix_19['From day'].eq(a19) &
+                                              matrix_19['To day'].eq(b19)]
+                pivot_19 = transition_19.pivot(index='From state',columns='To state',
+                                               values='Matched episodes').reindex(
+                                               index=['Recovery failing','Mixed / developing','Recovery strengthening'],
+                                               columns=['Recovery failing','Mixed / developing','Recovery strengthening'],
+                                               fill_value=0)
+                st.dataframe(pivot_19, use_container_width=True)
+                with st.expander('Step 19 — per-cycle recovery outcomes against historical BTC hold baseline'):
+                    st.dataframe(by_cycle_19,hide_index=True,use_container_width=True)
+                    st.markdown('**Unconditional daily-start BTC 90-day hold reference**')
+                    st.dataframe(reference_19,hide_index=True,use_container_width=True)
+                with st.expander('Step 19 — matched episode checkpoint observations and transitions'):
+                    st.dataframe(matched_19,hide_index=True,use_container_width=True)
+                    st.dataframe(paired_19,hide_index=True,use_container_width=True)
+                st.caption('Baseline: every day with 90 future closes inside the same completed '
+                           'cycle, not a matched risk-adjusted control. These historical '
+                           'daily-start returns overlap and can differ from event-date returns '
+                           'for reasons unrelated to signal quality. All checkpoints are '
+                           'correlated repeated observations; no execution, fees, or taxes modeled.')
+            st.caption('Step 19 is a read-only retrospective audit, not a live SELL decision or '
+                       'new calibrated probability. Rules from Steps 1–18, Supabase snapshots, '
+                       'schedules, and PROD files remain unchanged.')
             st.caption('Step 18 is an exploratory sensitivity test, not a new SELL signal. '
                        'Historical cycles, including 2025, were previously examined; these are '
                        'not independent holdouts. No Step 1–17 signal rules, production files, '
