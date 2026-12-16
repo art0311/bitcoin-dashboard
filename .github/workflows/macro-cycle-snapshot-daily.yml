@@ -11,14 +11,14 @@ on:
 permissions:
   contents: read
 
-# Share concurrency with the tested manual snapshot workflow.
-concurrency:
-  group: btc-macro-cycle-snapshot-manual
-  cancel-in-progress: false
-
+# Independent scheduled jobs: a shadow failure cannot block snapshot writes.
+# Each job shares a separate concurrency group with its respective manual test.
 jobs:
   snapshot:
     name: Record validated BTC cycle snapshots
+    concurrency:
+      group: btc-macro-cycle-snapshot-manual
+      cancel-in-progress: false
     runs-on: ubuntu-latest
     timeout-minutes: 25
     env:
@@ -58,3 +58,56 @@ jobs:
           test -n "$SUPABASE_URL" || { echo "ERROR: Missing SUPABASE_URL"; exit 1; }
           test -n "$SUPABASE_KEY" || { echo "ERROR: Missing SUPABASE_KEY"; exit 1; }
           python macro_cycle_snapshot_job.py --catch-up --save
+
+  recovery_shadow:
+    name: Record prospective BTC recovery-shadow observations
+    # Independent job: snapshot writes continue even if shadow fails.
+    concurrency:
+      group: btc-recovery-shadow-manual
+      cancel-in-progress: false
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    permissions:
+      contents: read
+    env:
+      SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
+      SUPABASE_KEY: ${{ secrets.SUPABASE_KEY }}
+    steps:
+      - name: Check out DEV-tested recovery-shadow source
+        uses: actions/checkout@v4
+        with:
+          ref: feature/coinglass-api
+          persist-credentials: false
+
+      - name: Confirm source branch
+        shell: bash
+        run: |
+          test "$(git branch --show-current)" = "feature/coinglass-api" || {
+            echo "ERROR: Expected DEV source branch"; exit 1;
+          }
+          echo "Recovery shadow source commit: $(git rev-parse --short HEAD)"
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+
+      - name: Install recovery model dependencies
+        run: python -m pip install --disable-pip-version-check pandas numpy scikit-learn yfinance
+
+      - name: Compile frozen recovery-shadow modules
+        run: |
+          python -m py_compile macro_recovery_shadow_job.py macro_exit_recovery_step21.py \
+            macro_exit_episode_research.py macro_exit_bear_stages.py \
+            macro_exit_transition.py macro_exit_regime.py macro_cycle_snapshot_job.py
+
+      - name: Save post-activation episode anchors and matured evaluations
+        shell: bash
+        run: |
+          set -euo pipefail
+          test -n "$SUPABASE_URL" || { echo 'ERROR: Missing SUPABASE_URL'; exit 1; }
+          test -n "$SUPABASE_KEY" || { echo 'ERROR: Missing SUPABASE_KEY'; exit 1; }
+          # Activated once by the existing Step 22 manual workflow.
+          # Never resets activation; late eligible anchors are marked at
+          # their true initial recording time, not issued retrospectively.
+          python macro_recovery_shadow_job.py --save
