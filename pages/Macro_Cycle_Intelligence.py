@@ -24,6 +24,8 @@ from macro_exit_adaptive import build_adaptive_watches, evaluate_adaptive_watche
 from macro_exit_escalation import evaluate_escalation, latest_transition_history
 from macro_exit_decision_quality import evaluate_activation_quality, illustrative_30d_cash_comparison
 from macro_exit_regime import build_regime_context, evaluate_regime_activations, regime_histories, REGIME_COLORS
+from macro_exit_transition import (build_transition_audit, bearish_audit_table,
+                                   transition_event_study, TRANSITION_COLORS)
 
 DATA = Path(__file__).resolve().parents[1] / 'macro_cycle_data'
 
@@ -1911,6 +1913,86 @@ def render_adaptive_calendar(daily, latest, fresh):
                         xaxis_title='Completed candle date', yaxis_title='BTC close (USD)',
                         legend=dict(orientation='h', y=-.3))
                     st.plotly_chart(fig_12, use_container_width=True)
+            st.markdown('**Phase 9K — Step 13: Bearish-regime audit and transition research**')
+            st.caption('Read-only research. Step 12 classifications remain unchanged. '
+                       'Audit the bearish conditions on the most recent completed candle; '
+                       'then compare separate, point-in-time market-transition labels '
+                       'and retrospective 90-day outcomes. Not validated SELL signals.')
+            transition_13 = build_transition_audit(regime_12)
+            now_13 = transition_13.iloc[-1]
+            cols_13 = st.columns(3)
+            cols_13[0].metric('Step 12 regime (unchanged)', str(now_13.regime_context))
+            cols_13[1].metric('Step 13 research context', str(now_13.step13_transition_state))
+            cols_13[2].metric('Days in current research state', int(now_13.step13_state_age))
+            st.markdown('**Why the existing Step 12 bearish condition did or did not trigger**')
+            st.dataframe(bearish_audit_table(transition_13),
+                         hide_index=True, use_container_width=True)
+            st.caption('Step 12 requires: close below SMA180 AND SMA90 below SMA180 AND '
+                       'SMA90 declining versus 10 days earlier, plus either an 8% SMA180 '
+                       'shortfall or 30% observed-365d drawdown. The first three '
+                       'are all required; a large drawdown alone cannot satisfy the rule.')
+            st.markdown('**Current observable transition features**')
+            current_features_13 = pd.DataFrame([{
+                'Last candle': now_13.date.date().isoformat(),
+                '30d return (%)': now_13.audit_30d_return_pct,
+                'Prior 30d return (%)': now_13.audit_prior30d_return_pct,
+                'SMA30 slope over 10d (%)': now_13.audit_sma30_slope10_pct,
+                'SMA90 slope over 10d (%)': now_13.audit_sma90_slope10_pct,
+                'Vs SMA30 (%)': now_13.audit_vs_sma30_pct,
+                '90d drawdown (%)': now_13.audit_90d_drawdown_pct,
+                '365d drawdown (%)': now_13.audit_365d_drawdown_pct,
+            }])
+            st.dataframe(current_features_13, hide_index=True, use_container_width=True)
+            transitions_13, summary_13 = transition_event_study(transition_13)
+            st.markdown('**Historical 90-day outcomes after a research-state transition**')
+            if summary_13.empty:
+                st.info('No complete, historical 90-day transition windows to compare.')
+            else:
+                st.dataframe(summary_13, hide_index=True, use_container_width=True)
+            st.caption('These state changes are exploratory research and may occur repeatedly. '
+                       'Historical events and future 90-day prices are evaluation-only, '
+                       'not inputs to the state classification. Completed-cycle samples '
+                       'are small, overlapping, and not independent tests.')
+            with st.expander('Step 13 — individual transitions and 90-day outcomes'):
+                if transitions_13.empty:
+                    st.info('No transition events in completed cycles.')
+                else:
+                    st.dataframe(transitions_13, hide_index=True, use_container_width=True)
+            with st.expander('Step 13 — BTC price and transition timeline'):
+                from macro_exit_validation import CYCLE_BOUNDS as STEP13_BOUNDS
+                options_13 = [cycle_13 for cycle_13, (start_13, end_13) in STEP13_BOUNDS.items()
+                              if transition_13.date.iloc[0] <= pd.Timestamp(start_13)
+                              and transition_13.date.iloc[-1] >= pd.Timestamp(end_13)-pd.Timedelta(days=1)]
+                if not options_13:
+                    st.info('No fully observed historical cycle in the available daily closes.')
+                else:
+                    selected_13 = st.selectbox('Completed cycle for Step 13', options_13,
+                                               index=len(options_13)-1, key='exit_step13_cycle')
+                    start_13, end_13 = STEP13_BOUNDS[selected_13]
+                    history_13 = transition_13.loc[
+                        transition_13.date.ge(pd.Timestamp(start_13)) &
+                        transition_13.date.lt(pd.Timestamp(end_13))]
+                    fig_13 = go.Figure()
+                    fig_13.add_trace(go.Scatter(x=history_13.date, y=history_13.close,
+                                    name='BTC daily close', mode='lines',
+                                    line=dict(color='#60a5fa', width=2)))
+                    for state_13, color_13 in TRANSITION_COLORS.items():
+                        entries_13 = history_13.loc[
+                            history_13.step13_transition_state.eq(state_13) &
+                            history_13.step13_state_change]
+                        if not entries_13.empty:
+                            fig_13.add_trace(go.Scatter(
+                                x=entries_13.date, y=entries_13.close,
+                                name=state_13, mode='markers',
+                                marker=dict(color=color_13, size=8, symbol='circle'),
+                                hovertemplate='%{x|%Y-%m-%d} | $%{y:,.0f}<extra>%{fullData.name}</extra>'))
+                    fig_13.update_layout(height=440, margin=dict(l=10,r=10,t=10,b=10),
+                        xaxis_title='Completed candle date', yaxis_title='BTC close (USD)',
+                        legend=dict(orientation='h', y=-.3))
+                    st.plotly_chart(fig_13, use_container_width=True)
+            st.caption('Step 13 is a separate, uncalibrated research classification. '
+                       'No original BUY/HOLD/EXIT signal, Step 12 regime, Supabase '
+                       'record, automatic job, or production file is modified.')
             st.caption('Regime definitions were designed after observing prior cycles; '
                        'this is exploratory descriptive research, not independent validation. '
                        'No Supabase writes, changed live signals, or scheduled jobs.')
