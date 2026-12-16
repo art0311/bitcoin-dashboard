@@ -22,6 +22,7 @@ from macro_exit_outcomes import evaluate_warning_outcomes, CANDIDATES as STEP7_C
 from macro_exit_robustness import build_robustness_grid, score_robustness, chronological_holdouts
 from macro_exit_adaptive import build_adaptive_watches, evaluate_adaptive_watches, TIERS as STEP9_TIERS, TIER_COLORS as STEP9_COLORS
 from macro_exit_escalation import evaluate_escalation, latest_transition_history
+from macro_exit_decision_quality import evaluate_activation_quality, illustrative_30d_cash_comparison
 
 DATA = Path(__file__).resolve().parents[1] / 'macro_cycle_data'
 
@@ -1803,6 +1804,53 @@ def render_adaptive_calendar(daily, latest, fresh):
                        'of an accurate top forecast. Only three completed cycles are '
                        'available. This step does not place trades, change thresholds, '
                        'rewrite snapshots, or modify automated jobs.')
+            st.markdown('**Phase 9K — Step 11: At-activation decision-quality research**')
+            st.caption('Compare warnings at the ACTUAL day each severity threshold was first crossed, '
+                       'not by the highest level reached later. Future prices are retrospective outcomes '
+                       'only; no signal rules or stored data are modified.')
+            events_11, quality_11, cycle_quality_11 = evaluate_activation_quality(adaptive_9k)
+            if events_11.empty:
+                st.info('Step 11 requires complete historical cycles and qualifying alert crossings.')
+            else:
+                st.markdown('**Cross-cycle quality measured at tier activation**')
+                st.dataframe(quality_11, hide_index=True, use_container_width=True)
+                st.caption('A sustained-downside proxy means BTC fell at least 20% at some point '
+                           'in 90 days and remained at least 10% below the activation close on day 90. '
+                           'A rebound proxy means at least 20% upside during 90 days AND a positive '
+                           'day-90 return. Both definitions are retrospective, arbitrary diagnostic '
+                           'labels, NOT market-top predictions. Incomplete windows are omitted.')
+                st.markdown('**Outcome comparison by completed cycle**')
+                st.dataframe(cycle_quality_11, hide_index=True, use_container_width=True)
+                with st.expander('Step 11 — every level crossing and 7/30/90-day path'):
+                    sel_11 = st.selectbox('Tier to inspect at activation',
+                        ['All tiers', 'Early caution', 'Persistent deterioration', 'Elevated exit watch'],
+                        key='exit_step11_tier')
+                    visible_11 = events_11 if sel_11 == 'All tiers' else events_11.loc[
+                        events_11['Tier entered'].eq(sel_11)]
+                    st.dataframe(visible_11, hide_index=True, use_container_width=True)
+                st.markdown('**Illustrative 30-day cash-vs-hold diagnostic (Level 3 only)**')
+                st.caption('This is NOT a trade recommendation or executable backtest. '
+                           'For each non-overlapping Elevated Exit Watch activation, the toy comparison '
+                           'assumes acting at the NEXT completed daily close and re-entering '
+                           '30 closes later. Cash earns zero; assumed 0.2% per leg covers fees/slippage. '
+                           'No taxes, funding, spread variation, or intraday execution are modeled. '
+                           'The same fixed 30-day window is used regardless of what prices later did.')
+                cash_11 = illustrative_30d_cash_comparison(adaptive_9k,
+                                                           tier=3, one_way_cost_pct=.2)
+                if cash_11.empty:
+                    st.info('No complete 30-day hypothetical comparison windows.')
+                else:
+                    avg_11 = cash_11['Cash minus hold (% points)'].mean()
+                    n_11 = len(cash_11)
+                    st.metric('Average cash-minus-hold over complete 30d experiments',
+                              f'{avg_11:+.2f} percentage points',
+                              help=f'{n_11} non-overlapping historical experiments, NOT a forecast')
+                    with st.expander('Step 11 — inspect the hypothetical windows'):
+                        st.dataframe(cash_11, hide_index=True, use_container_width=True)
+            st.caption('The 2025 cycle has already influenced research choices and is NOT an unseen '
+                       'holdout. Step 11 is exploratory; three completed cycles cannot validate '
+                       'future SELL decisions. Existing snapshots, schedulers and signal thresholds '
+                       'are untouched.')
             st.caption('Step 9 is an observational warning ladder, not a validated forecast '
                        'or trade instruction. Thresholds were designed after inspecting prior '
                        'cycles, including 2025; those cycles are NOT truly unseen holdouts. '
