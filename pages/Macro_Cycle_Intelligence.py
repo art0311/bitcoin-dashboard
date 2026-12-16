@@ -26,6 +26,8 @@ from macro_exit_decision_quality import evaluate_activation_quality, illustrativ
 from macro_exit_regime import build_regime_context, evaluate_regime_activations, regime_histories, REGIME_COLORS
 from macro_exit_transition import (build_transition_audit, bearish_audit_table,
                                    transition_event_study, TRANSITION_COLORS)
+from macro_exit_bear_stages import (build_bear_stages, current_stage_audit,
+                                    stage_event_study, STAGE_COLORS)
 
 DATA = Path(__file__).resolve().parents[1] / 'macro_cycle_data'
 
@@ -1993,6 +1995,85 @@ def render_adaptive_calendar(daily, latest, fresh):
             st.caption('Step 13 is a separate, uncalibrated research classification. '
                        'No original BUY/HOLD/EXIT signal, Step 12 regime, Supabase '
                        'record, automatic job, or production file is modified.')
+            st.markdown('**Phase 9K — Step 14: Two-stage bearish-structure research**')
+            st.caption('Experimental, read-only comparison: Stage A recognizes severe observed '
+                       'deterioration without requiring the SMA90/SMA180 crossover. Stage B '
+                       'adds the crossover. Both require two completed daily candles. '
+                       'Neither is a SELL instruction or validated probability.')
+            bear_14 = build_bear_stages(transition_13)
+            now_14 = bear_14.iloc[-1]
+            cols_14 = st.columns(4)
+            cols_14[0].metric('Current research stage', str(now_14.step14_label))
+            cols_14[1].metric('30d price return', f'{now_14.step14_30d_return_pct:+.1f}%' if pd.notna(now_14.step14_30d_return_pct) else 'N/A')
+            cols_14[2].metric('365d observed drawdown', f'{now_14.step14_365d_drawdown_pct:+.1f}%' if pd.notna(now_14.step14_365d_drawdown_pct) else 'N/A')
+            cols_14[3].metric('Below SMA180', f'{now_14.step14_audit_vs_sma180_pct:+.1f}%' if pd.notna(now_14.step14_audit_vs_sma180_pct) else 'N/A')
+            st.markdown('**Current Stage A / Stage B condition audit**')
+            st.dataframe(current_stage_audit(bear_14), hide_index=True, use_container_width=True)
+            st.caption('Stage A: close at least 8% below SMA180, SMA90 declining over '
+                       '10 days, 30-day return <= -10%, and at least 25% observed-365d '
+                       'drawdown. Stage B: Stage A plus SMA90 below SMA180. Each needs '
+                       'two consecutive completed daily candles. All are exploratory thresholds.')
+            stage_events_14, stage_summary_14, stage_pairing_14 = stage_event_study(bear_14)
+            st.markdown('**Completed-cycle comparison — stage-entry outcomes**')
+            if stage_summary_14.empty:
+                st.info('No completed historical Stage A or B entry episodes in available data.')
+            else:
+                st.dataframe(stage_summary_14, hide_index=True, use_container_width=True)
+            st.markdown('**Stage A to Stage B timing (retrospective)**')
+            if stage_pairing_14.empty:
+                st.info('No completed-cycle Stage A entries available for pairing.')
+            else:
+                stage_a_total_14 = len(stage_pairing_14)
+                stage_b_reached_14 = int(stage_pairing_14['Stage B reached within 180d'].sum())
+                median_delay_14 = stage_pairing_14['Days A → first B'].median()
+                pair_cols_14 = st.columns(3)
+                pair_cols_14[0].metric('Stage A onsets', stage_a_total_14)
+                pair_cols_14[1].metric('Followed by Stage B within 180d', stage_b_reached_14)
+                pair_cols_14[2].metric('Median days from A to B',
+                                       f'{median_delay_14:.0f}' if pd.notna(median_delay_14) else 'N/A')
+            with st.expander('Step 14 — stage-entry dates and 30/90-day outcomes'):
+                if stage_events_14.empty:
+                    st.info('No historical stage activations available.')
+                else:
+                    st.dataframe(stage_events_14, hide_index=True, use_container_width=True)
+            with st.expander('Step 14 — Stage A to B pairing by completed cycle'):
+                if not stage_pairing_14.empty:
+                    st.dataframe(stage_pairing_14, hide_index=True, use_container_width=True)
+            with st.expander('Step 14 — price and bearish-stage timeline'):
+                from macro_exit_validation import CYCLE_BOUNDS as STEP14_BOUNDS
+                available_14 = [cycle_14 for cycle_14, (start_14, end_14) in STEP14_BOUNDS.items()
+                                if bear_14.date.iloc[0] <= pd.Timestamp(start_14)
+                                and bear_14.date.iloc[-1] >= pd.Timestamp(end_14)-pd.Timedelta(days=1)]
+                if not available_14:
+                    st.info('No fully observed completed cycle to chart.')
+                else:
+                    selected_14 = st.selectbox('Completed cycle for Step 14', available_14,
+                                               index=len(available_14)-1, key='exit_step14_cycle')
+                    start_14, end_14 = STEP14_BOUNDS[selected_14]
+                    view_14 = bear_14.loc[bear_14.date.ge(pd.Timestamp(start_14)) &
+                                          bear_14.date.lt(pd.Timestamp(end_14))]
+                    fig_14 = go.Figure()
+                    fig_14.add_trace(go.Scatter(x=view_14.date, y=view_14.close,
+                                                name='BTC daily close', mode='lines',
+                                                line=dict(color='#60a5fa', width=2)))
+                    for level_14, field_14, name_14 in ((1, 'step14_stage_a_onset', 'Stage A entry'),
+                                                        (2, 'step14_stage_b_onset', 'Stage B entry')):
+                        hits_14 = view_14.loc[view_14[field_14]]
+                        if not hits_14.empty:
+                            fig_14.add_trace(go.Scatter(x=hits_14.date, y=hits_14.close,
+                                             name=name_14, mode='markers',
+                                             marker=dict(color=STAGE_COLORS[level_14], size=10,
+                                                         symbol='triangle-down' if level_14 == 2 else 'circle'),
+                                             hovertemplate='%{x|%Y-%m-%d} | $%{y:,.0f}<extra>%{fullData.name}</extra>'))
+                    fig_14.update_layout(height=430, margin=dict(l=10,r=10,t=10,b=10),
+                                         xaxis_title='Completed daily candle', yaxis_title='BTC close (USD)',
+                                         legend=dict(orientation='h', y=-.28))
+                    st.plotly_chart(fig_14, use_container_width=True)
+            st.caption('All stage classifications use current or earlier daily data. '
+                       '30/90-day returns and Stage A→B pairing are hindsight comparisons only. '
+                       'Cycles and future outcomes never enter stage classification. '
+                       'Repeated events and overlapping windows are not independent samples. '
+                       'No existing signals, prior regimes, Supabase rows, or scheduled jobs change.')
             st.caption('Regime definitions were designed after observing prior cycles; '
                        'this is exploratory descriptive research, not independent validation. '
                        'No Supabase writes, changed live signals, or scheduled jobs.')
