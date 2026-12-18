@@ -39,6 +39,7 @@ from macro_exit_recovery_step21 import evaluate_step21
 from macro_executive_overview import render_executive_overview
 from macro_adaptive_timing import render_adaptive_timing
 from macro_forecast_revision_audit import render_forecast_revision_audit
+from macro_adaptive_ledger_view import render_adaptive_ledger
 
 DATA = Path(__file__).resolve().parents[1] / 'macro_cycle_data'
 
@@ -1145,6 +1146,7 @@ def render_forward_cycle_outlook(signals, fresh):
                        '2026 observed status':'Conditional after recovery buy; no end date estimated'})
     render_adaptive_timing(signals, history, windows, observed, last, fresh)
     render_forecast_revision_audit(history, windows, observed, last, fresh)
+    render_adaptive_ledger(observed, last, fresh, read_macro_credentials())
     with st.expander('Historical analog dates and observed signals'):
         st.dataframe(pd.DataFrame(rows),hide_index=True,use_container_width=True)
     if not fresh:
