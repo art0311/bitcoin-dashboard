@@ -80,10 +80,16 @@ def build_candidates(dashboard, daily, now):
         stage=row['Stage']
         if stage not in PREDECESSORS:
             continue
-        if not row['Deterministic candidate key'] or not row['Conditional earliest']:
+        # Pandas missing dates may be None, NaN or NaT. In particular, the Exit watch
+        # row has no conditional dates before Recovery buy is confirmed.
+        if (pd.isna(row['Deterministic candidate key'])
+                or pd.isna(row['Conditional earliest'])
+                or pd.isna(row['Conditional midpoint'])
+                or pd.isna(row['Conditional latest'])
+                or pd.isna(row['Predecessor event (observed)'])):
             continue
         # Never issue a historical result or a past/active/expired window as a forward issuance.
-        if (row['Observed target'] is not None
+        if (pd.notna(row['Observed target'])
                 or pd.Timestamp(row['Conditional earliest']).date() <= now.date()):
             print(f'SKIPPED_{stage.upper().replace(" ", "_")}: target observed or earliest window already reached')
             continue
@@ -189,6 +195,22 @@ def _test():
     assert rows[0]['predecessor_candle_utc']=='2026-11-23'
     assert all('issued_at_utc' not in r for r in rows)  # Supabase server owns issue times
     assert len(plan_versions(rows, []))==1
+    # Regression: an unconfirmed Exit watch may have pandas NaT dates.
+    # It must be ignored instead of comparing NaT against a datetime.date.
+    original_preview = globals()['build_revision_preview']
+    try:
+        globals()['build_revision_preview'] = lambda *args: pd.DataFrame([{
+            'Stage': 'Exit watch',
+            'Deterministic candidate key': None,
+            'Conditional earliest': pd.NaT,
+            'Conditional midpoint': pd.NaT,
+            'Conditional latest': pd.NaT,
+            'Predecessor event (observed)': pd.NaT,
+            'Observed target': pd.NaT,
+        }])
+        assert build_candidates(fake, daily, t) == []
+    finally:
+        globals()['build_revision_preview'] = original_preview
     old=dict(rows[0]);old.update(id=1,issued_at_utc='2026-12-23T12:00:00+00:00')
     assert not plan_versions(rows,[old])
     revised=dict(rows[0]);revised['candidate_key']='f'*24
