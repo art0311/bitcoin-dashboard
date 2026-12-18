@@ -36,6 +36,7 @@ from macro_exit_recovery_validation import evaluate_recovery_checkpoint_timing, 
 from macro_exit_recovery_balance import evaluate_recovery_balance
 from macro_exit_recovery_step20 import evaluate_step20
 from macro_exit_recovery_step21 import evaluate_step21
+from macro_executive_overview import render_executive_overview
 
 DATA = Path(__file__).resolve().parents[1] / 'macro_cycle_data'
 
@@ -2556,7 +2557,9 @@ def main():
     # Primary signals appear immediately after price; all calendar options remain available.
     try:
         current_signals=adaptive_signals(d)
-        render_decision_overview(current_signals,d,fresh)
+        render_executive_overview(current_signals,d,fresh)
+        with st.expander('Existing cycle assessment & AI forecasts'):
+            render_decision_overview(current_signals,d,fresh)
     except (ValueError,KeyError,TypeError,IndexError) as exc:
         st.warning(f'Cycle assessment unavailable: {exc}')
     with st.expander('Technical indicator details (accumulation, distribution, RSI and drawdown)'):
