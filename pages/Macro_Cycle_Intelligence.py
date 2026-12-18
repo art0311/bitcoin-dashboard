@@ -41,6 +41,7 @@ from macro_adaptive_timing import render_adaptive_timing
 from macro_forecast_revision_audit import render_forecast_revision_audit
 from macro_adaptive_ledger_view import render_adaptive_ledger
 from macro_evidence_revision_step8 import render_evidence_revision
+from macro_revision_validation_step9 import render_revision_validation
 
 DATA = Path(__file__).resolve().parents[1] / 'macro_cycle_data'
 
@@ -1149,6 +1150,7 @@ def render_forward_cycle_outlook(signals, fresh):
     render_forecast_revision_audit(history, windows, observed, last, fresh)
     render_adaptive_ledger(observed, last, fresh, read_macro_credentials())
     render_evidence_revision(signals, history, observed, last, fresh, read_macro_credentials())
+    render_revision_validation(signals, history)
     with st.expander('Historical analog dates and observed signals'):
         st.dataframe(pd.DataFrame(rows),hide_index=True,use_container_width=True)
     if not fresh:
