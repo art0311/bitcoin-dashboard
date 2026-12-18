@@ -1,8 +1,9 @@
-"""Phase 9L Step 2 — visual BTC macro executive overview (DEV, read-only).
+"""Phase 9L Step 3 — matching the original BTC dashboard S/R calculation.
 
-Does not replace or claim to reproduce the support/resistance algorithm in
-btc_dashboard.py. All displayed prices come from previously loaded completed
-UTC BTC closes, not a live ticker. No persistence or network calls.
+Reproduces the pivot/clustering and nearest-S/R calculation used in btc_dashboard.py
+from the macro page's already loaded, completed daily BTC CLOSE history.
+Values can vary if the main dashboard uses different time range, intraday candles,
+or source updates. No persistence, trades, network calls, or scheduling.
 """
 from __future__ import annotations
 
@@ -96,35 +97,86 @@ def executive_snapshot(signals: pd.DataFrame, daily: pd.DataFrame, fresh: bool) 
     }
 
 
-def _observed_swing_reference(daily: pd.DataFrame, price: float, lookback: int = 180, wing: int = 4):
-    """Nearby *closing-price* swing pivots, NOT original BTC support/resistance.
+def detect_support_resistance(series, window=20, tolerance=0.015, pivot_eps=0.002):
+    """Exact pivot/cluster algorithm from BTC dashboard; no unconfirmed pivots.
 
-    A pivot is recognized only after wing subsequent completed candles, so it
-    never marks the unfinished right edge as a confirmed historic pivot.
+    Keep formula synchronized with btc_dashboard.py's detect_support_resistance.
     """
-    a=pd.to_numeric(daily['close'],errors='coerce').to_numpy(dtype=float)[-lookback:]
-    if len(a)<2*wing+1 or not np.isfinite(a).all():
-        return None,None
-    lows=[];highs=[]
-    for i in range(wing,len(a)-wing):
-        neighborhood=a[i-wing:i+wing+1]
-        if a[i]==min(neighborhood) and np.sum(neighborhood==a[i])==1: lows.append(float(a[i]))
-        if a[i]==max(neighborhood) and np.sum(neighborhood==a[i])==1: highs.append(float(a[i]))
-    supports=[v for v in lows if v<price]
-    resistances=[v for v in highs if v>price]
-    return (max(supports) if supports else None,
-            min(resistances) if resistances else None)
+    prices = pd.Series(series).dropna().to_numpy(dtype=float)
+    n = len(prices)
+    if n < (2 * window + 1):
+        return [], []
+
+    supports = []
+    resistances = []
+    for i in range(window, n - window):
+        seg = prices[i - window : i + window + 1]
+        cur = prices[i]
+        seg_min = float(np.min(seg))
+        seg_max = float(np.max(seg))
+        if cur <= seg_min * (1 + pivot_eps):
+            supports.append(cur)
+        if cur >= seg_max * (1 - pivot_eps):
+            resistances.append(cur)
+
+    def cluster(levels):
+        if not levels:
+            return []
+        levels = sorted(levels)
+        clustered = [levels[0]]
+        for lvl in levels[1:]:
+            if abs(lvl - clustered[-1]) / max(abs(clustered[-1]), 1e-9) > tolerance:
+                clustered.append(lvl)
+        return clustered
+
+    return cluster(supports), cluster(resistances)
+
+
+def nearest_sr_from_lists(price: float, supports, resistances):
+    """Exact nearest-level selection rule from BTC dashboard."""
+    if price is None or not np.isfinite(price):
+        return None, None
+    valid_supports = sorted(float(x) for x in supports if np.isfinite(x) and float(x) < price)
+    valid_resistances = sorted(float(x) for x in resistances if np.isfinite(x) and float(x) > price)
+    nearest_support = valid_supports[-1] if valid_supports else None
+    nearest_resistance = valid_resistances[0] if valid_resistances else None
+    return nearest_support, nearest_resistance
+
+
+def matching_btc_sr(daily: pd.DataFrame, period: str = '1y'):
+    """Use same period-dependent S/R procedure as the original BTC dashboard.
+
+    Original user-selectable day ranges: 1mo, 1y (default), 2y, 5y, max.
+    Intraday 1d/7d are deliberately omitted: this macro page has daily candles.
+    """
+    source = daily[['date', 'close']].copy()
+    source['date'] = pd.to_datetime(source['date'], utc=True).dt.tz_localize(None)
+    source = source.sort_values('date')
+    if period != 'max':
+        period_days = {'1mo': 30, '1y': 365, '2y': 730, '5y': 1826}
+        if period not in period_days:
+            raise ValueError(f'Unsupported daily BTC S/R period: {period}')
+        source = source.loc[source.date > source.date.iloc[-1] - pd.Timedelta(days=period_days[period])]
+    values = pd.to_numeric(source.close, errors='coerce')
+    if values.empty or not np.isfinite(values.to_numpy()).all():
+        return None, None, [], [], source
+    n = len(values)
+    sr_window = int(np.clip(n * 0.12, 4, 40))
+    sr_tol = 0.02 if n < 60 else 0.015
+    supports, resistances = detect_support_resistance(values, window=sr_window, tolerance=sr_tol, pivot_eps=0.002)
+    nearest_support, nearest_resistance = nearest_sr_from_lists(float(values.iloc[-1]), supports, resistances)
+    return nearest_support, nearest_resistance, supports, resistances, source
 
 
 def _price_chart(daily: pd.DataFrame, price: float, support, resistance) -> None:
-    x=daily[['date','close']].copy().tail(365)
+    x=daily[['date','close']].copy()
     x['date']=pd.to_datetime(x.date)
     fig=go.Figure()
     fig.add_trace(go.Scatter(x=x.date,y=x.close,mode='lines',name='Completed UTC close',
                              line={'color':'#3b82f6','width':2.6},
                              hovertemplate='%{x|%b %d, %Y}<br>BTC close: $%{y:,.2f}<extra></extra>'))
-    for value,label,color in ((support,'Observed swing low','#16a34a'),
-                              (resistance,'Observed swing high','#dc2626')):
+    for value,label,color in ((support,'Nearest support','#16a34a'),
+                              (resistance,'Nearest resistance','#dc2626')):
         if value is not None:
             fig.add_hline(y=value,line_dash='dash',line_color=color,line_width=1.5,
                           annotation_text=f'{label}  ${value:,.0f}',
@@ -171,23 +223,33 @@ def render_executive_overview(signals: pd.DataFrame, daily: pd.DataFrame, fresh:
                              (v['structure'],v['recovery'],v['exit_risk'])):
         with col: _card(title,item[0],item[2],item[1])
 
-    st.markdown('**BTC price & nearby observed levels**')
-    # Distinct from established support/resistance in btc_dashboard.py.
-    support,resistance=_observed_swing_reference(daily,v['price'])
+    st.markdown('**BTC price & support / resistance**')
+    period = st.selectbox('S/R calculation time range (same selection as BTC dashboard)',
+                          ['1mo','1y','2y','5y','max'], index=1,
+                          key='macro_exec_sr_time_range',
+                          help='The original BTC dashboard defaults to 1y. Use the same time range on both pages to compare. Intraday ranges are unavailable on this completed-daily-candle page.')
+    support, resistance, all_supports, all_resistances, scoped = matching_btc_sr(daily,period)
     for col,label,val in zip(st.columns(3),
-                             ('BTC last completed close','Nearby swing-low close','Nearby swing-high close'),
+                             ('BTC last completed close','Nearest support','Nearest resistance'),
                              (v['price'],support,resistance)):
         col.metric(label, f'${val:,.2f}' if val is not None else 'Not established',
                    delta=(f'{(val/v["price"]-1)*100:+.1f}% vs close' if val is not None and label!='BTC last completed close' else None),
                    delta_color='off')
-    st.caption('Swing levels are provisional local extrema of *daily closing prices* over the last 180 candles. '
-               'They are NOT the support/resistance calculations on the main BTC price dashboard. '
-               'A missing nearby swing is shown as “Not established,” never invented.')
-    _price_chart(daily,v['price'],support,resistance)
+    st.caption(f'Original BTC dashboard S/R pivot and clustering formula · {period} of completed daily BTC closes '
+               f'({len(scoped)} candles). Calculated using the macro page’s validated source. '
+               'Levels may differ from the main BTC dashboard if its last candle, data source or selected range differs.')
+    _price_chart(scoped,v['price'],support,resistance)
     st.caption('Interactive chart: completed BTC closes, zoom/pan and dotted hover crosshair. '
-               'For the original support/resistance algorithm and full RSI, MACD, SMA, and volume indicators, '
-               'keep using the existing BTC price dashboard.')
-    with st.expander('Additional historical price references (not support/resistance)'):
+               'Full RSI, MACD, SMA, volume and indicator controls remain on the original BTC dashboard.')
+    with st.expander('Other original-algorithm pivot levels for selected range'):
+        if all_supports or all_resistances:
+            st.dataframe(pd.DataFrame({
+                'Support levels (USD)':pd.Series(sorted(all_supports,reverse=True)),
+                'Resistance levels (USD)':pd.Series(sorted(all_resistances))
+            }),hide_index=True,use_container_width=True)
+        else:
+            st.info('Not enough completed daily candles or no confirmed pivot levels for this range.')
+    with st.expander('Additional 30/90-day closing-price extremes (not S/R)'):
         for col,label,val in zip(st.columns(4),
             ('30d closing low','30d closing high','90d closing low','90d closing high'),
             (v['low30'],v['high30'],v['low90'],v['high90'])):
@@ -209,9 +271,15 @@ def _self_test() -> None:
     b=executive_snapshot(s,d.assign(close=d.close.where(d.index<n-1,350)),True)
     assert a['price']!=b['price']
     assert a['date']==b['date']
-    sp,rp=_observed_swing_reference(pd.DataFrame({'close':[100,105,110,105,100,95,100,105,110,105,100,95,100,105,100,95,100]}),100,wing=2)
-    assert sp==95 and rp==105, (sp,rp)
-    print('Phase 9L Step 2 executive overview self-test passed')
+    # The exact BTC pivot algorithm identifies confirmed pivots after its right wing.
+    values=[100,105,110,105,100,95,100,105,110,105,100,95,100,105,100,95,100]
+    su,re=detect_support_resistance(values,window=2,tolerance=0.015,pivot_eps=0.002)
+    assert nearest_sr_from_lists(100,su,re)==(95.0,105.0)
+    su,re,_,_,scoped=matching_btc_sr(d,'1y')
+    assert 360<=len(scoped)<=366
+    assert su is None or su<a['price']
+    assert re is None or re>a['price']
+    print('Phase 9L Step 3 executive support/resistance self-test passed')
 
 if __name__=='__main__':
     _self_test()
