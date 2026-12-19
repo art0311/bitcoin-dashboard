@@ -1,7 +1,16 @@
-name: BTC Peak Research - Manual Step 5B
+name: BTC Peak Research - Manual Step 5C
 
 'on':
   workflow_dispatch:
+    inputs:
+      mode:
+        description: 'Dry run first; SAVE appends experimental peak records only'
+        type: choice
+        required: true
+        default: dry_run
+        options:
+          - dry_run
+          - save
 
 permissions:
   contents: read
@@ -11,20 +20,22 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
-  preview:
+  peak-research:
+    if: github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
     timeout-minutes: 20
     steps:
-      - name: Check out DEV research source
+      - name: Check out promoted MAIN commit
         uses: actions/checkout@v4
         with:
-          ref: feature/coinglass-api
+          ref: ${{ github.sha }}
           persist-credentials: false
-      - name: Verify DEV source
+      - name: Verify MAIN source
         shell: bash
         run: |
-          test "$(git branch --show-current)" = 'feature/coinglass-api'
-          echo "Validated DEV commit $(git rev-parse --short HEAD)"
+          test "$GITHUB_REF" = 'refs/heads/main'
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          echo "Validated MAIN commit $(git rev-parse --short HEAD)"
       - name: Set up Python
         uses: actions/setup-python@v5
         with:
@@ -40,3 +51,9 @@ jobs:
           SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
           SUPABASE_KEY: ${{ secrets.SUPABASE_KEY }}
         run: python macro_peak_research_job.py --dry-run
+      - name: Append verified prospective peak research record
+        if: inputs.mode == 'save'
+        env:
+          SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
+          SUPABASE_KEY: ${{ secrets.SUPABASE_KEY }}
+        run: python macro_peak_research_job.py --save
