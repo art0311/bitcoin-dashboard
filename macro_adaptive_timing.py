@@ -123,6 +123,123 @@ def leave_one_cycle_out(history):
     return pd.DataFrame(out)
 
 
+# Same fixed completed-cycle boundaries as historical_zone_analog.
+EXIT_AUDIT_BOUNDS = pd.to_datetime(
+    ['2014-11-04', '2018-11-06', '2022-11-08', '2026-11-03']
+)
+
+
+def exit_timing_coverage(signals: pd.DataFrame, history: pd.DataFrame):
+    """Historical legacy-rule coverage, not a new forecast or an exit-risk model.
+
+    Include every fully observed fixed cycle, even when its legacy exit rule
+    never fired. A hindsight peak is the earliest highest daily close in that
+    whole completed cycle. It is a different target, never a substitute label
+    for a missing rule trigger. Incomplete/invalid candle cycles are reported
+    separately, not counted as misses.
+    """
+    h = _events(history)
+    needed = {'date', 'close', 'recovery_entry_event', 'exit_event'}
+    if not needed.issubset(signals.columns):
+        raise ValueError(f'Missing exit audit fields: {sorted(needed - set(signals.columns))}')
+    x = signals.loc[:, sorted(needed)].copy()
+    x['date'] = pd.to_datetime(x['date'], utc=True).dt.tz_convert(None)
+    x = x.sort_values('date')
+    rows, incomplete = [], []
+    for start, end in zip(EXIT_AUDIT_BOUNDS[:-1], EXIT_AUDIT_BOUNDS[1:]):
+        year = int(start.year)
+        c = x.loc[x.date.between(start, end, inclusive='left')]
+        expected = pd.date_range(start, end - pd.Timedelta(days=1), freq='D')
+        if not pd.DatetimeIndex(c.date).equals(expected):
+            incomplete.append(year)
+            continue
+        closes = pd.to_numeric(c.close, errors='coerce')
+        if (not np.isfinite(closes).all() or closes.le(0).any()
+                or c[['recovery_entry_event', 'exit_event']].isna().any().any()
+                or not c[['recovery_entry_event', 'exit_event']].isin([True, False]).all().all()):
+            incomplete.append(year)
+            continue
+        events = {}
+        for label, col in [('Recovery buy', 'recovery_entry_event'), ('Exit watch', 'exit_event')]:
+            found = c.loc[c[col].astype(bool), 'date']
+            event = found.iloc[0] if not found.empty else pd.NaT
+            offsets = h.loc[h.Cycle.eq(year) & h.Stage.eq(label), 'Offset']
+            # Cross-check the target definition used by the existing timing engine.
+            if pd.isna(event):
+                if not offsets.empty:
+                    raise ValueError(f'{year} {label}: historical offset has no matching event')
+            elif len(offsets) != 1 or int(offsets.iloc[0]) != (event - start).days:
+                raise ValueError(f'{year} {label}: historical offset differs from candle event')
+            events[label] = event
+        recovery, exit_day = events['Recovery buy'], events['Exit watch']
+        # c is sorted. Choose earliest date for ties, independent of index labels.
+        peak = c.loc[closes.eq(closes.max()), 'date'].iloc[0]
+        paired = pd.notna(recovery) and pd.notna(exit_day) and exit_day > recovery
+        if pd.isna(exit_day):
+            status = 'No legacy exit trigger'
+        elif pd.isna(recovery):
+            status = 'No recovery anchor'
+        elif not paired:
+            status = 'Exit not after recovery'
+        else:
+            status = 'Ordered pair'
+        rows.append({
+            'Cycle': year,
+            'First recovery': recovery,
+            'First legacy exit': exit_day,
+            'Peak close date (hindsight)': peak,
+            'Exit minus peak (days)': (exit_day - peak).days if pd.notna(exit_day) else None,
+            'Recovery to exit (days)': (exit_day - recovery).days if paired else None,
+            'Recovery to peak (days)': (peak - recovery).days if pd.notna(recovery) else None,
+            'Status': status,
+        })
+    audit = pd.DataFrame(rows, columns=['Cycle', 'First recovery', 'First legacy exit',
+                                       'Peak close date (hindsight)', 'Exit minus peak (days)',
+                                       'Recovery to exit (days)', 'Recovery to peak (days)', 'Status'])
+    # A held-aside exit timing test needs its own ordered target pair plus
+    # at least two OTHER complete ordered pairs, matching leave_one_cycle_out.
+    n_pairs = int(audit.Status.eq('Ordered pair').sum())
+    audit['Other ordered pairs available'] = n_pairs - audit.Status.eq('Ordered pair').astype(int)
+    audit['Eligible held-aside timing test'] = (
+        audit.Status.eq('Ordered pair') & audit['Other ordered pairs available'].ge(2)
+    )
+    return audit, incomplete
+
+
+def _render_exit_timing_coverage(signals, history):
+    st.markdown('**Phase 10C Step 1 — Exit Watch timing coverage (research only)**')
+    try:
+        audit, incomplete = exit_timing_coverage(signals, history)
+    except (ValueError, TypeError, KeyError) as exc:
+        st.warning(f'Exit timing coverage unavailable: {exc}')
+        return
+    n = len(audit)
+    if incomplete:
+        st.caption('Excluded incomplete or invalid daily candle cycles: ' +
+                   ', '.join(str(y) for y in incomplete) + '.')
+    if not n:
+        st.info('No fully observed historical cycles are available for this audit.')
+        return
+    triggered = int(audit['First legacy exit'].notna().sum())
+    pairs = int(audit.Status.eq('Ordered pair').sum())
+    tests = int(audit['Eligible held-aside timing test'].sum())
+    cols = st.columns(3)
+    cols[0].metric('Legacy exit trigger coverage', f'{triggered} / {n}')
+    cols[1].metric('Recovery → exit ordered pairs', f'{pairs} / {n}')
+    cols[2].metric('Eligible held-aside exit tests', tests)
+    st.dataframe(audit, hide_index=True, use_container_width=True)
+    st.caption('Peak = earliest highest daily BTC close in each completed midterm cycle, known only in hindsight. '
+               'Negative exit-minus-peak days mean the legacy rule triggered before the peak; positive means after. '
+               'Missing triggers remain missing, rather than being replaced by a peak date or silently excluded '
+               'from the coverage denominator. Recovery-to-peak is a descriptive lag, not a live prediction.')
+    if tests == 0:
+        st.warning('Insufficient historical exit pairs for a held-aside timing-error comparison with at least '
+                   'two other training pairs. Existing exit date ranges remain descriptive analogs; '
+                   'no evidence-based improvement in exit timing has been established.')
+    st.caption('This audits the legacy Exit Watch event used by the existing timing engine, not the separate '
+               'exit-risk warnings. No model changes, forecast revisions or database writes.')
+
+
 def render_adaptive_timing(signals, history, windows, observed, last, fresh):
     """Render separate experimental forecast; original chart/snapshots not modified."""
     st.markdown('### Adaptive cycle outlook — milestones vs. fixed dates')
@@ -174,6 +291,7 @@ def render_adaptive_timing(signals, history, windows, observed, last, fresh):
             st.dataframe(summary,use_container_width=True)
             st.caption('The target cycle is excluded from each timing estimate, but the study design '
                        'was developed after inspecting these cycles. This is NOT a genuinely unseen validation.')
+        _render_exit_timing_coverage(signals, history)
     st.caption(('Completed candle freshness verified.' if fresh else 'The input candle is stale or not freshness-verified.')+
                ' Timing accuracy can only be measured after an independent target event is observed. '
                'An exit-watch rule trigger is not the hindsight BTC price peak; similarly recovery confirmation '
