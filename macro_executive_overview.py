@@ -198,6 +198,351 @@ def _price_chart(daily: pd.DataFrame, price: float, support, resistance) -> None
                                                           'scrollZoom':True})
 
 
+# Phase 10E Step 1 — concise integration of existing research and saved
+# issuances. No new trade rules, model fitting, database writes or paid API.
+def executive_cycle_milestones(signals):
+    """First observed rule onsets in the current fixed 2026–2030 cycle."""
+    required={'date','early_event','recovery_entry_event','exit_event',
+              'early_confirmed','recovery_confirmed','recent_early','exit_confirmed'}
+    if not required.issubset(signals.columns):
+        raise ValueError('Current-cycle milestone fields unavailable')
+    base,end=pd.Timestamp('2026-11-03'),pd.Timestamp('2030-11-05')
+    x=signals.copy()
+    x['date']=pd.to_datetime(x.date,utc=True).dt.tz_convert(None)
+    x=x.loc[x.date.ge(base)&x.date.lt(end)].sort_values('date').reset_index(drop=True)
+    flags=list(required-{'date'})
+    if (x.empty or x.date.iloc[-1]!=pd.to_datetime(signals.date.iloc[-1],utc=True).tz_convert(None)
+            or not pd.DatetimeIndex(x.date).equals(pd.date_range(base,x.date.iloc[-1]))
+            or x[flags].isna().any().any() or not x[flags].isin([True,False]).all().all()):
+        raise ValueError('Current fixed cycle evidence incomplete or outside cycle')
+    observed={}
+    for label,col in [('Accumulate','early_event'),('Recovery buy','recovery_entry_event'),('Exit watch','exit_event')]:
+        found=x.loc[x[col].astype(bool),'date']
+        observed[label]=found.iloc[0] if len(found) else None
+    return observed
+
+
+def executive_stage_cards(signals, observed, risk=None, persistence=None):
+    """Presentation only; the original primary legacy classification is unchanged.
+
+    Hold is a monitoring context after an observed recovery, never an inferred
+    portfolio position or recommendation. A mature risk alert cannot be
+    suppressed by the calendar, and a cleared alert does not mean safety.
+    """
+    last=signals.iloc[-1]
+    def onset_note(label):
+        date=observed.get(label)
+        return f"First cycle trigger: {date:%b %d, %Y}." if date is not None else 'No observed rule onset in this cycle.'
+    def stage(label, active, confirmed_tone):
+        if active:
+            return ('Conditions confirmed',confirmed_tone,onset_note(label))
+        if observed.get(label) is not None:
+            return ('Previously confirmed',confirmed_tone,onset_note(label)+' Not active on latest candle.')
+        return ('Not confirmed','grey',onset_note(label))
+    accumulation=stage('Accumulate',bool(last.early_confirmed),'blue')
+    recovery=stage('Recovery buy',bool(last.recovery_confirmed and last.recent_early),'green')
+    legacy_exit=bool(last.exit_confirmed)
+    mature_watch=bool(risk['exit_watch_confirmed']) if risk is not None else False
+    if legacy_exit or mature_watch:
+        hold=('Exit-risk review','orange','An existing exit condition is active; no position or trade is inferred.')
+    elif observed.get('Recovery buy') is None:
+        hold=('Awaiting recovery','grey','Post-recovery monitoring begins only after an observed Recovery Buy trigger.')
+    elif risk is None:
+        hold=('Risk check unavailable','grey','Recovery observed; the additional market-risk assessment is unavailable.')
+    elif observed.get('Exit watch') is not None:
+        hold=('Prior exit trigger','amber','A prior legacy exit was observed; review current evidence, not an assumed holding.')
+    else:
+        hold=('Post-recovery monitor','green','Recovery observed; neither current legacy nor mature exit confirmation is active. Not a safety assessment.')
+    if legacy_exit:
+        exit_value=('Legacy exit watch','orange',onset_note('Exit watch')+' Current legacy conditions confirmed.')
+    elif risk is None:
+        exit_value=('Research unavailable','grey','No current legacy exit confirmation; separate risk context unavailable.')
+    else:
+        name=str(risk['exit_risk_state'])
+        tone={'High exit risk':'red','Elevated exit watch':'orange','Correction watch':'amber'}.get(name,'grey')
+        note='Separate market-risk classifier; no current legacy exit confirmation.'
+        if mature_watch and persistence is not None:
+            note+=f" Confirmed watch: {persistence['streak']} consecutive days."
+        elif observed.get('Exit watch') is not None:
+            note+=' '+onset_note('Exit watch')
+        exit_value=(name if name!='No confirmed exit-risk warning' else 'No confirmed watch',tone,note)
+    return (accumulation,recovery,hold,exit_value)
+
+
+def _exec_shift(first, latest):
+    days=(pd.Timestamp(latest)-pd.Timestamp(first)).days
+    return f'{days:+d}d' if days else '0d'
+
+
+def executive_recorded_timing(official, peak):
+    """Build the compact saved-history summary. None denotes a failed read,
+    an empty frame a successful read with no saved issuance. Never substitute
+    a computed analog for a missing historical forecast.
+    """
+    rows=[]
+    def absent(name,unavailable):
+        return {'Target':name,'Calendar reference¹':'—','First saved':'—',
+                'Latest saved':'—','Shift²':'—','Latest issued (UTC)':'—',
+                'Status':'History unavailable' if unavailable else 'Not issued'}
+    for stage, label in (('Recovery buy','Recovery Buy'),('Exit watch','Exit Watch')):
+        if official is None:
+            rows.append(absent(label,True)); continue
+        group=official.loc[official.Stage.eq(stage)].sort_values('Version') if not official.empty else official
+        if group.empty:
+            rows.append(absent(label,False)); continue
+        first,latest=group.iloc[0],group.iloc[-1]
+        status=str(latest['Status'])
+        rows.append({'Target':label,'Calendar reference¹':first['Original midpoint'],
+                     'First saved':first.Midpoint,'Latest saved':latest.Midpoint,
+                     'Shift²':_exec_shift(first.Midpoint,latest.Midpoint),
+                     'Latest issued (UTC)':str(latest['Issued at (UTC)'])[:10],
+                     'Status':status})
+    label='Cycle peak (research)'
+    if peak is None or peak.empty:
+        rows.append(absent(label,peak is None))
+    else:
+        # The existing peak ledger reader sorts by actual timestamp and ID.
+        first,latest=peak.iloc[0],peak.iloc[-1]
+        rows.append({'Target':label,'Calendar reference¹':'—','First saved':first.Midpoint,
+                     'Latest saved':latest.Midpoint,'Shift²':_exec_shift(first.Midpoint,latest.Midpoint),
+                     'Latest issued (UTC)':str(latest['Recorded (UTC)'])[:10],
+                     'Status':str(latest.Model)+' · final peak unscored'})
+    return pd.DataFrame(rows)
+
+
+# Phase 10E Step 2: chart-first executive presentation. Stage colors indicate
+# the type of milestone, not a probability or a recommendation to transact.
+ROADMAP_COLORS={
+    'Accumulate':'#d69b10','Recovery buy':'#16a34a',
+    'Hold':'#2563eb','Exit watch':'#dc2626','Peak':'#7c3aed',
+}
+
+
+def _compact_stage_card(title, item, accent, observed_date=None):
+    value,tone,_=item
+    fg,_=PALETTE[tone]
+    date_note=f'First trigger · {observed_date:%b %d, %Y}' if observed_date is not None else ''
+    note_html=('<div style="font-size:.76rem;opacity:.8;margin-top:5px">'+escape(date_note)+'</div>') if date_note else ''
+    st.markdown(
+        '<div style="border:1px solid rgba(128,128,128,.28);border-left:5px solid '+accent+';'
+        'border-radius:10px;padding:11px 13px;min-height:104px;'
+        'background:linear-gradient(135deg,'+accent+'18,transparent 85%)">'
+        '<div style="font-size:.78rem;font-weight:750;color:'+accent+'">'+escape(title.upper())+'</div>'
+        '<div style="font-size:1.09rem;font-weight:850;margin-top:6px;color:'+fg+'">'+escape(value)+'</div>'
+        +note_html+'</div>',unsafe_allow_html=True)
+
+
+def executive_historical_windows(signals):
+    """Same first-trigger calendar analog calculation as the detailed page.
+
+    Only fully observed earlier cycles contribute; never fit new parameters.
+    This display helper is kept independent of the Streamlit page entrypoint.
+    """
+    bounds=pd.to_datetime(['2014-11-04','2018-11-06','2022-11-08','2026-11-03'])
+    x=signals.copy()
+    x['date']=pd.to_datetime(x.date,utc=True).dt.tz_convert(None)
+    x=x.sort_values('date').reset_index(drop=True)
+    rows=[]
+    for start,end in zip(bounds[:-1],bounds[1:]):
+        section=x.loc[x.date.ge(start)&x.date.lt(end)]
+        if not pd.DatetimeIndex(section.date).equals(pd.date_range(start,end-pd.Timedelta(days=1))):
+            continue
+        for col,stage in [('early_event','Accumulate'),('recovery_entry_event','Recovery buy'),('exit_event','Exit watch')]:
+            if section[col].isna().any() or not section[col].isin([True,False]).all():
+                raise ValueError('Invalid historical milestone flags')
+            found=section.loc[section[col].astype(bool),'date']
+            if len(found):
+                rows.append({'Cycle':int(start.year),'Stage':stage,'Offset':int((found.iloc[0]-start).days)})
+    h=pd.DataFrame(rows,columns=['Cycle','Stage','Offset'])
+    result=[]
+    for stage in ('Accumulate','Recovery buy','Exit watch'):
+        sample=h.loc[h.Stage.eq(stage),'Offset'].astype(int)
+        if len(sample)<2:
+            continue
+        result.append({'Stage':stage,'Cycles observed':len(sample),
+                       'Earliest':bounds[-1]+pd.Timedelta(days=int(sample.min())),
+                       'Middle':bounds[-1]+pd.Timedelta(days=int(np.median(sample))),
+                       'Latest':bounds[-1]+pd.Timedelta(days=int(sample.max()))})
+    return h,pd.DataFrame(result,columns=['Stage','Cycles observed','Earliest','Middle','Latest'])
+
+
+def _executive_cycle_data(signals,daily,fresh):
+    observed=executive_cycle_milestones(signals)
+    risk_now=persistence=None
+    try:
+        from macro_exit_intelligence import build_exit_risk
+        from macro_adaptive_timing import current_watch_persistence
+        risk=build_exit_risk(daily)
+        if risk.date.iloc[-1]!=pd.to_datetime(signals.date.iloc[-1],utc=True).tz_convert(None):
+            raise ValueError('Market-risk and signal candles disagree')
+        risk_now=risk.iloc[-1]
+        persistence=current_watch_persistence(risk)
+    except Exception:
+        risk_now=persistence=None
+    cards=executive_stage_cards(signals,observed,risk_now,persistence)
+    official=records=peak=None
+    try:
+        from macro_adaptive_timing import _peak_history_credentials
+        credentials=_peak_history_credentials()
+    except Exception:
+        credentials=None
+    if credentials is not None:
+        try:
+            from macro_adaptive_ledger_view import read_issuances, summarize_issuances
+            records=read_issuances(*credentials)
+            official=summarize_issuances(records,observed,signals.date.iloc[-1])
+        except Exception:
+            official=records=None
+        try:
+            from macro_adaptive_timing import read_peak_research_history, peak_research_history_rows
+            peak=peak_research_history_rows(read_peak_research_history(*credentials))
+        except Exception:
+            peak=None
+    return {'observed':observed,'cards':cards,'official':official,
+            'records':records,'peak':peak,'fresh':bool(fresh)}
+
+
+def executive_roadmap_rows(signals,data):
+    """Calendar, ACTUAL saved adaptive, and separate saved peak analog lanes.
+
+    Unissued or unavailable ranges stay blank; no live recomputation is passed
+    off as a recorded issuance. Holding is the original conditional calendar
+    illustration, not a safe period or a trade.
+    """
+    _,windows=executive_historical_windows(signals)
+    fixed={r.Stage:r for r in windows.itertuples(index=False)}
+    official,records,peak=data['official'],data['records'],data['peak']
+    observed=data['observed']
+    lanes=[]
+    def window(label,stage,kind,start=None,mid=None,end=None,actual=None,note=''):
+        lo,middle,hi=[pd.Timestamp(d) if d is not None and pd.notna(d) else None for d in (start,mid,end)]
+        if (lo is not None or middle is not None or hi is not None) and not (lo is not None and middle is not None and hi is not None and lo<=middle<=hi):
+            raise ValueError('Executive roadmap received invalid forecast dates')
+        lanes.append({'label':label,'stage':stage,'kind':kind,'start':lo,'mid':middle,'end':hi,
+                      'observed':actual,'note':note})
+    def fixed_lane(label,stage):
+        r=fixed.get(stage)
+        if r is None:
+            window(label,stage,'calendar',actual=observed.get(stage),note='Insufficient earlier cycles')
+        else:
+            window(label,stage,'calendar',r.Earliest,r.Middle,r.Latest,
+                   actual=observed.get(stage),note='Historical calendar analog, not an issuance')
+    def official_lane(label,stage):
+        if official is None:
+            window(label,stage,'saved',note='History unavailable'); return
+        group=official.loc[official.Stage.eq(stage)].sort_values('Version') if not official.empty else official
+        if group.empty:
+            window(label,stage,'saved',note='Not issued'); return
+        latest=group.iloc[-1]
+        matches=[r for r in records if r['id']==latest['Record ID']]
+        if len(matches)!=1:
+            window(label,stage,'saved',note='History unavailable'); return
+        rec=matches[0]
+        window(label,stage,'saved',rec['earliest_utc'],rec['middle_utc'],rec['latest_utc'],
+               note='Actual saved official issuance · '+str(latest['Issued at (UTC)'])[:10])
+    fixed_lane('Accumulate','Accumulate')
+    fixed_lane('Recovery · calendar','Recovery buy')
+    official_lane('Recovery · saved adaptive','Recovery buy')
+    recovery,exit_analog=fixed.get('Recovery buy'),fixed.get('Exit watch')
+    if recovery is not None and exit_analog is not None and exit_analog.Earliest>recovery.Middle+pd.Timedelta(days=1):
+        begin=recovery.Middle+pd.Timedelta(days=1)
+        window('Hold / monitor · conditional','Hold','conditional',begin,begin,exit_analog.Earliest,
+               note='Calendar illustration only; not a predicted safe interval')
+    else:
+        window('Hold / monitor · conditional','Hold','conditional',note='Conditional on observed recovery')
+    fixed_lane('Exit Watch · calendar','Exit watch')
+    official_lane('Exit Watch · saved adaptive','Exit watch')
+    if peak is None:
+        window('Cycle peak · research','Peak','research',note='History unavailable')
+    elif peak.empty:
+        window('Cycle peak · research','Peak','research',note='Not recorded')
+    else:
+        last=peak.iloc[-1]
+        window('Cycle peak · research','Peak','research',last.Earliest,last.Midpoint,last.Latest,
+               note='Actual saved research analog · '+str(last.Model))
+    return lanes
+
+
+def _roadmap_chart(signals,data):
+    lanes=executive_roadmap_rows(signals,data)
+    base,end=pd.Timestamp('2026-11-03'),pd.Timestamp('2030-11-05')
+    last=pd.to_datetime(signals.date.iloc[-1],utc=True).tz_convert(None)
+    fig=go.Figure()
+    for i,lane in enumerate(lanes):
+        color=ROADMAP_COLORS[lane['stage']]
+        label=lane['label']
+        start,mid,finish=lane['start'],lane['mid'],lane['end']
+        actual=lane['observed']
+        if start is not None:
+            kind=lane['kind']
+            dotted=kind=='conditional'
+            fig.add_trace(go.Scatter(
+                x=[start,finish],y=[i,i],mode='lines',
+                line=dict(color=color,width=9 if dotted else 17,dash='dot' if dotted else 'solid'),
+                opacity=.45 if kind in ('calendar','conditional') else .90,
+                showlegend=False,
+                hovertemplate=(label+'<br>'+f'{start:%b %d, %Y} – {finish:%b %d, %Y}'
+                               +'<br>'+lane['note']+'<extra></extra>')))
+            if not dotted:
+                # If an observed accumulation marker is nearby, avoid two
+                # overlapping labels. All values are still available on hover.
+                caption='' if actual is not None and abs((pd.Timestamp(actual)-mid).days)<75 else f'{mid:%b %d, %Y}'
+                # Dates near the end of the fixed cycle are placed to the left.
+                textposition='top left' if (end-mid).days<130 else 'top center'
+                fig.add_trace(go.Scatter(
+                    x=[mid],y=[i],mode='markers+text',text=[caption],textposition=textposition,
+                    textfont=dict(size=12,color=color),
+                    marker=dict(size=12,color=color,symbol='diamond',line=dict(width=1,color='white')),
+                    showlegend=False,cliponaxis=False,
+                    hovertemplate=label+'<br>Midpoint: %{x|%b %d, %Y}<extra></extra>'))
+        elif actual is None:
+            fig.add_annotation(x=base+pd.Timedelta(days=105),y=i,text=escape(lane['note']),
+                               showarrow=False,xanchor='left',font=dict(size=12,color='#64748b'))
+        if actual is not None:
+            fig.add_trace(go.Scatter(
+                x=[actual],y=[i],mode='markers+text',text=[f'Observed {actual:%b %d, %Y}'],
+                textposition='top right',textfont=dict(size=12),
+                marker=dict(size=12,color='#0f766e',symbol='circle',line=dict(width=2,color='white')),
+                cliponaxis=False,showlegend=False,
+                hovertemplate='Observed milestone: %{x|%b %d, %Y}<extra></extra>'))
+    fig.add_vline(x=last,line=dict(color='#64748b',dash='dash',width=2))
+    fig.add_annotation(x=last,y=1.04,xref='x',yref='paper',text='LAST CANDLE',
+                       xanchor='left',showarrow=False,font=dict(size=10,color='#64748b'))
+    fig.update_layout(height=418,margin=dict(l=12,r=45,t=24,b=30),showlegend=False,
+        hovermode='closest',
+        xaxis=dict(range=[base,end],tickformat='%b %Y',dtick='M6',showgrid=True,
+                   gridcolor='rgba(128,128,128,.14)',title=None,ticks='outside'),
+        yaxis=dict(tickmode='array',tickvals=list(range(len(lanes))),
+                   ticktext=[lane['label'] for lane in lanes],range=[len(lanes)-.45,-.55],
+                   showgrid=False,zeroline=False,automargin=True))
+    st.plotly_chart(fig,use_container_width=True,config={'displaylogo':False,'scrollZoom':True})
+
+
+def _render_executive_details(data,v,daily,period,scoped):
+    with st.expander('Forecast records, assessment explanations and methodology'):
+        st.markdown('**Saved cycle forecast timing**')
+        official,peak=data['official'],data['peak']
+        st.dataframe(executive_recorded_timing(official,peak),hide_index=True,use_container_width=True)
+        st.caption('Calendar reference is from the first saved official issuance. Shift is measured from '
+                   'first saved to latest saved. Peak research is separate from official Exit Watch. '
+                   'An unavailable history source is not a missing issuance.')
+        for title,item in zip(('Accumulate','Recovery','Hold / monitor','Exit Watch'),data['cards']):
+            st.markdown(f'**{title}: {item[0]}** — {item[2]}')
+        st.markdown('**Primary assessment:** '+v['primary'][2])
+        st.markdown('**Market structure:** '+v['structure'][0]+'. '+v['structure'][2])
+        st.caption('The roadmap uses the same earlier-cycle calendar windows as the detailed outlook. '
+                   'Solid saved ranges come from the append-only prospective ledgers; the dotted holding '
+                   'interval is a calendar illustration, not a forecast of a safe period. '
+                   'No history is reconstructed or written by this display. Detailed analog and evidence research remains below.')
+        st.caption(f'Original BTC dashboard S/R pivot and clustering formula · {period} of completed daily BTC closes '
+                   f'({len(scoped)} candles). Levels may differ from the main BTC dashboard if its last candle, '
+                   'data source or selected range differs.')
+        st.caption('Full RSI, MACD, SMA, volume and indicator controls remain on the original BTC dashboard. '
+                   'The prospective day-30 recovery-shadow classification is separately issued and tracked.')
+        if not data['fresh']:
+            st.caption('Observed status is limited to the displayed historical/stale candle. Saved dates remain unchanged.')
+
+
 def render_executive_overview(signals: pd.DataFrame, daily: pd.DataFrame, fresh: bool) -> None:
     st.subheader('Executive overview · BTC')
     try:
@@ -205,42 +550,62 @@ def render_executive_overview(signals: pd.DataFrame, daily: pd.DataFrame, fresh:
     except (ValueError,KeyError,TypeError,IndexError) as exc:
         st.warning(f'Executive overview unavailable: {exc}')
         return
-    st.caption(f"Completed BTC UTC candle: {v['date']} · " +
-               ('Current completed-candle data' if v['fresh'] else 'Historical / stale candle — not live') +
-               ' · Research classifications only')
-    name,tone,explanation=v['primary'];color,bg=PALETTE[tone]
-    combined=explanation+' Market structure: '+v['structure'][0]+'. Recovery: '+v['recovery'][0]+'.'
+    st.caption(f"Completed UTC candle: {v['date']} · "+
+               ('Freshness verified' if v['fresh'] else 'Historical / stale — not live')+
+               ' · Research, not trade instructions')
+    name,tone,_=v['primary'];color,bg=PALETTE[tone]
     st.markdown(
-        '<div style="border-radius:14px;border:1px solid rgba(128,128,128,.25);'
-        'border-left:6px solid '+color+';background:linear-gradient(90deg,'+bg+'88,transparent 70%);'
-        'padding:16px 19px">'
-        '<div style="font-size:.76rem;opacity:.8;font-weight:750">PRIMARY MARKET ASSESSMENT</div>'
-        '<div style="font-size:1.55rem;font-weight:850;color:'+color+'">'+escape(name)+'</div>'
-        '<div style="font-size:.88rem;line-height:1.5">'+escape(combined)+'</div></div>',
+        '<div style="border-radius:12px;border:1px solid rgba(128,128,128,.25);'
+        'border-left:6px solid '+color+';background:linear-gradient(90deg,'+bg+'bb,transparent 85%);'
+        'padding:11px 16px">'
+        '<div style="font-size:.75rem;font-weight:750;opacity:.75">PRIMARY ASSESSMENT</div>'
+        '<div style="font-size:1.65rem;font-weight:850;color:'+color+'">'+escape(name)+'</div>'
+        '<div style="font-size:.85rem">Market structure: '+escape(v['structure'][0])+'</div></div>',
         unsafe_allow_html=True)
-    for col,title,item in zip(st.columns(3),
-                             ('Market structure','Recovery confirmation','Cycle exit risk'),
-                             (v['structure'],v['recovery'],v['exit_risk'])):
-        with col: _card(title,item[0],item[2],item[1])
+    data=None
+    try:
+        data=_executive_cycle_data(signals,daily,fresh)
+        observed=data['observed']
+        for col,title,item,stage,accent in zip(
+            st.columns(4),('Accumulate','Recovery','Hold / monitor','Exit Watch'),data['cards'],
+            ('Accumulate','Recovery buy',None,'Exit watch'),
+            (ROADMAP_COLORS['Accumulate'],ROADMAP_COLORS['Recovery buy'],ROADMAP_COLORS['Hold'],ROADMAP_COLORS['Exit watch'])):
+            with col: _compact_stage_card(title,item,accent,observed.get(stage))
+    except (ValueError,KeyError,TypeError,IndexError,OverflowError):
+        data=None
+        st.caption('Integrated cycle view unavailable; existing assessments shown.')
+        for col,title,item in zip(st.columns(3),
+                                 ('Market structure','Recovery confirmation','Cycle exit risk'),
+                                 (v['structure'],v['recovery'],v['exit_risk'])):
+            with col: _card(title,item[0],item[2],item[1])
 
     st.markdown('**BTC price & support / resistance**')
-    period = st.selectbox('S/R calculation time range (same selection as BTC dashboard)',
-                          ['1mo','1y','2y','5y','max'], index=1,
-                          key='macro_exec_sr_time_range',
-                          help='The original BTC dashboard defaults to 1y. Use the same time range on both pages to compare. Intraday ranges are unavailable on this completed-daily-candle page.')
-    support, resistance, all_supports, all_resistances, scoped = matching_btc_sr(daily,period)
+    period=st.selectbox('S/R time range',['1mo','1y','2y','5y','max'],index=1,
+                        key='macro_exec_sr_time_range',
+                        help='Same original BTC dashboard calculation. Daily candle ranges only.')
+    support,resistance,all_supports,all_resistances,scoped=matching_btc_sr(daily,period)
     for col,label,val in zip(st.columns(3),
                              ('BTC last completed close','Nearest support','Nearest resistance'),
                              (v['price'],support,resistance)):
-        col.metric(label, f'${val:,.2f}' if val is not None else 'Not established',
+        col.metric(label,f'${val:,.2f}' if val is not None else 'Not established',
                    delta=(f'{(val/v["price"]-1)*100:+.1f}% vs close' if val is not None and label!='BTC last completed close' else None),
                    delta_color='off')
-    st.caption(f'Original BTC dashboard S/R pivot and clustering formula · {period} of completed daily BTC closes '
-               f'({len(scoped)} candles). Calculated using the macro page’s validated source. '
-               'Levels may differ from the main BTC dashboard if its last candle, data source or selected range differs.')
     _price_chart(scoped,v['price'],support,resistance)
-    st.caption('Interactive chart: completed BTC closes, zoom/pan and dotted hover crosshair. '
-               'Full RSI, MACD, SMA, volume and indicator controls remain on the original BTC dashboard.')
+
+    # The same detailed controls and analytics remain after both charts.
+    if data is not None:
+        st.subheader('2026–2030 · Cycle roadmap')
+        st.caption('Pale = calendar analog · Solid = saved forecast · Diamonds = midpoints · Circles = observed milestones · Dotted blue = conditional, not a safe holding period.')
+        try:
+            _roadmap_chart(signals,data)
+        except (ValueError,KeyError,TypeError,IndexError,OverflowError):
+            st.info('Executive roadmap unavailable; the detailed cycle outlook is still available below.')
+        _render_executive_details(data,v,daily,period,scoped)
+    else:
+        with st.expander('Assessment explanations and methodology'):
+            st.markdown('**Primary assessment:** '+v['primary'][2])
+            st.markdown('**Market structure:** '+v['structure'][2])
+            st.caption('Research classifications are not validated probabilities or trade instructions.')
     with st.expander('Other original-algorithm pivot levels for selected range'):
         if all_supports or all_resistances:
             st.dataframe(pd.DataFrame({
@@ -254,8 +619,6 @@ def render_executive_overview(signals: pd.DataFrame, daily: pd.DataFrame, fresh:
             ('30d closing low','30d closing high','90d closing low','90d closing high'),
             (v['low30'],v['high30'],v['low90'],v['high90'])):
             col.metric(label,f'${val:,.0f}' if np.isfinite(val) else 'N/A')
-    st.caption('All statuses are experimental research, not validated probabilities or trade instructions. '
-               'The prospective day-30 recovery-shadow classification is separately issued and tracked.')
 
 
 def _self_test() -> None:
