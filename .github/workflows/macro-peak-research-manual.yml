@@ -25,17 +25,23 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 20
     steps:
-      - name: Check out promoted MAIN commit
+      - name: Check out DEV-tested research source
         uses: actions/checkout@v4
         with:
-          ref: ${{ github.sha }}
+          ref: feature/coinglass-api
           persist-credentials: false
-      - name: Verify MAIN source
+      - name: Verify DEV source and required paths
         shell: bash
         run: |
           test "$GITHUB_REF" = 'refs/heads/main'
-          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
-          echo "Validated MAIN commit $(git rev-parse --short HEAD)"
+          test "$(git branch --show-current)" = 'feature/coinglass-api'
+          for path in macro_peak_research_job.py macro_adaptive_timing.py macro_cycle_snapshot_job.py macro_cycle_live.py pages/Macro_Cycle_Intelligence.py macro_cycle_data/daily_indicators.csv; do
+            if [ ! -f "$path" ]; then
+              echo "::error::DEV source missing: $path"
+              exit 1
+            fi
+          done
+          echo "Validated DEV commit $(git rev-parse --short HEAD)"
       - name: Set up Python
         uses: actions/setup-python@v5
         with:
