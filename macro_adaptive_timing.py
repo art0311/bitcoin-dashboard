@@ -206,6 +206,137 @@ def exit_timing_coverage(signals: pd.DataFrame, history: pd.DataFrame):
     return audit, incomplete
 
 
+# Actual historical halving dates, matching macro_cycle_live.HALVINGS.
+# Each is the halving INSIDE its corresponding fixed midterm cycle.
+PEAK_HALVINGS = {
+    2014: pd.Timestamp('2016-07-09'),
+    2018: pd.Timestamp('2020-05-11'),
+    2022: pd.Timestamp('2024-04-20'),
+}
+PEAK_ANCHORS = ('Midterm', 'Halving', 'Recovery Buy')
+
+
+def peak_anchor_research(audit: pd.DataFrame):
+    """Compare matched hindsight peak dates using the same median-lag estimator.
+
+    LOO is retrospective: earlier targets can use later completed cycles.
+    Chronological replay trains only on cycles fully completed by the target
+    midterm. Each estimate adds the median training lag to ITS realized anchor
+    date, so halving and recovery estimates become available later than midterm.
+    This evaluates a hindsight target, not a live peak signal or trade date.
+    """
+    needed = {'Cycle', 'First recovery', 'Peak close date (hindsight)'}
+    if not needed.issubset(audit.columns):
+        raise ValueError('Peak anchor research requires the completed-cycle coverage audit')
+    if audit.Cycle.duplicated().any():
+        raise ValueError('Duplicate cycle in peak anchor audit')
+    boundaries = {int(start.year): (start, end)
+                  for start, end in zip(EXIT_AUDIT_BOUNDS[:-1], EXIT_AUDIT_BOUNDS[1:])}
+    matched, excluded = [], []
+    for _, row in audit.sort_values('Cycle').iterrows():
+        year = int(row.Cycle)
+        if year not in boundaries or year not in PEAK_HALVINGS:
+            excluded.append(year)
+            continue
+        start, end = boundaries[year]
+        peak = row['Peak close date (hindsight)']
+        recovery = row['First recovery']
+        halving = PEAK_HALVINGS[year]
+        if pd.isna(peak) or pd.isna(recovery):
+            excluded.append(year)
+            continue
+        peak, recovery = _date(peak), _date(recovery)
+        if not (start <= recovery < peak < end and start <= halving < peak):
+            excluded.append(year)
+            continue
+        dates = {'Midterm': start, 'Halving': halving, 'Recovery Buy': recovery}
+        matched.append({'Cycle': year, 'Peak close date': peak,
+                        'Cycle end (exclusive)': end, **dates,
+                        **{a+' lag (days)': (peak-dates[a]).days for a in PEAK_ANCHORS}})
+    lag_cols = ['Cycle', 'Peak close date', 'Cycle end (exclusive)', *PEAK_ANCHORS,
+                *[a+' lag (days)' for a in PEAK_ANCHORS]]
+    lags = pd.DataFrame(matched, columns=lag_cols)
+    detail_cols = ['Test', 'Cycle', 'Anchor', 'Anchor date', 'Training cycles',
+                   'Median lag (days)', 'Estimated peak', 'Actual peak',
+                   'Signed error (days)', 'Absolute error (days)']
+    detail = []
+    for _, target in lags.iterrows():
+        other = lags.loc[lags.Cycle.ne(target.Cycle)]
+        for test, train in (
+            ('Held-aside (retrospective)', other),
+            ('Chronological (prior cycles only)',
+             other.loc[other['Cycle end (exclusive)'].le(target['Midterm'])]),
+        ):
+            if len(train) < 2:
+                continue
+            for anchor in PEAK_ANCHORS:
+                lag = int(np.median(train[anchor+' lag (days)']))
+                predicted = target[anchor] + pd.Timedelta(days=lag)
+                error = int((predicted - target['Peak close date']).days)
+                detail.append({'Test': test, 'Cycle': int(target.Cycle), 'Anchor': anchor,
+                               'Anchor date': target[anchor],
+                               'Training cycles': ', '.join(str(int(y)) for y in train.Cycle),
+                               'Median lag (days)': lag, 'Estimated peak': predicted,
+                               'Actual peak': target['Peak close date'],
+                               'Signed error (days)': error, 'Absolute error (days)': abs(error)})
+    tests = pd.DataFrame(detail, columns=detail_cols)
+    summary = []
+    for anchor in PEAK_ANCHORS:
+        h = tests.loc[tests.Anchor.eq(anchor) & tests.Test.eq('Held-aside (retrospective)')]
+        c = tests.loc[tests.Anchor.eq(anchor) & tests.Test.eq('Chronological (prior cycles only)')]
+        lag = lags[anchor+' lag (days)']
+        summary.append({'Anchor': anchor, 'Matched cycles': len(lags),
+                        'Mean anchor-to-peak (days)': round(lag.mean(), 1) if len(lag) else None,
+                        'Historical lag span (days)': int(lag.max()-lag.min()) if len(lag) else None,
+                        'Held-aside tests': len(h),
+                        'Held-aside MAE (days)': round(h['Absolute error (days)'].mean(), 1) if len(h) else None,
+                        'Chronological tests': len(c),
+                        'Chronological MAE (days)': round(c['Absolute error (days)'].mean(), 1) if len(c) else None})
+    return lags, tests, pd.DataFrame(summary), excluded
+
+
+def _render_peak_anchor_research(audit):
+    st.markdown('**Phase 10C Step 2 — Recovery-to-peak timing research**')
+    st.caption('Same completed-cycle peak target and matched cycles for all three anchors. '
+               'Every estimate uses the median anchor-to-peak lag from at least two training cycles, '
+               'rounded down to a whole day. Negative date error = early; positive = late.')
+    try:
+        lags, tests, summary, excluded = peak_anchor_research(audit)
+    except (ValueError, TypeError, KeyError) as exc:
+        st.warning(f'Peak anchor comparison unavailable: {exc}')
+        return
+    if excluded:
+        st.caption('Excluded from all three anchors (missing or unordered anchor/peak): ' +
+                   ', '.join(str(y) for y in excluded) + '.')
+    if lags.empty:
+        st.info('No completed cycles with all three ordered anchors and a valid hindsight peak.')
+        return
+    st.dataframe(summary, hide_index=True, use_container_width=True)
+    st.caption('MAE = mean absolute date error; smaller is closer to the hindsight peak. '
+               'Mean anchor-to-peak days describe lead time in the matched history. A halving-anchored '
+               'estimate cannot use the actual halving date before it occurs; the comparisons are not '
+               'forecasts issued on the same calendar date.')
+    chronological = tests.loc[tests.Test.eq('Chronological (prior cycles only)')]
+    st.markdown('**Chronological replay — earlier completed cycles only**')
+    if chronological.empty:
+        st.info('Insufficient prior complete matched cycles for a chronological comparison.')
+    else:
+        st.dataframe(chronological.drop(columns='Test'),
+                     hide_index=True, use_container_width=True)
+    if st.checkbox('Show per-cycle anchor lags and held-aside errors', value=False, key='phase10c_peak_anchor_details'):
+        st.dataframe(lags.drop(columns='Cycle end (exclusive)'), hide_index=True, use_container_width=True)
+        held = tests.loc[tests.Test.eq('Held-aside (retrospective)')]
+        if held.empty:
+            st.info('Insufficient other matched cycles for held-aside testing.')
+        else:
+            st.dataframe(held.drop(columns='Test'), hide_index=True, use_container_width=True)
+    st.warning('The held-aside comparison may train on later cycles; the chronological replay avoids this, '
+               'but only a very small number of cycles can be tested. The anchors and study design were '
+               'chosen after observing historical cycles. Neither comparison is genuinely unseen validation.')
+    st.caption('No active-cycle peak projection, official forecast issuance, model promotion, '
+               'trade instructions or database writes. Hindsight peak dates are distinct from Exit Watch triggers.')
+
+
 def _render_exit_timing_coverage(signals, history):
     st.markdown('**Phase 10C Step 1 — Exit Watch timing coverage (research only)**')
     try:
@@ -238,6 +369,7 @@ def _render_exit_timing_coverage(signals, history):
                    'no evidence-based improvement in exit timing has been established.')
     st.caption('This audits the legacy Exit Watch event used by the existing timing engine, not the separate '
                'exit-risk warnings. No model changes, forecast revisions or database writes.')
+    _render_peak_anchor_research(audit)
 
 
 def render_adaptive_timing(signals, history, windows, observed, last, fresh):
