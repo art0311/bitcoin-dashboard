@@ -899,7 +899,38 @@ def peak_context_timeline(dates, start, recovery, halving, train):
     return out
 
 
-def exit_context_replay(risk, audit, lags):
+# Phase 10D Step 2: a fixed full-week persistence challenger uses
+# already-confirmed market-watch days, not consecutive calendar alignment.
+# It is a research comparison, never a replacement for the existing watch.
+EXIT_CONTEXT_PERSISTENCE_DAYS = 7
+
+
+def confirmed_watch_streak(watch):
+    """Consecutive true candle count, reset on the first unconfirmed day."""
+    if watch.isna().any() or not watch.isin([True, False]).all():
+        raise ValueError('Invalid completed-candle watch classification')
+    active = watch.astype(bool)
+    return active.astype(int).groupby((~active).cumsum()).cumsum().astype(int)
+
+
+def current_watch_persistence(risk, start=BASE):
+    """Describe the unchanged watch in this cycle, not a price recovery rule."""
+    x = risk.loc[risk.date.ge(start)].reset_index(drop=True)
+    if x.empty or not pd.DatetimeIndex(x.date).equals(pd.date_range(x.date.iloc[0], x.date.iloc[-1])) or x.date.iloc[0] != start:
+        raise ValueError('Incomplete current-cycle watch observations')
+    active = x.exit_watch_confirmed
+    streak = confirmed_watch_streak(active)
+    active = active.astype(bool)
+    cleared = x.loc[~active & active.shift(1, fill_value=False), 'date']
+    return {
+        'streak': int(streak.iloc[-1]),
+        'persistent': bool(streak.iloc[-1] >= EXIT_CONTEXT_PERSISTENCE_DAYS),
+        'last_clear': cleared.iloc[-1] if len(cleared) else pd.NaT,
+        'ever_active': bool(active.any()),
+    }
+
+
+def exit_context_replay(risk, audit, lags, *, include_persistence=False):
     """Matched chronological comparison of unchanged Step 1 exit WATCH states.
 
     Episode entries count false->true transitions (including a first cycle
@@ -939,10 +970,17 @@ def exit_context_replay(risk, audit, lags):
         near = section.date.between(peak-pd.Timedelta(days=EXIT_CONTEXT_LEAD_DAYS), peak)
         early = section.date.lt(peak-pd.Timedelta(days=EXIT_CONTEXT_LEAD_DAYS))
         late = section.date.gt(peak)
-        for label, state in (
+        comparisons = [
             ('Market evidence alone', active),
             ('Evidence + calendar context', active & timeline['Calendar aligned']),
-        ):
+        ]
+        if include_persistence:
+            persistent = confirmed_watch_streak(active).ge(EXIT_CONTEXT_PERSISTENCE_DAYS)
+            comparisons.extend([
+                ('7-day market persistence', persistent),
+                ('7-day persistence + calendar', persistent & timeline['Calendar aligned']),
+            ])
+        for label, state in comparisons:
             entries = state & ~state.shift(1, fill_value=False)
             near_entries = section.loc[entries & near, 'date']
             summaries.append({
@@ -960,7 +998,7 @@ def exit_context_replay(risk, audit, lags):
 
 
 def _render_exit_calendar_context(signals, history, last, fresh):
-    with st.expander('Phase 10D Step 1 — Exit risk and peak timing alignment (research only)'):
+    with st.expander('Phase 10D Steps 1–2 — Exit risk, peak timing and persistence (research only)'):
         st.caption('Unchanged Phase 9K Step 1 confirmed exit-risk state, compared with a fixed monitoring '
                    'window from 180 days before the available research peak midpoint through the upper '
                    'historical analog date. The window alone is not a warning; warnings outside it '
@@ -987,15 +1025,17 @@ def _render_exit_calendar_context(signals, history, last, fresh):
                     or current.Earliest != chosen['Historical earliest'] or current.Latest != chosen['Historical latest']):
                 raise ValueError('Exit context differs from the existing peak analog')
             replay, coverage = exit_context_replay(risk, audit, lags.loc[
-                lags['Midterm'].le(lags['Recovery Buy']) & lags['Recovery Buy'].lt(lags['Halving'])])
+                lags['Midterm'].le(lags['Recovery Buy']) & lags['Recovery Buy'].lt(lags['Halving'])],
+                include_persistence=True)
+            persistence = current_watch_persistence(risk)
         except (ImportError, ValueError, TypeError, KeyError, IndexError, OverflowError) as exc:
             st.warning('Exit timing alignment unavailable: ' + str(exc))
             return
         now = risk.iloc[-1]
         confirmed = bool(now.exit_watch_confirmed)
         aligned = bool(current['Calendar aligned'])
-        agreement = ('Confirmed watch within window' if confirmed and aligned else
-                     'Confirmed watch outside window' if confirmed else 'No confirmed mature exit watch')
+        agreement = ('Watch in window' if confirmed and aligned else
+                     'Watch outside window' if confirmed else 'No mature watch')
         cols = st.columns(3)
         cols[0].metric('Existing market-risk state', str(now.exit_risk_state))
         cols[1].metric('Calendar context', str(current['Calendar context']))
@@ -1005,6 +1045,20 @@ def _render_exit_calendar_context(signals, history, last, fresh):
                    'Market-risk state is unchanged regardless of this date range.')
         if not fresh:
             st.warning('Candle freshness not verified; the displayed alignment is historical, not a current assessment.')
+        st.markdown('**Phase 10D Step 2 — Market-watch persistence and clearing**')
+        state = ('7-day persistence confirmed' if persistence['persistent'] else
+                 'Watch active; full week not yet confirmed' if persistence['streak'] else 'Mature watch inactive')
+        cleared = (f"{persistence['last_clear']:%Y-%m-%d} UTC" if pd.notna(persistence['last_clear'])
+                   else 'Not yet cleared' if persistence['ever_active'] else 'No previous mature watch this cycle')
+        persistence_cols = st.columns(2)
+        persistence_cols[0].metric('Consecutive confirmed watch days', persistence['streak'])
+        persistence_cols[1].metric('Full-week research threshold', 'Met' if persistence['persistent'] else 'Not met')
+        st.caption(f"{state}. Last mature-watch clearing: {cleared}. "
+                   'Clearing means the existing confirmation is no longer active; it does not confirm price recovery or safety.')
+        st.caption('Fixed challenger: require seven consecutive completed days of the already-confirmed '
+                   'market watch. It resets on the first unconfirmed day. Calendar proximity never starts '
+                   'or extends the market streak. Compare with and without the calendar condition; this '
+                   'threshold is not tuned to the historical outcomes.')
         st.markdown('**Chronological replay — earlier completed cycles only**')
         if coverage.empty:
             st.info('No completed cycles available for this comparison.')
@@ -1018,7 +1072,9 @@ def _render_exit_calendar_context(signals, history, last, fresh):
                        'Early/post-peak entries are not automatically false alerts; near-peak active days '
                        'include watches already active at the start of that period. A calendar-aligned '
                        'episode can begin simply because its timing window opens while a market '
-                       'warning is already active; it is not necessarily a NEW market warning.')
+                       'warning is already active; it is not necessarily a NEW market warning. '
+                       'The full-week variants can delay or miss important warnings; fewer episodes '
+                       'alone do not establish a better model.')
         if incomplete:
             st.caption('Incomplete source cycles, excluded: ' + ', '.join(map(str, incomplete)) + '.')
         st.warning('Very small, previously studied sample. Chronological replay avoids using future '
