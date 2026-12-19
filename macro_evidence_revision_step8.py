@@ -1,9 +1,10 @@
-"""Phase 9L Step 8 — evidence-driven adaptive timing revision RESEARCH ONLY.
+"""Phase 9L Step 8 + Phase 10B Step 2 — evidence revision RESEARCH ONLY.
 
 No writes, no forecast issuance, no changes to the archived calendar model. A
 revision is a hypothesis, NOT the latest issued forecast. Inputs as-of an
 observed candle use no future rows. Three previously examined cycles are not
-independent validation.
+independent validation. The 14-day persistence diagnostic only describes the
+unchanged V1 evidence classifications; it never gates or creates revisions.
 """
 from __future__ import annotations
 
@@ -17,6 +18,9 @@ MODEL = 'research_evidence_revision_v1'
 SHIFT_DAYS = 14  # A research perturbation, NOT a fitted or calibrated value.
 WAIT_AFTER_ISSUANCE_DAYS = 14
 LOOKBACK = 14
+PERSISTENCE_DAYS = 14  # fixed display horizon, not a new model parameter
+PERSISTENT_STATE_DAYS = 3  # descriptive only; never a revision gate
+EVIDENCE_STATES = ('Improving', 'Weakening', 'Mixed / unconfirmed')
 
 
 def day(value):
@@ -93,6 +97,114 @@ def evidence_conditions_only(x):
     up = sum((rd >= 12, r >= 6, y.close > cur_sma and slope > 0))
     down = sum((rd <= -12, r <= -6, y.close < cur_sma and slope < 0))
     return 'Improving' if up >= 2 else 'Weakening' if down >= 2 else 'Mixed'
+
+
+def evidence_persistence(signals, asof, *, evidence_fn=None):
+    """Read-only trail of V1 classifications, one row per completed UTC day.
+
+    Every evidence calculation is restricted by the existing evidence_at
+    function to its candle date. A missing classification breaks the streak
+    and cannot be treated as mixed or as a transition. Streaks are bounded by
+    the display horizon; the beginning of a run may precede that horizon.
+    These are reconstructed classifications, NOT recorded issuance decisions.
+    """
+    last = day(asof)
+    if last is None:
+        raise ValueError('Evidence persistence requires a completed candle date')
+    evidence_fn = evidence_fn or evidence_at
+    rows = []
+    previous = None
+    streak = 0
+    changes, adjacent = 0, 0
+    for candle in pd.date_range(last - pd.Timedelta(days=PERSISTENCE_DAYS - 1), last, freq='D'):
+        info = evidence_fn(signals, candle)
+        state = info['state'] if info is not None else None
+        if state is not None and state not in EVIDENCE_STATES:
+            raise ValueError(f'Unexpected V1 evidence classification: {state}')
+        if info is not None and day(info['asof']) != candle:
+            raise ValueError('V1 evidence date does not match requested completed candle')
+        if state is None:
+            streak = 0
+        elif previous == state:
+            streak += 1
+        else:
+            streak = 1
+        if previous is not None and state is not None:
+            adjacent += 1
+            changes += int(state != previous)
+        rows.append({
+            'Candle (UTC)':candle.date(),
+            'V1 evidence':state if state is not None else 'Insufficient',
+            'Streak in 14-day view':streak if state is not None else None,
+            'Improving votes':info['improving_votes'] if info is not None else None,
+            'Weakening votes':info['weakening_votes'] if info is not None else None,
+            'Recovery strength change (14d)':info['recovery_strength_delta_14'] if info is not None else None,
+            'BTC return (14d %)':info['return_14_pct'] if info is not None else None,
+            'SMA30 slope (14d %)':info['sma30_slope_14_pct'] if info is not None else None,
+            'Above SMA30':info['above_sma30'] if info is not None else None,
+        })
+        previous = state
+    trace = pd.DataFrame(rows)
+    latest = rows[-1]
+    state = latest['V1 evidence']
+    run = latest['Streak in 14-day view']
+    if state == 'Insufficient':
+        description = 'Latest classification unavailable'
+    elif state == 'Mixed / unconfirmed':
+        description = 'No directional confirmation in the latest classification'
+    elif run >= PERSISTENT_STATE_DAYS:
+        description = 'Direction has persisted for at least 3 classified days'
+    else:
+        description = 'Recent directional classification (1–2 classified days)'
+    summary = {
+        'asof':last.date(),
+        'state':state,
+        'streak':run,
+        'streak_at_least':run == PERSISTENCE_DAYS,
+        'changes':changes,
+        'comparable_adjacent_pairs':adjacent,
+        'available_days':int(trace['V1 evidence'].ne('Insufficient').sum()),
+        'description':description,
+        'improving_votes':latest['Improving votes'],
+        'weakening_votes':latest['Weakening votes'],
+    }
+    return trace, summary
+
+
+def render_evidence_persistence(signals, last, fresh):
+    """Render inside existing evidence details, without changing the model."""
+    st.markdown('**Phase 10B Step 2 — Evidence persistence (read-only)**')
+    st.caption('Recomputed classifications for the last 14 completed UTC candle days. '
+               'These are evidence observations from the current price history, '
+               'not a history of issued forecasts or stored shadow decisions.')
+    try:
+        trace, summary = evidence_persistence(signals, last)
+    except (ValueError, KeyError, TypeError, IndexError, OverflowError) as exc:
+        st.warning(f'Evidence persistence unavailable: {exc}')
+        return
+    a, b, c = st.columns(3)
+    a.metric('Latest V1 evidence', summary['state'])
+    run = summary['streak']
+    b.metric('Consecutive classified days',
+             'Unavailable' if run is None else f'≥{run}' if summary['streak_at_least'] else str(run))
+    c.metric('State changes (14 days)',
+             f"{summary['changes']} / {summary['comparable_adjacent_pairs']}"
+             if summary['comparable_adjacent_pairs'] else 'Unavailable')
+    st.caption(f"{summary['description']}. Completed classifications: "
+               f"{summary['available_days']}/{PERSISTENCE_DAYS}; as-of candle "
+               f"{summary['asof']}. A transition counts only adjacent available classifications.")
+    if not fresh:
+        st.warning('The last candle is not freshness-verified. This diagnostic is historical context only.')
+    st.dataframe(trace, hide_index=True, use_container_width=True)
+    st.caption('Daily votes use three unchanged factors: 14-day recovery-strength change '
+               '(±12 points), 14-day BTC return (±6%), and price above a rising / below '
+               'a falling SMA30. Directional classifications already require corroboration '
+               'across two completed candles.')
+    st.caption('The existing rule itself already uses two-candle multi-factor confirmation. '
+               'A three-day classification streak is descriptive, not a new requirement, '
+               'confidence score, calibrated probability, or validated predictor. '
+               'The 14-day post-issuance eligibility gate, saved midpoint, and shadow decisions '
+               'remain unchanged. No additional database rows are created.')
 
 
 def propose(record, signals, asof, *, require_prospective=True):
@@ -226,6 +338,7 @@ def render_evidence_revision(signals, history, observed, last, fresh, credential
                      hide_index=True,use_container_width=True)
         with st.expander('Why the model did or did not propose a revision'):
             st.dataframe(view,hide_index=True,use_container_width=True)
+            render_evidence_persistence(signals,last,fresh)
         if not fresh:
             st.warning('The current candle is not freshness-verified. Research candidates '
                        'are not eligible for real issuance.')
@@ -274,5 +387,58 @@ def _test():
     print('Phase 9L Step 8 evidence-revision self-test passed')
 
 
+def _persistence_test():
+    # Four directional/mixed episodes with missing days. A missing day
+    # must interrupt both streaks and the transition denominator.
+    end = pd.Timestamp('2026-12-18')
+    days = pd.date_range(end-pd.Timedelta(days=13),end)
+    states = ['Weakening','Weakening','Mixed / unconfirmed','Mixed / unconfirmed',
+              None,'Improving','Improving',None,'Weakening','Weakening',
+              'Mixed / unconfirmed','Improving','Improving','Improving']
+    by_day = dict(zip(days,states))
+    calls=[]
+    def evidence(_signals, candle):
+        calls.append(candle)
+        state=by_day.get(candle)
+        if state is None:
+            return None
+        return {'asof':candle,'state':state,'improving_votes':2 if state=='Improving' else 0,
+                'weakening_votes':2 if state=='Weakening' else 0,
+                'recovery_strength_delta_14':12.0,'return_14_pct':6.0,
+                'sma30_slope_14_pct':1.0,'above_sma30':True}
+    trace,summary=evidence_persistence(pd.DataFrame(),end,evidence_fn=evidence)
+    assert calls==list(days) and len(trace)==14
+    assert summary['available_days']==12 and summary['comparable_adjacent_pairs']==9
+    assert summary['state']=='Improving' and summary['streak']==3
+    assert summary['changes']==3 and not summary['streak_at_least']
+    assert pd.isna(trace.iloc[4]['Streak in 14-day view'])
+    assert trace.iloc[5]['Streak in 14-day view']==1
+    assert trace.iloc[8]['Streak in 14-day view']==1
+    by_day.update(dict.fromkeys(days,'Mixed / unconfirmed'))
+    _,all_mixed=evidence_persistence(pd.DataFrame(),end,evidence_fn=evidence)
+    assert all_mixed['streak']==14 and all_mixed['streak_at_least'] and all_mixed['changes']==0
+    by_day[days[-1]]=None
+    _,missing=evidence_persistence(pd.DataFrame(),end,evidence_fn=evidence)
+    assert missing['streak'] is None and missing['state']=='Insufficient'
+    assert not missing['streak_at_least']
+    # Causal, real V1 prefix-invariance with future data mutation.
+    idx=pd.date_range('2026-09-01',periods=120)
+    x=pd.DataFrame({'date':idx,'close':np.linspace(100,220,len(idx)),
+                    'recovery_strength':np.linspace(20,95,len(idx)),
+                    'accumulation':np.linspace(65,40,len(idx)),
+                    'weekly_rsi14':np.linspace(25,60,len(idx))})
+    original,original_summary=evidence_persistence(x,end)
+    changed=x.copy()
+    changed.loc[changed.date.gt(end),'close']*=0.1
+    changed.loc[changed.date.gt(end),'recovery_strength']=0
+    other,other_summary=evidence_persistence(changed,end)
+    pd.testing.assert_frame_equal(original,other)
+    assert original_summary==other_summary
+    assert original_summary['asof']==end.date()
+    assert original_summary['state']==evidence_at(x,end)['state']
+    print('Phase 10B Step 2 evidence persistence, missing-data and causal prefix tests passed')
+
+
 if __name__=='__main__':
     _test()
+    _persistence_test()
