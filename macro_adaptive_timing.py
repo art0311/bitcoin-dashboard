@@ -295,6 +295,131 @@ def peak_anchor_research(audit: pd.DataFrame):
     return lags, tests, pd.DataFrame(summary), excluded
 
 
+# Research candidates fixed before running this comparison. No fitted weights.
+# Each stage has its newest available single-anchor estimate as a reference.
+PEAK_BLEND_MODELS = (
+    ('At midterm', 'Midterm only', ('Midterm',), 'Midterm'),
+    ('At recovery', 'Recovery only', ('Recovery Buy',), 'Recovery Buy'),
+    ('At recovery', 'Midterm + recovery', ('Midterm', 'Recovery Buy'), 'Recovery Buy'),
+    ('At halving', 'Halving only', ('Halving',), 'Halving'),
+    ('At halving', 'Recovery + halving', ('Recovery Buy', 'Halving'), 'Halving'),
+    ('At halving', 'All three anchors', ('Midterm', 'Recovery Buy', 'Halving'), 'Halving'),
+)
+PEAK_BLEND_HELD = 'Held-aside (retrospective)'
+PEAK_BLEND_CHRONO = 'Chronological (prior cycles only)'
+
+
+def peak_combination_research(lags: pd.DataFrame, tests: pd.DataFrame):
+    """Evaluate fixed equal-weight date blends at historical milestone dates.
+
+    Reuse the Step 2 matched training sets and the actual as-of anchor dates.
+    No future anchor is used at any stage. The historical midpoint dates are
+    averaged in integer UTC days, flooring a fractional day to the earlier day.
+    The target peak is used only for scoring, never to tune a blend or weights.
+    """
+    needed_lags = {'Cycle', 'Midterm', 'Halving', 'Recovery Buy', 'Peak close date'}
+    needed_tests = {'Test', 'Cycle', 'Anchor', 'Anchor date', 'Training cycles',
+                    'Estimated peak', 'Actual peak'}
+    if not needed_lags.issubset(lags.columns) or not needed_tests.issubset(tests.columns):
+        raise ValueError('Combined peak research requires the matched Step 2 outputs')
+    if lags.Cycle.duplicated().any() or tests.duplicated(['Test', 'Cycle', 'Anchor']).any():
+        raise ValueError('Duplicate cycle or anchor forecast in Step 2 outputs')
+    details, excluded = [], []
+    ordered = lags['Midterm'].le(lags['Recovery Buy']) & lags['Recovery Buy'].lt(lags['Halving'])
+    eligible = lags.loc[ordered]
+    excluded = lags.loc[~ordered, 'Cycle'].astype(int).tolist()
+    for _, target in eligible.iterrows():
+        cycle = int(target.Cycle)
+        for mode in (PEAK_BLEND_HELD, PEAK_BLEND_CHRONO):
+            part = tests.loc[tests.Cycle.eq(cycle) & tests.Test.eq(mode)]
+            if part.empty:
+                continue
+            if set(part.Anchor) != set(PEAK_ANCHORS) or part['Training cycles'].nunique() != 1:
+                raise ValueError(f'{cycle}: unmatched anchor estimates or training sets')
+            part = part.set_index('Anchor')
+            peak = _date(target['Peak close date'])
+            if any(_date(part.loc[a, 'Anchor date']) != _date(target[a])
+                   or _date(part.loc[a, 'Actual peak']) != peak for a in PEAK_ANCHORS):
+                raise ValueError(f'{cycle}: anchor date or scoring target mismatch')
+            # Training cohorts are fixed at target midterm in Step 2. The
+            # same cohort is reused at each milestone within this target.
+            for stage, model, anchors, newest in PEAK_BLEND_MODELS:
+                asof = _date(target[newest])
+                if any(_date(target[a]) > asof for a in anchors):
+                    raise ValueError(f'{cycle}: future anchor for {model}')
+                estimated = [_date(part.loc[a, 'Estimated peak']) for a in anchors]
+                if any(pd.isna(d) for d in estimated):
+                    raise ValueError(f'{cycle}: invalid estimate for {model}')
+                # Integer-date average with flooring. Subtract a known date to
+                # keep arithmetic exact without floating-point epoch timestamps.
+                midpoint = asof + pd.Timedelta(days=sum((d-asof).days for d in estimated)//len(estimated))
+                reference = _date(part.loc[newest, 'Estimated peak'])
+                err = (midpoint-peak).days
+                ref_err = abs((reference-peak).days)
+                details.append({
+                    'Test': mode, 'Cycle': cycle, 'Stage': stage, 'Model': model,
+                    'As-of date': asof, 'Training cycles': part.iloc[0]['Training cycles'],
+                    'Estimated peak': midpoint, 'Actual peak': peak,
+                    'Signed error (days)': err, 'Absolute error (days)': abs(err),
+                    'Error change vs newest anchor (days)': abs(err)-ref_err,
+                })
+    columns = ['Test', 'Cycle', 'Stage', 'Model', 'As-of date', 'Training cycles',
+               'Estimated peak', 'Actual peak', 'Signed error (days)',
+               'Absolute error (days)', 'Error change vs newest anchor (days)']
+    detail = pd.DataFrame(details, columns=columns)
+    summary = []
+    for stage, model, _, _ in PEAK_BLEND_MODELS:
+        matched = detail.loc[detail.Stage.eq(stage) & detail.Model.eq(model)]
+        h = matched.loc[matched.Test.eq(PEAK_BLEND_HELD)]
+        c = matched.loc[matched.Test.eq(PEAK_BLEND_CHRONO)]
+        summary.append({
+            'Available at': stage, 'Model': model,
+            'Held-aside tests': len(h),
+            'Held-aside MAE (days)': round(h['Absolute error (days)'].mean(), 1) if len(h) else None,
+            'Held-aside MAE change vs newest (days)': round(h['Error change vs newest anchor (days)'].mean(), 1) if len(h) else None,
+            'Chronological tests': len(c),
+            'Chronological MAE (days)': round(c['Absolute error (days)'].mean(), 1) if len(c) else None,
+        })
+    return detail, pd.DataFrame(summary), excluded
+
+
+def _render_peak_combination_research(lags, tests):
+    st.markdown('**Phase 10C Step 3 — Combined adaptive peak model (research only)**')
+    st.caption('Fixed equal-weight averages of available anchor estimates, rounded down to a whole UTC day. '
+               'Before recovery, use only midterm. At recovery, compare recovery alone with midterm + recovery. '
+               'At halving, compare halving alone with recovery + halving and all three. '
+               'Each same-stage comparison uses the same historical cycles and same training dates. '
+               'The replay is restricted in hindsight to cycles with all three ordered anchors; it is not an all-cycle prospective evaluation. '
+               'Negative MAE change means smaller error than the newest anchor alone.')
+    try:
+        detail, summary, excluded = peak_combination_research(lags, tests)
+    except (ValueError, TypeError, KeyError) as exc:
+        st.warning(f'Combined peak model comparison unavailable: {exc}')
+        return
+    if excluded:
+        st.caption('Excluded from this fixed midterm → recovery → halving sequence: ' +
+                   ', '.join(str(y) for y in excluded) + '.')
+    if detail.empty:
+        st.info('Insufficient ordered matched cycles for a combined-model comparison.')
+        return
+    st.dataframe(summary, hide_index=True, use_container_width=True)
+    chronology = detail.loc[detail.Test.eq(PEAK_BLEND_CHRONO)]
+    st.markdown('**Chronological milestone-by-milestone replay**')
+    if chronology.empty:
+        st.info('No chronological test with at least two earlier completed training cycles.')
+    else:
+        st.dataframe(chronology.drop(columns='Test'), hide_index=True, use_container_width=True)
+    if st.checkbox('Show all held-aside blend estimates', value=False, key='phase10c_peak_blend_details'):
+        held = detail.loc[detail.Test.eq(PEAK_BLEND_HELD)]
+        st.dataframe(held.drop(columns='Test'), hide_index=True, use_container_width=True)
+    st.warning('Blends are fixed research candidates, not fitted or optimized. '
+               'Retrospective held-aside errors can use later cycles in training; the chronological replay '
+               'uses only earlier completed cycles but has extremely limited coverage. '
+               'Do not select or promote a model based on these results alone.')
+    st.caption('Historical dates only. No active-cycle peak estimate, official forecast issuance, '
+               'changes to Exit Watch or other production signals, or database writes.')
+
+
 def _render_peak_anchor_research(audit):
     st.markdown('**Phase 10C Step 2 — Recovery-to-peak timing research**')
     st.caption('Same completed-cycle peak target and matched cycles for all three anchors. '
@@ -335,6 +460,7 @@ def _render_peak_anchor_research(audit):
                'chosen after observing historical cycles. Neither comparison is genuinely unseen validation.')
     st.caption('No active-cycle peak projection, official forecast issuance, model promotion, '
                'trade instructions or database writes. Hindsight peak dates are distinct from Exit Watch triggers.')
+    _render_peak_combination_research(lags, tests)
 
 
 def _render_exit_timing_coverage(signals, history):
