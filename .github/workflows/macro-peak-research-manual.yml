@@ -1,6 +1,9 @@
 name: BTC Peak Research - Manual Step 5C
 
 'on':
+  schedule:
+    # 11:47 UTC = 03:47 PST / 04:47 PDT. One daily milestone check.
+    - cron: '47 11 * * *'
   workflow_dispatch:
     inputs:
       mode:
@@ -58,7 +61,7 @@ jobs:
           SUPABASE_KEY: ${{ secrets.SUPABASE_KEY }}
         run: python macro_peak_research_job.py --dry-run
       - name: Append verified prospective peak research record
-        if: inputs.mode == 'save'
+        if: github.event_name == 'schedule' || (github.event_name == 'workflow_dispatch' && inputs.mode == 'save')
         env:
           SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
           SUPABASE_KEY: ${{ secrets.SUPABASE_KEY }}
