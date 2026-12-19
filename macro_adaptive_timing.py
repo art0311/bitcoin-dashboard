@@ -498,6 +498,159 @@ def _render_exit_timing_coverage(signals, history):
     _render_peak_anchor_research(audit)
 
 
+# Current fixed midterm cycle. Do not silently roll the target into a later
+# cycle or substitute a projected halving date for a verified actual date.
+PEAK_CURRENT_END = pd.Timestamp('2030-11-05')
+
+
+def current_peak_outlook(signals: pd.DataFrame, lags: pd.DataFrame, last,
+                         actual_halvings, fresh: bool):
+    """Read-only active-cycle analog, staged by observed milestones.
+
+    Training uses completed historical cycles with all three ordered anchors
+    (the same cohort as Step 3). Midpoints are the individual median-lag
+    estimates, or their equal-weight average; range endpoints use the minimum
+    and maximum of the same-cycle analog estimates, paired for a blend.
+    Recomputing with a new candle cannot move these dates unless a confirmed
+    anchor, the reference data, or the configured actual halving dates change.
+    """
+    last = _date(last)
+    if pd.isna(last) or last < BASE:
+        raise ValueError('No completed candle in the current midterm cycle')
+    if last >= PEAK_CURRENT_END:
+        raise ValueError('2026–2030 cycle has ended; this outlook does not roll forward')
+    required = {'date', 'recovery_entry_event'}
+    if not required.issubset(signals.columns):
+        raise ValueError('Current-cycle recovery evidence is unavailable')
+    x = signals.loc[:, ['date', 'recovery_entry_event']].copy()
+    x['date'] = pd.to_datetime(x.date, utc=True).dt.tz_convert(None)
+    x = x.loc[x.date.between(BASE, last)].sort_values('date')
+    expected = pd.date_range(BASE, last, freq='D')
+    if (not pd.DatetimeIndex(x.date).equals(expected)
+            or x.recovery_entry_event.isna().any()
+            or not x.recovery_entry_event.isin([True, False]).all()):
+        raise ValueError('Missing, duplicated or invalid current-cycle candle evidence')
+    seen = x.loc[x.recovery_entry_event.astype(bool), 'date']
+    recovery = seen.iloc[0] if not seen.empty else pd.NaT
+
+    # Source contract: actual_halvings contains confirmed historical dates
+    # only. Future entries are not eligible even if the list was prefilled.
+    halving_dates = pd.DatetimeIndex(pd.to_datetime(list(actual_halvings), utc=True)).tz_convert(None)
+    halving_dates = halving_dates.normalize().dropna().unique().sort_values()
+    eligible_halvings = halving_dates[(halving_dates >= BASE) & (halving_dates <= last)]
+    if len(eligible_halvings) > 1:
+        raise ValueError('Multiple configured actual halvings in the current fixed cycle')
+    halving = eligible_halvings[0] if len(eligible_halvings) else pd.NaT
+
+    needed = {'Cycle', 'Cycle end (exclusive)', 'Midterm', 'Recovery Buy', 'Halving',
+              *[a+' lag (days)' for a in PEAK_ANCHORS]}
+    if not needed.issubset(lags.columns):
+        raise ValueError('Matched historical anchor lags are unavailable')
+    if lags.Cycle.duplicated().any():
+        raise ValueError('Duplicate historical anchor cycle')
+    train = lags.loc[lags['Cycle end (exclusive)'].le(BASE)
+                     & lags['Midterm'].le(lags['Recovery Buy'])
+                     & lags['Recovery Buy'].lt(lags['Halving'])].sort_values('Cycle')
+    if len(train) < 2:
+        raise ValueError('Fewer than two completed ordered historical training cycles')
+    for a in PEAK_ANCHORS:
+        offsets = pd.to_numeric(train[a+' lag (days)'], errors='coerce')
+        if not np.isfinite(offsets).all() or offsets.le(0).any() or not offsets.mod(1).eq(0).all():
+            raise ValueError('Invalid historical peak lags')
+
+    dates = {'Midterm': BASE, 'Recovery Buy': recovery, 'Halving': halving}
+    candidates = [('Midterm only', ('Midterm',))]
+    if pd.notna(recovery):
+        candidates.append(('Recovery only', ('Recovery Buy',)))
+    if pd.notna(halving):
+        candidates.append(('Halving only', ('Halving',)))
+        if pd.notna(recovery) and recovery < halving:
+            candidates.append(('Recovery + halving', ('Recovery Buy', 'Halving')))
+    # No selection using realized current peak or daily market price.
+    # The blend is only a displayed research challenger, not a promoted model.
+    active_model = candidates[-1][0]
+    rows = []
+    for model, anchors in candidates:
+        milestone = max(dates[a] for a in anchors)
+        individual = [dates[a]+pd.Timedelta(days=int(np.median(train[a+' lag (days)'])))
+                      for a in anchors]
+        midpoint = milestone + pd.Timedelta(days=sum((d-milestone).days for d in individual)//len(anchors))
+        per_cycle = []
+        for _, sample in train.iterrows():
+            analog = [dates[a]+pd.Timedelta(days=int(sample[a+' lag (days)'])) for a in anchors]
+            per_cycle.append(milestone + pd.Timedelta(days=sum((d-milestone).days for d in analog)//len(anchors)))
+        lo, hi = min(per_cycle), max(per_cycle)
+        status = ('Analog range elapsed; peak unconfirmed' if last > hi else
+                  'Within historical analog range; peak unconfirmed' if last >= lo else
+                  'Before historical analog range')
+        rows.append({'Model': model, 'Latest anchor date': milestone,
+                     'Historical earliest': lo, 'Analog midpoint': midpoint,
+                     'Historical latest': hi, 'Historical cycles': len(train),
+                     'Assessment': status, 'Current research candidate': model == active_model})
+    if pd.notna(halving) and (pd.isna(recovery) or recovery >= halving):
+        milestone_status = ('Halving observed; recovery absent or not before halving. '
+                            'Only the halving candidate is used at this stage; the blend sequence was not tested.')
+    elif pd.notna(halving):
+        milestone_status = 'Recovery and actual halving observed. Compare the blend with the individual anchors.'
+    elif pd.notna(recovery):
+        milestone_status = 'Recovery Buy confirmed. Waiting for the actual next halving date.'
+    else:
+        milestone_status = 'Midterm observed. Waiting for confirmed Recovery Buy and actual next halving.'
+    return {
+        'rows': pd.DataFrame(rows), 'midterm': BASE, 'recovery': recovery,
+        'halving': halving, 'as_of': last, 'fresh': bool(fresh),
+        'training_cycles': tuple(int(y) for y in train.Cycle),
+        'milestone_status': milestone_status,
+    }
+
+
+def _render_current_peak_outlook(signals, history, last, fresh):
+    st.markdown('**Phase 10C Step 4 — Current cycle peak outlook (research only)**')
+    st.caption('Historical peak-date analogs, separate from the official Exit Watch and Recovery Buy forecasts. '
+               'No projected milestone is treated as an observed event. This is not a peak confirmation, '
+               'probability interval, price target or sell signal.')
+    try:
+        # The existing canonical actual-halving list is maintained in this
+        # module; it presently contains actual dates only through 2024.
+        from macro_cycle_live import HALVINGS
+        audit, incomplete = exit_timing_coverage(signals, history)
+        lags, _, _, excluded = peak_anchor_research(audit)
+        result = current_peak_outlook(signals, lags, last, HALVINGS, fresh)
+    except (ImportError, ValueError, TypeError, KeyError) as exc:
+        st.warning(f'Current cycle peak analog unavailable: {exc}')
+        return
+    if incomplete or excluded:
+        st.caption('Historical cycles excluded from this matched study: ' +
+                   ', '.join(str(y) for y in sorted(set(incomplete+excluded))) + '.')
+    rows = result['rows']
+    chosen = rows.loc[rows['Current research candidate']].iloc[0]
+    cols = st.columns([1.1, 1.25, 1.65])
+    cols[0].metric('Research midpoint', f"{chosen['Analog midpoint']:%b %d, %Y}")
+    cols[1].metric('Available anchor model', chosen.Model)
+    cols[2].metric('Historical analog range',
+                   f"{chosen['Historical earliest']:%b %d, %Y} – {chosen['Historical latest']:%b %d, %Y}")
+    st.caption(f"{chosen.Assessment}. As of completed UTC candle {result['as_of']:%Y-%m-%d}. "
+               f"Training cycles: {', '.join(map(str, result['training_cycles']))}.")
+    milestones = st.columns(3)
+    milestones[0].metric('Midterm (observed)', f"{result['midterm']:%Y-%m-%d}")
+    milestones[1].metric('Recovery Buy (observed only)',
+                         f"{result['recovery']:%Y-%m-%d}" if pd.notna(result['recovery']) else 'Not observed')
+    milestones[2].metric('Halving (actual only)',
+                         f"{result['halving']:%Y-%m-%d}" if pd.notna(result['halving']) else 'Not configured')
+    st.caption(result['milestone_status'] + ' Recovery uses the first confirmed rule trigger, '
+               'not the saved forecast midpoint. Halving requires a verified actual UTC date in '
+               'macro_cycle_live.HALVINGS; no live halving-date API is queried.')
+    if not result['fresh']:
+        st.warning('Candle freshness not verified. These milestone observations are limited to the displayed '
+                   'as-of candle and may be stale; no new current assessment is implied.')
+    if st.checkbox('Show individual research peak estimates', value=False, key='phase10c_current_peak_details'):
+        st.dataframe(rows, hide_index=True, use_container_width=True)
+    st.caption('Three-cycle research, not calibrated accuracy. The historical range is the minimum/maximum '
+               'paired analog date; it can expire without a peak confirmation. Dates only change when '
+               'the anchor or historical inputs change, not merely because another candle arrives. '
+               'No database writes or official forecast issuance.')
+
+
 def render_adaptive_timing(signals, history, windows, observed, last, fresh):
     """Render separate experimental forecast; original chart/snapshots not modified."""
     st.markdown('### Adaptive cycle outlook — milestones vs. fixed dates')
@@ -537,6 +690,7 @@ def render_adaptive_timing(signals, history, windows, observed, last, fresh):
         display=rows[['Stage','Based on','Observed anchor','Original earliest','Original midpoint','Original latest',
                       'Adaptive earliest','Adaptive midpoint','Adaptive latest','Historical pairs','Observed target','Status']].copy()
         st.dataframe(display,hide_index=True,use_container_width=True)
+    _render_current_peak_outlook(signals, history, last, fresh)
     errors=leave_one_cycle_out(history)
     with st.expander('Retrospective timing-error audit — fixed vs milestone conditioned'):
         if errors.empty:
