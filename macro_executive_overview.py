@@ -543,7 +543,7 @@ def _render_executive_details(data,v,daily,period,scoped):
             st.caption('Observed status is limited to the displayed historical/stale candle. Saved dates remain unchanged.')
 
 
-def render_executive_overview(signals: pd.DataFrame, daily: pd.DataFrame, fresh: bool) -> None:
+def render_executive_overview(signals: pd.DataFrame, daily: pd.DataFrame, fresh: bool, *, defer_details: bool = False):
     st.subheader('Executive overview · BTC')
     try:
         v=executive_snapshot(signals,daily,fresh)
@@ -600,6 +600,28 @@ def render_executive_overview(signals: pd.DataFrame, daily: pd.DataFrame, fresh:
             _roadmap_chart(signals,data)
         except (ValueError,KeyError,TypeError,IndexError,OverflowError):
             st.info('Executive roadmap unavailable; the detailed cycle outlook is still available below.')
+    detail_context = {
+        'data': data, 'snapshot': v, 'daily': daily, 'period': period,
+        'scoped': scoped, 'all_supports': all_supports,
+        'all_resistances': all_resistances,
+    }
+    if not defer_details:
+        render_executive_research(detail_context)
+    return detail_context
+
+
+def render_executive_research(detail_context):
+    """Render existing lower executive details only when the page requests them."""
+    if detail_context is None:
+        return
+    data=detail_context['data']
+    v=detail_context['snapshot']
+    daily=detail_context['daily']
+    period=detail_context['period']
+    scoped=detail_context['scoped']
+    all_supports=detail_context['all_supports']
+    all_resistances=detail_context['all_resistances']
+    if data is not None:
         _render_executive_details(data,v,daily,period,scoped)
     else:
         with st.expander('Assessment explanations and methodology'):
