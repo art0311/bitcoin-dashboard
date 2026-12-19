@@ -198,6 +198,164 @@ def _price_chart(daily: pd.DataFrame, price: float, support, resistance) -> None
                                                           'scrollZoom':True})
 
 
+# Phase 10E Step 1 — concise integration of existing research and saved
+# issuances. No new trade rules, model fitting, database writes or paid API.
+def executive_cycle_milestones(signals):
+    """First observed rule onsets in the current fixed 2026–2030 cycle."""
+    required={'date','early_event','recovery_entry_event','exit_event',
+              'early_confirmed','recovery_confirmed','recent_early','exit_confirmed'}
+    if not required.issubset(signals.columns):
+        raise ValueError('Current-cycle milestone fields unavailable')
+    base,end=pd.Timestamp('2026-11-03'),pd.Timestamp('2030-11-05')
+    x=signals.copy()
+    x['date']=pd.to_datetime(x.date,utc=True).dt.tz_convert(None)
+    x=x.loc[x.date.ge(base)&x.date.lt(end)].sort_values('date').reset_index(drop=True)
+    flags=list(required-{'date'})
+    if (x.empty or x.date.iloc[-1]!=pd.to_datetime(signals.date.iloc[-1],utc=True).tz_convert(None)
+            or not pd.DatetimeIndex(x.date).equals(pd.date_range(base,x.date.iloc[-1]))
+            or x[flags].isna().any().any() or not x[flags].isin([True,False]).all().all()):
+        raise ValueError('Current fixed cycle evidence incomplete or outside cycle')
+    observed={}
+    for label,col in [('Accumulate','early_event'),('Recovery buy','recovery_entry_event'),('Exit watch','exit_event')]:
+        found=x.loc[x[col].astype(bool),'date']
+        observed[label]=found.iloc[0] if len(found) else None
+    return observed
+
+
+def executive_stage_cards(signals, observed, risk=None, persistence=None):
+    """Presentation only; the original primary legacy classification is unchanged.
+
+    Hold is a monitoring context after an observed recovery, never an inferred
+    portfolio position or recommendation. A mature risk alert cannot be
+    suppressed by the calendar, and a cleared alert does not mean safety.
+    """
+    last=signals.iloc[-1]
+    def onset_note(label):
+        date=observed.get(label)
+        return f"First cycle trigger: {date:%b %d, %Y}." if date is not None else 'No observed rule onset in this cycle.'
+    def stage(label, active, confirmed_tone):
+        if active:
+            return ('Conditions confirmed',confirmed_tone,onset_note(label))
+        if observed.get(label) is not None:
+            return ('Previously confirmed',confirmed_tone,onset_note(label)+' Not active on latest candle.')
+        return ('Not confirmed','grey',onset_note(label))
+    accumulation=stage('Accumulate',bool(last.early_confirmed),'blue')
+    recovery=stage('Recovery buy',bool(last.recovery_confirmed and last.recent_early),'green')
+    legacy_exit=bool(last.exit_confirmed)
+    mature_watch=bool(risk['exit_watch_confirmed']) if risk is not None else False
+    if legacy_exit or mature_watch:
+        hold=('Exit-risk review','orange','An existing exit condition is active; no position or trade is inferred.')
+    elif observed.get('Recovery buy') is None:
+        hold=('Awaiting recovery','grey','Post-recovery monitoring begins only after an observed Recovery Buy trigger.')
+    elif risk is None:
+        hold=('Risk check unavailable','grey','Recovery observed; the additional market-risk assessment is unavailable.')
+    elif observed.get('Exit watch') is not None:
+        hold=('Prior exit trigger','amber','A prior legacy exit was observed; review current evidence, not an assumed holding.')
+    else:
+        hold=('Post-recovery monitor','green','Recovery observed; neither current legacy nor mature exit confirmation is active. Not a safety assessment.')
+    if legacy_exit:
+        exit_value=('Legacy exit watch','orange',onset_note('Exit watch')+' Current legacy conditions confirmed.')
+    elif risk is None:
+        exit_value=('Research unavailable','grey','No current legacy exit confirmation; separate risk context unavailable.')
+    else:
+        name=str(risk['exit_risk_state'])
+        tone={'High exit risk':'red','Elevated exit watch':'orange','Correction watch':'amber'}.get(name,'grey')
+        note='Separate market-risk classifier; no current legacy exit confirmation.'
+        if mature_watch and persistence is not None:
+            note+=f" Confirmed watch: {persistence['streak']} consecutive days."
+        elif observed.get('Exit watch') is not None:
+            note+=' '+onset_note('Exit watch')
+        exit_value=(name if name!='No confirmed exit-risk warning' else 'No confirmed watch',tone,note)
+    return (accumulation,recovery,hold,exit_value)
+
+
+def _exec_shift(first, latest):
+    days=(pd.Timestamp(latest)-pd.Timestamp(first)).days
+    return f'{days:+d}d' if days else '0d'
+
+
+def executive_recorded_timing(official, peak):
+    """Build the compact saved-history summary. None denotes a failed read,
+    an empty frame a successful read with no saved issuance. Never substitute
+    a computed analog for a missing historical forecast.
+    """
+    rows=[]
+    def absent(name,unavailable):
+        return {'Target':name,'Calendar reference¹':'—','First saved':'—',
+                'Latest saved':'—','Shift²':'—','Latest issued (UTC)':'—',
+                'Status':'History unavailable' if unavailable else 'Not issued'}
+    for stage, label in (('Recovery buy','Recovery Buy'),('Exit watch','Exit Watch')):
+        if official is None:
+            rows.append(absent(label,True)); continue
+        group=official.loc[official.Stage.eq(stage)].sort_values('Version') if not official.empty else official
+        if group.empty:
+            rows.append(absent(label,False)); continue
+        first,latest=group.iloc[0],group.iloc[-1]
+        status=str(latest['Status'])
+        rows.append({'Target':label,'Calendar reference¹':first['Original midpoint'],
+                     'First saved':first.Midpoint,'Latest saved':latest.Midpoint,
+                     'Shift²':_exec_shift(first.Midpoint,latest.Midpoint),
+                     'Latest issued (UTC)':str(latest['Issued at (UTC)'])[:10],
+                     'Status':status})
+    label='Cycle peak (research)'
+    if peak is None or peak.empty:
+        rows.append(absent(label,peak is None))
+    else:
+        # The existing peak ledger reader sorts by actual timestamp and ID.
+        first,latest=peak.iloc[0],peak.iloc[-1]
+        rows.append({'Target':label,'Calendar reference¹':'—','First saved':first.Midpoint,
+                     'Latest saved':latest.Midpoint,'Shift²':_exec_shift(first.Midpoint,latest.Midpoint),
+                     'Latest issued (UTC)':str(latest['Recorded (UTC)'])[:10],
+                     'Status':str(latest.Model)+' · final peak unscored'})
+    return pd.DataFrame(rows)
+
+
+def _render_executive_cycle(signals, daily, fresh):
+    """Optional additional context; failure never hides the existing price/S/R."""
+    observed=executive_cycle_milestones(signals)
+    risk_now=persistence=None
+    try:
+        from macro_exit_intelligence import build_exit_risk
+        from macro_adaptive_timing import current_watch_persistence
+        risk=build_exit_risk(daily)
+        if risk.date.iloc[-1]!=pd.to_datetime(signals.date.iloc[-1],utc=True).tz_convert(None):
+            raise ValueError('Market-risk and signal candles disagree')
+        risk_now=risk.iloc[-1]
+        persistence=current_watch_persistence(risk)
+    except Exception:
+        # Keep the official legacy information available on partial failure.
+        risk_now=persistence=None
+    cards=executive_stage_cards(signals,observed,risk_now,persistence)
+    for col,title,item in zip(st.columns(4),('Accumulate','Recovery','Hold / monitor','Exit Watch'),cards):
+        with col: _card(title,item[0],item[2],item[1])
+    st.markdown('**Saved cycle forecast timing**')
+    official=peak=None
+    try:
+        from macro_adaptive_timing import _peak_history_credentials
+        credentials=_peak_history_credentials()
+    except Exception:
+        credentials=None
+    if credentials is not None:
+        try:
+            from macro_adaptive_ledger_view import read_issuances, summarize_issuances
+            official=summarize_issuances(read_issuances(*credentials),observed,signals.date.iloc[-1])
+        except Exception:
+            official=None
+        try:
+            from macro_adaptive_timing import read_peak_research_history, peak_research_history_rows
+            peak=peak_research_history_rows(read_peak_research_history(*credentials))
+        except Exception:
+            peak=None
+    st.dataframe(executive_recorded_timing(official,peak),hide_index=True,use_container_width=True)
+    st.caption('¹ Calendar reference from the first saved official issuance. ² Shift from first saved '
+               'to latest saved midpoint, not from the calendar reference. Peak research is separate '
+               'from official Exit Watch. Dates are recorded forecasts, not observed signals.')
+    if official is None or peak is None:
+        st.caption('An unavailable history source is not a missing issuance. Other dashboard sections remain usable.')
+    if not fresh:
+        st.caption('Observed status is limited to the displayed historical/stale candle. Saved dates remain unchanged.')
+
+
 def render_executive_overview(signals: pd.DataFrame, daily: pd.DataFrame, fresh: bool) -> None:
     st.subheader('Executive overview · BTC')
     try:
@@ -209,7 +367,7 @@ def render_executive_overview(signals: pd.DataFrame, daily: pd.DataFrame, fresh:
                ('Current completed-candle data' if v['fresh'] else 'Historical / stale candle — not live') +
                ' · Research classifications only')
     name,tone,explanation=v['primary'];color,bg=PALETTE[tone]
-    combined=explanation+' Market structure: '+v['structure'][0]+'. Recovery: '+v['recovery'][0]+'.'
+    combined=explanation+' Market structure: '+v['structure'][0]+'. '+v['structure'][2]+' Recovery: '+v['recovery'][0]+'.'
     st.markdown(
         '<div style="border-radius:14px;border:1px solid rgba(128,128,128,.25);'
         'border-left:6px solid '+color+';background:linear-gradient(90deg,'+bg+'88,transparent 70%);'
@@ -218,10 +376,15 @@ def render_executive_overview(signals: pd.DataFrame, daily: pd.DataFrame, fresh:
         '<div style="font-size:1.55rem;font-weight:850;color:'+color+'">'+escape(name)+'</div>'
         '<div style="font-size:.88rem;line-height:1.5">'+escape(combined)+'</div></div>',
         unsafe_allow_html=True)
-    for col,title,item in zip(st.columns(3),
-                             ('Market structure','Recovery confirmation','Cycle exit risk'),
-                             (v['structure'],v['recovery'],v['exit_risk'])):
-        with col: _card(title,item[0],item[2],item[1])
+    try:
+        _render_executive_cycle(signals,daily,fresh)
+    except (ValueError,KeyError,TypeError,IndexError,OverflowError):
+        # Keep the deployed overview if observed milestones are unavailable.
+        st.caption('Integrated cycle timing unavailable; showing existing assessments.')
+        for col,title,item in zip(st.columns(3),
+                                 ('Market structure','Recovery confirmation','Cycle exit risk'),
+                                 (v['structure'],v['recovery'],v['exit_risk'])):
+            with col: _card(title,item[0],item[2],item[1])
 
     st.markdown('**BTC price & support / resistance**')
     period = st.selectbox('S/R calculation time range (same selection as BTC dashboard)',
