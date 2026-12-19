@@ -1,4 +1,4 @@
-"""Phase 9L Step 10 — MANUAL, prospective evidence revision SHADOW ONLY.
+"""Phase 10A Step 2 — prospective evidence revision SHADOW ONLY.
 
 python macro_revision_shadow_job.py --dry-run   # GET records, no writes
 python macro_revision_shadow_job.py --save      # append ONLY eligible new decisions
@@ -7,6 +7,8 @@ python macro_revision_shadow_job.py --self-test
 The official adaptive issuance ledger is never modified. No backfill: only the
 latest fully verified completed UTC candle may be evaluated. The original
 Step 8 hypothesis and ±14-day limit remain unchanged.
+Select the latest official issuance BEFORE checking eligibility; never fall back
+to a superseded forecast while the latest one is waiting, resolved or expired.
 """
 from __future__ import annotations
 
@@ -24,6 +26,9 @@ ISSUANCE_TABLE = 'macro_adaptive_forecast_issuances'
 SHADOW_TABLE = 'macro_revision_shadow_decisions'
 MODEL = 'research_evidence_revision_v1'
 ISSUANCE_MODEL = 'macro_milestone_conditional_v1'
+CYCLE = 2026
+STAGES = ('Recovery buy', 'Exit watch')
+MIN_ISSUANCE_AGE_DAYS = 14
 
 
 def request(method, table, query=None, rows=None):
@@ -58,7 +63,7 @@ def request(method, table, query=None, rows=None):
 def get_issuances():
     rows=request('GET', ISSUANCE_TABLE, {
         'select':'id,candidate_key,model_kind,asset,cycle,stage,issued_at_utc,asof_candle_utc,predecessor_candle_utc,earliest_utc,middle_utc,latest_utc',
-        'model_kind':f'eq.{ISSUANCE_MODEL}', 'asset':'eq.BTC', 'cycle':'eq.2026',
+        'model_kind':f'eq.{ISSUANCE_MODEL}', 'asset':'eq.BTC', 'cycle':f'eq.{CYCLE}',
         'order':'issued_at_utc.asc,id.asc', 'limit':'200',
     })
     if len(rows)>=200:
@@ -86,27 +91,64 @@ def _day(value):
     return t.normalize()
 
 
-def eligible_forecasts(issuances, observed, asof):
-    """Only the latest official issuance per stage, strictly prospective and unresolved."""
-    by_stage={}
+def eligible_forecasts(issuances, observed, asof, *, log_skips=False):
+    """Choose the latest official issuance per stage, THEN check eligibility.
+
+    A newer issuance supersedes older records even during its 14-day waiting
+    period. Never fall back to an older eligible row if the latest is ineligible.
+    The official ledger is read-only; eligibility uses the fetched ledger.
+    """
+    asof = _day(asof)
+    if asof is None:
+        raise RuntimeError('Missing as-of candle for revision eligibility')
+
+    # Pass 1: identify the current official issuance for each independent stage.
+    # Do not filter on age, source candle, outcome or end of forecast window yet.
+    by_stage = {}
     for rec in issuances:
-        if rec.get('model_kind') != ISSUANCE_MODEL or rec.get('asset') != 'BTC':
+        if (rec.get('model_kind') != ISSUANCE_MODEL
+                or rec.get('asset') != 'BTC'
+                or rec.get('cycle') != CYCLE
+                or rec.get('stage') not in STAGES):
             continue
-        stage=rec['stage']
-        issued=_day(rec['issued_at_utc'])
-        source=_day(rec['asof_candle_utc'])
-        if issued is None or source is None or asof <= issued or asof <= source:
+        issued_at = pd.Timestamp(rec['issued_at_utc'])
+        if pd.isna(issued_at) or issued_at.tzinfo is None:
+            raise RuntimeError('Official issuance timestamp missing or timezone-naive')
+        ordering = (issued_at.tz_convert('UTC'), int(rec['id']))
+        stage = rec['stage']
+        if stage not in by_stage or ordering > by_stage[stage][0]:
+            by_stage[stage] = (ordering, rec)
+
+    # Pass 2: apply the unchanged prospective gates only to those records.
+    eligible = []
+    for stage in STAGES:
+        if stage not in by_stage:
+            if log_skips:
+                print(f'REVISION_ELIGIBILITY: stage={stage} status=NO_OFFICIAL_ISSUANCE')
             continue
-        if asof < issued+pd.Timedelta(days=14):
-            continue
-        if observed.get(stage) is not None and _day(observed[stage]) <= asof:
-            continue
-        if asof > _day(rec['latest_utc']):
-            continue
-        old=by_stage.get(stage)
-        if old is None or (pd.Timestamp(rec['issued_at_utc']),int(rec['id'])) > (pd.Timestamp(old['issued_at_utc']),int(old['id'])):
-            by_stage[stage]=rec
-    return list(by_stage.values())
+        _, rec = by_stage[stage]
+        issued = _day(rec['issued_at_utc'])
+        source = _day(rec['asof_candle_utc'])
+        window_end = _day(rec['latest_utc'])
+        target = _day(observed.get(stage))
+        if source is None or window_end is None:
+            raise RuntimeError(f'Invalid official issuance dates: id={rec["id"]}')
+        first_possible = issued + pd.Timedelta(days=MIN_ISSUANCE_AGE_DAYS)
+        if target is not None and target <= asof:
+            status = 'TARGET_ALREADY_OBSERVED'
+        elif asof > window_end:
+            status = 'FORECAST_WINDOW_EXPIRED'
+        elif asof <= issued or asof <= source:
+            status = 'NOT_YET_PROSPECTIVE'
+        elif asof < first_possible:
+            status = 'WAITING_14_DAYS'
+        else:
+            status = 'ELIGIBLE'
+            eligible.append(rec)
+        if log_skips:
+            print(f'REVISION_ELIGIBILITY: stage={stage} issuance={rec["id"]} '
+                  f'status={status} first_possible_candle={first_possible.date()}')
+    return eligible
 
 
 def build_decision(record, proposal, asof):
@@ -184,7 +226,7 @@ def run(save=False, now=None, price_loader=None, dashboard_loader=None,
     issuances=(issuance_loader or get_issuances)()
     prior=(shadow_loader or get_decisions)()
     candidates=[]
-    for record in eligible_forecasts(issuances,observed,asof):
+    for record in eligible_forecasts(issuances,observed,asof,log_skips=True):
         proposal=propose(record,signals,asof,require_prospective=True)
         if proposal['Evidence']=='Insufficient':
             print(f'SKIP_INCOMPLETE_EVIDENCE: issuance {record["id"]}')
@@ -212,9 +254,8 @@ def run(save=False, now=None, price_loader=None, dashboard_loader=None,
 
 
 def self_test():
-    import copy
     record={
-        'id':1,'model_kind':ISSUANCE_MODEL,'asset':'BTC','stage':'Recovery buy',
+        'id':1,'model_kind':ISSUANCE_MODEL,'asset':'BTC','cycle':CYCLE,'stage':'Recovery buy',
         'issued_at_utc':'2026-12-18T17:26:24+00:00','asof_candle_utc':'2026-12-17',
         'earliest_utc':'2027-01-28','middle_utc':'2027-03-05','latest_utc':'2027-03-11',
     }
@@ -222,6 +263,41 @@ def self_test():
     assert len(eligible_forecasts([record],{},asof))==1
     assert eligible_forecasts([record],{},pd.Timestamp('2026-12-31'))==[]
     assert eligible_forecasts([record],{'Recovery buy':'2026-12-29'},asof)==[]
+
+    # The actual first possible shadow candle for the Dec 18 official forecast.
+    assert eligible_forecasts([record], {}, pd.Timestamp('2027-01-01')) == [record]
+
+    # A superseding issuance is NOT eligible yet. The older one would pass the
+    # original eligibility checks, but must not receive another shadow decision.
+    newer = dict(record, id=2, issued_at_utc='2027-01-02T18:00:00+00:00',
+                 asof_candle_utc='2027-01-01', middle_utc='2027-03-10')
+    assert eligible_forecasts([record, newer], {}, asof) == []
+    assert eligible_forecasts([newer, record], {}, asof) == []  # input order irrelevant
+    assert eligible_forecasts([record, newer], {}, pd.Timestamp('2027-01-15')) == []
+    assert eligible_forecasts([record, newer], {}, pd.Timestamp('2027-01-16')) == [newer]
+    assert eligible_forecasts([record, newer], {}, pd.Timestamp('2027-01-01')) == []
+    assert eligible_forecasts([record, newer], {'Recovery buy':'2027-01-16'},
+                              pd.Timestamp('2027-01-16')) == []
+    expired = dict(newer, earliest_utc='2027-01-05', middle_utc='2027-01-10',
+                   latest_utc='2027-01-15')
+    assert eligible_forecasts([record, expired], {}, pd.Timestamp('2027-01-16')) == []
+    assert eligible_forecasts([record], {}, pd.Timestamp('2027-03-11')) == [record]
+    assert eligible_forecasts([record], {}, pd.Timestamp('2027-03-12')) == []
+
+    # Recovery and Exit are independent; a waiting recovery cannot block an
+    # otherwise eligible Exit issuance in the eligibility selector.
+    exit_record = dict(record, id=3, stage='Exit watch')
+    assert eligible_forecasts([record, newer, exit_record], {}, asof) == [exit_record]
+    assert eligible_forecasts([record, dict(newer, cycle=2030)], {}, asof) == [record]
+    assert eligible_forecasts([record, dict(newer, asset='ETH')], {}, asof) == [record]
+    assert eligible_forecasts([record, dict(newer, model_kind='other')], {}, asof) == [record]
+    assert eligible_forecasts([record], {'Recovery buy':pd.NaT}, asof) == [record]
+    assert eligible_forecasts([], {}, asof) == []
+
+    # Server timestamp first, stable ID tie-break second.
+    tied = dict(record, id=4)
+    assert eligible_forecasts([tied, record], {}, asof) == [tied]
+    assert eligible_forecasts([record, tied], {}, asof) == [tied]
     example={
         'Stage':'Recovery buy','Saved issuance ID':1,'Saved midpoint':'2027-03-05',
         'Evidence':'Weakening','Proposed shift (days)':14,
@@ -244,6 +320,7 @@ def self_test():
     except RuntimeError:
         pass
     print('Step 10 synthetic deduplication, eligibility and revision guards passed')
+    print('Phase 10A Step 2 supersession and 14-day boundary tests passed')
 
 
 if __name__=='__main__':
