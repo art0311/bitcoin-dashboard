@@ -36,7 +36,7 @@ from macro_exit_recovery_validation import evaluate_recovery_checkpoint_timing, 
 from macro_exit_recovery_balance import evaluate_recovery_balance
 from macro_exit_recovery_step20 import evaluate_step20
 from macro_exit_recovery_step21 import evaluate_step21
-from macro_executive_overview import render_executive_overview
+from macro_executive_overview import render_executive_overview, render_executive_research
 from macro_adaptive_timing import render_adaptive_timing
 from macro_forecast_revision_audit import render_forecast_revision_audit
 from macro_adaptive_ledger_view import render_adaptive_ledger
@@ -2564,14 +2564,29 @@ def main():
     else: st.warning(f'Historical snapshot through {latest.date:%Y-%m-%d} UTC — not live market data. Source prices have not been independently cross-validated. Scores are not probabilities or trade instructions.')
     st.metric('BTC last completed UTC close' if fresh else 'BTC historical close',
               f'${latest.close:,.2f}')
-    # Primary signals appear immediately after price; all calendar options remain available.
+    # Phase 10E Step 3: executive visuals always load. Detailed research
+    # only renders on request, so existing expanders are never nested.
+    current_signals=None
+    executive_details=None
     try:
         current_signals=adaptive_signals(d)
-        render_executive_overview(current_signals,d,fresh)
-        with st.expander('Existing cycle assessment & AI forecasts'):
-            render_decision_overview(current_signals,d,fresh)
+        executive_details=render_executive_overview(current_signals,d,fresh,defer_details=True)
     except (ValueError,KeyError,TypeError,IndexError) as exc:
         st.warning(f'Cycle assessment unavailable: {exc}')
+
+    show_research=st.checkbox('Detailed Research & Forecast History',value=False,
+                              key='macro_show_detailed_research',
+                              help='Show all saved forecast history, technical indicators, historical comparisons, AI research and strategy simulations.')
+    if not show_research:
+        return
+
+    render_executive_research(executive_details)
+    if current_signals is not None:
+        try:
+            with st.expander('Existing cycle assessment & AI forecasts'):
+                render_decision_overview(current_signals,d,fresh)
+        except (ValueError,KeyError,TypeError,IndexError) as exc:
+            st.warning(f'Cycle assessment unavailable: {exc}')
     with st.expander('Technical indicator details (accumulation, distribution, RSI and drawdown)'):
         cols=st.columns(3)
         for col,label,key in zip(cols,['Accumulation','Distribution','Recovery strength'],
