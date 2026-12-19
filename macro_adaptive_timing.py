@@ -832,6 +832,200 @@ def _render_peak_research_history(last):
                    'unchanged daily runs do not create another issuance. History is cached for five minutes.')
 
 
+# Phase 10D Step 1. Freeze the comparison before scoring. The 180-day
+# warning horizon is the existing Phase 9K evaluation horizon, not fitted
+# to these outcomes. Calendar proximity alone never creates a warning.
+EXIT_CONTEXT_LEAD_DAYS = 180
+
+
+def peak_context_timeline(dates, start, recovery, halving, train):
+    """Daily as-of analogs with the unchanged Step 4 staged model rules.
+
+    Training data must already be restricted to cycles completed by the
+    target midterm. Milestone dates are used only on/after their own candle.
+    The target cycle's closing prices/peak are NOT inputs to this function.
+    """
+    days = pd.DatetimeIndex(dates)
+    start = _date(start)
+    if (days.empty or not days.equals(pd.date_range(days[0], days[-1], freq='D'))
+            or days[0] < start):
+        raise ValueError('Exit context requires contiguous cycle candle dates')
+    if len(train) < 2 or train.Cycle.duplicated().any() or not train['Cycle end (exclusive)'].le(start).all():
+        raise ValueError('Exit context requires two earlier completed training cycles')
+    anchors = {'Midterm': start, 'Recovery Buy': recovery, 'Halving': halving}
+    for key in ('Recovery Buy', 'Halving'):
+        if pd.notna(anchors[key]):
+            anchors[key] = _date(anchors[key])
+            if anchors[key] < start:
+                raise ValueError('Exit context observed anchor precedes cycle')
+    r, h = anchors['Recovery Buy'], anchors['Halving']
+    out = pd.DataFrame({'date': days})
+    out['Model'] = ''
+    for col in ('Earliest', 'Midpoint', 'Latest'):
+        out[col] = pd.NaT
+    # Exactly the Step 4 model priority: midterm -> observed recovery ->
+    # actual halving alone, or recovery + halving if ordered.
+    stages = [('Midterm only', ('Midterm',), start)]
+    if pd.notna(r):
+        stages.append(('Recovery only', ('Recovery Buy',), r))
+    if pd.notna(h):
+        stages.append(('Halving only', ('Halving',), h))
+        if pd.notna(r) and r < h:
+            stages.append(('Recovery + halving', ('Recovery Buy', 'Halving'), h))
+    for name, used, milestone in stages:
+        mask = out.date.ge(milestone)
+        # Later recovery after a halving must not supersede the halving.
+        if name == 'Recovery only' and pd.notna(h):
+            mask &= out.date.lt(h)
+        individual, paired = [], []
+        for key in used:
+            offsets = pd.to_numeric(train[key+' lag (days)'], errors='raise')
+            if not np.isfinite(offsets).all() or offsets.le(0).any() or not offsets.mod(1).eq(0).all():
+                raise ValueError('Invalid exit context training lags')
+            individual.append((anchors[key]-start).days + int(np.median(offsets)))
+            paired.append((anchors[key]-start).days + offsets.to_numpy(dtype=int))
+        midpoint = start + pd.Timedelta(days=sum(individual)//len(individual))
+        analog = np.sum(paired, axis=0)//len(used)
+        out.loc[mask, 'Model'] = name
+        out.loc[mask, 'Earliest'] = start + pd.Timedelta(days=int(analog.min()))
+        out.loc[mask, 'Midpoint'] = midpoint
+        out.loc[mask, 'Latest'] = start + pd.Timedelta(days=int(analog.max()))
+    out['Monitor from'] = out.Midpoint-pd.Timedelta(days=EXIT_CONTEXT_LEAD_DAYS)
+    out['Calendar context'] = np.select(
+        [out.date.lt(out['Monitor from']), out.date.gt(out.Latest)],
+        ['Before monitoring window', 'After analog range'],
+        default='Within monitoring window')
+    out['Calendar aligned'] = out.date.between(out['Monitor from'], out.Latest)
+    return out
+
+
+def exit_context_replay(risk, audit, lags):
+    """Matched chronological comparison of unchanged Step 1 exit WATCH states.
+
+    Episode entries count false->true transitions (including a first cycle
+    candle already active). Near-peak active days also count persistent states
+    that entered earlier. The hindsight peak is a scoring label only.
+    """
+    required = {'date', 'exit_watch_confirmed'}
+    if not required.issubset(risk.columns):
+        raise ValueError('Existing exit risk state unavailable')
+    bounds = {int(start.year): (start, end)
+              for start, end in zip(EXIT_AUDIT_BOUNDS[:-1], EXIT_AUDIT_BOUNDS[1:])}
+    summaries, coverage = [], []
+    for _, target in audit.sort_values('Cycle').iterrows():
+        cycle = int(target.Cycle)
+        if cycle not in bounds:
+            continue
+        start, end = bounds[cycle]
+        train = lags.loc[lags['Cycle end (exclusive)'].le(start)].sort_values('Cycle')
+        training = ', '.join(str(int(y)) for y in train.Cycle) or 'None'
+        if len(train) < 2:
+            coverage.append({'Cycle': cycle, 'Earlier training cycles': training, 'Status': 'Insufficient earlier cycles'})
+            continue
+        section = risk.loc[risk.date.ge(start) & risk.date.lt(end)].reset_index(drop=True)
+        expected = pd.date_range(start, end-pd.Timedelta(days=1))
+        if (not pd.DatetimeIndex(section.date).equals(expected)
+                or section.exit_watch_confirmed.isna().any()
+                or not section.exit_watch_confirmed.isin([True, False]).all()):
+            coverage.append({'Cycle': cycle, 'Earlier training cycles': training, 'Status': 'Incomplete risk evidence'})
+            continue
+        peak = _date(target['Peak close date (hindsight)'])
+        if pd.isna(peak) or not start <= peak < end:
+            coverage.append({'Cycle': cycle, 'Earlier training cycles': training, 'Status': 'Missing completed-cycle peak'})
+            continue
+        timeline = peak_context_timeline(section.date, start, target['First recovery'],
+                                         PEAK_HALVINGS.get(cycle, pd.NaT), train)
+        active = section.exit_watch_confirmed.astype(bool)
+        near = section.date.between(peak-pd.Timedelta(days=EXIT_CONTEXT_LEAD_DAYS), peak)
+        early = section.date.lt(peak-pd.Timedelta(days=EXIT_CONTEXT_LEAD_DAYS))
+        late = section.date.gt(peak)
+        for label, state in (
+            ('Market evidence alone', active),
+            ('Evidence + calendar context', active & timeline['Calendar aligned']),
+        ):
+            entries = state & ~state.shift(1, fill_value=False)
+            near_entries = section.loc[entries & near, 'date']
+            summaries.append({
+                'Cycle': cycle, 'Research comparison': label,
+                'Warning episodes': int(entries.sum()),
+                'Early entries': int((entries & early).sum()),
+                'Near-peak entries': int((entries & near).sum()),
+                'Post-peak entries': int((entries & late).sum()),
+                'Near-peak active days': int((state & near).sum()),
+                'First near-peak entry lead (days)': int((peak-near_entries.iloc[0]).days) if len(near_entries) else None,
+                'Any near-peak warning': bool((state & near).any()),
+            })
+        coverage.append({'Cycle': cycle, 'Earlier training cycles': training, 'Status': 'Evaluated'})
+    return pd.DataFrame(summaries), pd.DataFrame(coverage)
+
+
+def _render_exit_calendar_context(signals, history, last, fresh):
+    with st.expander('Phase 10D Step 1 — Exit risk and peak timing alignment (research only)'):
+        st.caption('Unchanged Phase 9K Step 1 confirmed exit-risk state, compared with a fixed monitoring '
+                   'window from 180 days before the available research peak midpoint through the upper '
+                   'historical analog date. The window alone is not a warning; warnings outside it '
+                   'remain valid observations of the existing rule. No signal or forecast changes.')
+        try:
+            from macro_cycle_live import HALVINGS
+            from macro_exit_intelligence import build_exit_risk
+            last = _date(last)
+            observed = signals.loc[pd.to_datetime(signals.date, utc=True).dt.tz_convert(None).le(last)]
+            risk = build_exit_risk(observed)
+            if risk.date.iloc[-1] != last:
+                raise ValueError('Latest risk candle differs from the completed source candle')
+            audit, incomplete = exit_timing_coverage(observed, history)
+            lags, _, _, _ = peak_anchor_research(audit)
+            outlook = current_peak_outlook(observed, lags, last, HALVINGS, fresh)
+            training = lags.loc[lags['Cycle end (exclusive)'].le(BASE)
+                                & lags['Midterm'].le(lags['Recovery Buy'])
+                                & lags['Recovery Buy'].lt(lags['Halving'])]
+            timeline = peak_context_timeline(pd.date_range(BASE, last), BASE,
+                                             outlook['recovery'], outlook['halving'], training)
+            current = timeline.iloc[-1]
+            chosen = outlook['rows'].loc[outlook['rows']['Current research candidate']].iloc[0]
+            if (current.Model != chosen.Model or current.Midpoint != chosen['Analog midpoint']
+                    or current.Earliest != chosen['Historical earliest'] or current.Latest != chosen['Historical latest']):
+                raise ValueError('Exit context differs from the existing peak analog')
+            replay, coverage = exit_context_replay(risk, audit, lags.loc[
+                lags['Midterm'].le(lags['Recovery Buy']) & lags['Recovery Buy'].lt(lags['Halving'])])
+        except (ImportError, ValueError, TypeError, KeyError, IndexError, OverflowError) as exc:
+            st.warning('Exit timing alignment unavailable: ' + str(exc))
+            return
+        now = risk.iloc[-1]
+        confirmed = bool(now.exit_watch_confirmed)
+        aligned = bool(current['Calendar aligned'])
+        agreement = ('Confirmed watch within window' if confirmed and aligned else
+                     'Confirmed watch outside window' if confirmed else 'No confirmed mature exit watch')
+        cols = st.columns(3)
+        cols[0].metric('Existing market-risk state', str(now.exit_risk_state))
+        cols[1].metric('Calendar context', str(current['Calendar context']))
+        cols[2].metric('Current alignment', agreement)
+        st.caption(f"As of completed UTC candle {last:%Y-%m-%d}. {current.Model} research monitoring window: "
+                   f"{current['Monitor from']:%Y-%m-%d} – {current.Latest:%Y-%m-%d}. "
+                   'Market-risk state is unchanged regardless of this date range.')
+        if not fresh:
+            st.warning('Candle freshness not verified; the displayed alignment is historical, not a current assessment.')
+        st.markdown('**Chronological replay — earlier completed cycles only**')
+        if coverage.empty:
+            st.info('No completed cycles available for this comparison.')
+        else:
+            st.dataframe(coverage, hide_index=True, use_container_width=True)
+        if replay.empty:
+            st.info('No eligible chronological comparison with at least two earlier training cycles.')
+        else:
+            st.dataframe(replay, hide_index=True, use_container_width=True)
+            st.caption('Near-peak means the 180 days before and including the final hindsight peak. '
+                       'Early/post-peak entries are not automatically false alerts; near-peak active days '
+                       'include watches already active at the start of that period. A calendar-aligned '
+                       'episode can begin simply because its timing window opens while a market '
+                       'warning is already active; it is not necessarily a NEW market warning.')
+        if incomplete:
+            st.caption('Incomplete source cycles, excluded: ' + ', '.join(map(str, incomplete)) + '.')
+        st.warning('Very small, previously studied sample. Chronological replay avoids using future '
+                   'training cycles, but does not establish independent validation. Calendar alignment '
+                   'is a research comparison, not a new Exit Watch rule or a trading instruction.')
+
+
 def render_adaptive_timing(signals, history, windows, observed, last, fresh):
     """Render separate experimental forecast; original chart/snapshots not modified."""
     st.markdown('### Adaptive cycle outlook — milestones vs. fixed dates')
@@ -873,6 +1067,7 @@ def render_adaptive_timing(signals, history, windows, observed, last, fresh):
         st.dataframe(display,hide_index=True,use_container_width=True)
     _render_current_peak_outlook(signals, history, last, fresh)
     _render_peak_research_history(last)
+    _render_exit_calendar_context(signals, history, last, fresh)
     errors=leave_one_cycle_out(history)
     with st.expander('Retrospective timing-error audit — fixed vs milestone conditioned'):
         if errors.empty:
