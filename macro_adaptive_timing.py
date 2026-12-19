@@ -7,6 +7,12 @@ not out-of-sample validation of the user-researched strategy.
 """
 from __future__ import annotations
 
+import json
+import os
+from urllib.error import HTTPError, URLError
+from urllib.parse import urlencode
+from urllib.request import Request, urlopen
+
 import numpy as np
 import pandas as pd
 import plotly.graph_objects as go
@@ -651,6 +657,181 @@ def _render_current_peak_outlook(signals, history, last, fresh):
                'No database writes or official forecast issuance.')
 
 
+# Phase 10C Step 6: display the actual, separately recorded research
+# issuances. Never reconstruct a missing issuance from today's analog.
+PEAK_LEDGER_TABLE = 'macro_peak_research_issuances'
+PEAK_LEDGER_MODEL = 'peak_milestone_research_v1'
+PEAK_LEDGER_VARIANTS = {
+    'midterm_only': 'Midterm only',
+    'recovery_only': 'Recovery only',
+    'halving_only': 'Halving only',
+    'recovery_halving': 'Recovery + halving',
+}
+PEAK_LEDGER_COLUMNS = (
+    'id', 'asset', 'cycle', 'model_kind', 'variant', 'issued_at_utc',
+    'asof_candle_utc', 'midterm_anchor_utc', 'recovery_anchor_utc',
+    'halving_anchor_utc', 'earliest_utc', 'middle_utc', 'latest_utc',
+    'training_cycles', 'midterm_lags_days', 'recovery_lags_days', 'halving_lags_days',
+)
+
+
+def _peak_history_credentials():
+    """Reuse the existing macro page's server-side connection settings."""
+    base = os.environ.get('MACRO_SUPABASE_URL')
+    key = os.environ.get('MACRO_SUPABASE_READ_KEY')
+    if not base or not key:
+        try:
+            sec = st.secrets
+            base = base or sec.get('MACRO_SUPABASE_URL') or sec.get('SUPABASE_URL')
+            key = key or sec.get('MACRO_SUPABASE_READ_KEY')
+        except Exception:
+            # This optional section must not interrupt the macro dashboard
+            # if secrets are unavailable; never display their contents.
+            return None
+    return (str(base), str(key)) if base and key else None
+
+
+@st.cache_data(ttl=300, show_spinner=False)
+def read_peak_research_history(base_url, secret_key):
+    """One server-side GET, no writes, using the existing macro read key."""
+    if not base_url.startswith('https://') or not secret_key:
+        raise ValueError('Missing valid server-side Supabase settings.')
+    query = urlencode({'select': ','.join(PEAK_LEDGER_COLUMNS),
+                       'asset': 'eq.BTC', 'cycle': 'eq.2026',
+                       'model_kind': 'eq.' + PEAK_LEDGER_MODEL,
+                       'order': 'issued_at_utc.asc,id.asc',
+                       'limit': '5'})
+    url = f"{base_url.rstrip('/')}/rest/v1/{PEAK_LEDGER_TABLE}?{query}"
+    request = Request(url, headers={'apikey': secret_key,
+                                  'Authorization': f'Bearer {secret_key}',
+                                  'Accept': 'application/json'}, method='GET')
+    try:
+        with urlopen(request, timeout=10) as response:
+            records = json.load(response)
+    except (HTTPError, URLError, TimeoutError, OSError, ValueError) as exc:
+        raise RuntimeError('Peak research history read failed. Check the existing macro read key and SELECT access.') from exc
+    if not isinstance(records, list):
+        raise ValueError('Unexpected peak research history response.')
+    return records
+
+
+def peak_research_history_rows(records):
+    """Validate frozen V1 rows and compare actual recorded midpoints.
+
+    A date change is not an accuracy improvement. The first and latest rows
+    are ordered by actual UTC recording time, then ID, not the live analog.
+    """
+    if not isinstance(records, list) or len(records) > len(PEAK_LEDGER_VARIANTS):
+        raise ValueError('Unexpected number of V1 peak research records.')
+    if not records:
+        return pd.DataFrame()
+    if any(not isinstance(r, dict) or not set(PEAK_LEDGER_COLUMNS).issubset(r) for r in records):
+        raise ValueError('Peak research history is missing required fields.')
+    frame = pd.DataFrame(records, columns=PEAK_LEDGER_COLUMNS)
+    if (not frame.asset.eq('BTC').all() or not frame.cycle.eq(2026).all()
+            or not frame.model_kind.eq(PEAK_LEDGER_MODEL).all()
+            or not frame.variant.isin(PEAK_LEDGER_VARIANTS).all()
+            or frame.variant.duplicated().any() or frame.id.duplicated().any()):
+        raise ValueError('Unexpected or duplicate peak research records.')
+    if any(type(r['id']) is not int or r['id'] <= 0 for r in records):
+        raise ValueError('Invalid peak research record ID.')
+    frozen = {
+        'training_cycles': [2014, 2018, 2022],
+        'midterm_lags_days': [1138, 1098, 1063],
+        'recovery_lags_days': [1019, 977, 996],
+        'halving_lags_days': [525, 546, 534],
+    }
+    if any(r[field] != values for r in records for field, values in frozen.items()):
+        raise ValueError('Peak research V1 training inputs do not match the frozen model.')
+    # PostgREST timestamps may have different fractional-second precision.
+    issued = pd.to_datetime(frame.issued_at_utc.map(
+        lambda value: pd.to_datetime(value, utc=True, errors='raise')), utc=True)
+    frame['issued_at_utc'] = issued
+    required_dates = ('asof_candle_utc', 'midterm_anchor_utc', 'earliest_utc', 'middle_utc', 'latest_utc')
+    for field in (*required_dates, 'recovery_anchor_utc', 'halving_anchor_utc'):
+        frame[field] = pd.to_datetime(frame[field], format='%Y-%m-%d', errors='raise')
+    if frame[list(required_dates) + ['issued_at_utc']].isna().any().any():
+        raise ValueError('Peak research history contains missing required dates.')
+    issued_date = issued.dt.tz_convert(None).dt.normalize()
+    if not (frame.midterm_anchor_utc.eq(BASE)
+            & frame.asof_candle_utc.ge(BASE)
+            & frame.asof_candle_utc.eq(issued_date-pd.Timedelta(days=1))
+            & frame.earliest_utc.gt(issued_date)
+            & frame.earliest_utc.le(frame.middle_utc)
+            & frame.middle_utc.le(frame.latest_utc)
+            & frame.latest_utc.lt(PEAK_CURRENT_END)).all():
+        raise ValueError('Peak research history has invalid prospective dates.')
+    for row in frame.itertuples(index=False):
+        recovery = row.recovery_anchor_utc
+        halving = row.halving_anchor_utc
+        has_recovery, has_halving = pd.notna(recovery), pd.notna(halving)
+        if ((has_recovery, has_halving) != {
+                'midterm_only': (False, False), 'recovery_only': (True, False),
+                'halving_only': (False, True), 'recovery_halving': (True, True),
+            }[row.variant]
+                or (has_recovery and not BASE <= recovery <= row.asof_candle_utc)
+                or (has_halving and not BASE <= halving <= row.asof_candle_utc)
+                or (has_recovery and has_halving and recovery >= halving)):
+            raise ValueError('Peak research row has inconsistent observed anchors.')
+    frame = frame.sort_values(['issued_at_utc', 'id']).reset_index(drop=True)
+    first = frame.middle_utc.iloc[0]
+    out = pd.DataFrame({
+        'ID': frame.id,
+        'Recorded (UTC)': frame.issued_at_utc.dt.strftime('%Y-%m-%d %H:%M:%S'),
+        'Source candle (UTC)': frame.asof_candle_utc.dt.strftime('%Y-%m-%d'),
+        'Model': frame.variant.map(PEAK_LEDGER_VARIANTS),
+        'Recovery anchor': frame.recovery_anchor_utc.dt.strftime('%Y-%m-%d').fillna('—'),
+        'Halving anchor': frame.halving_anchor_utc.dt.strftime('%Y-%m-%d').fillna('—'),
+        'Earliest': frame.earliest_utc.dt.strftime('%Y-%m-%d'),
+        'Midpoint': frame.middle_utc.dt.strftime('%Y-%m-%d'),
+        'Latest': frame.latest_utc.dt.strftime('%Y-%m-%d'),
+        'Shift vs first (days)': (frame.middle_utc-first).dt.days,
+    })
+    return out
+
+
+def _render_peak_research_history(last):
+    """Optional history display; independent of current candidate generation."""
+    with st.expander('Phase 10C Step 6 — Recorded peak forecast history (research only)'):
+        st.caption('Actual append-only issuances from Supabase, not recomputed daily estimates. '
+                   'Separate from official Recovery Buy and Exit Watch forecasts.')
+        credentials = _peak_history_credentials()
+        if credentials is None:
+            st.info('Peak research history requires the existing server-side macro history connection.')
+            return
+        try:
+            history = peak_research_history_rows(read_peak_research_history(*credentials))
+        except Exception:
+            # Fail locally without interrupting the rest of the dashboard or
+            # exposing credentials, request URLs, or server error payloads.
+            st.warning('Peak research history unavailable. Verify the existing macro history connection '
+                       'and SELECT access to the peak research table.')
+            return
+        if history.empty:
+            st.info('No prospective peak research forecasts have been recorded yet.')
+            return
+        first, latest = history.iloc[0], history.iloc[-1]
+        shift = int(latest['Shift vs first (days)'])
+        cols = st.columns(3)
+        cols[0].metric('Recorded forecasts', len(history))
+        cols[1].metric('First recorded midpoint', f"{pd.Timestamp(first.Midpoint):%b %d, %Y}")
+        cols[2].metric('Latest recorded midpoint', f"{pd.Timestamp(latest.Midpoint):%b %d, %Y}")
+        change = 'No change' if shift == 0 else f"{abs(shift)} days {'later' if shift > 0 else 'earlier'}"
+        st.caption(f"Latest recorded model: {latest.Model}. Change from first recorded midpoint: {change}. "
+                   'A changed date is not evidence of improved accuracy.')
+        st.dataframe(history, hide_index=True, use_container_width=True)
+        # The final maximum closing price cannot be identified from a
+        # still-open cycle. Do not score against a running high.
+        if _date(last) < PEAK_CURRENT_END-pd.Timedelta(days=1):
+            st.caption('Accuracy pending: the earliest highest daily BTC close in the fixed '
+                       '2026-11-03 through 2030-11-04 UTC cycle is only known after that cycle completes.')
+        else:
+            st.caption('The fixed cycle has reached its final candle. Accuracy requires a separate '
+                       'verified complete-cycle scoring audit; it is not calculated in this history view.')
+        st.caption('Read-only. Up to four distinct V1 milestone variants can be recorded; '
+                   'unchanged daily runs do not create another issuance. History is cached for five minutes.')
+
+
 def render_adaptive_timing(signals, history, windows, observed, last, fresh):
     """Render separate experimental forecast; original chart/snapshots not modified."""
     st.markdown('### Adaptive cycle outlook — milestones vs. fixed dates')
@@ -691,6 +872,7 @@ def render_adaptive_timing(signals, history, windows, observed, last, fresh):
                       'Adaptive earliest','Adaptive midpoint','Adaptive latest','Historical pairs','Observed target','Status']].copy()
         st.dataframe(display,hide_index=True,use_container_width=True)
     _render_current_peak_outlook(signals, history, last, fresh)
+    _render_peak_research_history(last)
     errors=leave_one_cycle_out(history)
     with st.expander('Retrospective timing-error audit — fixed vs milestone conditioned'):
         if errors.empty:
