@@ -10,6 +10,7 @@ on:
       - 'macro_cycle_snapshot_job.py'
       - 'macro_cycle_live.py'
       - 'pages/Macro_Cycle_Intelligence.py'
+      - 'pages/0_Macro_Cycle_Intelligence.py'
       - '.github/workflows/macro-cycle-snapshot-preflight.yml'
   workflow_dispatch:
     inputs:
@@ -46,7 +47,9 @@ jobs:
       - name: Install dependencies
         run: python -m pip install --disable-pip-version-check pandas numpy plotly streamlit scikit-learn yfinance
       - name: Compile job and dashboard
-        run: python -m py_compile macro_cycle_snapshot_job.py macro_cycle_live.py pages/Macro_Cycle_Intelligence.py
+        run: |
+          page="$(python -c "from macro_cycle_snapshot_job import dashboard_page_path; print(dashboard_page_path())")"
+          python -m py_compile macro_cycle_snapshot_job.py macro_cycle_live.py "$page"
 
       - name: Dry-run preview (no database writes)
         if: github.event_name != 'workflow_dispatch' || inputs.mode == 'dry_run'
