@@ -812,61 +812,124 @@ if has_data(btc, ["Close"]):
 
 
 # -----------------------------
-# Header + Top Metrics (includes nearest S/R)
+# Executive market overview (presentation only)
 # -----------------------------
-st.title(f"📊 {ASSET_NAME} Live Dashboard")
-st.caption(f"Last updated: {datetime.utcnow().strftime('%Y-%m-%d %H:%M UTC')}")
-
-metric_cols = st.columns(9)
-col1, col2, col3, col4, col5, col6, col7, col8, col9 = metric_cols
-
-regime = "Unknown"
-dist = None
-
-if has_data(btc, ["Close"]) and len(btc) >= 2:
-    price = float(btc["Close"].iloc[-1])
-    prev = float(btc["Close"].iloc[-2])
-    change = (price - prev) / prev * 100 if prev != 0 else 0.0
-
-    col1.metric(f"{ASSET_TICKER} Price", f"${price:,.0f}", f"{change:.2f}%")
-
-    s1 = safe_last(btc["SMA_short"])
-    s2 = safe_last(btc["SMA_medium"])
-    s3 = safe_last(btc["SMA_long"])
-    col2.metric("SMA Short", f"${s1:,.0f}" if s1 is not None else "N/A")
-    col3.metric("SMA Medium", f"${s2:,.0f}" if s2 is not None else "N/A")
-    col4.metric("SMA Long", f"${s3:,.0f}" if s3 is not None else "N/A")
-
-    regime, emoji, _ = market_regime(btc)
-    col5.metric("Market Regime", f"{emoji} {regime}")
-
-    dist = distance_from_sma_long_pct(btc)
-    col6.metric("Dist vs SMA Long", f"{dist:+.1f}%" if dist is not None else "N/A")
-
-    score, score_label = market_strength_score(btc)
-    col7.metric("Strength Score", f"{score}/100" if score is not None else "N/A", score_label)
-
+def executive_market_cards(btc, supports, resistances, period):
+    """Reformat existing metrics without changing the underlying signals."""
+    price = safe_last(btc["Close"]) if has_data(btc, ["Close"]) else None
+    previous = safe_last(btc["Close"].iloc[:-1]) if has_data(btc, ["Close"]) and len(btc) >= 2 else None
+    if price is not None and price <= 0:
+        price = None
+    change = (price - previous) / previous * 100.0 if price is not None and previous is not None and previous > 0 else None
+    regime, _, _ = market_regime(btc) if price is not None else ("Unknown", "", {})
+    score, score_label = market_strength_score(btc) if price is not None else (None, "Unknown")
     nearest_support, nearest_resistance = nearest_sr_from_lists(price, supports, resistances)
 
-    if nearest_support is not None:
-        support_pct = (nearest_support - price) / price * 100.0
-        col8.metric("Nearest Support", f"${nearest_support:,.0f}", f"{support_pct:.2f}%")
-    else:
-        col8.metric("Nearest Support", "N/A")
+    def level_card(title, level, tone):
+        if level is None or price is None:
+            return (title, "Not established", "No detected level", "neutral", None)
+        distance = (level - price) / price * 100.0
+        return (title, f"${level:,.2f}", f"{distance:+.2f}% vs price", tone, None)
 
-    if nearest_resistance is not None:
-        resistance_pct = (nearest_resistance - price) / price * 100.0
-        col9.metric("Nearest Resistance", f"${nearest_resistance:,.0f}", f"{resistance_pct:+.2f}%")
-    else:
-        col9.metric("Nearest Resistance", "N/A")
-else:
-    labels = [
-        f"{ASSET_TICKER} Price", "SMA Short", "SMA Medium", "SMA Long",
-        "Market Regime", "Dist vs SMA Long", "Strength Score",
-        "Nearest Support", "Nearest Resistance",
+    change_label = f"{change:+.2f}% vs previous bar" if change is not None else "Previous price unavailable"
+    regime_tone = {"Bull": "green", "Bear": "red", "Range / Transition": "amber"}.get(regime, "neutral")
+    score_tone = {"Strong Bullish": "green", "Bullish": "green",
+                  "Neutral": "amber", "Bearish": "red", "Strong Bearish": "red"}.get(score_label, "neutral")
+    cards = [
+        (f"{ASSET_TICKER} Price", f"${price:,.2f}" if price is not None else "Unavailable",
+         change_label, "blue" if price is not None else "neutral", None),
+        ("Market regime", regime, "Selected-range trend", regime_tone, None),
+        ("Market strength", f"{score}/100" if score is not None else "Unavailable",
+         score_label if score is not None else "Insufficient indicator data", score_tone, score),
+        level_card("Nearest support", nearest_support, "green"),
+        level_card("Nearest resistance", nearest_resistance, "red"),
     ]
-    for column, label in zip(metric_cols, labels):
-        column.metric(label, "Loading...")
+    return cards
+
+
+def render_executive_market_cards(cards):
+    """Responsive, theme-aware cards with fixed colors and escaped text."""
+    from html import escape
+    from textwrap import dedent
+
+    palette = {"blue": "#2563eb", "green": "#159c59", "red": "#dc3447",
+               "amber": "#bd8407", "neutral": "#64748b"}
+    css = """
+    <style>
+    .market-exec-grid {
+      display:grid; grid-template-columns: repeat(auto-fit,minmax(min(100%,175px),1fr));
+      gap:12px; margin:5px 0 14px;
+    }
+    .market-exec-card {
+      min-width:0; box-sizing:border-box; border:1px solid rgba(128,128,128,.24);
+      border-left:5px solid var(--market-tone); border-radius:12px;
+      background:linear-gradient(125deg,var(--market-tint),transparent 92%);
+      padding:14px 13px 13px; min-height:120px; display:flex;
+      flex-direction:column; gap:6px;
+    }
+    .market-exec-label {
+      font-size:.76rem; font-weight:750; letter-spacing:.025em;
+      text-transform:uppercase; color:var(--market-tone);
+    }
+    .market-exec-value {
+      font-size:clamp(1.05rem,1.5vw,1.65rem); line-height:1.18; font-weight:750;
+      overflow-wrap:anywhere; font-variant-numeric:tabular-nums;
+    }
+    .market-exec-note {font-size:.81rem; line-height:1.35; opacity:.82; overflow-wrap:anywhere;}
+    .market-exec-meter {height:6px; background:rgba(128,128,128,.18); border-radius:99px; overflow:hidden; margin-top:auto;}
+    .market-exec-meter-fill {height:100%; background:var(--market-tone); border-radius:99px;}
+    @media(max-width:600px){.market-exec-grid{grid-template-columns:repeat(2,minmax(0,1fr));gap:8px}
+    .market-exec-card{padding:10px; min-height:105px}.market-exec-value{font-size:1rem}
+    .market-exec-card:first-child{grid-column:1/-1}}
+    </style>
+    """
+    pieces = [dedent(css).strip(), '<div class="market-exec-grid">']
+    for title, value, note, tone, score in cards:
+        color = palette.get(tone, palette["neutral"])
+        meter = ""
+        if score is not None:
+            bounded = min(100, max(0, int(score)))
+            meter = (f'<div class="market-exec-meter" role="progressbar" aria-label="Heuristic market strength" '
+                     f'aria-valuemin="0" aria-valuemax="100" aria-valuenow="{bounded}">'
+                     f'<div class="market-exec-meter-fill" style="width:{bounded}%"></div></div>')
+        note_style = ""
+        if title.endswith(" Price"):
+            if note.startswith("+"):
+                note_style = ' style="color:#159c59;opacity:1"'
+            elif note.startswith("-"):
+                note_style = ' style="color:#dc3447;opacity:1"'
+        pieces.append(f'<div class="market-exec-card" style="--market-tone:{color};--market-tint:{color}14">'
+                      f'<div class="market-exec-label">{escape(title)}</div>'
+                      f'<div class="market-exec-value">{escape(value)}</div>'
+                      f'<div class="market-exec-note"{note_style}>{escape(note)}</div>{meter}</div>')
+    pieces.append("</div>")
+    st.markdown("".join(pieces), unsafe_allow_html=True)
+
+
+def market_source_caption(btc, period):
+    interval = "5-minute" if period == "1d" else ("15-minute" if period == "7d" else "daily")
+    prefix = f"Yahoo Finance · {period} range · {interval} bars"
+    if not has_data(btc, ["Close"]):
+        return prefix + " · data unavailable"
+    try:
+        stamp = pd.Timestamp(btc.index[-1])
+        if pd.isna(stamp):
+            raise ValueError("missing source timestamp")
+        if period in ("1d", "7d"):
+            if stamp.tzinfo is not None:
+                asof = stamp.tz_convert("UTC").strftime("%Y-%m-%d %H:%M UTC")
+            else:
+                asof = stamp.strftime("%Y-%m-%d %H:%M") + " (source time)"
+            return prefix + f" · last bar {asof} (may be in progress)"
+        return prefix + f" · latest row {stamp:%Y-%m-%d} (may be in progress)"
+    except (ValueError, TypeError, OverflowError):
+        return prefix + " · source timestamp unavailable"
+
+
+st.title(f"{ASSET_NAME} Market Dashboard")
+st.caption(market_source_caption(btc, period))
+render_executive_market_cards(executive_market_cards(btc, supports, resistances, period))
+st.caption("Regime and strength reflect the selected chart range; strength is a heuristic score, not a probability.")
 
 # -----------------------------
 # Price + Overlays (with indicator toggles)
@@ -1051,6 +1114,19 @@ if "Leverage & Liquidations" in show_panels:
                        "multiple exchanges using different data and assumptions. These "
                        "numbers cannot be summed or treated as a calibrated forecast.")
         st.caption("Read-only analysis. No trades or changes to scheduled forecasting.")
+
+# -----------------------------
+# Existing moving-average metrics (collapsed technical detail)
+# -----------------------------
+with st.expander("Moving-average details", expanded=False):
+    ma_cols = st.columns(4)
+    for col, label, field in zip(ma_cols[:3],
+                                 ("SMA Short", "SMA Medium", "SMA Long"),
+                                 ("SMA_short", "SMA_medium", "SMA_long")):
+        value = safe_last(btc[field]) if has_data(btc, [field]) else None
+        col.metric(label, f"${value:,.0f}" if value is not None else "N/A")
+    dist = distance_from_sma_long_pct(btc)
+    ma_cols[3].metric("Dist vs SMA Long", f"{dist:+.1f}%" if dist is not None else "N/A")
 
 # -----------------------------
 # Volume
