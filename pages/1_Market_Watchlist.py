@@ -52,8 +52,8 @@ ASSETS = {
     "XLK": ("Technology sector ETF", "ETF"),
     "IBIT": ("Bitcoin ETF", "ETF"),
 }
-DEFAULTS = ("BTC-USD", "ETH-USD", "SOL-USD", "DIS", "AAPL", "MSFT",
-            "NVDA", "AMZN", "TSLA", "SPY", "QQQ", "GLD")
+DEFAULTS = ("BTC-USD", "ETH-USD", "SOL-USD", "XRP-USD", "LINK-USD",
+            "DIS", "AAPL", "MSFT", "NVDA", "AMZN", "TSLA", "SPY", "QQQ", "GLD")
 MAX_SELECTIONS = 16
 GREEN = "#15945b"
 RED = "#dc3650"
