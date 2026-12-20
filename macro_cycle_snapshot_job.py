@@ -29,10 +29,25 @@ MODEL = 'historical_analog_first_signal_v1'
 STAGES = {'Recovery buy', 'Exit watch', 'Accumulate'}
 
 
+def dashboard_page_path(root: Path | None = None) -> Path:
+    """Resolve the single Macro Cycle page during DEV/PROD filename alignment."""
+    pages = (ROOT if root is None else Path(root)) / 'pages'
+    candidates = (
+        pages / '0_Macro_Cycle_Intelligence.py',
+        pages / 'Macro_Cycle_Intelligence.py',
+    )
+    present = [page for page in candidates if page.is_file()]
+    if len(present) != 1:
+        found = ', '.join(str(page) for page in present) or 'none'
+        raise RuntimeError(
+            'Expected exactly one Macro Cycle dashboard source '
+            f'({candidates[0]} or {candidates[1]}); found: {found}'
+        )
+    return present[0]
+
+
 def load_dashboard_module():
-    page = ROOT / 'pages' / 'Macro_Cycle_Intelligence.py'
-    if not page.is_file():
-        raise RuntimeError(f'Missing dashboard source: {page}')
+    page = dashboard_page_path()
     spec = importlib.util.spec_from_file_location('macro_cycle_dashboard_step10', page)
     module = importlib.util.module_from_spec(spec)
     sys.modules[spec.name] = module
