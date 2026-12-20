@@ -143,11 +143,125 @@ def _stock_levels(df: pd.DataFrame, lookback: int = 120, pivot: int = 3):
     return max(supports) if supports else None, min(resistances) if resistances else None
 
 
+def _dis_overview_cards(last, pct, support, resistance, regime, strength):
+    """Presentation labels use the same score bands as the BTC/ETH dashboard."""
+    regime_tone = {"Bull": "green", "Bear": "red", "Range / Transition": "amber"}.get(regime, "neutral")
+    if strength is None:
+        strength_label, strength_tone = "Insufficient indicator data", "neutral"
+    elif strength >= 80:
+        strength_label, strength_tone = "Strong Bullish", "green"
+    elif strength >= 60:
+        strength_label, strength_tone = "Bullish", "green"
+    elif strength >= 40:
+        strength_label, strength_tone = "Neutral", "amber"
+    elif strength >= 20:
+        strength_label, strength_tone = "Bearish", "red"
+    else:
+        strength_label, strength_tone = "Strong Bearish", "red"
+
+    def level(title, value, tone):
+        if value is None or not np.isfinite(value):
+            return title, "Not established", "No detected level", "neutral", None
+        return title, f"${value:,.2f}", f"{(value/last-1)*100:+.2f}% vs price", tone, None
+
+    return [
+        ("DIS Price", f"${last:,.2f}", f"{pct:+.2f}% vs previous bar", "blue", None),
+        ("Market regime", regime, "Stock-specific trend", regime_tone, None),
+        ("Market strength", f"{strength}/100" if strength is not None else "Unavailable",
+         strength_label, strength_tone, strength),
+        level("Nearest support", support, "green"),
+        level("Nearest resistance", resistance, "red"),
+    ]
+
+
+def _dis_source_caption(index, period):
+    when = pd.Timestamp(index[-1])
+    if period in ("1d", "7d"):
+        interval = "5-minute" if period == "1d" else "15-minute"
+        stamp = (when.tz_convert("America/New_York").strftime("%Y-%m-%d %H:%M ET")
+                 if when.tzinfo is not None else when.strftime("%Y-%m-%d %H:%M") + " (source time)")
+        return f"NYSE: DIS · Yahoo Finance · {period} range · {interval} bars · last bar {stamp} · may be delayed or in progress"
+    return f"NYSE: DIS · Yahoo Finance · {period} range · daily bars · latest session {when:%Y-%m-%d} · may be delayed or in progress"
+
+
+def _dis_demo_card(col, title, value, accent, lines):
+    from html import escape
+    notes = []
+    for text, tone in lines:
+        color = {"up": "#159c59", "down": "#dc3447"}.get(tone)
+        style = f'color:{color};font-weight:650;' if color else ""
+        notes.append(f'<div style="font-size:.82rem;line-height:1.35;{style}">{escape(text)}</div>')
+    col.markdown(
+        f'<div style="border:1px solid rgba(128,128,128,.24);border-left:5px solid {accent};'
+        f'border-radius:12px;background:linear-gradient(125deg,{accent}14,transparent 90%);'
+        'padding:13px 15px;min-height:124px;box-sizing:border-box;display:flex;flex-direction:column;gap:6px">'
+        f'<div style="font-size:.76rem;color:{accent};font-weight:750;text-transform:uppercase">{escape(title)}</div>'
+        f'<div style="font-size:clamp(1.2rem,1.7vw,1.85rem);font-weight:750;line-height:1.15;overflow-wrap:anywhere">{escape(value)}</div>'
+        + "".join(notes) + "</div>", unsafe_allow_html=True)
+
+
+def _render_dis_cards(cards):
+    """Responsive, theme-aware cards with fixed colors and escaped text."""
+    from html import escape
+    from textwrap import dedent
+
+    palette = {"blue": "#2563eb", "green": "#159c59", "red": "#dc3447",
+               "amber": "#bd8407", "neutral": "#64748b"}
+    css = """
+    <style>
+    .market-exec-grid {
+      display:grid; grid-template-columns: repeat(auto-fit,minmax(min(100%,175px),1fr));
+      gap:12px; margin:5px 0 14px;
+    }
+    .market-exec-card {
+      min-width:0; box-sizing:border-box; border:1px solid rgba(128,128,128,.24);
+      border-left:5px solid var(--market-tone); border-radius:12px;
+      background:linear-gradient(125deg,var(--market-tint),transparent 92%);
+      padding:14px 13px 13px; min-height:120px; display:flex;
+      flex-direction:column; gap:6px;
+    }
+    .market-exec-label {
+      font-size:.76rem; font-weight:750; letter-spacing:.025em;
+      text-transform:uppercase; color:var(--market-tone);
+    }
+    .market-exec-value {
+      font-size:clamp(1.05rem,1.5vw,1.65rem); line-height:1.18; font-weight:750;
+      overflow-wrap:anywhere; font-variant-numeric:tabular-nums;
+    }
+    .market-exec-note {font-size:.81rem; line-height:1.35; opacity:.82; overflow-wrap:anywhere;}
+    .market-exec-meter {height:6px; background:rgba(128,128,128,.18); border-radius:99px; overflow:hidden; margin-top:auto;}
+    .market-exec-meter-fill {height:100%; background:var(--market-tone); border-radius:99px;}
+    @media(max-width:600px){.market-exec-grid{grid-template-columns:repeat(2,minmax(0,1fr));gap:8px}
+    .market-exec-card{padding:10px; min-height:105px}.market-exec-value{font-size:1rem}
+    .market-exec-card:first-child{grid-column:1/-1}}
+    </style>
+    """
+    pieces = [dedent(css).strip(), '<div class="market-exec-grid">']
+    for title, value, note, tone, score in cards:
+        color = palette.get(tone, palette["neutral"])
+        meter = ""
+        if score is not None:
+            bounded = min(100, max(0, int(score)))
+            meter = (f'<div class="market-exec-meter" role="progressbar" aria-label="Heuristic market strength" '
+                     f'aria-valuemin="0" aria-valuemax="100" aria-valuenow="{bounded}">'
+                     f'<div class="market-exec-meter-fill" style="width:{bounded}%"></div></div>')
+        note_style = ""
+        if title.endswith(" Price"):
+            if note.startswith("+"):
+                note_style = ' style="color:#159c59;opacity:1"'
+            elif note.startswith("-"):
+                note_style = ' style="color:#dc3447;opacity:1"'
+        pieces.append(f'<div class="market-exec-card" style="--market-tone:{color};--market-tint:{color}14">'
+                      f'<div class="market-exec-label">{escape(title)}</div>'
+                      f'<div class="market-exec-value">{escape(value)}</div>'
+                      f'<div class="market-exec-note"{note_style}>{escape(note)}</div>{meter}</div>')
+    pieces.append("</div>")
+    st.markdown("".join(pieces), unsafe_allow_html=True)
+
+
 def render_dis_stock_dashboard(period: str, predict_steps: int,
                                show_indicators: list[str], show_panels: list[str]) -> None:
-    st.title("📊 Disney (DIS) Stock Dashboard")
-    st.caption("NYSE: DIS · Prices may be delayed · Regular stock-market sessions, not 24/7 crypto trading. Read-only analysis.")
-    st.info("Disney analysis is separate from BTC/ETH directional tracking. No DIS Supabase predictions or automated orders are enabled.")
+    st.title("Disney Market Dashboard")
     data = _get_dis(period)
     if data.empty or len(data) < 2:
         st.warning("Disney price history is temporarily unavailable for this timeframe. Try 1mo or 1y.")
@@ -155,45 +269,39 @@ def render_dis_stock_dashboard(period: str, predict_steps: int,
     # Compute on warm-up history before cropping the selected display period.
     full = _indicators(data)
     df = _visible_period(full, period)
+    if len(df) < 2:
+        st.warning("Not enough Disney price bars in the selected display range. Try a longer range.")
+        return
     last, previous = float(df["Close"].iloc[-1]), float(df["Close"].iloc[-2])
+    if not np.isfinite(last) or last <= 0:
+        st.warning("Latest Disney price is unavailable.")
+        return
     pct = (last / previous - 1) * 100 if previous else 0.0
-    when = pd.Timestamp(df.index[-1])
-    st.caption(f"Latest available Yahoo Finance candle: {when.strftime('%Y-%m-%d %H:%M %Z')} · Displayed price is not necessarily a live quote")
-
-    # Use the same nine-metric layout as the main BTC/ETH dashboard.
+    st.caption(_dis_source_caption(df.index, period))
     support, resistance = _stock_levels(full)
-    regime, regime_emoji = _stock_regime(full)
+    regime, _ = _stock_regime(full)
     strength = _stock_strength(full)
     sma_long = full["SMA_long"].iloc[-1]
     distance = (last / float(sma_long) - 1) * 100 if pd.notna(sma_long) and sma_long else None
-    metrics = st.columns(9)
-    metrics[0].metric("DIS Price", f"${last:,.2f}", f"{pct:+.2f}%")
-    for idx, name, label in [(1, "SMA_short", "SMA Short"),
-                              (2, "SMA_medium", "SMA Medium"),
-                              (3, "SMA_long", "SMA Long")]:
-        val = full[name].iloc[-1]
-        metrics[idx].metric(label, f"${val:,.2f}" if pd.notna(val) and np.isfinite(val) else "N/A")
-    metrics[4].metric("Market Regime", f"{regime_emoji} {regime}")
-    metrics[5].metric("Dist vs SMA Long", f"{distance:+.1f}%" if distance is not None else "N/A")
-    metrics[6].metric("Strength Score", f"{strength}/100" if strength is not None else "N/A")
-    metrics[7].metric("Nearest Support", f"${support:,.2f}" if support is not None else "N/A",
-                      f"{(support/last-1)*100:.2f}%" if support is not None else None)
-    metrics[8].metric("Nearest Resistance", f"${resistance:,.2f}" if resistance is not None else "N/A",
-                      f"{(resistance/last-1)*100:+.2f}%" if resistance is not None else None)
-    st.caption("Support/resistance: approximate historical swing-price levels, not guaranteed turning points. Strength is a rule-based score, not a probability.")
+    _render_dis_cards(_dis_overview_cards(last, pct, support, resistance, regime, strength))
+    st.caption("Stock-specific indicators use warm-up history. Strength is a rule-based score, not a probability; support/resistance are historical levels.")
 
     st.subheader("📈 Price & Indicators")
     fig = go.Figure()
-    fig.add_trace(go.Scatter(x=df.index, y=df["Close"], name="DIS closing price", mode="lines"))
-    overlays = [("SMA Short", "SMA_short"), ("SMA Medium", "SMA_medium"),
-                ("SMA Long", "SMA_long"), ("VWAP", "VWAP")]
-    for option, col in overlays:
+    fig.add_trace(go.Scatter(x=df.index, y=df["Close"], name="DIS price", mode="lines",
+                             line=dict(color="#0068c9", width=2.5), hovertemplate="$%{y:,.2f}"))
+    overlays = [("SMA Short", "SMA_short", "#83c9ff"), ("SMA Medium", "SMA_medium", "#ff2b2b"),
+                ("SMA Long", "SMA_long", "#ffabab"), ("VWAP", "VWAP", "#29b09d")]
+    for option, col, color in overlays:
         if option in show_indicators:
-            fig.add_trace(go.Scatter(x=df.index, y=df[col], name=option, mode="lines"))
+            fig.add_trace(go.Scatter(x=df.index, y=df[col], name=option, mode="lines",
+                                     line=dict(color=color, width=2), hovertemplate="$%{y:,.2f}"))
     if "Bollinger Bands" in show_indicators:
-        for column, title in [("BB_upper", "BB Upper"), ("BB_lower", "BB Lower")]:
+        for column, title, color in [("BB_upper", "BB Upper", "#83efb4"),
+                                     ("BB_lower", "BB Lower", "#ff8700")]:
             fig.add_trace(go.Scatter(x=df.index, y=df[column], name=title,
-                                     mode="lines", line=dict(dash="dot")))
+                                     mode="lines", line=dict(dash="dot", color=color),
+                                     hovertemplate="$%{y:,.2f}"))
     if "Support/Resistance" in show_indicators:
         # Real named traces appear in the legend and can be toggled individually.
         if support is not None:
@@ -220,57 +328,17 @@ def render_dis_stock_dashboard(period: str, predict_steps: int,
     fig.update_layout(height=565, xaxis_title="Market time", yaxis_title="Price (USD)",
                       hovermode="x unified", margin=dict(l=40, r=25, t=25, b=75),
                       legend=dict(orientation="h", y=-0.20, x=0, font=dict(size=12)))
-    st.plotly_chart(fig, use_container_width=True)
-
-    # Give each indicator enough vertical space to be legible, as in BTC/ETH.
-    if "Volume" in show_panels:
-        st.subheader("📊 Trading Volume")
-        st.caption("Shares traded in each displayed candle. Intraday volume is incomplete until the session finishes.")
-        volfig = go.Figure(go.Bar(x=df.index, y=df["Volume"], name="Volume",
-                                  marker_color="#4b99d2"))
-        volfig.update_layout(height=355, yaxis_title="Shares", xaxis_title="Market time",
-                             margin=dict(l=45, r=25, t=25, b=35), showlegend=False,
-                             hovermode="x unified")
-        st.plotly_chart(volfig, use_container_width=True)
-    if "RSI" in show_panels:
-        st.subheader("📉 RSI (Relative Strength Index)")
-        st.caption("Above 70: potentially overbought; below 30: potentially oversold. Neither is a stand-alone trade signal.")
-        rf = go.Figure(go.Scatter(x=df.index, y=df["RSI"], name="RSI",
-                                  mode="lines", line=dict(width=2.5)))
-        rf.add_hline(y=70, line_dash="dash", line_color="#d66a65",
-                     annotation_text="70 · overbought", annotation_position="top left")
-        rf.add_hline(y=30, line_dash="dash", line_color="#3887b6",
-                     annotation_text="30 · oversold", annotation_position="bottom left")
-        rf.update_layout(height=355, yaxis_title="RSI", yaxis_range=[0, 100],
-                         xaxis_title="Market time", margin=dict(l=45, r=25, t=25, b=35),
-                         showlegend=False, hovermode="x unified")
-        st.plotly_chart(rf, use_container_width=True)
-    if "OBV" in show_panels:
-        st.subheader("📈 OBV (On-Balance Volume)")
-        st.caption("A cumulative volume indicator that can help confirm price trends or reveal divergences.")
-        of = go.Figure(go.Scatter(x=df.index, y=df["OBV"], mode="lines",
-                                  name="OBV", line=dict(width=2.5)))
-        of.update_layout(height=355, yaxis_title="Cumulative shares", xaxis_title="Market time",
-                         margin=dict(l=55, r=25, t=25, b=35), showlegend=False,
-                         hovermode="x unified")
-        st.plotly_chart(of, use_container_width=True)
-    if "MACD" in show_panels:
-        st.subheader("📉 MACD (Moving Average Convergence Divergence)")
-        st.caption("The MACD line versus its signal line measures momentum; histogram bars show their difference.")
-        mf = go.Figure()
-        mf.add_trace(go.Scatter(x=df.index, y=df["MACD"], name="MACD", line=dict(width=2.5)))
-        mf.add_trace(go.Scatter(x=df.index, y=df["MACD_Signal"], name="Signal", line=dict(width=2.2)))
-        mf.add_trace(go.Bar(x=df.index, y=df["MACD_Hist"], name="Histogram", opacity=0.45))
-        mf.add_hline(y=0, line_color="gray", line_width=1)
-        mf.update_layout(height=385, xaxis_title="Market time", yaxis_title="MACD",
-                         hovermode="x unified", margin=dict(l=45, r=25, t=25, b=45),
-                         legend=dict(orientation="h", y=-0.23, x=0))
-        st.plotly_chart(mf, use_container_width=True)
+    fig.update_xaxes(showline=False, mirror=False, showspikes=True,
+                     spikemode="across", spikesnap="cursor", spikedash="dot",
+                     spikethickness=1, spikecolor="#888888")
+    fig.update_yaxes(showline=False, mirror=False, tickprefix="$", tickformat=",.2f")
+    st.plotly_chart(fig, use_container_width=True,
+                    config={"displayModeBar": True, "displaylogo": False, "scrollZoom": True})
 
     if "AI Forecast" in show_panels:
-        st.subheader("🤖 AI Forecast — Experimental")
-        st.caption("Linear regression and random forest extrapolations. These have NOT been validated for DIS, "
-                   "and the output is not a probability, price target recommendation, or trading signal.")
+        st.subheader("DIS Price Forecast — Experimental")
+        st.caption("Linear regression and random forest demonstrations fit on page load. "
+                   "Not validated for DIS or a calibrated probability, price recommendation or trading signal.")
         if period in ("1d", "7d"):
             st.info("For Disney, switch to 1mo or longer to view trading-day forecasts. "
                     "The current intraday model is not designed to cross stock-market closures.")
@@ -303,51 +371,43 @@ def render_dis_stock_dashboard(period: str, predict_steps: int,
                     bias = "Mixed / neutral"
                     agreeing = "0 of 2"
                     agreement_note = "Models disagree"
-                # BTC/ETH-style traffic-light markers communicate direction and agreement,
-                # NOT calibrated probabilities or permission to trade.
-                bias_markers = {"Bullish": "🟢", "Bearish": "🔴", "Mixed / neutral": "🟡", "Neutral": "🟡"}
-                bias_display = f"{bias_markers.get(bias, '⚪')} {bias}"
-                agreement_display = "🟢 High (2/2)" if agreeing == "2 of 2" else "🟡 Low (0/2)"
-                st.markdown("#### 🤖 AI Forecast Summary")
-                overview = st.columns(4)
-                overview[0].metric("Bias", bias_display)
-                overview[1].metric("Heuristic confidence", "⚪ Unvalidated")
-                overview[2].metric("Model agreement", agreement_display)
-                overview[3].metric("Horizon", f"🗓️ {steps} trading days*")
-                st.caption(f"{agreement_note}. Last-step model returns vs latest DIS candle: "
-                           f"Linear regression {lr_return:+.1f}%; Random forest {rf_return:+.1f}%. "
-                           "The ±0.5% neutral voting band is illustrative, not calibrated.")
-                with st.expander("📌 AI Forecast Summary (how to read the signals)", expanded=True):
-                    st.markdown(f"**Bias: {bias_display}** — Direction indicated by the two demo models. "
-                                "Red means bearish, green bullish, yellow mixed/neutral.")
-                    st.markdown("**⚪ Confidence: Unvalidated** — We have not measured forecast reliability "
-                                "for Disney out of sample. This is not a probability.")
-                    st.markdown(f"**Model agreement: {agreement_display}** — Agreement means both "
-                                "models vote in the same direction, not that they are likely to be right.")
-                if bias == "Mixed / neutral":
-                    st.info("🟡 **Model interpretation:** The two demonstration models disagree. "
-                            "No directional consensus; this is not a buy or sell indication.")
-                else:
-                    st.info(f"{bias_markers[bias]} **Model interpretation:** Both demonstration models "
-                            f"project a {bias.lower()} move over the selected horizon. "
-                            "Agreement alone does not establish forecasting skill.")
+                bias_color = {"Bullish": "#159c59", "Bearish": "#dc3447",
+                              "Mixed / neutral": "#bd8407", "Neutral": "#bd8407"}[bias]
+                overview = st.columns(3)
+                _dis_demo_card(overview[0], f"{steps} weekday forecast bias", bias, bias_color,
+                               [(f"{agreement_note} ({agreeing})", ""), ("Unvalidated confidence", "")])
+                for col, model, prediction, move, color in (
+                    (overview[1], "Linear Regression", lr_pred[-1], lr_return, "#0d9488"),
+                    (overview[2], "Random Forest", rf_pred[-1], rf_return, "#8b5cf6"),
+                ):
+                    _dis_demo_card(col, model, f"${float(prediction):,.2f}", color,
+                                   [(f"{move:+.2f}% vs latest candle", "up" if move > 0 else "down" if move < 0 else ""),
+                                    (f"Approx. target weekday: {future[-1]:%Y-%m-%d}", "")])
+                st.caption("Votes use the existing ±0.5% illustrative neutral band; model agreement is not accuracy. "
+                           "Weekday targets exclude weekends but not exchange holidays.")
 
                 forecast = pd.DataFrame({"Linear Regression": lr_pred,
                                          "Random Forest": rf_pred}, index=future)
                 chart = go.Figure()
                 history = df["Close"].tail(min(130, len(df)))
                 chart.add_trace(go.Scatter(x=history.index, y=history, name="Historical DIS",
-                                           mode="lines", line=dict(width=2.7)))
+                                           mode="lines", line=dict(color="#2563eb", width=2.7),
+                                           hovertemplate="$%{y:,.2f}"))
+                model_colors = {"Linear Regression": "#0d9488", "Random Forest": "#8b5cf6"}
                 for name in forecast:
                     chart.add_trace(go.Scatter(x=forecast.index, y=forecast[name], name=name,
-                                               mode="lines", line=dict(width=2.3, dash="dash")))
+                                               mode="lines", line=dict(color=model_colors[name], width=2.7, dash="dash"),
+                                               hovertemplate="$%{y:,.2f}"))
                 chart.add_vline(x=history.index[-1].timestamp() * 1000, line_dash="dot",
                                 line_color="gray")
-                chart.update_layout(height=500, yaxis_title="Price (USD)",
-                                    xaxis_title="Trading days (weekends excluded)",
+                chart.update_layout(height=440, yaxis_title="Price (USD)",
+                                    xaxis_title="Projected weekdays (exchange holidays not excluded)",
                                     hovermode="x unified", margin=dict(l=45, r=25, t=25, b=70),
                                     legend=dict(orientation="h", y=-0.2, x=0))
-                st.plotly_chart(chart, use_container_width=True)
+                chart.update_xaxes(showspikes=True, spikemode="across", spikesnap="cursor", spikedash="dot")
+                chart.update_yaxes(tickprefix="$", tickformat=",.2f", automargin=True)
+                st.plotly_chart(chart, use_container_width=True,
+                                config={"displayModeBar": True, "displaylogo": False, "scrollZoom": True})
                 with st.expander("🔍 Forecast model details & limitations"):
                     st.write("**Linear regression:** Extends a historical linear trend. "
                              "Can project unrealistic extremes over long horizons.")
@@ -358,7 +418,69 @@ def render_dis_stock_dashboard(period: str, predict_steps: int,
                              "interval, out-of-sample score, or market-regime reliability is available.")
                     st.write("**Model agreement:** Only shows whether the two models vote for the "
                              "same direction; it is not the probability of an outcome.")
-                st.caption("*U.S. exchange holidays are not excluded from the demonstration dates. "
-                           "This panel does not execute orders or record DIS predictions in Supabase.")
+                st.caption("Demonstration only · no DIS forecast records or automated orders.")
         else:
             st.info("Not enough completed daily candles to fit the demonstration models.")
+
+    st.caption("Read-only stock analysis; no DIS Supabase forecasts or automated orders.")
+    st.divider()
+    show_technical_details = st.checkbox(
+        "Technical charts & moving averages",
+        value=False,
+        key="dis_show_technical_details",
+        help="Show moving averages and the Volume/RSI/OBV/MACD panels selected in the sidebar.",
+    )
+    if show_technical_details:
+        with st.expander("Moving-average details", expanded=False):
+            ma_cols = st.columns(4)
+            for col, label, name in zip(ma_cols[:3],
+                                         ("SMA Short", "SMA Medium", "SMA Long"),
+                                         ("SMA_short", "SMA_medium", "SMA_long")):
+                val = full[name].iloc[-1]
+                col.metric(label, f"${val:,.2f}" if pd.notna(val) and np.isfinite(val) else "N/A")
+            ma_cols[3].metric("Dist vs SMA Long", f"{distance:+.1f}%" if distance is not None else "N/A")
+
+        # Give each indicator enough vertical space to be legible, as in BTC/ETH.
+        if "Volume" in show_panels:
+            st.subheader("📊 Trading Volume")
+            st.caption("Shares traded in each displayed candle. Intraday volume is incomplete until the session finishes.")
+            volfig = go.Figure(go.Bar(x=df.index, y=df["Volume"], name="Volume",
+                                      marker_color="#4b99d2"))
+            volfig.update_layout(height=355, yaxis_title="Shares", xaxis_title="Market time",
+                                 margin=dict(l=45, r=25, t=25, b=35), showlegend=False,
+                                 hovermode="x unified")
+            st.plotly_chart(volfig, use_container_width=True)
+        if "RSI" in show_panels:
+            st.subheader("📉 RSI (Relative Strength Index)")
+            st.caption("Above 70: potentially overbought; below 30: potentially oversold. Neither is a stand-alone trade signal.")
+            rf = go.Figure(go.Scatter(x=df.index, y=df["RSI"], name="RSI",
+                                      mode="lines", line=dict(width=2.5)))
+            rf.add_hline(y=70, line_dash="dash", line_color="#d66a65",
+                         annotation_text="70 · overbought", annotation_position="top left")
+            rf.add_hline(y=30, line_dash="dash", line_color="#3887b6",
+                         annotation_text="30 · oversold", annotation_position="bottom left")
+            rf.update_layout(height=355, yaxis_title="RSI", yaxis_range=[0, 100],
+                             xaxis_title="Market time", margin=dict(l=45, r=25, t=25, b=35),
+                             showlegend=False, hovermode="x unified")
+            st.plotly_chart(rf, use_container_width=True)
+        if "OBV" in show_panels:
+            st.subheader("📈 OBV (On-Balance Volume)")
+            st.caption("A cumulative volume indicator that can help confirm price trends or reveal divergences.")
+            of = go.Figure(go.Scatter(x=df.index, y=df["OBV"], mode="lines",
+                                      name="OBV", line=dict(width=2.5)))
+            of.update_layout(height=355, yaxis_title="Cumulative shares", xaxis_title="Market time",
+                             margin=dict(l=55, r=25, t=25, b=35), showlegend=False,
+                             hovermode="x unified")
+            st.plotly_chart(of, use_container_width=True)
+        if "MACD" in show_panels:
+            st.subheader("📉 MACD (Moving Average Convergence Divergence)")
+            st.caption("The MACD line versus its signal line measures momentum; histogram bars show their difference.")
+            mf = go.Figure()
+            mf.add_trace(go.Scatter(x=df.index, y=df["MACD"], name="MACD", line=dict(width=2.5)))
+            mf.add_trace(go.Scatter(x=df.index, y=df["MACD_Signal"], name="Signal", line=dict(width=2.2)))
+            mf.add_trace(go.Bar(x=df.index, y=df["MACD_Hist"], name="Histogram", opacity=0.45))
+            mf.add_hline(y=0, line_color="gray", line_width=1)
+            mf.update_layout(height=385, xaxis_title="Market time", yaxis_title="MACD",
+                             hovermode="x unified", margin=dict(l=45, r=25, t=25, b=45),
+                             legend=dict(orientation="h", y=-0.23, x=0))
+            st.plotly_chart(mf, use_container_width=True)
