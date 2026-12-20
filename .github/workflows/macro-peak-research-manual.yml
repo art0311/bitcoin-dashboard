@@ -38,12 +38,22 @@ jobs:
         run: |
           test "$GITHUB_REF" = 'refs/heads/main'
           test "$(git branch --show-current)" = 'feature/coinglass-api'
-          for path in macro_peak_research_job.py macro_adaptive_timing.py macro_cycle_snapshot_job.py macro_cycle_live.py pages/Macro_Cycle_Intelligence.py macro_cycle_data/daily_indicators.csv; do
+          for path in macro_peak_research_job.py macro_adaptive_timing.py macro_cycle_snapshot_job.py macro_cycle_live.py macro_cycle_data/daily_indicators.csv; do
             if [ ! -f "$path" ]; then
               echo "::error::DEV source missing: $path"
               exit 1
             fi
           done
+          page_count=0
+          for page in pages/0_Macro_Cycle_Intelligence.py pages/Macro_Cycle_Intelligence.py; do
+            if [ -f "$page" ]; then
+              page_count=$((page_count + 1))
+            fi
+          done
+          if [ "$page_count" -ne 1 ]; then
+            echo "::error::Expected exactly one Macro Cycle dashboard page; found $page_count"
+            exit 1
+          fi
           echo "Validated DEV commit $(git rev-parse --short HEAD)"
       - name: Set up Python
         uses: actions/setup-python@v5

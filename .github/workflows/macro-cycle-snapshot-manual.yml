@@ -54,7 +54,9 @@ jobs:
         run: python -m pip install --disable-pip-version-check pandas numpy plotly streamlit scikit-learn yfinance
 
       - name: Compile DEV snapshot job and dashboard
-        run: python -m py_compile macro_cycle_snapshot_job.py macro_cycle_live.py pages/Macro_Cycle_Intelligence.py
+        run: |
+          page="$(python -c "from macro_cycle_snapshot_job import dashboard_page_path; print(dashboard_page_path())")"
+          python -m py_compile macro_cycle_snapshot_job.py macro_cycle_live.py "$page"
 
       - name: Dry run - no database writes
         if: inputs.mode == 'dry_run'
