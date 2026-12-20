@@ -7,6 +7,7 @@ from __future__ import annotations
 
 from datetime import datetime, timedelta, timezone
 import math
+from html import escape
 
 import pandas as pd
 import plotly.graph_objects as go
@@ -73,15 +74,74 @@ def load_phase3_predictions(asset: str) -> list[dict]:
     })
 
 
+MODEL_COLORS = {"Ridge Regression": "#2563eb", "Random Forest": "#8b5cf6"}
+
+
+def _forecast_card(title, value, accent, lines):
+    """Compact, escaped HTML card; all numeric values come from saved rows."""
+    notes = []
+    for text, tone in lines:
+        color = {"up": "#159c59", "down": "#dc3447"}.get(tone)
+        extra = f'color:{color};font-weight:650;' if color else ""
+        notes.append(f'<div style="font-size:.82rem;line-height:1.35;{extra}">{escape(text)}</div>')
+    return (f'<div style="border:1px solid rgba(128,128,128,.24);border-left:5px solid {accent};'
+            f'border-radius:12px;background:linear-gradient(125deg,{accent}14,transparent 90%);'
+            'padding:13px 15px;min-height:124px;box-sizing:border-box;display:flex;flex-direction:column;gap:6px">'
+            f'<div style="font-size:.76rem;color:{accent};font-weight:750;text-transform:uppercase">{escape(title)}</div>'
+            f'<div style="font-size:clamp(1.2rem,1.7vw,1.85rem);font-weight:750;line-height:1.15;overflow-wrap:anywhere">{escape(value)}</div>'
+            + "".join(notes) + "</div>")
+
+
+def build_phase3_target_chart(rows, issuance_time, horizon):
+    """Exact independent targets; emphasize the selected horizon without creating daily estimates."""
+    figure = go.Figure()
+    starts = [float(r["starting_price"]) for r in rows]
+    if not starts or not all(math.isfinite(v) and v > 0 for v in starts):
+        raise ValueError("Invalid recorded starting prices")
+    if len(set(starts)) == 1:
+        figure.add_trace(go.Scatter(x=[issuance_time], y=[starts[0]], mode="markers",
+                                    name="Recorded starting price",
+                                    marker={"size": 11, "symbol": "diamond", "color": "#64748b"},
+                                    hovertemplate="Recorded starting price: $%{y:,.2f}<extra></extra>"))
+    for model in MODELS:
+        ordered = sorted((int(r["horizon_days"]), r) for r in rows if r["model"] == model)
+        if tuple(h for h, _ in ordered) != HORIZONS:
+            raise ValueError("Incomplete model target series")
+        dates = [pd.to_datetime(r["target_date"], utc=True) for _, r in ordered]
+        values = [float(r["predicted_price"]) for _, r in ordered]
+        if any(pd.isna(v) for v in dates) or not all(math.isfinite(v) and v > 0 for v in values):
+            raise ValueError("Invalid saved target date or price")
+        color = MODEL_COLORS[model]
+        custom = [[h, float(r["starting_price"]),
+                   100.0 * (float(r["predicted_price"]) / float(r["starting_price"]) - 1.0)]
+                  for h, r in ordered]
+        chronological = all(a < b for a, b in zip(dates, dates[1:]))
+        figure.add_trace(go.Scatter(
+            x=dates, y=values, customdata=custom, name=model,
+            mode="lines+markers" if chronological else "markers",
+            line={"color": color, "width": 3, "dash": "dot"},
+            marker={"color": color, "size": [15 if h == horizon else 8 for h, _ in ordered]},
+            hovertemplate="%{customdata[0]}d target: $%{y:,.2f}<br>"
+                          "Recorded start: $%{customdata[1]:,.2f}<br>"
+                          "Predicted move: %{customdata[2]:+.2f}%<extra>%{fullData.name}</extra>",
+        ))
+    figure.update_layout(height=400, yaxis_title="Recorded target price (USD)",
+                         xaxis_title="Forecast target boundaries (UTC)", hovermode="x unified",
+                         legend={"orientation": "h", "y": 1.08, "x": 0, "font": {"size": 12}},
+                         margin={"l": 45, "r": 25, "t": 54, "b": 48})
+    figure.update_xaxes(showspikes=True, spikemode="across", spikesnap="cursor", spikedash="dot")
+    figure.update_yaxes(tickprefix="$", tickformat=",.0f", automargin=True)
+    return figure
+
+
 def render_phase3_forecast_panel(asset: str) -> None:
     """Render the same saved forecast objects used by Phase 3 evaluation."""
     code = ASSET_MAP.get(asset)
     if code is None:
         st.info("This archived Phase 3 panel currently supports BTC and ETH only.")
         return
-    st.subheader("🤖 AI Forecasts — Evaluated Phase 3 Models")
-    st.caption("Ridge Regression and Random Forest forecasts saved by the daily Phase 3 job. "
-               "No models are retrained on page load and no predictions are written.")
+    st.subheader("AI Price Forecasts")
+    st.caption("Ridge Regression and Random Forest · actual saved daily forecasts, not live quotes.")
     try:
         records = load_phase3_predictions(code)
         issued, rows = choose_complete_batch(records)
@@ -94,10 +154,15 @@ def render_phase3_forecast_panel(asset: str) -> None:
     if not issued or not rows:
         st.warning(f"No complete Ridge Regression and Random Forest Phase 3 forecast batch for {code}.")
         return
-    issuance_time = pd.to_datetime(issued, utc=True)
-    age = datetime.now(timezone.utc) - issuance_time.to_pydatetime()
-    st.info(f"**Forecast source:** Supabase `forecast_predictions` · `{VERSION}` · "
-            f"issue: {issuance_time.strftime('%Y-%m-%d %H:%M UTC')}")
+    try:
+        issuance_time = pd.to_datetime(issued, utc=True)
+        if pd.isna(issuance_time):
+            raise ValueError("Missing saved issuance time")
+        age = datetime.now(timezone.utc) - issuance_time.to_pydatetime()
+    except (ValueError, TypeError, OverflowError) as exc:
+        st.error(f"Saved forecast issuance time invalid: {exc}")
+        return
+    st.caption(f"Issued: {issuance_time:%Y-%m-%d %H:%M UTC} · Source: Supabase")
     if age > timedelta(hours=48):
         st.warning("Last complete saved forecast is over 48 hours old. "
                    "These are historical predictions, not fresh live quotes.")
@@ -110,44 +175,33 @@ def render_phase3_forecast_panel(asset: str) -> None:
     )
     try:
         reading = summarize_horizon(rows, horizon)
-    except (ValueError, TypeError) as exc:
+        figure = build_phase3_target_chart(rows, issuance_time, horizon)
+    except (ValueError, TypeError, KeyError, OverflowError) as exc:
         st.error(f"Saved forecast data invalid: {exc}")
         return
-    icon = {"Bullish": "🟢", "Bearish": "🔴", "Mixed / neutral": "🟡"}[reading["bias"]]
 
-    with st.expander("📌 AI Forecast Summary (actual recorded forecasts)", expanded=True):
-        a, b, c, d = st.columns(4)
-        a.metric("Bias", f"{icon} {reading['bias']}")
-        b.metric("Confidence", "Uncalibrated")
-        c.metric("Model agreement", reading["agreement"])
-        d.metric("Horizon", f"{horizon} UTC days")
-        st.caption("Bias describes the directions of the two recorded forecast returns. "
-                   "Model agreement is not a confidence probability or trading signal.")
-        first, second = st.columns(2)
-        for column, model in ((first, MODELS[0]), (second, MODELS[1])):
-            prediction = reading["rows"][model]
-            column.metric(model, f"${float(prediction['predicted_price']):,.2f}",
-                          f"{reading['changes'][model]:+.2f}% vs issuance price")
+    bias_color = {"Bullish": "#159c59", "Bearish": "#dc3447",
+                  "Mixed / neutral": "#bd8407"}[reading["bias"]]
+    cols = st.columns(3)
+    cols[0].markdown(_forecast_card(
+        f"{horizon}d forecast bias", reading["bias"], bias_color,
+        [(f"Agreement: {reading['agreement']}", ""), ("Confidence uncalibrated", "")]),
+        unsafe_allow_html=True)
+    for col, model in zip(cols[1:], MODELS):
+        record = reading["rows"][model]
+        move = reading["changes"][model]
+        target = pd.to_datetime(record["target_date"], utc=True)
+        tone = "up" if move > 0 else "down" if move < 0 else ""
+        col.markdown(_forecast_card(
+            model, f"${float(record['predicted_price']):,.2f}", MODEL_COLORS[model],
+            [(f"{move:+.2f}% vs recorded start", tone),
+             (f"Target: {target:%Y-%m-%d %H:%M UTC}", "")]),
+            unsafe_allow_html=True)
+    st.caption("Bias reflects agreement between recorded model directions; it is not a probability or trading signal.")
 
-    st.markdown("#### 📈 Ridge Regression vs Random Forest")
-    figure = go.Figure()
-    starting = float(reading["rows"][MODELS[0]]["starting_price"])
-    figure.add_trace(go.Scatter(x=[issuance_time], y=[starting], mode="markers",
-                                name="Recorded starting price", marker={"size": 10, "symbol": "diamond"}))
-    for model in MODELS:
-        ordered = sorted((int(row["horizon_days"]), row) for row in rows if row["model"] == model)
-        dates = [issuance_time] + [pd.to_datetime(r["target_date"], utc=True) for _, r in ordered]
-        values = [starting] + [float(r["predicted_price"]) for _, r in ordered]
-        figure.add_trace(go.Scatter(x=dates, y=values, mode="lines+markers",
-                                    name=model, line={"dash": "dot"}))
-    figure.update_layout(height=440, yaxis_title="Predicted price (USD)",
-                         xaxis_title="Forecast target boundaries (UTC)",
-                         legend={"orientation": "h", "y": -0.25},
-                         margin={"t": 18, "b": 70})
-    st.plotly_chart(figure, use_container_width=True)
-    st.caption("Four *independent* predictions per model (1, 7, 30 and 60 days). "
-               "Dotted connectors do not imply daily forecasts between the target dates. "
-               "These are saved forecast values, not a fitted continuous price curve.")
+    st.plotly_chart(figure, use_container_width=True,
+                    config={"displayModeBar": True, "displaylogo": False, "scrollZoom": True})
+    st.caption("Larger markers identify the selected horizon. Dotted connectors link independent saved targets, not daily price forecasts.")
     with st.expander("📋 Saved predictions and evaluations", expanded=False):
         display = []
         for row in rows:
@@ -163,4 +217,5 @@ def render_phase3_forecast_panel(asset: str) -> None:
                 "Status": "Evaluated" if row.get("actual_price") is not None else "Pending",
             })
         st.dataframe(pd.DataFrame(display), use_container_width=True, hide_index=True)
-        st.caption("The Forecast History page remains available for detailed evaluations and model skill.")
+        st.caption(f"Source: Supabase forecast_predictions · {VERSION}. No page-load fitting or writes. "
+                   "The Forecast History page provides detailed evaluations and model skill.")
