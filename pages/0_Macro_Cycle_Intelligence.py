@@ -52,8 +52,10 @@ def read(name):
 CONFIGS = {'Original': (0,36,1,1), 'Highest historical growth': (90,36,1,3), 'Most consistent minimum return': (0,33,1,3)}
 
 @st.cache_data(ttl=900, show_spinner=False)
-def refreshed(history):
-    return refresh(history)
+def refreshed(history, utc_day):
+    # utc_day is deliberately part of the cache key: a new UTC day must
+    # never reuse the previous day's completed-candle lookup.
+    return refresh(history, through_now=True)
 
 @st.cache_data(ttl=900, show_spinner=False)
 def forecasts(d):
@@ -2550,10 +2552,18 @@ def main():
     except (OSError,ValueError,KeyError) as exc:
         st.error(f'Research files unavailable or inconsistent: {exc}'); st.stop(); return
     frozen=d.copy(); source_ok=False
-    if st.checkbox('Refresh completed daily candles',value=True):
+    refresh_col, force_col=st.columns([3,2])
+    refresh_enabled=refresh_col.checkbox('Refresh completed daily candles',value=True)
+    force_refresh=force_col.button('Force refresh',key='macro_force_refresh',
+                                   disabled=not refresh_enabled,
+                                   help='Clear only the Macro Cycle candle cache and request fresh completed BTC candles.')
+    if refresh_enabled:
         try:
             with st.spinner('Checking recent BTC candles…'):
-                d,error=refreshed(frozen.set_index('date').close)
+                if force_refresh:
+                    refreshed.clear()
+                utc_day=pd.Timestamp.now(tz='UTC').date()
+                d,error=refreshed(frozen.set_index('date').close,utc_day)
             latest=d.iloc[-1]; source_ok=True
             st.caption(f'Yahoo Finance overlap check: maximum difference {error:.2%}. Historical source retained; new completed closes appended.')
         except Exception as exc:
@@ -2561,7 +2571,7 @@ def main():
     expected=pd.Timestamp.now(tz='UTC').tz_localize(None).normalize()-pd.Timedelta(days=1)
     fresh=source_ok and latest.date==expected
     if fresh: st.info(f'Completed daily candle through {latest.date:%Y-%m-%d} UTC. Experimental scores, not probabilities or trade instructions.')
-    else: st.warning(f'Historical snapshot through {latest.date:%Y-%m-%d} UTC — not live market data. Source prices have not been independently cross-validated. Scores are not probabilities or trade instructions.')
+    else: st.warning(f'Historical snapshot through {latest.date:%Y-%m-%d} UTC — expected {expected:%Y-%m-%d} UTC. Not live market data. Source prices have not been independently cross-validated. Scores are not probabilities or trade instructions.')
     st.metric('BTC last completed UTC close' if fresh else 'BTC historical close',
               f'${latest.close:,.2f}')
     # Phase 10E Step 3: executive visuals always load. Detailed research
