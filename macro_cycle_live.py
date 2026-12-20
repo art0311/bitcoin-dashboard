@@ -69,10 +69,16 @@ def extend_history(history, recent, today):
     if not combined.index.equals(pd.date_range(combined.index[0],combined.index[-1])): raise ValueError('Missing completed daily candles')
     return combined, float(error.max())
 
-def refresh(history):
+def refresh(history, *, through_now=False):
     import yfinance as yf
-    today=pd.Timestamp.now(tz='UTC').tz_localize(None).normalize()
-    raw=yf.download('BTC-USD',start=(history.index[-1]-pd.Timedelta(days=30)).strftime('%Y-%m-%d'),end=today.strftime('%Y-%m-%d'),interval='1d',auto_adjust=False,progress=False,threads=False,timeout=15)
+    now=pd.Timestamp.now(tz='UTC')
+    today=now.tz_localize(None).normalize()
+    # The UI requests an up-to-the-current-time range so its refresh is not
+    # tied to a fixed historical request for the whole UTC day. It may
+    # contain today's unfinished candle, which extend_history always removes.
+    # Scheduled jobs retain their original exclusive midnight end date.
+    end=now.to_pydatetime() if through_now else today.strftime('%Y-%m-%d')
+    raw=yf.download('BTC-USD',start=(history.index[-1]-pd.Timedelta(days=30)).strftime('%Y-%m-%d'),end=end,interval='1d',auto_adjust=False,progress=False,threads=False,timeout=15)
     recent=raw['Close']
     if isinstance(recent,pd.DataFrame): recent=recent['BTC-USD']
     recent.index=pd.to_datetime(recent.index,utc=True).tz_convert(None).normalize()
