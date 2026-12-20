@@ -1140,100 +1140,12 @@ if "Leverage & Liquidations" in show_panels:
         st.caption("Read-only analysis. No trades or changes to scheduled forecasting.")
 
 # -----------------------------
-# Existing moving-average metrics (collapsed technical detail)
-# -----------------------------
-with st.expander("Moving-average details", expanded=False):
-    ma_cols = st.columns(4)
-    for col, label, field in zip(ma_cols[:3],
-                                 ("SMA Short", "SMA Medium", "SMA Long"),
-                                 ("SMA_short", "SMA_medium", "SMA_long")):
-        value = safe_last(btc[field]) if has_data(btc, [field]) else None
-        col.metric(label, f"${value:,.0f}" if value is not None else "N/A")
-    dist = distance_from_sma_long_pct(btc)
-    ma_cols[3].metric("Dist vs SMA Long", f"{dist:+.1f}%" if dist is not None else "N/A")
-
-# -----------------------------
-# Volume
-# -----------------------------
-if "Volume" in show_panels:
-    st.subheader("📊 Volume")
-    if has_data(btc, ["Volume"]):
-        figv = go.Figure(go.Bar(x=btc.index, y=btc["Volume"], name="Volume", marker_color="#4b99d2"))
-        render_market_chart(figv, "Volume")
-    else:
-        st.info("Not enough data for volume.")
-
-# -----------------------------
-# RSI
-# -----------------------------
-if "RSI" in show_panels:
-    st.subheader("📉 RSI (Relative Strength Index)")
-    st.caption(
-        "Measures how fast and how far price has moved recently. "
-        "Values above 70 suggest the asset may be overbought, "
-        "while values below 30 suggest it may be oversold."
-    )
-
-    if has_data(btc, ["RSI"]) and btc["RSI"].notna().sum() >= 2:
-        figr = go.Figure(go.Scatter(x=btc.index, y=btc["RSI"], name="RSI", mode="lines", line=dict(color="#0068c9", width=2.5)))
-        figr.add_hline(y=70, line_dash="dash", line_color="#d66a65", annotation_text="70 · overbought", annotation_position="top left")
-        figr.add_hline(y=30, line_dash="dash", line_color="#3887b6", annotation_text="30 · oversold", annotation_position="bottom left")
-        figr.update_yaxes(range=[0, 100])
-        render_market_chart(figr, "RSI")
-    else:
-        st.info("Not enough data for RSI.")
-
-# -----------------------------
-# OBV
-# -----------------------------
-if "OBV" in show_panels:
-    st.subheader("💰 OBV (On-Balance Volume)")
-    st.caption(
-        "Tracks whether volume is flowing into or out of the asset. "
-        "Rising OBV suggests buyers are in control, "
-        "while falling OBV indicates selling pressure."
-    )
-
-    if has_data(btc, ["OBV"]) and btc["OBV"].notna().sum() >= 2:
-        figo = go.Figure(go.Scatter(x=btc.index, y=btc["OBV"], name="OBV", mode="lines", line=dict(color="#0068c9", width=2.5)))
-        render_market_chart(figo, "OBV")
-    else:
-        st.info("Not enough data for OBV.")
-
-# -----------------------------
-# MACD
-# -----------------------------
-if "MACD" in show_panels:
-    st.subheader("📊 MACD (Moving Average Convergence Divergence)")
-    st.caption(
-        "Shows trend direction and momentum by comparing two moving averages. "
-        "When MACD crosses above its signal line, momentum is turning bullish; "
-        "a cross below suggests weakening or bearish momentum."
-    )
-
-    if has_data(btc, ["MACD", "MACD_Signal", "MACD_Hist"]) and btc["MACD"].notna().sum() >= 2:
-        figm = go.Figure()
-        figm.add_trace(go.Scatter(x=btc.index, y=btc["MACD"], name="MACD", mode="lines", line=dict(color="#0068c9", width=2.5)))
-        figm.add_trace(go.Scatter(x=btc.index, y=btc["MACD_Signal"], name="Signal", mode="lines", line=dict(color="#ff8700", width=2.2)))
-        figm.add_trace(go.Bar(x=btc.index, y=btc["MACD_Hist"], name="Histogram", marker_color=np.where(btc["MACD_Hist"] >= 0, "#12a86b", "#ed5466"), opacity=0.45))
-        figm.add_hline(y=0, line_color="gray", line_width=1)
-        render_market_chart(figm, "MACD", height=385, legend=True)
-    else:
-        st.info("Not enough data for MACD.")
-
-# -----------------------------
-# Phase 3 Forecasting & Backtesting
+# Recorded forecasts — visible in the executive view
 # -----------------------------
 if "AI Forecast" in show_panels:
     from phase3_forecast_panel import render_phase3_forecast_panel
-    from phase3_backtest_panel import render_phase3_backtest_panel
 
     render_phase3_forecast_panel(symbol)
-    render_phase3_backtest_panel(symbol, load_data)
-
-
-
-
 
 # Independent, read-only experimental forecasts. Never used in trading signals.
 if symbol in ("BTC-USD", "ETH-USD") and "Optimized AI Forecasts" in show_panels:
@@ -1242,3 +1154,102 @@ if symbol in ("BTC-USD", "ETH-USD") and "Optimized AI Forecasts" in show_panels:
         render_shadow_main_panel(symbol)
     except Exception:
         st.warning("Optimized forecast panel temporarily unavailable. Existing forecasts are unaffected.")
+
+# -----------------------------
+# Detailed technical and research tools (opt-in, not a nested expander)
+# -----------------------------
+st.divider()
+show_technical_details = st.checkbox(
+    "Technical charts & historical backtesting",
+    value=False,
+    key="market_show_technical_details",
+    help="Show moving averages, the Volume/RSI/OBV/MACD panels selected in the sidebar, and the optional historical AI backtest.",
+)
+if show_technical_details:
+    # -----------------------------
+    # Existing moving-average metrics (collapsed technical detail)
+    # -----------------------------
+    with st.expander("Moving-average details", expanded=False):
+        ma_cols = st.columns(4)
+        for col, label, field in zip(ma_cols[:3],
+                                     ("SMA Short", "SMA Medium", "SMA Long"),
+                                     ("SMA_short", "SMA_medium", "SMA_long")):
+            value = safe_last(btc[field]) if has_data(btc, [field]) else None
+            col.metric(label, f"${value:,.0f}" if value is not None else "N/A")
+        dist = distance_from_sma_long_pct(btc)
+        ma_cols[3].metric("Dist vs SMA Long", f"{dist:+.1f}%" if dist is not None else "N/A")
+
+    # -----------------------------
+    # Volume
+    # -----------------------------
+    if "Volume" in show_panels:
+        st.subheader("📊 Volume")
+        if has_data(btc, ["Volume"]):
+            figv = go.Figure(go.Bar(x=btc.index, y=btc["Volume"], name="Volume", marker_color="#4b99d2"))
+            render_market_chart(figv, "Volume")
+        else:
+            st.info("Not enough data for volume.")
+
+    # -----------------------------
+    # RSI
+    # -----------------------------
+    if "RSI" in show_panels:
+        st.subheader("📉 RSI (Relative Strength Index)")
+        st.caption(
+            "Measures how fast and how far price has moved recently. "
+            "Values above 70 suggest the asset may be overbought, "
+            "while values below 30 suggest it may be oversold."
+        )
+
+        if has_data(btc, ["RSI"]) and btc["RSI"].notna().sum() >= 2:
+            figr = go.Figure(go.Scatter(x=btc.index, y=btc["RSI"], name="RSI", mode="lines", line=dict(color="#0068c9", width=2.5)))
+            figr.add_hline(y=70, line_dash="dash", line_color="#d66a65", annotation_text="70 · overbought", annotation_position="top left")
+            figr.add_hline(y=30, line_dash="dash", line_color="#3887b6", annotation_text="30 · oversold", annotation_position="bottom left")
+            figr.update_yaxes(range=[0, 100])
+            render_market_chart(figr, "RSI")
+        else:
+            st.info("Not enough data for RSI.")
+
+    # -----------------------------
+    # OBV
+    # -----------------------------
+    if "OBV" in show_panels:
+        st.subheader("💰 OBV (On-Balance Volume)")
+        st.caption(
+            "Tracks whether volume is flowing into or out of the asset. "
+            "Rising OBV suggests buyers are in control, "
+            "while falling OBV indicates selling pressure."
+        )
+
+        if has_data(btc, ["OBV"]) and btc["OBV"].notna().sum() >= 2:
+            figo = go.Figure(go.Scatter(x=btc.index, y=btc["OBV"], name="OBV", mode="lines", line=dict(color="#0068c9", width=2.5)))
+            render_market_chart(figo, "OBV")
+        else:
+            st.info("Not enough data for OBV.")
+
+    # -----------------------------
+    # MACD
+    # -----------------------------
+    if "MACD" in show_panels:
+        st.subheader("📊 MACD (Moving Average Convergence Divergence)")
+        st.caption(
+            "Shows trend direction and momentum by comparing two moving averages. "
+            "When MACD crosses above its signal line, momentum is turning bullish; "
+            "a cross below suggests weakening or bearish momentum."
+        )
+
+        if has_data(btc, ["MACD", "MACD_Signal", "MACD_Hist"]) and btc["MACD"].notna().sum() >= 2:
+            figm = go.Figure()
+            figm.add_trace(go.Scatter(x=btc.index, y=btc["MACD"], name="MACD", mode="lines", line=dict(color="#0068c9", width=2.5)))
+            figm.add_trace(go.Scatter(x=btc.index, y=btc["MACD_Signal"], name="Signal", mode="lines", line=dict(color="#ff8700", width=2.2)))
+            figm.add_trace(go.Bar(x=btc.index, y=btc["MACD_Hist"], name="Histogram", marker_color=np.where(btc["MACD_Hist"] >= 0, "#12a86b", "#ed5466"), opacity=0.45))
+            figm.add_hline(y=0, line_color="gray", line_width=1)
+            render_market_chart(figm, "MACD", height=385, legend=True)
+        else:
+            st.info("Not enough data for MACD.")
+
+    # Historical simulations stay separate from saved forecasts.
+    if "AI Forecast" in show_panels:
+        from phase3_backtest_panel import render_phase3_backtest_panel
+
+        render_phase3_backtest_panel(symbol, load_data)
