@@ -1102,7 +1102,10 @@ ACTIVITY_FIELDS = ("id", "activity_type", "symbol", "side", "qty", "price",
 ACTIVITY_PAGE_SIZE = 100
 ACTIVITY_MAX_PAGES = 5
 ACTIVITY_TOKEN_PATTERN = re.compile(r"[A-Za-z0-9:._-]{1,160}\Z")
-KNOWN_CASH_ONLY = {"CSD", "CSW", "CSR", "DIV", "DIVFEE", "INT", "FEE", "CFEE"}
+# JNLC is explicitly a cash journal, not a securities transfer.
+# JNL (ambiguous) and JNLS (stock journal) remain blocked for FIFO.
+# https://docs.alpaca.markets/us/docs/account-activities
+KNOWN_CASH_ONLY = {"CSD", "CSW", "CSR", "DIV", "DIVFEE", "INT", "FEE", "CFEE", "JNLC"}
 QTY_TOLERANCE = Decimal("0.000000001")
 
 
@@ -1436,6 +1439,15 @@ def fmt_analytics_money(value):
     return money(value, signed=True)
 
 
+def analytics_percent(value):
+    n = num(value)
+    if n is None:
+        return "—"
+    if n == 0:
+        return "0.00%"
+    return f"{n:+.6f}%" if abs(n) < 0.01 else percent(n)
+
+
 def render_equity(data):
     if "history" in data["errors"]:
         st.warning("Equity history unavailable: " + data["errors"]["history"])
@@ -1455,7 +1467,7 @@ def render_equity(data):
          f"{last['Time (UTC)']:%Y-%m-%d %H:%M} UTC interval start")
     card(cols[1], "Equity change in range", money(change if len(valid) >= 2 else None, signed=True),
          amount_color(change), "Includes cash flows; not realized P/L")
-    card(cols[2], "Raw equity change %", percent(change_pct), amount_color(change_pct),
+    card(cols[2], "Raw equity change %", analytics_percent(change_pct), amount_color(change_pct),
          "Not a cash-flow-adjusted return")
     fig = go.Figure(go.Scatter(x=d["Time (UTC)"], y=d["Equity"], mode="lines+markers" if len(valid) <= 2 else "lines",
                                line=dict(color=BLUE, width=2.6), connectgaps=False,
@@ -1470,7 +1482,7 @@ def render_equity(data):
                "Daily broker intervals may omit non-equity market days.")
     if pd.notna(last["Broker P/L"]):
         st.caption(f"Broker P/L at latest historical point: {money(last['Broker P/L'], signed=True)} "
-                   f"({percent(last['Broker P/L %'])}); broker baseline: {money(data['history'].get('base_value'))}. "
+                   f"({analytics_percent(last['Broker P/L %'])}); broker baseline: {money(data['history'].get('base_value'))}. "
                    "Not separately verified as a cash-flow-adjusted investment return.")
 
 
@@ -1499,6 +1511,10 @@ def render_trade_analytics(data):
     if not a["usable"]:
         st.warning("Realized estimate withheld: incomplete or incompatible history, missing holdings, unmatched sells, "
                    "ambiguous fill order, or inventory discrepancy. Do not treat unavailable P/L as zero.")
+    cash_journal_count = sum(r.get("activity_type") == "JNLC" for r in data["activities"])
+    if cash_journal_count:
+        st.caption(f"{cash_journal_count} cash journal record(s) excluded from gross matched trade P/L. "
+                   "Cash journals may affect equity but do not create buy/sell lots.")
     if a["adjustments"]:
         st.caption("Nonstandard account activity types requiring review: " + ", ".join(a["adjustments"]))
     if a["invalid_fills"]:
