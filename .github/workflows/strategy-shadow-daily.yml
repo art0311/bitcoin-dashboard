@@ -1,0 +1,51 @@
+name: Strategy Forward Shadow - Step 13
+on:
+  workflow_dispatch:
+    inputs:
+      mode:
+        description: 'Dry run reads only; save appends forward observations and eligible evaluations'
+        type: choice
+        options:
+          - dry_run
+          - save
+        default: dry_run
+        required: true
+  schedule:
+    - cron: '38 9 * * *'
+    - cron: '38 12 * * *'
+permissions:
+  contents: read
+concurrency:
+  group: strategy-shadow-step13
+  cancel-in-progress: false
+jobs:
+  forward-shadow:
+    if: github.ref == 'refs/heads/main' && (github.event_name == 'workflow_dispatch' || vars.STRATEGY_SHADOW_CAPTURE == '1')
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - name: Install research data dependencies
+        run: python -m pip install 'pandas>=2,<3' 'yfinance>=0.2.54,<2'
+      - name: Offline regression checks
+        run: python strategy_shadow_core.py --self-test
+      - name: Capture / evaluate forward shadow research
+        env:
+          SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
+          SUPABASE_KEY: ${{ secrets.SUPABASE_KEY }}
+          STRATEGY_SHADOW_SUPABASE_KEY: ${{ secrets.STRATEGY_SHADOW_SUPABASE_KEY }}
+          ALPACA_PAPER_API_KEY: ${{ secrets.ALPACA_PAPER_API_KEY }}
+          ALPACA_PAPER_SECRET_KEY: ${{ secrets.ALPACA_PAPER_SECRET_KEY }}
+          MODE: ${{ inputs.mode }}
+          EVENT: ${{ github.event_name }}
+        run: |
+          if [ "$EVENT" = schedule ] || [ "$MODE" = save ]; then
+            python strategy_shadow_core.py --save
+          else
+            python strategy_shadow_core.py --dry-run
+          fi
