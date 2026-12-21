@@ -1,4 +1,4 @@
-"""Phase 11 Steps 6–10 — paper trading desk with optional manual paper LIMIT orders.
+"""Phase 11 Steps 6–11 — paper trading desk with optional manual paper LIMIT orders.
 
 GET-only by default; one tightly gated POST route to the fixed PAPER origin.
 No live orders, cancellations, automated submissions or database writes.
@@ -121,7 +121,13 @@ def sanitize_response(name, payload):
 def read_paper(name: str, key: str, secret: str, *, symbol: str | None = None,
                client_id: str | None = None, history_range: str | None = None,
                page_token: str | None = None):
-    if (name == "strategy_calendar" and symbol is None and client_id is None
+    if (name == "backtest_calendar" and symbol is None and client_id is None
+        and history_range is None and page_token is None):
+        calendar_start, _, _, calendar_exclusive_end = backtest_bounds(datetime.now(timezone.utc))
+        calendar_end = calendar_exclusive_end - timedelta(days=1)
+        path = "/v2/calendar?" + urlencode({"start":calendar_start.isoformat(),
+                                           "end":calendar_end.isoformat(),"date_type":"TRADING"})
+    elif (name == "strategy_calendar" and symbol is None and client_id is None
         and history_range is None and page_token is None):
         calendar_start, calendar_end = calendar_bounds(datetime.now(timezone.utc))
         path = "/v2/calendar?" + urlencode({"start": calendar_start.isoformat(),
@@ -164,6 +170,8 @@ def read_paper(name: str, key: str, secret: str, *, symbol: str | None = None,
         payload = json.loads(raw)
         if name == "strategy_calendar":
             return sanitize_strategy_calendar(payload, calendar_start, calendar_end)
+        if name == "backtest_calendar":
+            return sanitize_backtest_calendar(payload, calendar_start, calendar_end)
         if name == "order_lookup":
             return sanitize_order_record(payload, client_id)
         if name in ("portfolio_history", "analytics_activities"):
@@ -222,6 +230,7 @@ def clear_desk():
     st.session_state.pop(ANALYTICS_STATE, None)
     st.session_state.pop(STRATEGY_STATE, None)
     st.session_state.pop(STRATEGY_REVIEW_STATE, None)
+    st.session_state.pop(BACKTEST_STATE, None)
 
 
 def fingerprint(access_token):
@@ -1711,6 +1720,23 @@ def strategy_field(raw, ticker, field, requested):
     return pd.Series(v.to_numpy(), index=idx).sort_index()
 
 
+def strategy_factor_score(c):
+    """Five signed factors, shared by current and historical research."""
+    if len(c) != 200:
+        return None
+    last = float(c.iloc[-1])
+    ma20, ma50, ma200 = (float(c.iloc[-n:].mean()) for n in (20, 50, 200))
+    m5, m20 = (last / float(c.iloc[-n-1]) - 1 for n in (5, 20))
+    vals = (last-ma50, ma20-ma50, ma50-ma200, m5, m20)
+    if not all(math.isfinite(v) for v in vals):
+        return None
+    factors = [(label, 20 if v > 0 else -20 if v < 0 else 0) for label, v in zip(STRATEGY_FACTORS, vals)]
+    total = sum(p for _, p in factors)
+    signal = "BUY" if total >= 60 else "SELL" if total <= -60 else "HOLD"
+    return {"score":total,"signal":signal,"factors":factors,
+            "metrics":{"SMA20":ma20,"SMA50":ma50,"SMA200":ma200,"5-bar %":m5*100,"20-bar %":m20*100}}
+
+
 def strategy_signal(raw, symbol, requested, now, calendar):
     expected = strategy_expected_dates(symbol, now, calendar)
     row = {"symbol": symbol, "reference": None, "bar_date": None, "expected": None,
@@ -1734,21 +1760,14 @@ def strategy_signal(raw, symbol, requested, now, calendar):
     if not all(num(x) is not None and 0 < float(x) <= float(MAX_NUMBER) for x in list(c) + list(rc)):
         row["reason"] = "Missing or invalid price in required 200 completed sessions; no signal."
         return row
-    last = float(c.iloc[-1])
     ref = float(rc.iloc[-1])
-    ma20, ma50, ma200 = (float(c.iloc[-n:].mean()) for n in (20, 50, 200))
-    m5, m20 = (last / float(c.iloc[-n-1]) - 1 for n in (5, 20))
-    vals = (last-ma50, ma20-ma50, ma50-ma200, m5, m20)
-    if not all(math.isfinite(v) for v in vals) or ref <= 0:
+    outcome = strategy_factor_score(c)
+    if outcome is None or ref <= 0:
         row["reason"] = "Nonfinite indicator; no signal."
         return row
-    factors = [(label, 20 if v > 0 else -20 if v < 0 else 0) for label, v in zip(STRATEGY_FACTORS, vals)]
-    total = sum(p for _, p in factors)
-    signal = "BUY" if total >= 60 else "SELL" if total <= -60 else "HOLD"
-    row.update(reference=ref, bar_date=row["expected"], score=total, signal=signal,
-               reason="All 200 calendar-aligned bars present (source not independently verified).",
-               factors=factors, metrics={"SMA20": ma20, "SMA50": ma50, "SMA200": ma200,
-                                        "5-bar %": m5*100, "20-bar %": m20*100})
+    row.update(outcome)
+    row.update(reference=ref, bar_date=row["expected"],
+               reason="All 200 calendar-aligned bars present (source not independently verified).")
     return row
 
 
@@ -1954,6 +1973,369 @@ def show_strategy_scanner(credentials):
                        "No quote/market-hours check, no submission controls or manual draft created here.")
 
 
+# Phase 11 Step 11 — bounded historical research only, independent of broker orders.
+BACKTEST_STATE = "_alpaca_strategy_backtest"
+BACKTEST_CAPITAL = 1000.0
+BACKTEST_COSTS = {"crypto": (0.0025, 0.0010), "us_equity": (0.0010, 0.0005)}
+BACKTEST_PERIODS = ("Final-year holdout", "Earlier two years")
+
+
+def backtest_bounds(now):
+    """End at last full UTC calendar month; fixed 3y research window plus warmup."""
+    exclusive_end = date(now.astimezone(timezone.utc).year, now.astimezone(timezone.utc).month, 1)
+    evaluation_start = date(exclusive_end.year-3, exclusive_end.month, 1)
+    holdout_start = date(exclusive_end.year-1, exclusive_end.month, 1)
+    download_start = evaluation_start - timedelta(days=440)
+    return download_start, evaluation_start, holdout_start, exclusive_end
+
+
+def sanitize_backtest_calendar(payload, start, end):
+    if not isinstance(payload, list) or not payload or len(payload) > 1600:
+        raise PaperReadError("Historical market calendar unavailable or invalid.")
+    days = []
+    for row in payload:
+        if not isinstance(row, dict) or not isinstance(row.get("date"), str):
+            raise PaperReadError("Invalid historical market calendar record.")
+        try:
+            d = date.fromisoformat(row["date"])
+        except ValueError:
+            raise PaperReadError("Invalid historical session date.") from None
+        if not start <= d <= end or d.weekday() >= 5:
+            raise PaperReadError("Unexpected historical market session date.")
+        days.append(d)
+    days.sort()
+    # Strict bounded window and no large calendar holes; trust official session labels.
+    if (len(days) != len(set(days)) or len(days) < 950 or
+        (days[0]-start).days > 7 or (end-days[-1]).days > 7 or
+        any((b-a).days > 7 for a,b in zip(days,days[1:]))):
+        raise PaperReadError("Incomplete historical market calendar; stock/ETF backtests withheld.")
+    return days
+
+
+def backtest_sessions(symbol, bounds, calendar):
+    download_start, eval_start, holdout_start, exclusive_end = bounds
+    if PREVIEW_ASSETS[symbol][1] == "crypto":
+        dates = pd.date_range(download_start, exclusive_end-timedelta(days=1), freq="D")
+    else:
+        if not calendar:
+            return None
+        if any(not isinstance(d, date) or d < download_start or d >= exclusive_end for d in calendar):
+            return None
+        dates = pd.DatetimeIndex(calendar)
+        if dates.has_duplicates or not dates.is_monotonic_increasing:
+            return None
+    prior = dates[dates < pd.Timestamp(eval_start)]
+    evaluation = dates[dates >= pd.Timestamp(eval_start)]
+    early = evaluation[evaluation < pd.Timestamp(holdout_start)]
+    late = evaluation[evaluation >= pd.Timestamp(holdout_start)]
+    if len(prior) < 200 or len(early) < 400 or len(late) < 200:
+        return None
+    # Require only the exact 200 prior warmup sessions, not excess downloaded days.
+    return prior[-200:].append(evaluation)
+
+
+def backtest_price_frame(raw, symbol, requested, bounds, calendar):
+    dates = backtest_sessions(symbol, bounds, calendar)
+    if dates is None:
+        return None, "Historical session calendar or required history unavailable."
+    ticker = yahoo_symbol(symbol)
+    kind = PREVIEW_ASSETS[symbol][1]
+    fields = {field: strategy_field(raw, ticker, field, requested)
+              for field in (("Open","Close") if kind=="crypto" else ("Open","Close","Adj Close"))}
+    if any(s is None for s in fields.values()):
+        return None, "Missing ticker-specific open, close or required adjusted close."
+    d = pd.DataFrame({k:v.reindex(dates) for k,v in fields.items()}, index=dates)
+    # Validate every required warmup/evaluation date, never gap-fill or skip failed days.
+    valid = d.apply(lambda col: col.map(lambda v: num(v) is not None and 0 < float(v) <= float(MAX_NUMBER)))
+    if not valid.to_numpy().all():
+        bad = (~valid.all(axis=1))
+        first = d.index[bad][0].date().isoformat()
+        return None, f"Missing/invalid price on {first} ({int(bad.sum())} required sessions); asset excluded."
+    # Same adjusted-close signal basis as Step 10. Equities' adjusted open is an
+    # adjusted-series proxy, using same day's adjustment factor; not a raw executable quote.
+    adjusted_close = d["Close"] if kind=="crypto" else d["Adj Close"]
+    adjusted_open = d["Open"] if kind=="crypto" else d["Open"] * (adjusted_close / d["Close"])
+    frame = pd.DataFrame({"Open": adjusted_open, "Close": adjusted_close},index=dates)
+    if not frame.apply(lambda col: col.map(lambda v: num(v) is not None and 0 < float(v) <= float(MAX_NUMBER))).to_numpy().all():
+        return None, "Invalid adjusted price; asset excluded."
+    return frame, None
+
+
+def backtest_scores(close):
+    """The identical Step 10 five-factor score at each completed close.
+    No centered windows, no future prices, no model tuning.
+    """
+    scores = [None] * len(close)
+    for i in range(199, len(close)):
+        outcome = strategy_factor_score(close.iloc[i-199:i+1])
+        if outcome is None:
+            raise ValueError("Unusable historical strategy factors.")
+        scores[i] = outcome["score"]
+    return pd.Series(scores, index=close.index, dtype=float)
+
+
+def simulate_strategy_window(frame, scores, first, exclusive_end, kind):
+    """Flat at each window start, then long/cash. Signal at previous close;
+    simulated fill at next scheduled open with adverse slippage and fee.
+    Benchmark buys first open and holds; both are marked at final close.
+    """
+    fee_rate, slip_rate = BACKTEST_COSTS[kind]
+    mask = (frame.index >= pd.Timestamp(first)) & (frame.index < pd.Timestamp(exclusive_end))
+    indices = [i for i, selected in enumerate(mask) if selected]
+    if not indices or indices[0] < 200 or not scores.index.equals(frame.index):
+        raise ValueError("No complete prior signal for evaluation window.")
+    cash, qty, entry = BACKTEST_CAPITAL, 0.0, None
+    benchmark_qty = 0.0
+    fees, slippage, bench_fees, bench_slippage = 0.0, 0.0, 0.0, 0.0
+    trade_rows, curves = [], []
+    invested_sessions, actions = 0, 0
+    peak, bench_peak = BACKTEST_CAPITAL, BACKTEST_CAPITAL
+    worst, bench_worst = 0.0, 0.0
+    prior_value = prior_bench = BACKTEST_CAPITAL
+    regimes = {label: {"sessions":0,"strategy_factor":1.0,"benchmark_factor":1.0}
+               for label in ("Above 200-SMA","At or below 200-SMA")}
+    for j,i in enumerate(indices):
+        stamp = frame.index[i]
+        if i < 1:
+            raise ValueError("No previous session.")
+        previous_stamp = frame.index[i-1]
+        score = num(scores.iloc[i-1])
+        o, c = float(frame["Open"].iloc[i]), float(frame["Close"].iloc[i])
+        if score is None or not (math.isfinite(o) and math.isfinite(c) and o>0 and c>0):
+            raise ValueError("Missing historical open, close or previous score.")
+        if j == 0:
+            fill = o*(1+slip_rate)
+            benchmark_qty = BACKTEST_CAPITAL/(fill*(1+fee_rate))
+            bench_fees = benchmark_qty*fill*fee_rate
+            bench_slippage = benchmark_qty*(fill-o)
+        if qty == 0 and score >= 60:
+            fill = o*(1+slip_rate)
+            capital = cash
+            qty = capital/(fill*(1+fee_rate))
+            charge = qty*fill*fee_rate
+            fees += charge
+            slippage += qty*(fill-o)
+            entry = {"entry_date": stamp, "entry_signal_date": previous_stamp, "entry_score": int(score), "capital": capital}
+            cash = 0.0
+            actions += 1
+        elif qty > 0 and score <= -60:
+            fill = o*(1-slip_rate)
+            charge = qty*fill*fee_rate
+            cash = qty*fill-charge
+            fees += charge
+            slippage += qty*(o-fill)
+            trade_rows.append({
+                "Entry signal": entry["entry_signal_date"], "Entry open": entry["entry_date"],
+                "Entry score": entry["entry_score"], "Exit signal": previous_stamp, "Exit open": stamp,
+                "Exit score": int(score), "Net P/L (USD)": cash-entry["capital"],
+                "Net return %": (cash/entry["capital"]-1)*100,
+            })
+            qty, entry = 0.0, None
+            actions += 1
+        value = cash+qty*c
+        bench = benchmark_qty*c
+        if not (math.isfinite(value) and math.isfinite(bench) and value>0 and bench>0):
+            raise ValueError("Nonfinite historical equity.")
+        peak, bench_peak = max(peak,value), max(bench_peak,bench)
+        worst = min(worst,(value/peak-1)*100)
+        bench_worst = min(bench_worst,(bench/bench_peak-1)*100)
+        invested_sessions += int(qty > 0)
+        # Prior-close regime known before the current session opens. Attribute the
+        # marked daily changes to disjoint, potentially non-contiguous session groups.
+        preceding = frame["Close"].iloc[i-200:i]
+        regime = "Above 200-SMA" if float(preceding.iloc[-1]) > float(preceding.mean()) else "At or below 200-SMA"
+        group = regimes[regime]
+        group["sessions"] += 1
+        group["strategy_factor"] *= value/prior_value
+        group["benchmark_factor"] *= bench/prior_bench
+        prior_value, prior_bench = value, bench
+        curves.append({"Date":stamp,"Strategy":value,"Buy and hold":bench})
+    trades = len(trade_rows)
+    wins = sum(t["Net return %"]>0 for t in trade_rows)
+    return {"strategy_return":(curves[-1]["Strategy"]/BACKTEST_CAPITAL-1)*100,
+            "benchmark_return":(curves[-1]["Buy and hold"]/BACKTEST_CAPITAL-1)*100,
+            "drawdown":worst,"benchmark_drawdown":bench_worst,
+            "trade_count":trades,"wins":wins,
+            "win_rate":100*wins/trades if trades>=10 else None,
+            "avg_trade_return":sum(t["Net return %"] for t in trade_rows)/trades if trades else None,
+            "fees":fees,"slippage":slippage,"benchmark_fees":bench_fees,"benchmark_slippage":bench_slippage,
+            "actions":actions,"open_position":qty>0,"exposure":100*invested_sessions/len(indices),
+            "curve":curves,"trades":trade_rows,"regimes":regimes}
+
+
+def run_strategy_backtest(scope, credentials):
+    if scope not in STRATEGY_SCOPES:
+        raise ValueError("Unknown backtest scope.")
+    symbols = STRATEGY_SCOPES[scope]
+    started = datetime.now(timezone.utc)
+    bounds = backtest_bounds(started)
+    download_start, eval_start, holdout_start, exclusive_end = bounds
+    calendar, calendar_issue = None, None
+    if any(PREVIEW_ASSETS[s][1]=="us_equity" for s in symbols):
+        try:
+            calendar = read_paper("backtest_calendar", *credentials)
+        except PaperReadError as err:
+            calendar_issue = str(err)
+    requested = tuple(yahoo_symbol(s) for s in symbols)
+    try:
+        import yfinance as yf
+        raw = yf.download(list(requested), start=download_start.isoformat(), end=exclusive_end.isoformat(),
+                          interval="1d",auto_adjust=False,group_by="ticker",ignore_tz=True,
+                          progress=False,threads=4,timeout=12)
+    except Exception:
+        raw = None
+    rows = []
+    for symbol in symbols:
+        frame, reason = backtest_price_frame(raw, symbol, requested, bounds, calendar)
+        row = {"symbol":symbol,"reason":reason,"periods":{}}
+        if frame is not None:
+            try:
+                scores = backtest_scores(frame["Close"])
+                kind = PREVIEW_ASSETS[symbol][1]
+                # Each segment starts anew with $1,000. Prior session signal can use earlier observations.
+                row["periods"] = {
+                    "Earlier two years": simulate_strategy_window(frame,scores,eval_start,holdout_start,kind),
+                    "Final-year holdout": simulate_strategy_window(frame,scores,holdout_start,exclusive_end,kind),
+                }
+            except (ValueError, ArithmeticError, TypeError):
+                row["reason"]="Invalid or nonfinite historical calculation; asset excluded."
+                row["periods"]={}
+        rows.append(row)
+    finished = datetime.now(timezone.utc)
+    if backtest_bounds(finished)!=bounds:
+        raise ValueError("Historical window changed during fetch.")
+    return {"scope":scope,"binding":account_binding(credentials),"bounds":bounds,"rows":rows,
+            "calendar_issue":calendar_issue,"finished":finished}
+
+
+def backtest_display_rows(rows, period):
+    output = []
+    for r in rows:
+        metrics = r["periods"].get(period)
+        if metrics is None:
+            output.append({"Asset":r["symbol"],"Strategy %":"—","Buy & hold %":"—","Excess pp":"—",
+                           "Max drawdown %":"—","B&H drawdown %":"—","Closed trades":"—","Win rate":"—",
+                           "Mean closed trade %":"—","Invested sessions %":"—","Est. fees + slip":"—",
+                           "End holding":"—","Data check":r["reason"]})
+        else:
+            output.append({"Asset":r["symbol"],"Strategy %":percent(metrics["strategy_return"]),
+                           "Buy & hold %":percent(metrics["benchmark_return"]),
+                           "Excess pp":f"{metrics['strategy_return']-metrics['benchmark_return']:+.2f}",
+                           "Max drawdown %":percent(metrics["drawdown"]), "B&H drawdown %":percent(metrics["benchmark_drawdown"]),
+                           "Closed trades":str(metrics["trade_count"]),
+                           "Win rate":percent(metrics["win_rate"]) if metrics["win_rate"] is not None else "Pending (<10)",
+                           "Mean closed trade %":percent(metrics["avg_trade_return"]),
+                           "Invested sessions %":f"{metrics['exposure']:.1f}%",
+                           "Est. fees + slip":money(metrics["fees"]+metrics["slippage"]),
+                           "End holding":"Long" if metrics["open_position"] else "Cash",
+                           "Data check":"Required daily bars present"})
+    return output
+
+
+def show_strategy_backtest(credentials):
+    # Keep detailed research optional, never run on page load or general refresh.
+    with st.expander("Step 11 · Historical strategy backtest", expanded=False):
+        st.caption("Same five-factor rules as Step 10 · historical research only · no orders or database writes")
+        now = datetime.now(timezone.utc)
+        bounds = backtest_bounds(now)
+        _, eval_start, split, end = bounds
+        st.caption(f"Earlier comparison: {eval_start} to {split-timedelta(days=1)} · "
+                   f"Final-year holdout: {split} to {end-timedelta(days=1)}. 200 prior sessions for indicator warmup.")
+        a,b = st.columns([3,1])
+        with a:
+            scope = st.selectbox("Backtest universe",list(STRATEGY_SCOPES),key="alpaca_backtest_scope")
+        with b:
+            clicked = st.button("Run historical backtest",key="alpaca_backtest_run",use_container_width=True)
+        report = st.session_state.get(BACKTEST_STATE)
+        if (not isinstance(report,dict) or report.get("binding")!=account_binding(credentials)
+            or report.get("scope")!=scope or report.get("bounds")!=bounds):
+            st.session_state.pop(BACKTEST_STATE,None)
+            report=None
+        if clicked:
+            st.session_state.pop(BACKTEST_STATE,None)
+            with st.spinner("Loading historical sessions, evaluating prior-close signals and next-open fills…"):
+                try:
+                    report = run_strategy_backtest(scope,credentials)
+                except Exception:
+                    st.warning("Historical backtest could not complete. No previous result reused.")
+                    return
+            st.session_state[BACKTEST_STATE]=report
+        if report is None:
+            return
+        st.caption(f"Retrieved/evaluated {report['finished']:%Y-%m-%d %H:%M:%S} UTC. "
+                   "Yahoo Finance historical data and Alpaca US market session calendar; source prices not independently verified.")
+        if report["calendar_issue"]:
+            st.warning("Equity calendar: "+report["calendar_issue"])
+        period = st.selectbox("Results period",list(BACKTEST_PERIODS),key="alpaca_backtest_period")
+        rows=report["rows"]
+        usable=[r for r in rows if period in r["periods"]]
+        if not usable:
+            st.warning("No complete historical asset series for this window.")
+            analytics_table([{"Asset":r["symbol"],"Data check":r["reason"]} for r in rows])
+            return
+        usable.sort(key=lambda r:r["periods"][period]["strategy_return"]-r["periods"][period]["benchmark_return"],reverse=True)
+        data=[r["periods"][period] for r in usable]
+        beat=sum(d["strategy_return"]>d["benchmark_return"] for d in data)
+        strategy_median=float(pd.Series([d["strategy_return"] for d in data]).median())
+        benchmark_median=float(pd.Series([d["benchmark_return"] for d in data]).median())
+        cols=st.columns(4)
+        card(cols[0],"Coverage",f"{len(usable)}/{len(rows)}",BLUE,"Missing-history assets excluded")
+        card(cols[1],"Beat buy & hold",f"{beat}/{len(usable)}",PURPLE,"Retrospective asset count")
+        card(cols[2],"Median strategy",percent(strategy_median),amount_color(strategy_median),"Independent asset sleeves")
+        card(cols[3],"Median buy & hold",percent(benchmark_median),amount_color(benchmark_median),"Same starting capital and entry costs")
+        names=[r["symbol"] for r in usable[::-1]]
+        vals=data[::-1]
+        fig=go.Figure()
+        # Relative performance per asset, not an aggregate investment portfolio.
+        fig.add_trace(go.Bar(y=names,x=[d["strategy_return"]-d["benchmark_return"] for d in vals],
+                            orientation="h",marker_color=[amount_color(d["strategy_return"]-d["benchmark_return"]) for d in vals],
+                            hovertemplate="%{y}: %{x:+.2f} pp<extra></extra>"))
+        fig.update_layout(height=max(260,27*len(names)+85),margin=dict(l=12,r=12,t=15,b=40),
+                          xaxis=dict(title="Strategy minus buy & hold (percentage points)",zeroline=True),
+                          yaxis=dict(type="category"),showlegend=False)
+        st.plotly_chart(fig,use_container_width=True,key="alpaca_backtest_excess")
+        st.caption("Results are independent asset experiments, not cumulative or diversified portfolio results. "
+                   "No cross-asset capital sharing, borrowing, position caps, tax, marketable-limit or order-size constraints simulated.")
+        analytics_table(backtest_display_rows(usable+[r for r in rows if not r["periods"]],period))
+        selected=st.selectbox("Inspect historical asset", [r["symbol"] for r in usable],key="alpaca_backtest_asset")
+        d=next(r["periods"][period] for r in usable if r["symbol"]==selected)
+        curve=pd.DataFrame(d["curve"])
+        chart=go.Figure()
+        chart.add_trace(go.Scatter(x=curve["Date"],y=curve["Strategy"],mode="lines",name="Strategy",line=dict(color=BLUE,width=2.4)))
+        chart.add_trace(go.Scatter(x=curve["Date"],y=curve["Buy and hold"],mode="lines",name="Buy and hold",line=dict(color=GRAY,width=1.8)))
+        chart.update_layout(height=330,margin=dict(l=5,r=10,t=20,b=40),hovermode="x unified",
+                            yaxis=dict(title="Normalized research equity (USD)",tickprefix="$"),
+                            legend=dict(orientation="h",y=1.02))
+        st.plotly_chart(chart,use_container_width=True,key="alpaca_backtest_asset_curve")
+        c=st.columns(3)
+        card(c[0],"Closed trade win rate",f"{d['wins']}/{d['trade_count']}" if d["win_rate"] is None else f"{d['win_rate']:.1f}%",
+             PURPLE,"Percentage withheld below 10 completed trades" if d["win_rate"] is None else "Closed net-positive trades")
+        card(c[1],"Estimated commissions",money(d["fees"]),AMBER,"Model cost, not actual broker charges")
+        card(c[2],"Estimated slippage",money(d["slippage"]),AMBER,"Adverse open execution assumption")
+        st.markdown("**Performance attribution by prior-close trend**")
+        analytics_table([{"Asset regime":name,"Sessions":group["sessions"],
+                          "Strategy contribution %":percent((group["strategy_factor"]-1)*100) if group["sessions"] else "—",
+                          "Buy & hold contribution %":percent((group["benchmark_factor"]-1)*100) if group["sessions"] else "—"}
+                         for name,group in d["regimes"].items()])
+        st.caption("Groups use the previous close versus its trailing 200-session SMA. Returns compound only the "
+                   "daily equity changes attributed to each group; these are non-contiguous contributions, not standalone sub-strategies.")
+        if d["trades"]:
+            st.markdown("**Completed simulated trades**")
+            analytics_table([{**t, "Net P/L (USD)":money(t["Net P/L (USD)"],signed=True),
+                              "Net return %":percent(t["Net return %"])} for t in d["trades"][::-1]])
+        else:
+            st.info("No completed simulated round trips in this period; mark-to-market returns can still differ.")
+        st.caption("Model assumptions: independently reset $1,000 fractional research sleeves; fixed long/cash strategy, "
+                   "BUY enters from cash, SELL exits a long, HOLD retains state. Each fill is at the next scheduled "
+                   "session open after a completed signal, with adverse slippage and fees per side. "
+                   "Stocks/ETFs: 10 bp fees + 5 bp slippage; crypto: 25 bp fees + 10 bp slippage. "
+                   "Buy & hold enters first open using identical cost assumptions. Both mark remaining holdings at final close; "
+                   "no fictitious terminal sell or exit fee. Equity adjusted opens/closes are retrospective total-return proxies.")
+        st.warning("Research limits: historical final-year split is not prospective validation; the rules and current asset "
+                   "universe were selected after these dates. No point-in-time price snapshots, actual fills, "
+                   "delisting/survivorship corrections or strategy approval. Past results do not establish future edge.")
+
+
 def show_snapshot(snapshot, credentials=None):
     account = snapshot["account"]
     currency = text(account.get("currency"), "")
@@ -1989,6 +2371,7 @@ def show_snapshot(snapshot, credentials=None):
 
     if credentials is not None:
         show_strategy_scanner(credentials)
+        show_strategy_backtest(credentials)
         show_portfolio_analytics(credentials)
         show_order_preview(credentials)
         show_order_status_lookup(credentials)
