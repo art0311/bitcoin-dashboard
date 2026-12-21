@@ -1,4 +1,4 @@
-"""Phase 11 Steps 6–11 — paper trading desk with optional manual paper LIMIT orders.
+"""Phase 11 Steps 6–12 — paper trading desk with optional manual paper LIMIT orders.
 
 GET-only by default; one tightly gated POST route to the fixed PAPER origin.
 No live orders, cancellations, automated submissions or database writes.
@@ -231,6 +231,7 @@ def clear_desk():
     st.session_state.pop(STRATEGY_STATE, None)
     st.session_state.pop(STRATEGY_REVIEW_STATE, None)
     st.session_state.pop(BACKTEST_STATE, None)
+    st.session_state.pop(ADAPTIVE_STATE, None)
 
 
 def fingerprint(access_token):
@@ -2336,6 +2337,347 @@ def show_strategy_backtest(credentials):
                    "delisting/survivorship corrections or strategy approval. Past results do not establish future edge.")
 
 
+# Phase 11 Step 12 — one fixed, unvalidated regime-aware research comparator.
+# This never changes the Step 10 scanner, order drafts, or execution policy.
+ADAPTIVE_STATE = "_alpaca_adaptive_research"
+ADAPTIVE_MODEL = "Regime-aware candidate v2 (fixed rules)"
+ADAPTIVE_REGIMES = ("Bullish", "Recovery", "Bearish", "Mixed")
+ADAPTIVE_RULES = (
+    ("Bullish","Close > SMA200 and SMA50 > SMA200","BUY","Enter if flat; stay invested if long."),
+    ("Recovery","Not bullish; close > SMA50, SMA20 > SMA50, 20-bar momentum > 0","BUY","Enter if flat; stay invested if long."),
+    ("Bearish","Not bullish/recovery; close < SMA200 and SMA50 < SMA200","SELL","Exit an existing long; stay in cash if flat."),
+    ("Mixed","All remaining cases, including boundary values","HOLD","Preserve current long/cash state."),
+)
+ADAPTIVE_CODES = {"BUY":60, "SELL":-60, "HOLD":0}
+
+
+def classify_adaptive_regime(last, metrics):
+    """Classify per-asset state using only indicators known at the completed close.
+    Precedence is bullish, recovery, bearish, mixed. No fitted thresholds.
+    """
+    last = num(last)
+    if not isinstance(metrics, dict) or last is None or last <= 0:
+        raise ValueError("Invalid regime inputs.")
+    ma20,ma50,ma200,m20 = (num(metrics.get(k)) for k in ("SMA20","SMA50","SMA200","20-bar %"))
+    if any(v is None for v in (ma20,ma50,ma200,m20)) or min(ma20,ma50,ma200)<=0:
+        raise ValueError("Invalid regime indicators.")
+    if last > ma200 and ma50 > ma200:
+        regime,action="Bullish","BUY"
+    elif last > ma50 and ma20 > ma50 and m20 > 0:
+        regime,action="Recovery","BUY"
+    elif last < ma200 and ma50 < ma200:
+        regime,action="Bearish","SELL"
+    else:
+        regime,action="Mixed","HOLD"
+    return {"regime":regime,"action":action,"code":ADAPTIVE_CODES[action]}
+
+
+def adaptive_comparison_scores(close):
+    """Use exactly the same causal 200-session factor window for both models.
+    Numeric v2 codes only adapt BUY/SELL/HOLD to the v1 simulator's interface;
+    codes are NOT new scores, probabilities or risk ratings.
+    """
+    original,adaptive,regimes=([None]*len(close) for _ in range(3))
+    for i in range(199,len(close)):
+        window=close.iloc[i-199:i+1]
+        outcome=strategy_factor_score(window)
+        if outcome is None:
+            raise ValueError("Invalid historical five-factor indicators.")
+        state=classify_adaptive_regime(window.iloc[-1],outcome["metrics"])
+        original[i]=outcome["score"]
+        adaptive[i]=state["code"]
+        regimes[i]=state["regime"]
+    return (pd.Series(original,index=close.index,dtype=float),
+            pd.Series(adaptive,index=close.index,dtype=float),
+            pd.Series(regimes,index=close.index,dtype=object))
+
+
+def adaptive_regime_attribution(original,adaptive,regimes):
+    """Attribute daily marked equity changes to the four prior-close states.
+    Same dated paths, same benchmark; contributions are non-contiguous factors.
+    """
+    a,b=original["curve"],adaptive["curve"]
+    if len(a)!=len(b) or not a:
+        raise ValueError("Incomparable strategy paths.")
+    if not regimes.index.is_monotonic_increasing or regimes.index.has_duplicates:
+        raise ValueError("Invalid regime timeline.")
+    stats={name:{"sessions":0,"original_factor":1.0,"adaptive_factor":1.0,"benchmark_factor":1.0}
+           for name in ADAPTIVE_REGIMES}
+    pv,av,bv=BACKTEST_CAPITAL,BACKTEST_CAPITAL,BACKTEST_CAPITAL
+    for x,y in zip(a,b):
+        if x["Date"]!=y["Date"] or not math.isclose(x["Buy and hold"],y["Buy and hold"],rel_tol=1e-12,abs_tol=1e-9):
+            raise ValueError("Historical paths or benchmark differ.")
+        idx=regimes.index.get_loc(x["Date"])
+        if not isinstance(idx,int) or idx<1:
+            # Pandas may return numpy integer; accept only a single scalar location.
+            try:
+                idx=int(idx)
+            except (ValueError,TypeError):
+                raise ValueError("Invalid prior-close regime location.") from None
+            if idx<1:
+                raise ValueError("No prior-close regime.")
+        r=regimes.iloc[idx-1]
+        if r not in stats:
+            raise ValueError("Unknown or missing prior-close regime.")
+        values=(x["Strategy"],y["Strategy"],x["Buy and hold"])
+        if not all(math.isfinite(v) and v>0 for v in values):
+            raise ValueError("Invalid strategy equity.")
+        g=stats[r]
+        g["sessions"]+=1
+        g["original_factor"]*=values[0]/pv
+        g["adaptive_factor"]*=values[1]/av
+        g["benchmark_factor"]*=values[2]/bv
+        pv,av,bv=values
+    if any(not math.isfinite(v) or v<=0 for g in stats.values()
+           for k,v in g.items() if k.endswith("_factor")):
+        raise ValueError("Nonfinite regime attribution.")
+    return stats
+
+
+def compare_adaptive_window(frame,original_scores,adaptive_codes,regimes,first,end,kind):
+    # One shared engine for both; v1 unchanged, v2 action codes drive its same execution rules.
+    original=simulate_strategy_window(frame,original_scores,first,end,kind)
+    adaptive=simulate_strategy_window(frame,adaptive_codes,first,end,kind)
+    if not math.isclose(original["benchmark_return"],adaptive["benchmark_return"],rel_tol=1e-12,abs_tol=1e-9):
+        raise ValueError("Benchmark mismatch.")
+    attribution=adaptive_regime_attribution(original,adaptive,regimes)
+    # Report regimes rather than synthetic action codes; no order objects or broker calls.
+    adaptive_trades=[]
+    for tr in adaptive["trades"]:
+        entry_state=regimes.loc[tr["Entry signal"]]
+        exit_state=regimes.loc[tr["Exit signal"]]
+        adaptive_trades.append({
+            "Entry signal":tr["Entry signal"],"Entry open":tr["Entry open"],"Entry regime":entry_state,
+            "Exit signal":tr["Exit signal"],"Exit open":tr["Exit open"],"Exit regime":exit_state,
+            "Net P/L (USD)":money(tr["Net P/L (USD)"],signed=True),
+            "Net return":percent(tr["Net return %"]),
+        })
+    # Keep last completed signal at the final date informational only: no future fill.
+    final_date=adaptive["curve"][-1]["Date"]
+    last_regime=regimes.loc[final_date]
+    code=adaptive_codes.loc[final_date]
+    last_action=next((label for label,v in ADAPTIVE_CODES.items() if v==code),None)
+    return {"original":original,"adaptive":adaptive,"regimes":attribution,
+            "adaptive_trades":adaptive_trades,"last_date":final_date,"last_regime":last_regime,
+            "last_action":last_action}
+
+
+def run_adaptive_comparison(scope,credentials):
+    if scope not in STRATEGY_SCOPES:
+        raise ValueError("Unknown adaptive research universe.")
+    symbols=STRATEGY_SCOPES[scope]
+    started=datetime.now(timezone.utc)
+    bounds=backtest_bounds(started)
+    download_start,eval_start,split,end=bounds
+    calendar,calendar_issue=None,None
+    if any(PREVIEW_ASSETS[s][1]=="us_equity" for s in symbols):
+        try:
+            calendar=read_paper("backtest_calendar",*credentials)
+        except PaperReadError as err:
+            calendar_issue=str(err)
+    requested=tuple(yahoo_symbol(s) for s in symbols)
+    try:
+        import yfinance as yf
+        # One shared download; no separate snapshots for the two models.
+        raw=yf.download(list(requested),start=download_start.isoformat(),end=end.isoformat(),
+                        interval="1d",auto_adjust=False,group_by="ticker",ignore_tz=True,
+                        progress=False,threads=4,timeout=12)
+    except Exception:
+        raw=None
+    rows=[]
+    for symbol in symbols:
+        frame,reason=backtest_price_frame(raw,symbol,requested,bounds,calendar)
+        row={"symbol":symbol,"reason":reason,"periods":{}}
+        if frame is not None:
+            try:
+                original,codes,regimes=adaptive_comparison_scores(frame["Close"])
+                kind=PREVIEW_ASSETS[symbol][1]
+                row["periods"]={
+                    "Earlier two years":compare_adaptive_window(frame,original,codes,regimes,eval_start,split,kind),
+                    "Final-year holdout":compare_adaptive_window(frame,original,codes,regimes,split,end,kind),
+                }
+            except (ValueError,ArithmeticError,TypeError,KeyError,IndexError):
+                row["reason"]="Incomplete or nonfinite paired-model calculation; both models excluded."
+                row["periods"]={}
+        rows.append(row)
+    finished=datetime.now(timezone.utc)
+    if backtest_bounds(finished)!=bounds:
+        raise ValueError("Historical window changed during evaluation.")
+    return {"scope":scope,"binding":account_binding(credentials),"bounds":bounds,
+            "rows":rows,"finished":finished,"calendar_issue":calendar_issue}
+
+
+def comparison_delta(p):
+    return p["adaptive"]["strategy_return"]-p["original"]["strategy_return"]
+
+
+def paired_period_summary(rows,period):
+    pairs=[r["periods"][period] for r in rows if period in r["periods"]]
+    if not pairs:
+        return None
+    v1=[p["original"]["strategy_return"] for p in pairs]
+    v2=[p["adaptive"]["strategy_return"] for p in pairs]
+    bh=[p["original"]["benchmark_return"] for p in pairs]
+    deltas=[b-a for a,b in zip(v1,v2)]
+    return {"n":len(pairs),"original_median":float(pd.Series(v1).median()),
+            "adaptive_median":float(pd.Series(v2).median()),"benchmark_median":float(pd.Series(bh).median()),
+            "median_paired_delta":float(pd.Series(deltas).median()),
+            "adaptive_beat_original":sum(b>a+1e-9 for a,b in zip(v1,v2)),
+            "adaptive_beat_benchmark":sum(b>h+1e-9 for b,h in zip(v2,bh)),
+            "original_beat_benchmark":sum(a>h+1e-9 for a,h in zip(v1,bh)),
+            "drawdown_improved":sum(p["adaptive"]["drawdown"]>p["original"]["drawdown"]+1e-9 for p in pairs)}
+
+
+def comparative_display_rows(rows,period):
+    output=[]
+    for r in rows:
+        p=r["periods"].get(period)
+        if p is None:
+            output.append({"Asset":r["symbol"],"Original v1":"—","Adaptive v2":"—","Buy & hold":"—",
+                           "V2−V1 pp":"—","V2−B&H pp":"—","V1 max DD":"—","V2 max DD":"—",
+                           "V1 closed":"—","V2 closed":"—","V1 model costs":"—","V2 model costs":"—",
+                           "V2 invested":"—","V2 win rate":"—","Data check":r["reason"]})
+            continue
+        a,b=p["original"],p["adaptive"]
+        output.append({"Asset":r["symbol"],"Original v1":percent(a["strategy_return"]),"Adaptive v2":percent(b["strategy_return"]),
+                       "Buy & hold":percent(a["benchmark_return"]),"V2−V1 pp":f"{comparison_delta(p):+.2f}",
+                       "V2−B&H pp":f"{b['strategy_return']-a['benchmark_return']:+.2f}",
+                       "V1 max DD":percent(a["drawdown"]),"V2 max DD":percent(b["drawdown"]),
+                       "V1 closed":str(a["trade_count"]),"V2 closed":str(b["trade_count"]),
+                       "V1 model costs":money(a["fees"]+a["slippage"]),"V2 model costs":money(b["fees"]+b["slippage"]),
+                       "V2 invested":f"{b['exposure']:.1f}%",
+                       "V2 win rate":f"{b['win_rate']:.1f}%" if b["win_rate"] is not None else f"{b['wins']}/{b['trade_count']} (small sample)",
+                       "Data check":"Shared required bars present"})
+    return output
+
+
+def show_adaptive_research(credentials):
+    with st.expander("Step 12 · Adaptive regime strategy research",expanded=False):
+        st.caption("Fixed v2 candidate vs original v1 and buy-and-hold · historical research only · no orders")
+        now=datetime.now(timezone.utc)
+        bounds=backtest_bounds(now)
+        _,eval_start,split,end=bounds
+        st.caption(f"Earlier comparison: {eval_start} to {split-timedelta(days=1)} · "
+                   f"Final-year comparison: {split} to {end-timedelta(days=1)}. Same Step 11 data windows and assumptions.")
+        st.markdown("| Prior-close asset regime | Rule (ordered precedence) | Research action | Long/cash behavior |\n"
+                    "|---|---|---|---|\n" +
+                    "\n".join(f"| {r} | {rule} | {action} | {detail} |" for r,rule,action,detail in ADAPTIVE_RULES))
+        st.caption("These are asset-specific trend regimes, not macroeconomic forecasts. Mixed includes transitional "
+                   "conditions, not necessarily a true sideways market. These fixed rules are not fitted to the historical outcomes.")
+        a,b=st.columns([3,1])
+        with a:
+            scope=st.selectbox("Adaptive research universe",list(STRATEGY_SCOPES),key="alpaca_adaptive_scope")
+        with b:
+            clicked=st.button("Compare strategies",key="alpaca_adaptive_run",use_container_width=True)
+        report=st.session_state.get(ADAPTIVE_STATE)
+        if (not isinstance(report,dict) or report.get("binding")!=account_binding(credentials)
+                or report.get("scope")!=scope or report.get("bounds")!=bounds):
+            st.session_state.pop(ADAPTIVE_STATE,None)
+            report=None
+        if clicked:
+            st.session_state.pop(ADAPTIVE_STATE,None)
+            with st.spinner("Comparing fixed models on identical validated sessions and simulated fills…"):
+                try:
+                    report=run_adaptive_comparison(scope,credentials)
+                except Exception:
+                    st.warning("Adaptive comparison could not complete; no previous result reused.")
+                    return
+            st.session_state[ADAPTIVE_STATE]=report
+        if report is None:
+            return
+        st.caption(f"Evaluated {report['finished']:%Y-%m-%d %H:%M:%S} UTC. Both models recomputed using one shared "
+                   "historical download, calendar-aligned data, and the unchanged Step 11 engine.")
+        if report["calendar_issue"]:
+            st.warning("Equity calendar: "+report["calendar_issue"])
+        rows=report["rows"]
+        # No model-wise exclusions: every available row completed both models and both windows.
+        usable=[r for r in rows if all(k in r["periods"] for k in BACKTEST_PERIODS)]
+        if not usable:
+            st.warning("No assets with complete paired-model histories.")
+            analytics_table([{"Asset":r["symbol"],"Data check":r["reason"]} for r in rows])
+            return
+        earlier=paired_period_summary(usable,"Earlier two years")
+        late=paired_period_summary(usable,"Final-year holdout")
+        both=sum(all(comparison_delta(r["periods"][k])>1e-9 for k in BACKTEST_PERIODS) for r in usable)
+        c=st.columns(4)
+        card(c[0],"Paired coverage",f"{len(usable)}/{len(rows)}",BLUE,"Same assets/data for both models")
+        card(c[1],"V2 beat V1 · earlier",f"{earlier['adaptive_beat_original']}/{earlier['n']}",PURPLE,"Historical net return")
+        card(c[2],"V2 beat V1 · final year",f"{late['adaptive_beat_original']}/{late['n']}",PURPLE,"Historical net return")
+        card(c[3],"V2 beat V1 · both",f"{both}/{len(usable)}",PURPLE,"Same assets in both windows")
+        summary_rows=[]
+        for period,summary in (("Earlier two years",earlier),("Final-year comparison",late)):
+            summary_rows.append({"Period":period,"Original median":percent(summary["original_median"]),
+                                 "Adaptive median":percent(summary["adaptive_median"]),
+                                 "B&H median":percent(summary["benchmark_median"]),
+                                 "Median paired V2−V1 pp":f"{summary['median_paired_delta']:+.2f}",
+                                 "V1 beat B&H":f"{summary['original_beat_benchmark']}/{summary['n']}",
+                                 "V2 beat B&H":f"{summary['adaptive_beat_benchmark']}/{summary['n']}",
+                                 "V2 drawdown improved":f"{summary['drawdown_improved']}/{summary['n']}"})
+        analytics_table(summary_rows)
+        st.caption("Medians and win counts summarize independent, normalized asset sleeves, not a portfolio return. "
+                   "Median paired excess is the median of asset-by-asset return differences, not a difference of medians.")
+        period=st.selectbox("Adaptive comparison period",["Final-year comparison","Earlier two years"],key="alpaca_adaptive_period")
+        internal_period="Final-year holdout" if period=="Final-year comparison" else period
+        ranked=sorted(usable,key=lambda r:comparison_delta(r["periods"][internal_period]),reverse=True)
+        pairs=[r["periods"][internal_period] for r in ranked[::-1]]
+        names=[r["symbol"] for r in ranked[::-1]]
+        deltas=[comparison_delta(p) for p in pairs]
+        versus_bh=[p["adaptive"]["strategy_return"]-p["original"]["benchmark_return"] for p in pairs]
+        fig=go.Figure()
+        fig.add_trace(go.Bar(y=names,x=deltas,orientation="h",name="V2 − V1",
+                            marker_color=[amount_color(v) for v in deltas],
+                            hovertemplate="%{y}: %{x:+.2f} pp<extra>V2 − V1</extra>"))
+        fig.add_trace(go.Bar(y=names,x=versus_bh,orientation="h",name="V2 − buy & hold",
+                            marker_color=BLUE,opacity=0.65,
+                            hovertemplate="%{y}: %{x:+.2f} pp<extra>V2 − buy & hold</extra>"))
+        fig.update_layout(height=max(300,37*len(names)+90),margin=dict(l=12,r=10,t=25,b=45),barmode="group",
+                          xaxis=dict(title="Net return difference (percentage points)",zeroline=True),
+                          yaxis=dict(type="category"),legend=dict(orientation="h",y=1.02))
+        st.plotly_chart(fig,use_container_width=True,key="alpaca_adaptive_excess")
+        analytics_table(comparative_display_rows(ranked+[r for r in rows if not r["periods"]],internal_period))
+        selected=st.selectbox("Inspect paired historical asset",[r["symbol"] for r in ranked],key="alpaca_adaptive_asset")
+        p=next(r["periods"][internal_period] for r in ranked if r["symbol"]==selected)
+        orig,adapt=p["original"],p["adaptive"]
+        v1=pd.DataFrame(orig["curve"])
+        v2=pd.DataFrame(adapt["curve"])
+        chart=go.Figure()
+        chart.add_trace(go.Scatter(x=v1["Date"],y=v1["Strategy"],mode="lines",name="Original v1",line=dict(color=BLUE,width=2.0)))
+        chart.add_trace(go.Scatter(x=v2["Date"],y=v2["Strategy"],mode="lines",name="Adaptive v2",line=dict(color=PURPLE,width=2.5)))
+        chart.add_trace(go.Scatter(x=v1["Date"],y=v1["Buy and hold"],mode="lines",name="Buy and hold",line=dict(color=GRAY,width=1.8)))
+        chart.update_layout(height=350,margin=dict(l=5,r=10,t=25,b=40),hovermode="x unified",
+                            yaxis=dict(title="Normalized research equity (USD)",tickprefix="$"),
+                            legend=dict(orientation="h",y=1.02))
+        st.plotly_chart(chart,use_container_width=True,key="alpaca_adaptive_curves")
+        analytics_table([{"Metric":"Net return","Original":percent(orig["strategy_return"]),"Adaptive":percent(adapt["strategy_return"])},
+                         {"Metric":"Maximum drawdown","Original":percent(orig["drawdown"]),"Adaptive":percent(adapt["drawdown"])},
+                         {"Metric":"Completed trades","Original":str(orig["trade_count"]),"Adaptive":str(adapt["trade_count"])},
+                         {"Metric":"Net positive closed trades","Original":f"{orig['wins']}/{orig['trade_count']}","Adaptive":f"{adapt['wins']}/{adapt['trade_count']}"},
+                         {"Metric":"Modeled fees + slip","Original":money(orig["fees"]+orig["slippage"]),"Adaptive":money(adapt["fees"]+adapt["slippage"])},
+                         {"Metric":"Invested sessions","Original":f"{orig['exposure']:.1f}%","Adaptive":f"{adapt['exposure']:.1f}%"}])
+        st.markdown("**Regime performance attribution**")
+        analytics_table([{"Prior-close regime":name,"Sessions":g["sessions"],
+                          "V1 contribution":percent((g["original_factor"]-1)*100) if g["sessions"] else "—",
+                          "V2 contribution":percent((g["adaptive_factor"]-1)*100) if g["sessions"] else "—",
+                          "B&H contribution":percent((g["benchmark_factor"]-1)*100) if g["sessions"] else "—"}
+                         for name,g in p["regimes"].items()])
+        st.caption("Prior-close regime labels are known before the following open. Each contribution compounds marked "
+                   "daily returns assigned to that regime, across potentially non-contiguous sessions; not standalone strategy returns.")
+        st.caption(f"Last historical close: {p['last_date']:%Y-%m-%d} · v2 state: {p['last_regime']} · "
+                   f"research action: {p['last_action']}. No simulated fill beyond evaluation period.")
+        if p["adaptive_trades"]:
+            st.markdown("**Adaptive completed simulated trades**")
+            analytics_table(p["adaptive_trades"][::-1])
+        else:
+            st.info("No completed adaptive round trips in this historical window.")
+        st.caption("Same as Step 11: independent $1,000 fractional long/cash sleeves reset at each period, previous-close "
+                   "signal and next scheduled open fill; both models and buy-and-hold incur the same class-specific cost assumptions. "
+                   "Remaining positions marked at end close, no terminal sell. No account-level capital sharing, execution "
+                   "limits, actual quotes/fills, taxes or margin simulated. Historical adjusted stock series are retrospective proxies.")
+        st.warning("Both historical windows have already been inspected during development. V2 is a single fixed candidate, "
+                   "not a newly untouched holdout, optimized winner, proven edge, or approved signal. Forward shadow testing "
+                   "on new observations is required before considering any automated paper execution.")
+
+
 def show_snapshot(snapshot, credentials=None):
     account = snapshot["account"]
     currency = text(account.get("currency"), "")
@@ -2372,6 +2714,7 @@ def show_snapshot(snapshot, credentials=None):
     if credentials is not None:
         show_strategy_scanner(credentials)
         show_strategy_backtest(credentials)
+        show_adaptive_research(credentials)
         show_portfolio_analytics(credentials)
         show_order_preview(credentials)
         show_order_status_lookup(credentials)
