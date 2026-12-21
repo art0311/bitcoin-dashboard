@@ -232,6 +232,7 @@ def clear_desk():
     st.session_state.pop(STRATEGY_REVIEW_STATE, None)
     st.session_state.pop(BACKTEST_STATE, None)
     st.session_state.pop(ADAPTIVE_STATE, None)
+    st.session_state.pop(SHADOW_LEDGER_STATE, None)
 
 
 def fingerprint(access_token):
@@ -2678,6 +2679,99 @@ def show_adaptive_research(credentials):
                    "on new observations is required before considering any automated paper execution.")
 
 
+SHADOW_LEDGER_STATE = "_alpaca_strategy_forward_ledger"
+
+
+def show_strategy_forward_ledger(credentials):
+    with st.expander("Step 13 · Forward strategy shadow tracking", expanded=False):
+        st.caption("Original v1 vs fixed adaptive v2 vs buy-and-hold · recorded prospective research only · no orders")
+        st.caption("Core 14 assets · rolling 90-day view · immutable original signals and separate evaluations. "
+                   "Daily job writes; this app reads only. Missed observations are never backdated.")
+        clicked = st.button("Load / refresh forward ledger", key="alpaca_shadow_ledger_load", use_container_width=True)
+        report = st.session_state.get(SHADOW_LEDGER_STATE)
+        if not isinstance(report, dict) or report.get("binding") != account_binding(credentials):
+            st.session_state.pop(SHADOW_LEDGER_STATE, None)
+            report = None
+        if clicked:
+            st.session_state.pop(SHADOW_LEDGER_STATE, None)
+            report = None
+            try:
+                import strategy_shadow_core as shadow
+                def secret(name):
+                    value = os.environ.get(name)
+                    if not value:
+                        try:
+                            value = st.secrets.get(name, "")
+                        except Exception:
+                            value = ""
+                    return value.strip() if isinstance(value, str) else ""
+                ledger = shadow.Ledger(secret("SUPABASE_URL"),
+                                       secret("STRATEGY_SHADOW_SUPABASE_KEY") or secret("SUPABASE_KEY"))
+                with st.spinner("Reading saved forward research…"):
+                    observations, evaluations = shadow.read_report(ledger)
+                    performance = shadow.simulate(observations, evaluations)
+                report = {"binding": account_binding(credentials), "read_at": datetime.now(timezone.utc),
+                          "observations": observations, "evaluations": evaluations, "performance": performance}
+                st.session_state[SHADOW_LEDGER_STATE] = report
+            except Exception:
+                st.error("Forward ledger could not be loaded. Confirm the Step 13 root module, SQL setup, "
+                         "Supabase URL and server-only key with ledger read permission. No writes attempted.")
+                return
+        if report is None:
+            st.info("Load the ledger after the first Step 13 workflow save. No historical signals are fabricated.")
+            return
+        obs, ev, results = report["observations"], report["evaluations"], report["performance"]
+        evaluated = {(r["symbol"], r["target_day"]) for r in ev}
+        latest = {}
+        for r in sorted(obs, key=lambda r:r["target_day"]):
+            latest[r["symbol"]] = r
+        st.caption(f"Ledger read {report['read_at']:%Y-%m-%d %H:%M:%S} UTC · last 90 calendar days plus future target dates.")
+        cols = st.columns(4)
+        card(cols[0], "Assets observed", f"{len(latest)}/14", BLUE, "Paired original and adaptive signals")
+        card(cols[1], "Recorded signals", str(len(obs)), BLUE, "One immutable record per asset and target")
+        card(cols[2], "Evaluated intervals", str(len(ev)), GREEN, "Endpoint bar completed")
+        card(cols[3], "Awaiting evaluation", str(len(obs)-len(ev)), GRAY, "Pending or missing endpoint prices")
+        if not obs:
+            st.info("No forward observations have been recorded in this window yet. Run the workflow in save mode.")
+            return
+        st.markdown("**Latest saved observation by asset**")
+        analytics_table([{"Asset":r["symbol"],"Signal origin":r["origin_day"],
+                          "Issued (UTC)":r["issued_at"],"Target session":r["target_day"],
+                          "V1 score":r["v1_score"],"V1 action":r["v1_action"],"V2 regime":r["v2_regime"],
+                          "V2 action":r["v2_action"],"Outcome":"Evaluated" if (r["symbol"],r["target_day"]) in evaluated else "Pending"}
+                         for r in sorted(latest.values(),key=lambda r:r["symbol"])])
+        st.caption("US equities use the next not-yet-open session after the previous completed session. If that open is missed, "
+                   "no signal is saved. Crypto uses yesterday's completed UTC close, targeting tomorrow's UTC open "
+                   "(one additional session of delay versus historical next-open simulation).")
+        if not results:
+            st.info("No evaluable interval yet. The workflow waits for the endpoint session to complete before reading its opening price.")
+            return
+        st.markdown("**Forward performance · latest contiguous evaluated segment per asset**")
+        analytics_table([{"Asset":sym,"Start":r["start"],"End":r["end"],"Intervals":r["intervals"],
+                          "Evaluated total":r["evaluated"],"Segments":r["segments"],
+                          "Original v1":percent(r["returns"][0]),"Adaptive v2":percent(r["returns"][1]),
+                          "Buy & hold":percent(r["returns"][2]),"V1 drawdown":percent(r["drawdown"][0]),
+                          "V2 drawdown":percent(r["drawdown"][1])}
+                         for sym,r in sorted(results.items())])
+        choice = st.selectbox("Inspect forward asset",list(sorted(results)),key="alpaca_shadow_asset")
+        p = results[choice]
+        fig = go.Figure()
+        for name,tone in (("Original v1",BLUE),("Adaptive v2",PURPLE),("Buy & hold",GRAY)):
+            fig.add_trace(go.Scatter(x=[r["Date"] for r in p["curve"]],y=[r[name] for r in p["curve"]],
+                                     mode="lines+markers",name=name,line=dict(color=tone)))
+        fig.update_layout(height=330,margin=dict(l=0,r=0,t=20,b=0),yaxis_title="Normalized research equity (USD)",
+                          legend=dict(orientation="h"))
+        st.plotly_chart(fig,use_container_width=True,key="alpaca_shadow_curve")
+        st.caption("All three paths start at $1,000 independently. Long/cash only; hold preserves state. "
+                   "Model costs per side: stocks 10 bp fees + 5 bp adverse slippage; crypto 25 bp + 10 bp. "
+                   "Open-to-next-open marking, no forced terminal sale. No actual broker quotes or fills. "
+                   "Each gap resets the comparison; only the latest contiguous evaluated segment is plotted. "
+                   "No portfolio aggregation; retrospective adjusted equity prices can be revised.")
+        st.warning("Forward results are experimental and may have very few intervals. No automatic orders, "
+                   "strategy promotion, or trading approval. Older pending records outside the rolling window are not auto-evaluated.")
+
+
+
 def show_snapshot(snapshot, credentials=None):
     account = snapshot["account"]
     currency = text(account.get("currency"), "")
@@ -2715,6 +2809,7 @@ def show_snapshot(snapshot, credentials=None):
         show_strategy_scanner(credentials)
         show_strategy_backtest(credentials)
         show_adaptive_research(credentials)
+        show_strategy_forward_ledger(credentials)
         show_portfolio_analytics(credentials)
         show_order_preview(credentials)
         show_order_status_lookup(credentials)
