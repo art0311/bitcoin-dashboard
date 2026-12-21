@@ -1,4 +1,4 @@
-"""Phase 11 Steps 6–8 — paper trading desk with optional manual paper LIMIT orders.
+"""Phase 11 Steps 6–9 — paper trading desk with optional manual paper LIMIT orders.
 
 GET-only by default; one tightly gated POST route to the fixed PAPER origin.
 No live orders, cancellations, automated submissions or database writes.
@@ -19,6 +19,7 @@ import threading
 import uuid
 import time
 from urllib.error import HTTPError, URLError
+from urllib.parse import urlencode
 from urllib.request import Request, HTTPRedirectHandler, build_opener
 
 import pandas as pd
@@ -116,12 +117,26 @@ def sanitize_response(name, payload):
     return [{k: _scalar(row.get(k)) for k in fields} for row in payload]
 
 
-def read_paper(name: str, key: str, secret: str, *, symbol: str | None = None, client_id: str | None = None):
-    if name == "order_lookup" and symbol is None and valid_client_id(client_id):
+def read_paper(name: str, key: str, secret: str, *, symbol: str | None = None,
+               client_id: str | None = None, history_range: str | None = None,
+               page_token: str | None = None):
+    if (name == "portfolio_history" and history_range in HISTORY_RANGES
+        and symbol is None and client_id is None and page_token is None):
+        period, timeframe = HISTORY_RANGES[history_range]
+        path = "/v2/account/portfolio/history?" + urlencode({
+            "period": period, "timeframe": timeframe,
+            "intraday_reporting": "continuous", "pnl_reset": "no_reset"})
+    elif (name == "analytics_activities" and symbol is None and client_id is None and history_range is None
+          and (page_token is None or valid_activity_token(page_token))):
+        params = {"page_size": ACTIVITY_PAGE_SIZE, "direction": "desc"}
+        if page_token is not None:
+            params["page_token"] = page_token
+        path = "/v2/account/activities?" + urlencode(params)
+    elif name == "order_lookup" and symbol is None and valid_client_id(client_id) and history_range is None and page_token is None:
         path = "/v2/orders:by_client_order_id?client_order_id=" + client_id
-    elif name == "asset" and client_id is None and symbol in PREVIEW_ASSETS:
+    elif name == "asset" and client_id is None and symbol in PREVIEW_ASSETS and history_range is None and page_token is None:
         path = "/v2/assets/" + PREVIEW_ASSETS[symbol][0]
-    elif name in PATHS and symbol is None and client_id is None:
+    elif name in PATHS and symbol is None and client_id is None and history_range is None and page_token is None:
         path = PATHS[name]
     else:
         raise PaperReadError("Request blocked: endpoint is not on the read-only allowlist.")
@@ -143,6 +158,8 @@ def read_paper(name: str, key: str, secret: str, *, symbol: str | None = None, c
         payload = json.loads(raw)
         if name == "order_lookup":
             return sanitize_order_record(payload, client_id)
+        if name in ("portfolio_history", "analytics_activities"):
+            return sanitize_analytics_response(name, payload)
         return sanitize_response(name, payload)
     except HTTPError as err:
         code = err.code
@@ -194,6 +211,7 @@ def clear_desk():
     st.session_state.pop(SNAPSHOT_STATE, None)
     st.session_state.pop(DRAFT_STATE, None)
     st.session_state.pop(RECEIPT_STATE, None)
+    st.session_state.pop(ANALYTICS_STATE, None)
 
 
 def fingerprint(access_token):
@@ -931,6 +949,7 @@ def show_execution_confirmation(draft, credentials):
                  key="alpaca_submit_" + draft["nonce"]):
         # Consume the draft immediately. No repeat from a stale confirmation/rerun.
         st.session_state.pop(DRAFT_STATE, None)
+        st.session_state.pop(ANALYTICS_STATE, None)
         with st.spinner("Rechecking the broker and submitting at most one paper limit order…"):
             receipt = submit_confirmed_order(draft, credentials, confirm)
         st.session_state[RECEIPT_STATE] = receipt
@@ -1069,6 +1088,528 @@ def show_order_preview(credentials):
             show_execution_confirmation(draft, credentials)
 
 
+# Phase 11 Step 9: independent, read-only portfolio reporting, session-local.
+ANALYTICS_STATE = "_alpaca_paper_analytics"
+HISTORY_RANGES = {
+    "24 hours · 5 min": ("1D", "5Min"),
+    "7 days · hourly": ("1W", "1H"),
+    "30 days · daily": ("1M", "1D"),
+    "3 months · daily": ("3M", "1D"),
+}
+ACTIVITY_FIELDS = ("id", "activity_type", "symbol", "side", "qty", "price",
+                   "transaction_time", "type", "order_id", "date", "net_amount",
+                   "status", "activity_sub_type")
+ACTIVITY_PAGE_SIZE = 100
+ACTIVITY_MAX_PAGES = 5
+ACTIVITY_TOKEN_PATTERN = re.compile(r"[A-Za-z0-9:._-]{1,160}\Z")
+# JNLC is explicitly a cash journal, not a securities transfer.
+# JNL (ambiguous) and JNLS (stock journal) remain blocked for FIFO.
+# https://docs.alpaca.markets/us/docs/account-activities
+KNOWN_CASH_ONLY = {"CSD", "CSW", "CSR", "DIV", "DIVFEE", "INT", "FEE", "CFEE", "JNLC"}
+QTY_TOLERANCE = Decimal("0.000000001")
+
+
+def valid_activity_token(token):
+    return isinstance(token, str) and ACTIVITY_TOKEN_PATTERN.fullmatch(token) is not None
+
+
+def sanitize_analytics_response(name, payload):
+    if name == "portfolio_history":
+        if not isinstance(payload, dict):
+            raise PaperReadError("Invalid portfolio history response.")
+        fields = ("timestamp", "equity", "profit_loss", "profit_loss_pct")
+        if any(not isinstance(payload.get(k), list) for k in fields):
+            raise PaperReadError("Portfolio-history arrays unavailable.")
+        n = len(payload["timestamp"])
+        if n > 2000 or any(len(payload[k]) != n for k in fields):
+            raise PaperReadError("Invalid portfolio-history lengths.")
+        result = {k: [_scalar(v) for v in payload[k]] for k in fields}
+        result.update({k: _scalar(payload.get(k)) for k in ("timeframe", "base_value", "base_value_asof")})
+        return result
+    if name == "analytics_activities":
+        if not isinstance(payload, list) or len(payload) > ACTIVITY_PAGE_SIZE:
+            raise PaperReadError("Invalid account activity page.")
+        for row in payload:
+            if (not isinstance(row, dict) or not valid_activity_token(row.get("id"))
+                or not isinstance(row.get("activity_type"), str) or not row["activity_type"]):
+                raise PaperReadError("Invalid account activity record.")
+        return [{k: _scalar(row.get(k)) for k in ACTIVITY_FIELDS} for row in payload]
+    raise PaperReadError("Unknown analytics response.")
+
+
+def get_activity_history(credentials):
+    """Read from newest to oldest, bounded pages. No false complete-history claims."""
+    rows, seen = [], set()
+    token = None
+    for _ in range(ACTIVITY_MAX_PAGES):
+        try:
+            page = read_paper("analytics_activities", *credentials, page_token=token)
+        except PaperReadError as err:
+            return rows, False, str(err)
+        if any(row["id"] in seen for row in page) or len({r["id"] for r in page}) != len(page):
+            return rows, False, "Duplicate activity ID during pagination. Reload before interpreting totals."
+        rows.extend(page)
+        seen.update(row["id"] for row in page)
+        if len(page) < ACTIVITY_PAGE_SIZE:
+            return rows, True, None
+        token = page[-1]["id"]
+    return rows, False, "Activity scan capped at 500 records. Earlier activity may be missing."
+
+
+def load_analytics(range_label, credentials):
+    if range_label not in HISTORY_RANGES:
+        raise PaperReadError("Unknown reporting range.")
+    result = {"range": range_label, "binding": account_binding(credentials), "errors": {},
+              "history": None, "activities": [], "complete": False, "positions": None}
+    result["started"] = datetime.now(timezone.utc)
+    try:
+        result["history"] = read_paper("portfolio_history", *credentials, history_range=range_label)
+    except PaperReadError as err:
+        result["errors"]["history"] = str(err)
+    rows, complete, issue = get_activity_history(credentials)
+    result["activities"], result["complete"] = rows, complete
+    if issue:
+        result["errors"]["activities"] = issue
+    try:
+        result["positions"] = read_paper("positions", *credentials)
+        result["positions_read"] = datetime.now(timezone.utc)
+    except PaperReadError as err:
+        result["errors"]["positions"] = str(err)
+    result["finished"] = datetime.now(timezone.utc)
+    return result
+
+
+def activity_symbol(value):
+    """Canonicalize only supported USD crypto pairs; retain ordinary equity symbols."""
+    if not isinstance(value, str) or not value.strip():
+        return None
+    v = value.strip().upper()
+    for name, (legacy, kind) in PREVIEW_ASSETS.items():
+        if kind == "crypto" and v in (legacy, name):
+            return name
+    # Unknown slash pairs and unknown crypto-looking USD symbols are not guessed.
+    if "/" in v or v.endswith("USD"):
+        return None
+    if re.fullmatch(r"[A-Z][A-Z0-9.\-]{0,15}", v):
+        return v
+    return None
+
+
+def utc_stamp(value):
+    if not isinstance(value, str) or not value or len(value) > 80:
+        return None
+    try:
+        ts = datetime.fromisoformat(value.replace("Z", "+00:00"))
+        return ts.astimezone(timezone.utc) if ts.tzinfo is not None else None
+    except (ValueError, OverflowError):
+        return None
+
+
+def history_frame(history, now):
+    """No invented balances, no forward-fill; remove leading unfunded zeros only."""
+    rows = []
+    if history is None:
+        return pd.DataFrame(), False
+    invalid = False
+    for stamp, equity, pnl, pnl_pct in zip(history["timestamp"], history["equity"],
+                                           history["profit_loss"], history["profit_loss_pct"]):
+        if isinstance(stamp, bool) or not isinstance(stamp, int):
+            invalid = True
+            continue
+        try:
+            ts = datetime.fromtimestamp(stamp, timezone.utc)
+        except (ValueError, OverflowError, OSError):
+            invalid = True
+            continue
+        if ts.year < 2000 or ts > now:
+            invalid = True
+            continue
+        eq, pl, pct = (num(v) for v in (equity, pnl, pnl_pct))
+        # A null equity remains a gap. Nonfinite or invalid values are never zeros.
+        if any(v is not None and parsed is None for v, parsed in ((equity, eq), (pnl, pl), (pnl_pct, pct))):
+            invalid = True
+        rows.append({"Time (UTC)": ts, "Equity": float(eq) if eq is not None else None,
+                     "Broker P/L": float(pl) if pl is not None else None,
+                     "Broker P/L %": float(pct * 100) if pct is not None else None})
+    if not rows:
+        return pd.DataFrame(), invalid
+    d = pd.DataFrame(rows).sort_values("Time (UTC)")
+    if d["Time (UTC)"].duplicated().any():
+        return pd.DataFrame(), True
+    d = d.reset_index(drop=True)
+    # API can return leading zero values before funding; do not treat them as returns.
+    positive = d.index[d["Equity"].gt(0)]
+    if len(positive):
+        first = positive[0]
+        prior = d.loc[:first-1, "Equity"] if first else d.iloc[:0]["Equity"]
+        if prior.fillna(0).eq(0).all():
+            d = d.iloc[first:].reset_index(drop=True)
+    return d, invalid
+
+
+def fee_activity_rows(activities):
+    """Amounts are broker-reported or converted with the activity's own price.
+    Never estimate unposted fees or value them with today's price.
+    """
+    rows, adjustments = [], {}
+    for row in activities:
+        if row.get("activity_type") not in ("CFEE", "FEE"):
+            continue
+        kind = row["activity_type"]
+        raw_qty = decimal_number(row.get("qty"))
+        price = decimal_number(row.get("price"))
+        cash = decimal_number(row.get("net_amount"))
+        symbol = activity_symbol(row.get("symbol"))
+        status = row.get("status")
+        # Non-trade entries explicitly marked executed are included in totals.
+        posted = isinstance(status, str) and status.lower() == "executed"
+        fee = None
+        method = "Unpriced / amount missing"
+        if kind == "FEE" and cash is not None:
+            fee, method = -cash, "USD net amount"
+        elif kind == "CFEE":
+            if cash is not None and cash != 0:
+                fee, method = -cash, "USD net amount (not converted again)"
+            elif (cash == 0 and raw_qty is not None and raw_qty != 0
+                  and symbol is not None and symbol.endswith("/USD")):
+                if price is not None and price > 0:
+                    fee, method = -(raw_qty * price), "Asset quantity × activity price (USD equivalent)"
+                if posted:
+                    # Broker CFEE for a USD pair; non-dollar fee is charged in the credited coin.
+                    adjustments[symbol] = adjustments.get(symbol, Decimal(0)) + raw_qty
+        rows.append({"Date": text(row.get("date")), "Type": kind, "Asset": text(row.get("symbol")),
+                     "Status": text(status), "Reported qty": raw_qty, "USD net amount": cash,
+                     "Activity price": price, "Fee USD equivalent": fee,
+                     "Method": method, "Posted": posted})
+    return rows, adjustments
+
+
+def fill_records(activities):
+    rows, invalid = [], []
+    for a in activities:
+        if a.get("activity_type") != "FILL":
+            continue
+        symbol = activity_symbol(a.get("symbol"))
+        q, p, when = decimal_number(a.get("qty")), decimal_number(a.get("price")), utc_stamp(a.get("transaction_time"))
+        side, oid, typ = a.get("side"), a.get("order_id"), a.get("type")
+        if (symbol is None or q is None or q <= 0 or p is None or p <= 0
+            or when is None or side not in ("buy", "sell") or not isinstance(oid, str) or not oid
+            or typ not in ("fill", "partial_fill")):
+            invalid.append(a.get("id", "unknown"))
+            continue
+        rows.append({"symbol": symbol, "qty": q, "price": p, "when": when,
+                     "side": side, "order_id": oid, "type": typ, "id": a["id"]})
+    return sorted(rows, key=lambda x: (x["when"], x["id"])), len(invalid)
+
+
+def gross_fifo(fills):
+    """Execution-only FIFO, BEFORE fees and other adjustments. Group sells by order.
+
+    Never use the cumulative quantity field as an execution quantity. A partial
+    fill contributes to matched P/L but not the completed-sell win/loss count.
+    """
+    lots, sells, gross_qty = {}, {}, {}
+    unmatched = False
+    ambiguous = False
+    times = {}
+    for f in fills:
+        key = (f["symbol"], f["when"])
+        if key in times and times[key] != f["side"]:
+            ambiguous = True
+        times[key] = f["side"]
+        symbol, qty, price = f["symbol"], f["qty"], f["price"]
+        gross_qty[symbol] = gross_qty.get(symbol, Decimal(0)) + (qty if f["side"] == "buy" else -qty)
+        queue = lots.setdefault(symbol, [])
+        if f["side"] == "buy":
+            queue.append([qty, price])
+            continue
+        oid = f["order_id"]
+        sell = sells.setdefault(oid, {"symbol": symbol, "when": f["when"], "qty": Decimal(0),
+                                     "proceeds": Decimal(0), "basis": Decimal(0),
+                                     "matched": Decimal(0), "complete": False})
+        if sell["symbol"] != symbol:
+            ambiguous = True
+        sell["when"] = max(sell["when"], f["when"])
+        sell["qty"] += qty
+        sell["proceeds"] += qty * price
+        sell["complete"] = sell["complete"] or f["type"] == "fill"
+        remaining = qty
+        while remaining > 0 and queue:
+            lot_qty, buy_price = queue[0]
+            used = min(remaining, lot_qty)
+            remaining -= used
+            sell["matched"] += used
+            sell["basis"] += used * buy_price
+            queue[0][0] -= used
+            if queue[0][0] == 0:
+                queue.pop(0)
+        if remaining > 0:
+            unmatched = True
+    results = []
+    for sell in sells.values():
+        sell["gross_pl"] = sell["proceeds"] - sell["basis"] if sell["matched"] == sell["qty"] else None
+        results.append(sell)
+    return results, gross_qty, unmatched, ambiguous
+
+
+def reconcile_quantities(gross_qty, fee_qty, positions):
+    if positions is None:
+        return None, False
+    actual = {}
+    for p in positions:
+        symbol = activity_symbol(p.get("symbol"))
+        qty = decimal_number(p.get("qty"))
+        if (symbol is None or qty is None or qty < 0 or p.get("side") != "long"
+            or p.get("asset_class") not in ("crypto", "us_equity") or symbol in actual
+            or (symbol.endswith("/USD") != (p.get("asset_class") == "crypto"))):
+            return None, False
+        actual[symbol] = qty
+    rows = []
+    matched = True
+    for symbol in sorted(set(gross_qty) | set(fee_qty) | set(actual)):
+        gross = gross_qty.get(symbol, Decimal(0))
+        adj = fee_qty.get(symbol, Decimal(0))
+        expected = gross + adj
+        held = actual.get(symbol, Decimal(0))
+        delta = held - expected
+        ok = abs(delta) <= QTY_TOLERANCE
+        matched = matched and ok
+        rows.append({"Asset": symbol, "Gross fill qty": gross, "Posted coin fee qty": adj,
+                     "Expected qty after posted fees": expected, "Broker position qty": held,
+                     "Difference": delta, "Check": "Matched" if ok else "Unreconciled"})
+    return rows, matched
+
+
+def calculate_analytics(data):
+    """No net realized claims: incomplete or nonstandard history is fail-closed."""
+    with localcontext() as ctx:
+        ctx.prec = 60
+        fills, invalid_fills = fill_records(data["activities"])
+        fees, fee_qty = fee_activity_rows(data["activities"])
+        sells, gross_qty, unmatched, ambiguous = gross_fifo(fills)
+        reconciliation, reconciled = reconcile_quantities(gross_qty, fee_qty, data["positions"])
+        adjustments = sorted({a["activity_type"] for a in data["activities"]
+                              if a["activity_type"] not in KNOWN_CASH_ONLY | {"FILL"}})
+        usable = (data["complete"] and not invalid_fills and not unmatched and not ambiguous
+                  and not adjustments and reconciliation is not None)
+        # If equities do not reconcile, or if any crypto discrepancy is larger than
+        # a small fee-sized difference, do not publish aggregate FIFO results.
+        # Even fee-sized discrepancies do not prove fees; surface them explicitly.
+        if reconciliation is not None:
+            for row in reconciliation:
+                if row["Check"] == "Matched":
+                    continue
+                gross_buys = sum((f["qty"] for f in fills if f["symbol"] == row["Asset"] and f["side"] == "buy"), Decimal(0))
+                possible_fee_gap = (row["Asset"].endswith("/USD") and row["Difference"] < 0
+                                    and gross_buys > 0 and abs(row["Difference"]) <= gross_buys * Decimal("0.01"))
+                if not possible_fee_gap:
+                    usable = False
+        # Crypto asset fees consume units. When multiple buy prices are present,
+        # execution-only FIFO might consume lots that no longer exist; still gross
+        # execution matching only, never tax basis or net realized P/L.
+        completed = [s for s in sells if s["complete"] and s["gross_pl"] is not None]
+        total_pl = sum((s["gross_pl"] for s in sells if s["gross_pl"] is not None), Decimal(0)) if usable else None
+        wins = sum(s["gross_pl"] > 0 for s in completed) if usable else None
+        known_fees = [r["Fee USD equivalent"] for r in fees if r["Posted"] and r["Fee USD equivalent"] is not None]
+        fee_total = sum(known_fees, Decimal(0)) if known_fees else None
+        unresolved_fees = sum(not r["Posted"] or r["Fee USD equivalent"] is None for r in fees)
+        by_asset = {}
+        if usable:
+            for s in sells:
+                if s["gross_pl"] is not None:
+                    by_asset[s["symbol"]] = by_asset.get(s["symbol"], Decimal(0)) + s["gross_pl"]
+        return {"fills": fills, "fees": fees, "fee_total": fee_total, "unresolved_fees": unresolved_fees,
+                "sells": sells, "completed": completed, "gross_pl": total_pl, "wins": wins,
+                "usable": usable, "unmatched": unmatched, "invalid_fills": invalid_fills,
+                "ambiguous": ambiguous, "adjustments": adjustments,
+                "reconciliation": reconciliation, "reconciled": reconciled, "by_asset": by_asset}
+
+
+def analytics_table(rows):
+    if not rows:
+        return
+    # Preserve numeric precision for tiny crypto quantities, no binary float display.
+    # Decimal columns are rendered as precise strings, not sortable numeric quotes.
+    st.dataframe(pd.DataFrame([{k: dec_text(v) if isinstance(v, Decimal) else "—" if v is None else v
+                                for k, v in row.items()} for row in rows]),
+                 hide_index=True, use_container_width=True)
+
+
+def fmt_analytics_money(value):
+    return money(value, signed=True)
+
+
+def analytics_percent(value):
+    n = num(value)
+    if n is None:
+        return "—"
+    if n == 0:
+        return "0.00%"
+    return f"{n:+.6f}%" if abs(n) < 0.01 else percent(n)
+
+
+def render_equity(data):
+    if "history" in data["errors"]:
+        st.warning("Equity history unavailable: " + data["errors"]["history"])
+        return
+    d, invalid = history_frame(data["history"], data["finished"])
+    if invalid:
+        st.warning("History contains invalid or duplicate timestamps/values; invalid points were omitted or the series rejected.")
+    if d.empty or not d["Equity"].notna().any():
+        st.info("No usable portfolio equity history returned for this range yet.")
+        return
+    valid = d.dropna(subset=["Equity"])
+    first, last = valid.iloc[0], valid.iloc[-1]
+    change = last["Equity"] - first["Equity"]
+    change_pct = 100 * change / first["Equity"] if first["Equity"] > 0 and len(valid) >= 2 else None
+    cols = st.columns(3)
+    card(cols[0], "Latest historical equity", money(last["Equity"]), BLUE,
+         f"{last['Time (UTC)']:%Y-%m-%d %H:%M} UTC interval start")
+    card(cols[1], "Equity change in range", money(change if len(valid) >= 2 else None, signed=True),
+         amount_color(change), "Includes cash flows; not realized P/L")
+    card(cols[2], "Raw equity change %", analytics_percent(change_pct), amount_color(change_pct),
+         "Not a cash-flow-adjusted return")
+    fig = go.Figure(go.Scatter(x=d["Time (UTC)"], y=d["Equity"], mode="lines+markers" if len(valid) <= 2 else "lines",
+                               line=dict(color=BLUE, width=2.6), connectgaps=False,
+                               fill="tozeroy" if valid["Equity"].min() == 0 else "none",
+                               hovertemplate="%{x|%Y-%m-%d %H:%M} UTC<br>$%{y:,.2f}<extra></extra>"))
+    fig.update_layout(height=325, margin=dict(l=5,r=10,t=10,b=40),
+                      xaxis=dict(title=None), yaxis=dict(title="Paper equity (USD)", tickprefix="$", tickformat=",.2f"),
+                      showlegend=False)
+    st.plotly_chart(fig, use_container_width=True, key="alpaca_portfolio_equity_history")
+    st.caption("Alpaca historical interval values, not the live account snapshot. Leading unfunded zero/null "
+               "points before the first positive equity value may be omitted; missing values are not filled. "
+               "Daily broker intervals may omit non-equity market days.")
+    if pd.notna(last["Broker P/L"]):
+        st.caption(f"Broker P/L at latest historical point: {money(last['Broker P/L'], signed=True)} "
+                   f"({analytics_percent(last['Broker P/L %'])}); broker baseline: {money(data['history'].get('base_value'))}. "
+                   "Not separately verified as a cash-flow-adjusted investment return.")
+
+
+def render_trade_analytics(data):
+    a = calculate_analytics(data)
+    if "activities" in data["errors"]:
+        st.warning("Activity scan incomplete: " + data["errors"]["activities"])
+    if "positions" in data["errors"]:
+        st.warning("Holdings reconciliation unavailable: " + data["errors"]["positions"])
+    st.caption(f"Activity scope: {len(data['activities'])} broker records returned; "
+               f"{'pagination reached the end' if data['complete'] else 'partial history'}. "
+               "Trade analytics use returned account history, independently of the selected equity-chart range.")
+    cols = st.columns(4)
+    gross = a["gross_pl"]
+    card(cols[0], "Gross FIFO sell P/L", fmt_analytics_money(gross), amount_color(gross),
+         "Execution-only estimate, before fees" if a["usable"] else "Withheld: history or inventory not usable")
+    card(cols[1], "Recorded account fees", fmt_analytics_money(a["fee_total"]), AMBER,
+         "Known posted USD / USD-equivalent fee records" if a["fee_total"] is not None else "No priced posted fee activity returned")
+    card(cols[2], "Completed sell orders", str(len(a["completed"])) if a["usable"] else "—", BLUE,
+         "Aggregated fill activities, not completed round trips")
+    wins = a["wins"]
+    count = len(a["completed"])
+    win_label = f"{100 * wins / count:.1f}%" if wins is not None and count >= 10 else "Pending"
+    card(cols[3], "Gross sell win rate", win_label, PURPLE,
+         f"{wins}/{count} positive · min 10 sell orders" if wins is not None and count else "Insufficient matched completed sells")
+    if not a["usable"]:
+        st.warning("Realized estimate withheld: incomplete or incompatible history, missing holdings, unmatched sells, "
+                   "ambiguous fill order, or inventory discrepancy. Do not treat unavailable P/L as zero.")
+    cash_journal_count = sum(r.get("activity_type") == "JNLC" for r in data["activities"])
+    if cash_journal_count:
+        st.caption(f"{cash_journal_count} cash journal record(s) excluded from gross matched trade P/L. "
+                   "Cash journals may affect equity but do not create buy/sell lots.")
+    if a["adjustments"]:
+        st.caption("Nonstandard account activity types requiring review: " + ", ".join(a["adjustments"]))
+    if a["invalid_fills"]:
+        st.caption(f"Invalid/unsupported fills: {a['invalid_fills']}.")
+    if a["unmatched"]:
+        st.caption("One or more sells lack sufficient earlier buy fills.")
+    if a["ambiguous"]:
+        st.caption("Same-timestamp opposite-side fills or inconsistent sell order grouping prevent reliable FIFO matching.")
+    if not a["reconciled"] and a["reconciliation"] is not None:
+        st.warning("Fill quantities and posted coin fees do not fully reconcile with broker holdings. "
+                   "Possible fee timing or other activity; gross sell P/L, if shown, is provisional.")
+    st.caption("Fee coverage may be incomplete even if some fees are recorded. Unposted or unpriced fees are not counted as zero. "
+               "Crypto fee activities may be posted after the trading day.")
+    st.caption("FIFO matches sell fills to prior gross buy fills. Crypto asset fees, basis adjustments, "
+               "dividends and cash flows are not allocated to lots. Do not subtract aggregate fees from gross sell P/L "
+               "to infer net realized P/L; fee attribution and net realized return are not yet established.")
+    if a["by_asset"]:
+        labels = list(a["by_asset"])
+        vals = [float(a["by_asset"][s]) for s in labels]
+        fig = go.Figure(go.Bar(x=labels, y=vals, marker_color=[amount_color(v) for v in vals],
+                               text=[money(v, signed=True) for v in vals], textposition="auto",
+                               hovertemplate="%{x}<br>$%{y:.4f}<extra></extra>"))
+        fig.update_layout(height=245, margin=dict(l=5,r=10,t=8,b=35),
+                          yaxis=dict(title="Gross matched sell P/L (USD)", zeroline=True), showlegend=False)
+        st.plotly_chart(fig, use_container_width=True, key="alpaca_gross_per_asset")
+    completed_tab, fees_tab, reconcile_tab, fills_tab = st.tabs(
+        ["Matched sell orders", "Account fees", "Quantity reconciliation", "Fill history"])
+    with completed_tab:
+        if a["sells"]:
+            analytics_table([{"Latest fill (UTC)": s["when"], "Asset": s["symbol"], "Sell qty": s["qty"],
+                              "Matched qty": s["matched"], "Gross proceeds": s["proceeds"],
+                              "Gross FIFO basis": s["basis"] if a["usable"] and s["gross_pl"] is not None else None,
+                              "Gross FIFO P/L": s["gross_pl"] if a["usable"] else None,
+                              "Order complete": "Yes" if s["complete"] else "Not confirmed"}
+                             for s in reversed(a["sells"])])
+        else:
+            st.info("No sell orders in usable returned fill records.")
+    with fees_tab:
+        if a["fees"]:
+            analytics_table(a["fees"])
+        else:
+            st.info("No CFEE or FEE activities returned yet. This does not establish zero trading fees.")
+        st.caption("USD equivalents of non-USD fees use the activity's own reported price when available. "
+                   "Positive fee means charge, negative means credit. Unpriced or unexecuted records stay visible.")
+    with reconcile_tab:
+        if a["reconciliation"] is None:
+            st.info("Reconciliation unavailable for the returned holdings.")
+        elif not a["reconciliation"]:
+            st.info("No holdings or fill quantities to reconcile.")
+        else:
+            analytics_table(a["reconciliation"])
+            st.caption("Expected quantity = gross buys − gross sells + signed posted non-USD CFEE quantities. "
+                       "This is a quantity check only, not a basis or cash reconciliation.")
+    with fills_tab:
+        if a["fills"]:
+            analytics_table([{"Fill time (UTC)": f["when"], "Asset": f["symbol"], "Side": f["side"],
+                              "Quantity": f["qty"], "Price": f["price"], "Gross fill value": f["qty"] * f["price"],
+                              "Fill type": f["type"]} for f in reversed(a["fills"])])
+        else:
+            st.info("No valid fill records returned.")
+
+
+def show_portfolio_analytics(credentials):
+    st.subheader("Paper portfolio performance")
+    a, b = st.columns([3, 1])
+    with a:
+        range_label = st.selectbox("Equity history range", list(HISTORY_RANGES),
+                                   key="alpaca_performance_range")
+    with b:
+        refresh = st.button("Load / refresh analytics", key="alpaca_performance_refresh", use_container_width=True)
+    data = st.session_state.get(ANALYTICS_STATE)
+    if (not isinstance(data, dict) or data.get("range") != range_label
+        or data.get("binding") != account_binding(credentials)):
+        st.session_state.pop(ANALYTICS_STATE, None)
+        data = None
+    if refresh:
+        st.session_state.pop(ANALYTICS_STATE, None)
+        with st.spinner("Reading portfolio history, account activities and holdings…"):
+            try:
+                data = load_analytics(range_label, credentials)
+            except Exception:
+                st.warning("Could not load analytics. No previous analytics are substituted.")
+                return
+        st.session_state[ANALYTICS_STATE] = data
+    if data is None:
+        st.caption("Load equity history, fees and completed sell analysis directly from Alpaca. "
+                   "Read-only; no database storage.")
+        return
+    st.caption(f"Analytics reads: {data['started']:%Y-%m-%d %H:%M:%S}–{data['finished']:%H:%M:%S} UTC. "
+               "On-demand, non-atomic broker requests; refresh after any paper trade.")
+    render_equity(data)
+    st.subheader("Trade results & fee reconciliation")
+    render_trade_analytics(data)
+
+
 def show_snapshot(snapshot, credentials=None):
     account = snapshot["account"]
     currency = text(account.get("currency"), "")
@@ -1103,6 +1644,7 @@ def show_snapshot(snapshot, credentials=None):
                "Cash flows or broker snapshot timing may affect it.")
 
     if credentials is not None:
+        show_portfolio_analytics(credentials)
         show_order_preview(credentials)
         show_order_status_lookup(credentials)
 
@@ -1200,6 +1742,7 @@ def main():
             st.rerun()
     st.caption("Snapshot refresh is manual. Desk access expires after 30 minutes on the next app interaction.")
     if refresh:
+        st.session_state.pop(ANALYTICS_STATE, None)
         # Refresh consumes a prepared draft; new preview required.
         st.session_state.pop(DRAFT_STATE, None)
         # Never leave an earlier snapshot visible as though it were the latest one.
