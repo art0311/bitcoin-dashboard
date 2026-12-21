@@ -1,9 +1,8 @@
-"""Phase 11 Steps 6–7 — Alpaca paper trading desk, strictly read-only.
+"""Phase 11 Steps 6–8 — paper trading desk with optional manual paper LIMIT orders.
 
-Only fixed HTTPS GET endpoints on the PAPER origin. No account mutations,
-order submission, cancellations, broker credential logging, or database writes.
-Account snapshots are session-local, not globally cached. Use a private app
-and a separate strong desk passphrase to restrict access.
+GET-only by default; one tightly gated POST route to the fixed PAPER origin.
+No live orders, cancellations, automated submissions or database writes.
+Snapshots are session-local. Keep the app private and use a separate desk passphrase.
 """
 from __future__ import annotations
 
@@ -15,6 +14,9 @@ import hmac
 import json
 import math
 import os
+import re
+import threading
+import uuid
 import time
 from urllib.error import HTTPError, URLError
 from urllib.request import Request, HTTPRedirectHandler, build_opener
@@ -28,6 +30,7 @@ PAPER_ORIGIN = "https://paper-api.alpaca.markets"
 # Only these exact destinations and queries can be requested.
 PATHS = {
     "account": "/v2/account",
+    "clock": "/v2/clock",
     "positions": "/v2/positions",
     "open_orders": "/v2/orders?status=open&limit=500&direction=desc",
     "recent_orders": "/v2/orders?status=all&limit=100&direction=desc",
@@ -54,7 +57,7 @@ POSITION_FIELDS = ("symbol", "asset_class", "side", "qty", "avg_entry_price",
                    "unrealized_plpc")
 ORDER_FIELDS = ("symbol", "side", "type", "time_in_force", "status", "qty",
                 "notional", "filled_qty", "filled_avg_price", "limit_price",
-                "stop_price", "submitted_at", "filled_at")
+                "stop_price", "submitted_at", "filled_at", "client_order_id")
 FILL_FIELDS = ("activity_type", "symbol", "side", "qty", "price",
                "transaction_time", "type")
 FIELDS = {"account": ACCOUNT_FIELDS, "positions": POSITION_FIELDS,
@@ -88,6 +91,10 @@ def _scalar(value):
 
 
 def sanitize_response(name, payload):
+    if name == "clock":
+        if not isinstance(payload, dict) or not isinstance(payload.get("is_open"), bool):
+            raise PaperReadError("Invalid broker clock response.")
+        return {k: _scalar(payload.get(k)) for k in ("timestamp", "is_open", "next_open", "next_close")}
     if name == "asset":
         if not isinstance(payload, dict) or not isinstance(payload.get("symbol"), str):
             raise PaperReadError("Invalid asset response.")
@@ -109,10 +116,12 @@ def sanitize_response(name, payload):
     return [{k: _scalar(row.get(k)) for k in fields} for row in payload]
 
 
-def read_paper(name: str, key: str, secret: str, *, symbol: str | None = None):
-    if name == "asset" and symbol in PREVIEW_ASSETS:
+def read_paper(name: str, key: str, secret: str, *, symbol: str | None = None, client_id: str | None = None):
+    if name == "order_lookup" and symbol is None and valid_client_id(client_id):
+        path = "/v2/orders:by_client_order_id?client_order_id=" + client_id
+    elif name == "asset" and client_id is None and symbol in PREVIEW_ASSETS:
         path = "/v2/assets/" + PREVIEW_ASSETS[symbol][0]
-    elif name in PATHS and symbol is None:
+    elif name in PATHS and symbol is None and client_id is None:
         path = PATHS[name]
     else:
         raise PaperReadError("Request blocked: endpoint is not on the read-only allowlist.")
@@ -131,9 +140,14 @@ def read_paper(name: str, key: str, secret: str, *, symbol: str | None = None):
             raw = response.read(MAX_RESPONSE_BYTES + 1)
         if len(raw) > MAX_RESPONSE_BYTES:
             raise PaperReadError("Response exceeds the safe size limit.")
-        return sanitize_response(name, json.loads(raw))
+        payload = json.loads(raw)
+        if name == "order_lookup":
+            return sanitize_order_record(payload, client_id)
+        return sanitize_response(name, payload)
     except HTTPError as err:
         code = err.code
+        if name == "order_lookup" and code == 404:
+            return None
         if code in (401, 403):
             raise PaperReadError(f"Paper API authentication/permission error (HTTP {code}).") from None
         if code == 429:
@@ -178,6 +192,8 @@ def get_settings():
 def clear_desk():
     st.session_state.pop(AUTH_STATE, None)
     st.session_state.pop(SNAPSHOT_STATE, None)
+    st.session_state.pop(DRAFT_STATE, None)
+    st.session_state.pop(RECEIPT_STATE, None)
 
 
 def fingerprint(access_token):
@@ -307,6 +323,7 @@ def orders_frame(orders):
         "Filled qty": num(o.get("filled_qty")), "Avg fill price": num(o.get("filled_avg_price")),
         "Limit price": num(o.get("limit_price")), "Stop price": num(o.get("stop_price")),
         "TIF": text(o.get("time_in_force")), "Filled (UTC)": utc_time(o.get("filled_at")),
+        "Client order ID": text(o.get("client_order_id")),
     } for o in orders])
 
 
@@ -591,8 +608,382 @@ def exposure_text(value):
     return "—" if value is None else f"{value:.2f}%"
 
 
+# Phase 11 Step 8 — manual paper submission only, off unless explicitly armed.
+EXECUTION_FLAG = "ALPACA_PAPER_MANUAL_EXECUTION"
+EXECUTION_ENABLE_VALUE = "DEV_PAPER_ONLY"
+DRAFT_STATE = "_alpaca_manual_draft"
+RECEIPT_STATE = "_alpaca_manual_receipt"
+DRAFT_SECONDS = 300
+CLIENT_ID_PATTERN = re.compile(r"p11s8-[0-9]{8}-(buy|sell)\Z")
+
+
+class PaperSubmitUncertain(Exception):
+    """No confirmed broker record; never automatically retry a POST."""
+
+
+def execution_enabled():
+    value = os.environ.get(EXECUTION_FLAG)
+    if value is None:
+        try:
+            value = st.secrets.get(EXECUTION_FLAG)
+        except Exception:
+            value = None
+    return value == EXECUTION_ENABLE_VALUE
+
+
+def valid_client_id(client_id):
+    if not isinstance(client_id, str) or CLIENT_ID_PATTERN.fullmatch(client_id) is None:
+        return False
+    try:
+        datetime.strptime(client_id.split("-")[1], "%Y%m%d")
+        return True
+    except ValueError:
+        return False
+
+
+def daily_client_id(side, now=None):
+    if side not in ("buy", "sell"):
+        raise ValueError("Invalid order side.")
+    day = (now or datetime.now(timezone.utc)).astimezone(timezone.utc).strftime("%Y%m%d")
+    return f"p11s8-{day}-{side}"
+
+
+def sanitize_order_record(payload, client_id):
+    if (not isinstance(payload, dict) or payload.get("client_order_id") != client_id
+        or not isinstance(payload.get("symbol"), str) or not payload["symbol"]
+        or not isinstance(payload.get("status"), str) or not payload["status"]):
+        raise PaperReadError("Unexpected order record; broker status not confirmed.")
+    return {field: _scalar(payload.get(field)) for field in ORDER_FIELDS}
+
+
+def lookup_paper_order(client_id, key, secret):
+    if not valid_client_id(client_id):
+        raise PaperReadError("Enter a valid Step 8 client order ID.")
+    return read_paper("order_lookup", key, secret, client_id=client_id)
+
+
+def execution_access(credentials):
+    """Server-side guard, checked before revalidation AND immediately before POST."""
+    settings = get_settings()
+    if not execution_enabled() or not isinstance(credentials, tuple) or len(credentials) != 2:
+        return False
+    key, secret = credentials
+    return (bool(key and secret and settings[CREDENTIALS[2]])
+            and hmac.compare_digest(key.encode(), settings[CREDENTIALS[0]].encode())
+            and hmac.compare_digest(secret.encode(), settings[CREDENTIALS[1]].encode())
+            and authorized(st.session_state.get(AUTH_STATE), settings[CREDENTIALS[2]], time.monotonic()))
+
+
+@st.cache_resource(show_spinner=False)
+def local_execution_guard():
+    # One guard across sessions of this running app process. Not a distributed lock.
+    return {"lock": threading.Lock(), "attempted": set(), "uncertain": set()}
+
+
+def account_binding(credentials):
+    # Never store credentials in a draft or ledger. Server-only hash for isolation.
+    key, secret = credentials
+    return hashlib.sha256((key + "\x00" + secret).encode()).hexdigest()
+
+
+def build_draft(symbol, side, mode, price, size, result, credentials):
+    if not result.get("checks") or not all(ok for _, ok, _ in result["checks"]):
+        raise ValueError("Preview has not passed all checks.")
+    qty = result.get("quantity")
+    price, size = preview_inputs(symbol, side, mode, price, size)
+    if decimal_number(qty) is None or qty <= 0:
+        raise ValueError("No valid preview quantity.")
+    return {
+        "symbol": symbol, "side": side, "mode": mode,
+        "price": dec_text(price), "size": dec_text(size), "quantity": dec_text(qty),
+        "client_id": daily_client_id(side), "created": time.monotonic(),
+        "nonce": uuid.uuid4().hex, "binding": account_binding(credentials),
+    }
+
+
+def current_draft(draft, symbol, side, mode, price_text, size_text, credentials):
+    if not isinstance(draft, dict):
+        return False
+    try:
+        price, size = preview_inputs(symbol, side, mode, price_text, size_text)
+        return (0 <= time.monotonic() - draft["created"] <= DRAFT_SECONDS
+                and draft["client_id"] == daily_client_id(side) and draft["binding"] == account_binding(credentials)
+                and (draft["symbol"], draft["side"], draft["mode"], draft["price"], draft["size"])
+                == (symbol, side, mode, dec_text(price), dec_text(size)))
+    except (ValueError, KeyError, TypeError):
+        return False
+
+
+def limit_order_payload(draft):
+    """Construct only supported limit orders from a frozen, validated draft."""
+    symbol, side = draft.get("symbol"), draft.get("side")
+    price, qty = decimal_number(draft.get("price")), decimal_number(draft.get("quantity"))
+    client_id = draft.get("client_id")
+    if (symbol not in PREVIEW_ASSETS or side not in ("buy", "sell")
+        or not valid_client_id(client_id) or client_id != daily_client_id(side)
+        or price is None or qty is None or min(price, qty) <= 0):
+        raise ValueError("Invalid, expired or unsupported limit-order draft.")
+    kind = PREVIEW_ASSETS[symbol][1]
+    if kind == "us_equity" and qty != qty.to_integral_value():
+        raise ValueError("Only whole-share equity orders are supported.")
+    return {"symbol": symbol, "side": side, "type": "limit",
+            "time_in_force": "day" if kind == "us_equity" else "gtc",
+            "qty": dec_text(qty), "limit_price": dec_text(price),
+            "client_order_id": client_id}
+
+
+def clock_open(clock, now=None):
+    if not isinstance(clock, dict) or clock.get("is_open") is not True:
+        return False
+    try:
+        ts = datetime.fromisoformat(clock["timestamp"].replace("Z", "+00:00"))
+        if ts.tzinfo is None:
+            return False
+        delta = abs(((now or datetime.now(timezone.utc)) - ts).total_seconds())
+        return delta <= 60
+    except (TypeError, ValueError, KeyError, AttributeError, OverflowError):
+        return False
+
+
+def record_matches_payload(record, payload):
+    sym = payload["symbol"]
+    broker_symbol, kind = PREVIEW_ASSETS[sym]
+    return (record.get("client_order_id") == payload["client_order_id"]
+            and canonical_preview_symbol(record.get("symbol"), kind) == broker_symbol
+            and record.get("side") == payload["side"]
+            and record.get("type") == "limit"
+            and record.get("time_in_force") == payload["time_in_force"]
+            and decimal_number(record.get("qty")) == decimal_number(payload["qty"])
+            and decimal_number(record.get("limit_price")) == decimal_number(payload["limit_price"]))
+
+
+def post_paper_limit(draft, credentials, guard, confirmation):
+    """Only caller is submit_confirmed_order, under lock, after fresh preflight.
+
+    No retries. A failed/ambiguous response is not proof of non-execution.
+    """
+    if (confirmation is not True or not execution_access(credentials)
+        or not current_draft(draft, draft.get("symbol"), draft.get("side"), draft.get("mode"),
+                             draft.get("price"), draft.get("size"), credentials)):
+        raise PaperSubmitUncertain("Execution permission or draft no longer valid; no POST attempted.")
+    payload = limit_order_payload(draft)
+    client_id = payload["client_order_id"]
+    # Require a reserved attempt in the shared process guard and active lock.
+    if not guard["lock"].locked() or (account_binding(credentials), client_id) not in guard["attempted"]:
+        raise PaperSubmitUncertain("Missing execution reservation; no POST attempted.")
+    key, secret = credentials
+    url = PAPER_ORIGIN + "/v2/orders"
+    try:
+        request = Request(url, data=json.dumps(payload, separators=(",", ":")).encode("utf-8"),
+                          headers={"APCA-API-KEY-ID": key, "APCA-API-SECRET-KEY": secret,
+                                   "Accept": "application/json", "Content-Type": "application/json"},
+                          method="POST")
+        with build_opener(NoRedirect()).open(request, timeout=TIMEOUT_SEC) as response:
+            if response.geturl() != url:
+                raise PaperSubmitUncertain("Unexpected response URL. Check broker status by client ID.")
+            raw = response.read(MAX_RESPONSE_BYTES + 1)
+        if len(raw) > MAX_RESPONSE_BYTES:
+            raise PaperSubmitUncertain("Unexpected response size. Check broker status by client ID.")
+        record = sanitize_order_record(json.loads(raw), client_id)
+        if not record_matches_payload(record, payload):
+            raise PaperSubmitUncertain("Broker record differs from the confirmed draft. Check order status.")
+        return record
+    except HTTPError as err:
+        # Even 4xx/duplicate responses never trigger a resend. Do not expose raw response.
+        raise PaperSubmitUncertain(f"POST not confirmed (HTTP {err.code}). Check the broker record; do not resend.") from None
+    except PaperSubmitUncertain:
+        raise
+    except Exception:
+        raise PaperSubmitUncertain("POST response unavailable or invalid. Check the broker record; do not resend.") from None
+
+
+def submit_confirmed_order(draft, credentials, confirmation):
+    """Sole manual execution entry. Re-read the broker state inside a process lock."""
+    receipt = {"kind": "blocked", "client_id": draft.get("client_id"),
+               "created_utc": datetime.now(timezone.utc), "message": "", "order": None}
+    if confirmation is not True or not execution_access(credentials):
+        receipt["message"] = "Manual execution is disabled, locked or not explicitly confirmed."
+        return receipt
+    if not current_draft(draft, draft.get("symbol"), draft.get("side"), draft.get("mode"),
+                         draft.get("price"), draft.get("size"), credentials):
+        receipt["message"] = "Preview expired or account/inputs changed. Create a new preview."
+        return receipt
+    try:
+        payload = limit_order_payload(draft)
+    except ValueError:
+        receipt["message"] = "Unsupported or expired order draft."
+        return receipt
+    guard = local_execution_guard()
+    client_id = payload["client_order_id"]
+    binding = account_binding(credentials)
+    if not guard["lock"].acquire(blocking=False):
+        receipt["message"] = "Another paper submission is being checked. No order sent."
+        return receipt
+    try:
+        # Check broker uniqueness before any possible POST. This slot is stable across
+        # sessions and app restarts. 404 means no record was returned, not certainty.
+        existing = lookup_paper_order(client_id, *credentials)
+        if existing is not None:
+            receipt.update(kind="existing", order=existing,
+                           message="An order already uses today's client ID for this side. No new order sent.")
+            return receipt
+        if (binding, client_id) in guard["attempted"]:
+            receipt.update(kind="uncertain", message="This slot was already attempted in this app process. "
+                           "Do not resend. Check the paper broker's order history.")
+            return receipt
+        # Hold all later execution after an uncertain attempt on this account during
+        # this app process, including a different side or a changed UTC date.
+        unresolved = sorted(cid for b, cid in guard["uncertain"] if b == binding)
+        if unresolved:
+            receipt.update(kind="uncertain", message="A prior paper order has an unresolved outcome. "
+                           "No new order sent. Check original client ID(s): " + ", ".join(unresolved))
+            return receipt
+        # Read all policy inputs again, and re-evaluate the exact frozen quantity.
+        account, positions, pending, asset, _, _ = read_preview_inputs(draft["symbol"], *credentials)
+        fresh = evaluate_preview(draft["symbol"], draft["side"], "quantity", Decimal(payload["limit_price"]),
+                                 Decimal(payload["qty"]), account, positions, pending, asset)
+        failed = [label for label, ok, _ in fresh["checks"] if not ok]
+        if failed or not fresh["checks"] or fresh["quantity"] != decimal_number(payload["qty"]):
+            receipt["message"] = "Fresh risk checks blocked submission: " + (", ".join(failed) or "quantity unavailable")
+            return receipt
+        if PREVIEW_ASSETS[draft["symbol"]][1] == "us_equity":
+            clock = read_paper("clock", *credentials)
+            if not clock_open(clock):
+                receipt["message"] = "Regular US equity session is closed or broker clock unavailable. No order sent."
+                return receipt
+        # Recheck permission, draft age/day and duplicate immediately before reserving.
+        if (not execution_access(credentials) or not current_draft(
+            draft, draft["symbol"], draft["side"], draft["mode"], draft["price"], draft["size"], credentials)):
+            receipt["message"] = "Access, input or preview expired during fresh checks. No order sent."
+            return receipt
+        existing = lookup_paper_order(client_id, *credentials)
+        if existing is not None:
+            receipt.update(kind="existing", order=existing,
+                           message="Broker already has this client ID. No new order sent.")
+            return receipt
+        # Never clear an attempted slot in-process, even if the POST errors.
+        guard["attempted"].add((binding, client_id))
+        guard["uncertain"].add((binding, client_id))
+        receipt.update(kind="uncertain", message="Submission outcome not yet confirmed. Do not resend.")
+        # Record before calling the network, so a session rerun won't treat it as unsent.
+        st.session_state[RECEIPT_STATE] = receipt.copy()
+        try:
+            record = post_paper_limit(draft, credentials, guard, confirmation)
+        except PaperSubmitUncertain as err:
+            receipt["message"] = str(err)
+            return receipt
+        guard["uncertain"].discard((binding, client_id))
+        receipt.update(kind="recorded", order=record,
+                       message="Broker returned an order record. Status below is broker-reported; not a fill guarantee.")
+        return receipt
+    except PaperReadError as err:
+        receipt["message"] = "Pre-submission broker read failed; no order sent. " + str(err)
+        return receipt
+    except Exception:
+        # If a slot is reserved, subsequent execution remains frozen as uncertain.
+        if (binding, client_id) in guard["uncertain"]:
+            receipt.update(kind="uncertain", message="Order response not confirmed. Do not resend; check the broker.")
+        else:
+            receipt["message"] = "Fresh validation could not complete. No order sent."
+        return receipt
+    finally:
+        guard["lock"].release()
+
+
+def show_receipt(receipt):
+    if not isinstance(receipt, dict):
+        return
+    kind = receipt.get("kind")
+    msg = receipt.get("message", "")
+    if kind == "recorded":
+        st.success(msg)
+    elif kind == "existing":
+        st.info(msg)
+    elif kind == "uncertain":
+        st.error(msg)
+        st.warning("This is not a known failed trade. Do not retry or change the ID to work around it. "
+                   "Open the Alpaca PAPER dashboard to reconcile the order.")
+    else:
+        st.warning(msg)
+    st.caption("Step 8 client order ID: " + text(receipt.get("client_id")))
+    record = receipt.get("order")
+    if isinstance(record, dict):
+        show_table(orders_frame([record]), "USD",
+                   ("Notional", "Avg fill price", "Limit price", "Stop price"), ("Quantity", "Filled qty"))
+
+
+def show_execution_confirmation(draft, credentials):
+    st.markdown("**Confirm paper limit order**")
+    try:
+        details = limit_order_payload(draft)
+    except ValueError:
+        st.session_state.pop(DRAFT_STATE, None)
+        st.warning("Order draft expired. Create a new preview.")
+        return
+    # Exact quantity and price, including crypto precision, repeated before submission.
+    st.info(f"{details['side'].upper()} {details['qty']} {details['symbol']} · "
+            f"limit ${details['limit_price']} · {details['time_in_force'].upper()} · Alpaca PAPER")
+    st.caption(f"Client order ID: {details['client_order_id']} · Confirmation expires five minutes after preview. "
+               "A limit order may remain open or never fill. Quotes and marketability are not verified.")
+    confirm = st.checkbox("I confirm the exact simulated limit order above (PAPER only).",
+                          key="alpaca_confirm_" + draft["nonce"], value=False)
+    if st.button("Submit confirmed PAPER order", type="primary", disabled=not confirm,
+                 key="alpaca_submit_" + draft["nonce"]):
+        # Consume the draft immediately. No repeat from a stale confirmation/rerun.
+        st.session_state.pop(DRAFT_STATE, None)
+        with st.spinner("Rechecking the broker and submitting at most one paper limit order…"):
+            receipt = submit_confirmed_order(draft, credentials, confirm)
+        st.session_state[RECEIPT_STATE] = receipt
+        st.rerun()
+
+
+def show_order_status_lookup(credentials):
+    receipt = st.session_state.get(RECEIPT_STATE)
+    with st.expander("Step 8 order status / recovery", expanded=isinstance(receipt, dict)):
+        guard = local_execution_guard()
+        # Copy under lock if available; no hold during UI or broker reads.
+        if guard["lock"].acquire(blocking=False):
+            try:
+                unresolved = sorted(cid for b, cid in guard["uncertain"] if b == account_binding(credentials))
+            finally:
+                guard["lock"].release()
+            if unresolved:
+                st.warning("Unresolved submission(s) in this app process: " + ", ".join(unresolved))
+        if isinstance(receipt, dict):
+            show_receipt(receipt)
+            if receipt.get("kind") in ("recorded", "existing", "uncertain"):
+                st.caption("Refresh the main paper snapshot to update account balances, positions and lists.")
+        client_id = st.text_input("Step 8 client order ID", key="alpaca_status_id",
+                                  placeholder=daily_client_id("buy"))
+        st.caption(f"Today's UTC slots: {daily_client_id('buy')} / {daily_client_id('sell')}. "
+                   "Copy the exact ID from your receipt; prior-day IDs can also be queried.")
+        if st.button("Check broker order status (GET only)", key="alpaca_status_lookup"):
+            try:
+                order = lookup_paper_order(client_id.strip(), *credentials)
+            except PaperReadError as err:
+                st.error(str(err))
+                return
+            if order is None:
+                st.warning("No order record returned for this ID. This does not prove that an uncertain POST failed. "
+                           "Do not resend; verify in Alpaca's PAPER order history.")
+            else:
+                st.success("Broker order record found.")
+                show_table(orders_frame([order]), "USD",
+                           ("Notional", "Avg fill price", "Limit price", "Stop price"), ("Quantity", "Filled qty"))
+                # Resolve the local uncertainty only when the exact order exists at broker.
+                guard = local_execution_guard()
+                if guard["lock"].acquire(blocking=False):
+                    try:
+                        guard["uncertain"].discard((account_binding(credentials), client_id.strip()))
+                    finally:
+                        guard["lock"].release()
+                if isinstance(receipt, dict) and receipt.get("client_id") == client_id.strip():
+                    st.session_state[RECEIPT_STATE] = dict(receipt, kind="recorded", order=order,
+                                                          message="Broker order record retrieved by client ID.")
+
+
 def show_order_preview(credentials):
-    """No write route is implemented. Results disappear on input-change rerun."""
+    """Read-only preview; separately confirm an unchanged, short-lived draft when armed."""
     with st.expander("Paper order preview & risk checks", expanded=False):
         st.caption("Preview only · hypothetical limit price entered by you · no quoted price, broker validation, or order submission.")
         st.caption("Fixed paper test limits: buy ≤ $1,000 and 1% of equity; per-asset exposure ≤ 5%; "
@@ -615,10 +1006,18 @@ def show_order_preview(credentials):
                 size_mode = "quantity"
             size_text = st.text_input("USD budget (before buffer)" if size_mode == "budget" else "Quantity",
                                       key=f"alpaca_preview_size_{side}_{size_mode}", placeholder="Enter size")
-        st.caption("Regular-session equity limit preview / crypto GTC limit preview; market hours and executable quote not checked. "
-                   "Nothing is sent to the broker for execution.")
+        st.caption("Regular-session equity limit / crypto GTC limit preview. Market hours and executable quote are not checked "
+                   "by the preview. Only a separate, enabled and confirmed PAPER submission can send an order.")
+        armed = execution_enabled()
+        draft = st.session_state.get(DRAFT_STATE)
+        if not armed or not current_draft(draft, symbol, side, size_mode, price_text, size_text, credentials):
+            st.session_state.pop(DRAFT_STATE, None)
+            draft = None
         if not st.button("Preview & validate (no order)", type="primary", key="alpaca_preview_validate"):
+            if draft is not None:
+                show_execution_confirmation(draft, credentials)
             return
+        st.session_state.pop(DRAFT_STATE, None)
         try:
             price, size = preview_inputs(symbol, side, size_mode, price_text, size_text)
         except ValueError as err:
@@ -663,7 +1062,11 @@ def show_order_preview(credentials):
         st.caption("A pass is a local arithmetic/policy result at the time of these non-atomic reads, not Alpaca order acceptance. "
                    "Exposure uses current reported equity and marks plus hypothetical buy value; "
                    "sales reduce exposure at the current mark. Prices, holdings, fees and restrictions may change. "
-                   "There is no execution control in this page.")
+                   "The preview itself never sends an order.")
+        if ready and armed and execution_access(credentials):
+            draft = build_draft(symbol, side, size_mode, price, size, result, credentials)
+            st.session_state[DRAFT_STATE] = draft
+            show_execution_confirmation(draft, credentials)
 
 
 def show_snapshot(snapshot, credentials=None):
@@ -691,7 +1094,7 @@ def show_snapshot(snapshot, credentials=None):
              ("User trading suspension", account.get("trade_suspended_by_user"))]
     blocked = any(v is True for _, v in flags)
     card(cols[4], "Account status", status, RED if blocked or status != "ACTIVE" else GREEN,
-         "Order submission disabled in this app")
+         "Manual PAPER flag enabled" if execution_enabled() else "Order submission disabled in this app")
     if blocked:
         st.warning("Broker restriction reported: " + ", ".join(label for label, value in flags if value is True))
     if any(v is None for _, v in flags):
@@ -701,6 +1104,7 @@ def show_snapshot(snapshot, credentials=None):
 
     if credentials is not None:
         show_order_preview(credentials)
+        show_order_status_lookup(credentials)
 
     st.subheader("Open paper positions")
     positions = section_data(snapshot, "positions")
@@ -759,15 +1163,16 @@ def show_snapshot(snapshot, credentials=None):
         st.write("Last-equity snapshot date (if provided):", text(account.get("balance_asof")))
         for label, flag in flags:
             st.write(label + ":", "Yes" if flag is True else "No" if flag is False else "Not reported")
-        st.caption("Only authenticated GET requests to the Alpaca paper trading host. "
-                   "No live brokerage endpoints, order placement, cancellation, or database writes. "
-                   "Account identifiers and raw API responses are not displayed.")
+        st.caption("Fixed Alpaca paper trading host only. Manual limit POST is gated by the DEV paper flag, "
+                   "explicit confirmation, fresh validation and a broker client ID. "
+                   "No live brokerage endpoints, cancellations, automation or database writes.")
 
 
 def main():
     st.set_page_config(page_title="Alpaca Trading Desk", layout="wide")
     st.title("Alpaca Trading Desk")
-    st.caption("PAPER TRADING ONLY · READ-ONLY · Simulated buying power and trades")
+    st.caption("PAPER TRADING ONLY · " + ("MANUAL EXECUTION ENABLED" if execution_enabled() else "READ-ONLY")
+               + " · Simulated buying power and trades")
     settings = get_settings()
     missing = [name for name in CREDENTIALS if not settings[name]]
     if missing or len(settings[CREDENTIALS[2]]) < 24:
@@ -781,6 +1186,11 @@ def main():
         return
     if not unlock_desk(settings[CREDENTIALS[2]]):
         return
+    if execution_enabled():
+        st.warning("DEV manual paper execution is armed. One buy slot and one sell slot per UTC day; "
+                   "limit orders only, no cancellations or automation. Use a single operator/app.")
+    else:
+        st.caption("Manual paper execution is disabled; previews and broker status queries are read-only.")
     refresh_col, lock_col = st.columns([4, 1])
     with refresh_col:
         refresh = st.button("Connect / refresh paper snapshot", type="primary", key="alpaca_readonly_refresh")
@@ -790,6 +1200,8 @@ def main():
             st.rerun()
     st.caption("Snapshot refresh is manual. Desk access expires after 30 minutes on the next app interaction.")
     if refresh:
+        # Refresh consumes a prepared draft; new preview required.
+        st.session_state.pop(DRAFT_STATE, None)
         # Never leave an earlier snapshot visible as though it were the latest one.
         st.session_state.pop(SNAPSHOT_STATE, None)
         with st.spinner("Reading Alpaca paper account…"):
