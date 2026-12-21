@@ -1,4 +1,4 @@
-"""Phase 11 Step 6 — Alpaca paper trading desk, strictly read-only.
+"""Phase 11 Steps 6–7 — Alpaca paper trading desk, strictly read-only.
 
 Only fixed HTTPS GET endpoints on the PAPER origin. No account mutations,
 order submission, cancellations, broker credential logging, or database writes.
@@ -8,6 +8,7 @@ and a separate strong desk passphrase to restrict access.
 from __future__ import annotations
 
 from datetime import datetime, timezone
+from decimal import Decimal, DecimalException, localcontext
 from html import escape
 import hashlib
 import hmac
@@ -32,12 +33,24 @@ PATHS = {
     "recent_orders": "/v2/orders?status=all&limit=100&direction=desc",
     "fills": "/v2/account/activities?activity_types=FILL&page_size=100&direction=desc",
 }
+# Explicit paper-preview universe; membership does not imply broker eligibility.
+# Legacy crypto symbols are used ONLY for the documented asset lookup.
+PREVIEW_ASSETS = {
+    **{f"{c}/USD": (f"{c}USD", "crypto") for c in
+       ("BTC", "ETH", "SOL", "XRP", "LINK", "ADA", "DOGE", "AVAX")},
+    **{c: (c, "us_equity") for c in
+       ("DIS", "AAPL", "MSFT", "NVDA", "AMZN", "GOOGL", "META", "TSLA",
+        "AMD", "AVGO", "NFLX", "JPM", "COIN", "MSTR", "SPY", "QQQ",
+        "IWM", "DIA", "GLD", "SLV", "TLT", "XLE", "XLK", "IBIT")},
+}
+ASSET_FIELDS = ("symbol", "class", "status", "tradable", "fractionable",
+                "min_order_size", "min_trade_increment", "price_increment")
 ACCOUNT_FIELDS = ("status", "currency", "equity", "portfolio_value", "last_equity",
                   "cash", "buying_power", "non_marginable_buying_power",
                   "account_blocked", "trading_blocked", "trade_suspended_by_user",
-                  "balance_asof")
+                  "balance_asof", "crypto_status")
 POSITION_FIELDS = ("symbol", "asset_class", "side", "qty", "avg_entry_price",
-                   "current_price", "market_value", "cost_basis", "unrealized_pl",
+                   "current_price", "market_value", "cost_basis", "unrealized_pl", "qty_available",
                    "unrealized_plpc")
 ORDER_FIELDS = ("symbol", "side", "type", "time_in_force", "status", "qty",
                 "notional", "filled_qty", "filled_avg_price", "limit_price",
@@ -75,6 +88,10 @@ def _scalar(value):
 
 
 def sanitize_response(name, payload):
+    if name == "asset":
+        if not isinstance(payload, dict) or not isinstance(payload.get("symbol"), str):
+            raise PaperReadError("Invalid asset response.")
+        return {k: _scalar(payload.get(k)) for k in ASSET_FIELDS}
     fields = FIELDS[name]
     if name == "account":
         if not isinstance(payload, dict) or not isinstance(payload.get("status"), str) or not payload["status"]:
@@ -92,11 +109,15 @@ def sanitize_response(name, payload):
     return [{k: _scalar(row.get(k)) for k in fields} for row in payload]
 
 
-def read_paper(name: str, key: str, secret: str):
-    if name not in PATHS:
+def read_paper(name: str, key: str, secret: str, *, symbol: str | None = None):
+    if name == "asset" and symbol in PREVIEW_ASSETS:
+        path = "/v2/assets/" + PREVIEW_ASSETS[symbol][0]
+    elif name in PATHS and symbol is None:
+        path = PATHS[name]
+    else:
         raise PaperReadError("Request blocked: endpoint is not on the read-only allowlist.")
     # The caller cannot supply URLs, paths, queries, HTTP methods or body data.
-    url = PAPER_ORIGIN + PATHS[name]
+    url = PAPER_ORIGIN + path
     try:
         request = Request(url, headers={
             "APCA-API-KEY-ID": key,
@@ -345,7 +366,307 @@ def section_data(snapshot, name):
     return data
 
 
-def show_snapshot(snapshot):
+# Phase 11 Step 7: illustrative, deliberately restrictive PAPER test policy.
+# These are application checks only, not broker approval or investment advice.
+ORDER_DOLLAR_CAP = Decimal("1000")
+ORDER_EQUITY_CAP = Decimal("0.01")
+SYMBOL_EQUITY_CAP = Decimal("0.05")
+GROSS_EQUITY_CAP = Decimal("0.20")
+BUY_RESERVE = Decimal("0.01")
+MIN_BUY_VALUE = Decimal("1")
+MAX_NUMBER = Decimal("1000000000000")
+
+
+def decimal_number(value):
+    """Return a bounded finite Decimal, or None; no binary-float sizing math."""
+    if value is None or isinstance(value, bool) or not isinstance(value, (str, int, float, Decimal)):
+        return None
+    raw = str(value).strip()
+    if not raw or len(raw) > 64:
+        return None
+    try:
+        d = Decimal(raw)
+        if not d.is_finite() or d.copy_abs() > MAX_NUMBER or d.as_tuple().exponent < -12:
+            return None
+        return d
+    except (DecimalException, ValueError, OverflowError):
+        return None
+
+
+def dec_text(value):
+    if value is None:
+        return "—"
+    s = format(value, "f")
+    return s.rstrip("0").rstrip(".") if "." in s else s
+
+
+def dec_money(value):
+    return "—" if value is None else f"${value:,.2f}"
+
+
+def dec_limit(value):
+    return "—" if value is None else "$" + dec_text(value)
+
+
+def canonical_preview_symbol(value, kind):
+    if not isinstance(value, str):
+        return None
+    if kind == "crypto":
+        # Only legacy or slash USD pair symbology; do not match other quote currencies.
+        v = value.upper()
+        return v.replace("/", "") if (v.endswith("USD") and v.count("/") <= 1
+                                        and ("/" not in v or v.endswith("/USD"))) else None
+    return value.upper() if kind == "us_equity" else None
+
+
+def preview_inputs(symbol, side, size_mode, price_text, size_text):
+    price, size = decimal_number(price_text), decimal_number(size_text)
+    if symbol not in PREVIEW_ASSETS or side not in ("buy", "sell"):
+        raise ValueError("Select a supported asset and side.")
+    if size_mode not in ("quantity", "budget") or (side == "sell" and size_mode != "quantity"):
+        raise ValueError("Sells must specify a quantity.")
+    if price is None or price <= 0 or size is None or size <= 0:
+        raise ValueError("Enter a positive limit price and size (USD budget or quantity).")
+    if size_mode == "budget" and size.as_tuple().exponent < -2:
+        raise ValueError("The USD budget must have at most two decimal places.")
+    return price, size
+
+
+def read_preview_inputs(symbol, key, secret):
+    """Re-read the relevant broker state for this preview; no cache fallback."""
+    started = datetime.now(timezone.utc)
+    account = read_paper("account", key, secret)
+    positions = read_paper("positions", key, secret)
+    pending = read_paper("open_orders", key, secret)
+    asset = read_paper("asset", key, secret, symbol=symbol)
+    return account, positions, pending, asset, started, datetime.now(timezone.utc)
+
+
+def evaluate_preview(symbol, side, size_mode, price, size, account, positions, pending, asset):
+    """Pure calculation: no I/O, requests, state mutation or order construction."""
+    result = {"checks": [], "quantity": None, "value": None, "cash_required": None,
+              "symbol_after": None, "gross_after": None, "equity": None,
+              "held_qty": None, "cash_available": None, "order_cap": None}
+    checks = result["checks"]
+
+    def check(label, condition, detail):
+        checks.append((label, bool(condition), detail))
+        return bool(condition)
+
+    if symbol not in PREVIEW_ASSETS or side not in ("buy", "sell") or size_mode not in ("quantity", "budget") or (side == "sell" and size_mode != "quantity"):
+        check("Order inputs", False, "Unsupported asset, side or sizing mode.")
+        return result
+    price, size = decimal_number(price), decimal_number(size)
+    if price is None or size is None or price <= 0 or size <= 0 or (size_mode == "budget" and size.as_tuple().exponent < -2):
+        check("Order inputs", False, "Positive bounded price and size are required.")
+        return result
+    if not isinstance(account, dict) or not isinstance(asset, dict) or not isinstance(positions, list) or not isinstance(pending, list):
+        check("Broker data", False, "Required broker responses are unavailable.")
+        return result
+
+    broker_symbol, kind = PREVIEW_ASSETS[symbol]
+    with localcontext() as ctx:
+        ctx.prec = 60
+        equity = decimal_number(account.get("equity"))
+        cash = decimal_number(account.get("cash"))
+        cash_bp = decimal_number(account.get("non_marginable_buying_power"))
+        result["equity"] = equity
+        if equity is not None and equity > 0:
+            result["order_cap"] = min(ORDER_DOLLAR_CAP, equity * ORDER_EQUITY_CAP)
+        if cash is not None and cash_bp is not None:
+            result["cash_available"] = min(cash, cash_bp)
+        restrictions = ("account_blocked", "trading_blocked", "trade_suspended_by_user")
+        account_ok = (account.get("status") == "ACTIVE" and account.get("currency") == "USD"
+                      and all(account.get(k) is False for k in restrictions)
+                      and equity is not None and equity > 0)
+        check("Account active / USD / unrestricted", account_ok,
+              "All required account flags must be explicitly clear and equity positive.")
+        if kind == "crypto":
+            crypto_status = account.get("crypto_status")
+            check("Crypto account status", crypto_status == "ACTIVE",
+                  "Separate crypto permission not returned; preview blocked." if crypto_status is None
+                  else f"Broker reports {crypto_status}.")
+        asset_ok = (asset.get("class") == kind
+                    and canonical_preview_symbol(asset.get("symbol"), kind) == broker_symbol
+                    and asset.get("status") == "active" and asset.get("tradable") is True)
+        check("Asset active and tradable", asset_ok,
+              "Broker asset symbol, class, status and tradable flag must match.")
+        check("No outstanding orders", len(pending) == 0,
+              f"{len(pending)} open orders returned. All previews blocked if any are open; reservations not modeled.")
+
+        # Recognize only long spot assets with positive quantities and market marks;
+        # aggregate exposure for ALL positions, including assets outside our watchlist.
+        marked = Decimal(0)
+        held = Decimal(0)
+        available_to_sell = Decimal(0)
+        held_value = Decimal(0)
+        seen = set()
+        position_ok = True
+        for p in positions:
+            if not isinstance(p, dict):
+                position_ok = False
+                break
+            p_kind = p.get("asset_class")
+            p_symbol = canonical_preview_symbol(p.get("symbol"), p_kind)
+            q = decimal_number(p.get("qty"))
+            value = decimal_number(p.get("market_value"))
+            raw_available = p.get("qty_available")
+            available = q if raw_available is None else decimal_number(raw_available)
+            identity = (p_kind, p_symbol)
+            if (not p_symbol or p.get("side") != "long" or q is None or q <= 0
+                or value is None or value <= 0 or available is None or available < 0
+                or available > q or identity in seen):
+                position_ok = False
+                break
+            seen.add(identity)
+            marked += value
+            if identity == (kind, broker_symbol):
+                held += q
+                available_to_sell += available
+                held_value += value
+        check("Long-only portfolio data", position_ok,
+              "No shorts, unsupported asset classes, duplicate positions or missing/invalid quantities or market values.")
+        if position_ok:
+            result["held_qty"] = held
+        if kind == "crypto":
+            increment = decimal_number(asset.get("min_trade_increment"))
+            minimum = decimal_number(asset.get("min_order_size"))
+            tick = decimal_number(asset.get("price_increment"))
+        else:
+            # Initial equity preview supports whole shares only; conservative penny/sub-penny tick rule.
+            increment = minimum = Decimal(1)
+            tick = Decimal("0.01") if price >= 1 else Decimal("0.0001")
+        rules_ok = (increment is not None and increment > 0 and minimum is not None and minimum > 0
+                    and tick is not None and tick > 0)
+        check("Size and price rules available", rules_ok,
+              "Whole shares for equities; crypto uses returned minimum quantity, trade increment and price increment.")
+        if not rules_ok:
+            return result
+        check("Limit price increment", price % tick == 0,
+              f"Price must be a multiple of {dec_text(tick)} USD.")
+        # Budget is a cap on the order's hypothetical limit value, not fee-inclusive.
+        # Round quantity DOWN to a valid increment, or validate exact entered quantity.
+        qty = (size / price // increment * increment) if size_mode == "budget" else size
+        qty = decimal_number(qty.normalize())
+        qty_ok = qty is not None and qty >= minimum and qty % increment == 0
+        check("Order quantity / minimum", qty_ok,
+              f"Quantity must be at least {dec_text(minimum)} and a multiple of {dec_text(increment)}.")
+        if not qty_ok:
+            return result
+        value = qty * price
+        result["quantity"], result["value"] = qty, value
+
+        if side == "buy":
+            required = value * (1 + BUY_RESERVE)
+            result["cash_required"] = required
+            check("Minimum buy value", value >= MIN_BUY_VALUE, "Paper test floor: $1 in limit value.")
+            cap = result["order_cap"]
+            check("Per-buy cap", cap is not None and value <= cap,
+                  f"Limit value cannot exceed {dec_money(cap)} (lower of $1,000 or 1% of equity).")
+            cash_capacity = result["cash_available"]
+            check("Cash-only capacity", cash_capacity is not None and cash_capacity >= required,
+                  f"Estimated cash needed {dec_money(required)} including a 1% test buffer; "
+                  f"available cash capacity {dec_money(cash_capacity)}. Margin buying power excluded.")
+            if position_ok and equity is not None and equity > 0:
+                result["symbol_after"] = (held_value + value) / equity * 100
+                result["gross_after"] = (marked + value) / equity * 100
+            # Apply both caps using pre-preview reported equity and marks, not a predicted P/L.
+            check("Per-asset exposure cap", result["symbol_after"] is not None and result["symbol_after"] <= SYMBOL_EQUITY_CAP * 100,
+                  "Projected gross value in this asset ≤ 5% of reported equity.")
+            check("Total exposure cap", result["gross_after"] is not None and result["gross_after"] <= GROSS_EQUITY_CAP * 100,
+                  "Projected gross position value across the account ≤ 20% of reported equity.")
+        else:
+            # No short sales. Risk-reducing sales are not constrained by the buy caps.
+            sell_ok = position_ok and held > 0 and qty <= available_to_sell
+            check("Sell only available holdings", sell_ok,
+                  f"Requested {dec_text(qty)}; available long quantity {dec_text(available_to_sell) if position_ok else '—'}.")
+            if sell_ok and equity is not None and equity > 0:
+                marked_reduction = held_value * qty / held
+                result["symbol_after"] = (held_value - marked_reduction) / equity * 100
+                result["gross_after"] = (marked - marked_reduction) / equity * 100
+        return result
+
+
+def exposure_text(value):
+    return "—" if value is None else f"{value:.2f}%"
+
+
+def show_order_preview(credentials):
+    """No write route is implemented. Results disappear on input-change rerun."""
+    with st.expander("Paper order preview & risk checks", expanded=False):
+        st.caption("Preview only · hypothetical limit price entered by you · no quoted price, broker validation, or order submission.")
+        st.caption("Fixed paper test limits: buy ≤ $1,000 and 1% of equity; per-asset exposure ≤ 5%; "
+                   "total exposure ≤ 20%; cash only with a 1% illustrative buffer. "
+                   "Sells limited to held quantity; no shorts or pending orders. "
+                   "Whole shares for equities; broker-provided crypto increments.")
+        a, b = st.columns(2)
+        with a:
+            symbol = st.selectbox("Asset", list(PREVIEW_ASSETS), key="alpaca_preview_asset")
+            side_label = st.radio("Side", ["Buy", "Sell"], horizontal=True, key="alpaca_preview_side")
+            side = side_label.lower()
+        with b:
+            price_text = st.text_input("Hypothetical limit price (USD)", placeholder="Enter limit price",
+                                       key="alpaca_preview_price")
+            if side == "buy":
+                mode_label = st.radio("Size by", ["USD budget", "Quantity"], horizontal=True,
+                                      key="alpaca_preview_mode")
+                size_mode = "budget" if mode_label == "USD budget" else "quantity"
+            else:
+                size_mode = "quantity"
+            size_text = st.text_input("USD budget (before buffer)" if size_mode == "budget" else "Quantity",
+                                      key=f"alpaca_preview_size_{side}_{size_mode}", placeholder="Enter size")
+        st.caption("Regular-session equity limit preview / crypto GTC limit preview; market hours and executable quote not checked. "
+                   "Nothing is sent to the broker for execution.")
+        if not st.button("Preview & validate (no order)", type="primary", key="alpaca_preview_validate"):
+            return
+        try:
+            price, size = preview_inputs(symbol, side, size_mode, price_text, size_text)
+        except ValueError as err:
+            st.warning(str(err))
+            return
+        with st.spinner("Reading fresh paper account, holdings, open orders and asset rules…"):
+            try:
+                account, positions, pending, asset, started, finished = read_preview_inputs(symbol, *credentials)
+                result = evaluate_preview(symbol, side, size_mode, price, size, account, positions, pending, asset)
+            except PaperReadError as err:
+                st.error("Preview blocked: " + str(err))
+                return
+            except Exception:
+                st.error("Preview blocked: required data or calculation unavailable.")
+                return
+        ready = bool(result["checks"]) and all(ok for _, ok, _ in result["checks"])
+        if ready:
+            st.success("Passes the local paper test rules · PREVIEW ONLY · no order sent")
+        else:
+            st.error("Preview blocked by one or more test rules · no order sent")
+        st.caption(f"Submitted preview inputs: {side_label} {symbol} · limit {dec_limit(price)} · "
+                   f"{'USD budget' if size_mode == 'budget' else 'quantity'} {dec_text(size)} · "
+                   f"broker reads {started:%Y-%m-%d %H:%M:%S}–{finished:%H:%M:%S} UTC.")
+        cols = st.columns(4)
+        card(cols[0], "Preview quantity", dec_text(result["quantity"]), BLUE, "Whole shares or crypto units")
+        card(cols[1], "Limit order value", dec_money(result["value"]), PURPLE, "Quantity × entered limit price")
+        card(cols[2], "Asset exposure", exposure_text(result["symbol_after"]), BLUE, "Estimated after hypothetical fill")
+        card(cols[3], "Total exposure", exposure_text(result["gross_after"]), BLUE, "Share of current reported equity")
+        check_frame = pd.DataFrame([{"Check": label, "Result": "PASS" if ok else "BLOCKED", "Details": detail}
+                                    for label, ok, detail in result["checks"]])
+        try:
+            style = check_frame.style.apply(lambda col: col.map(
+                lambda status: f"color:{GREEN if status == 'PASS' else RED};font-weight:700"), subset=["Result"])
+        except ImportError:
+            style = check_frame
+        st.dataframe(style, hide_index=True, use_container_width=True)
+        if side == "buy":
+            st.caption(f"Estimated cash needed (including test buffer): {dec_money(result['cash_required'])} · "
+                       f"Cash-only capacity: {dec_money(result['cash_available'])}.")
+        else:
+            st.caption(f"Current long quantity: {dec_text(result['held_qty'])}. Limit value does not include fees.")
+        st.caption("A pass is a local arithmetic/policy result at the time of these non-atomic reads, not Alpaca order acceptance. "
+                   "Exposure uses current reported equity and marks plus hypothetical buy value; "
+                   "sales reduce exposure at the current mark. Prices, holdings, fees and restrictions may change. "
+                   "There is no execution control in this page.")
+
+
+def show_snapshot(snapshot, credentials=None):
     account = snapshot["account"]
     currency = text(account.get("currency"), "")
     eq, delta, delta_pct = account_summary(account)
@@ -377,6 +698,9 @@ def show_snapshot(snapshot):
         st.caption("One or more broker restriction flags were not returned.")
     st.caption("Equity change is based on the broker's last-equity field, not realized return. "
                "Cash flows or broker snapshot timing may affect it.")
+
+    if credentials is not None:
+        show_order_preview(credentials)
 
     st.subheader("Open paper positions")
     positions = section_data(snapshot, "positions")
@@ -483,7 +807,7 @@ def main():
     if snapshot is None:
         st.info("Desk unlocked. Choose Connect / refresh paper snapshot to read the simulated account.")
         return
-    show_snapshot(snapshot)
+    show_snapshot(snapshot, (settings[CREDENTIALS[0]], settings[CREDENTIALS[1]]))
 
 
 if __name__ == "__main__":
