@@ -1,4 +1,4 @@
-"""Phase 11 Steps 6–9 — paper trading desk with optional manual paper LIMIT orders.
+"""Phase 11 Steps 6–10 — paper trading desk with optional manual paper LIMIT orders.
 
 GET-only by default; one tightly gated POST route to the fixed PAPER origin.
 No live orders, cancellations, automated submissions or database writes.
@@ -6,9 +6,10 @@ Snapshots are session-local. Keep the app private and use a separate desk passph
 """
 from __future__ import annotations
 
-from datetime import datetime, timezone
-from decimal import Decimal, DecimalException, localcontext
+from datetime import date, datetime, timedelta, timezone
+from decimal import Decimal, DecimalException, localcontext, ROUND_CEILING, ROUND_FLOOR
 from html import escape
+from zoneinfo import ZoneInfo
 import hashlib
 import hmac
 import json
@@ -120,7 +121,12 @@ def sanitize_response(name, payload):
 def read_paper(name: str, key: str, secret: str, *, symbol: str | None = None,
                client_id: str | None = None, history_range: str | None = None,
                page_token: str | None = None):
-    if (name == "portfolio_history" and history_range in HISTORY_RANGES
+    if (name == "strategy_calendar" and symbol is None and client_id is None
+        and history_range is None and page_token is None):
+        calendar_start, calendar_end = calendar_bounds(datetime.now(timezone.utc))
+        path = "/v2/calendar?" + urlencode({"start": calendar_start.isoformat(),
+                                           "end": calendar_end.isoformat(), "date_type": "TRADING"})
+    elif (name == "portfolio_history" and history_range in HISTORY_RANGES
         and symbol is None and client_id is None and page_token is None):
         period, timeframe = HISTORY_RANGES[history_range]
         path = "/v2/account/portfolio/history?" + urlencode({
@@ -156,6 +162,8 @@ def read_paper(name: str, key: str, secret: str, *, symbol: str | None = None,
         if len(raw) > MAX_RESPONSE_BYTES:
             raise PaperReadError("Response exceeds the safe size limit.")
         payload = json.loads(raw)
+        if name == "strategy_calendar":
+            return sanitize_strategy_calendar(payload, calendar_start, calendar_end)
         if name == "order_lookup":
             return sanitize_order_record(payload, client_id)
         if name in ("portfolio_history", "analytics_activities"):
@@ -212,6 +220,8 @@ def clear_desk():
     st.session_state.pop(DRAFT_STATE, None)
     st.session_state.pop(RECEIPT_STATE, None)
     st.session_state.pop(ANALYTICS_STATE, None)
+    st.session_state.pop(STRATEGY_STATE, None)
+    st.session_state.pop(STRATEGY_REVIEW_STATE, None)
 
 
 def fingerprint(access_token):
@@ -950,6 +960,8 @@ def show_execution_confirmation(draft, credentials):
         # Consume the draft immediately. No repeat from a stale confirmation/rerun.
         st.session_state.pop(DRAFT_STATE, None)
         st.session_state.pop(ANALYTICS_STATE, None)
+        st.session_state.pop(STRATEGY_STATE, None)
+        st.session_state.pop(STRATEGY_REVIEW_STATE, None)
         with st.spinner("Rechecking the broker and submitting at most one paper limit order…"):
             receipt = submit_confirmed_order(draft, credentials, confirm)
         st.session_state[RECEIPT_STATE] = receipt
@@ -1610,6 +1622,338 @@ def show_portfolio_analytics(credentials):
     render_trade_analytics(data)
 
 
+# Phase 11 Step 10: deterministic, unvalidated research signals, no execution.
+STRATEGY_STATE = "_alpaca_strategy_scan"
+STRATEGY_REVIEW_STATE = "_alpaca_strategy_review"
+STRATEGY_FRESH_SECONDS = 600
+STRATEGY_BUDGET = Decimal("500")
+STRATEGY_MODEL = "Daily trend & momentum v1"
+STRATEGY_ET = ZoneInfo("America/New_York")
+STRATEGY_CORE = ("BTC/USD", "ETH/USD", "SOL/USD", "XRP/USD", "LINK/USD", "DIS", "AAPL",
+                 "MSFT", "NVDA", "AMZN", "TSLA", "SPY", "QQQ", "GLD")
+STRATEGY_SCOPES = {
+    "Core watchlist (14)": STRATEGY_CORE,
+    "All watchlist assets (32)": tuple(PREVIEW_ASSETS),
+    "Crypto (8)": tuple(s for s, (_, k) in PREVIEW_ASSETS.items() if k == "crypto"),
+    "US stocks & ETFs (24)": tuple(s for s, (_, k) in PREVIEW_ASSETS.items() if k == "us_equity"),
+}
+STRATEGY_FACTORS = ("Close vs SMA50", "SMA20 vs SMA50", "SMA50 vs SMA200",
+                    "5-bar momentum", "20-bar momentum")
+
+
+def calendar_bounds(now):
+    end = now.astimezone(STRATEGY_ET).date() - timedelta(days=1)
+    return end - timedelta(days=550), end
+
+
+def sanitize_strategy_calendar(payload, start, end):
+    if not isinstance(payload, list) or not payload or len(payload) > 551:
+        raise PaperReadError("US market calendar unavailable or invalid.")
+    days = []
+    for row in payload:
+        if not isinstance(row, dict) or not isinstance(row.get("date"), str):
+            raise PaperReadError("Invalid US market calendar record.")
+        try:
+            day = date.fromisoformat(row["date"])
+        except ValueError:
+            raise PaperReadError("Invalid US market calendar date.") from None
+        if not start <= day <= end or day.weekday() >= 5 or day in days:
+            raise PaperReadError("Unexpected or duplicate US market session date.")
+        days.append(day)
+    days.sort()
+    if len(days) < 200 or (end-days[-1]).days > 7:
+        raise PaperReadError("Incomplete US market calendar; equity signals withheld.")
+    return days
+
+
+def strategy_expected_dates(symbol, now, session_days):
+    if symbol not in PREVIEW_ASSETS:
+        return None
+    if PREVIEW_ASSETS[symbol][1] == "crypto":
+        # Crypto: latest completed UTC day; never current, potentially partial bar.
+        end = now.astimezone(timezone.utc).date() - timedelta(days=1)
+        return pd.date_range(end=end, periods=200, freq="D")
+    start, end = calendar_bounds(now)
+    if not session_days or len(session_days) < 200:
+        return None
+    if (len(set(session_days)) != len(session_days) or
+            any(not isinstance(d, date) or d < start or d > end or d.weekday() >= 5 for d in session_days)):
+        return None
+    days = sorted(session_days)
+    if (end-days[-1]).days > 7:
+        return None
+    return pd.DatetimeIndex(days[-200:])
+
+
+def yahoo_symbol(symbol):
+    return symbol.replace("/", "-") if PREVIEW_ASSETS[symbol][1] == "crypto" else symbol
+
+
+def strategy_field(raw, ticker, field, requested):
+    if not isinstance(raw, pd.DataFrame) or raw.empty:
+        return None
+    if isinstance(raw.columns, pd.MultiIndex):
+        matches = [i for i, col in enumerate(raw.columns) if field in col and ticker in col]
+    else:
+        matches = [i for i, col in enumerate(raw.columns) if col == field] if requested == (ticker,) else []
+    if len(matches) != 1:
+        return None
+    v = pd.to_numeric(raw.iloc[:, matches[0]], errors="coerce")
+    try:
+        idx = pd.DatetimeIndex(pd.to_datetime(v.index, errors="coerce"))
+        if idx.tz is not None:
+            idx = idx.tz_localize(None)
+        idx = idx.normalize()
+    except (ValueError, TypeError, OverflowError):
+        return None
+    if idx.hasnans or idx.duplicated().any():
+        return None
+    return pd.Series(v.to_numpy(), index=idx).sort_index()
+
+
+def strategy_signal(raw, symbol, requested, now, calendar):
+    expected = strategy_expected_dates(symbol, now, calendar)
+    row = {"symbol": symbol, "reference": None, "bar_date": None, "expected": None,
+           "score": None, "signal": "UNAVAILABLE", "reason": "Expected daily sessions unavailable.",
+           "factors": [], "metrics": {}}
+    if expected is None:
+        return row
+    row["expected"] = expected[-1].date().isoformat()
+    ticker = yahoo_symbol(symbol)
+    raw_close = strategy_field(raw, ticker, "Close", requested)
+    adj = raw_close if PREVIEW_ASSETS[symbol][1] == "crypto" else strategy_field(raw, ticker, "Adj Close", requested)
+    if raw_close is None or adj is None:
+        row["reason"] = "Required ticker-specific close/adjusted close unavailable."
+        return row
+    eligible = raw_close.loc[raw_close.index <= expected[-1]].dropna()
+    if len(eligible):
+        row["bar_date"] = eligible.index[-1].date().isoformat()
+    c = adj.reindex(expected)
+    rc = raw_close.reindex(expected)
+    # No fallback date and no forward filling; all 200 required scheduled bars must exist.
+    if not all(num(x) is not None and 0 < float(x) <= float(MAX_NUMBER) for x in list(c) + list(rc)):
+        row["reason"] = "Missing or invalid price in required 200 completed sessions; no signal."
+        return row
+    last = float(c.iloc[-1])
+    ref = float(rc.iloc[-1])
+    ma20, ma50, ma200 = (float(c.iloc[-n:].mean()) for n in (20, 50, 200))
+    m5, m20 = (last / float(c.iloc[-n-1]) - 1 for n in (5, 20))
+    vals = (last-ma50, ma20-ma50, ma50-ma200, m5, m20)
+    if not all(math.isfinite(v) for v in vals) or ref <= 0:
+        row["reason"] = "Nonfinite indicator; no signal."
+        return row
+    factors = [(label, 20 if v > 0 else -20 if v < 0 else 0) for label, v in zip(STRATEGY_FACTORS, vals)]
+    total = sum(p for _, p in factors)
+    signal = "BUY" if total >= 60 else "SELL" if total <= -60 else "HOLD"
+    row.update(reference=ref, bar_date=row["expected"], score=total, signal=signal,
+               reason="All 200 calendar-aligned bars present (source not independently verified).",
+               factors=factors, metrics={"SMA20": ma20, "SMA50": ma50, "SMA200": ma200,
+                                        "5-bar %": m5*100, "20-bar %": m20*100})
+    return row
+
+
+def run_strategy_scan(scope, credentials):
+    if scope not in STRATEGY_SCOPES:
+        raise ValueError("Unknown scan scope.")
+    symbols = STRATEGY_SCOPES[scope]
+    started = datetime.now(timezone.utc)
+    calendar, calendar_issue = None, None
+    if any(PREVIEW_ASSETS[s][1] == "us_equity" for s in symbols):
+        try:
+            calendar = read_paper("strategy_calendar", *credentials)
+        except PaperReadError as err:
+            calendar_issue = str(err)
+    requested = tuple(yahoo_symbol(s) for s in symbols)
+    try:
+        # Lazy import: existing trading desk still loads if provider/package unavailable.
+        import yfinance as yf
+        raw = yf.download(list(requested), period="2y", interval="1d", auto_adjust=False,
+                          group_by="ticker", ignore_tz=True, progress=False, threads=4, timeout=12)
+    except Exception:
+        raw = None
+    finished = datetime.now(timezone.utc)
+    rows = [strategy_signal(raw, s, requested, started, calendar) for s in symbols]
+    rows.sort(key=lambda r: (r["score"] is None, -(r["score"] or 0), r["symbol"]))
+    return {"scope": scope, "binding": account_binding(credentials), "started": started,
+            "finished": finished, "nonce": uuid.uuid4().hex, "rows": rows, "calendar_issue": calendar_issue}
+
+
+def strategy_scan_usable(scan, credentials, now):
+    if not isinstance(scan, dict) or scan.get("binding") != account_binding(credentials):
+        return False
+    started, finished = scan.get("started"), scan.get("finished")
+    if not isinstance(started, datetime) or not isinstance(finished, datetime):
+        return False
+    # Reject cross-day scans or expired results. No prior result reused after an error.
+    return (0 <= (now-started).total_seconds() <= STRATEGY_FRESH_SECONDS
+            and started <= finished <= now
+            and started.date() == now.date()
+            and started.astimezone(STRATEGY_ET).date() == now.astimezone(STRATEGY_ET).date())
+
+
+def strategy_proposal(row, account, positions, pending, asset):
+    """One independent hypothetical test, never a submission draft or live order."""
+    symbol, side = row.get("symbol"), str(row.get("signal", "")).lower()
+    if symbol not in PREVIEW_ASSETS or side not in ("buy", "sell") or row.get("score") is None:
+        return {"blocked": "No actionable research signal."}
+    ref = num(row.get("reference"))
+    if ref is None or ref <= 0 or not isinstance(positions, list) or not isinstance(asset, dict):
+        return {"blocked": "Required reference or broker data unavailable."}
+    broker_symbol, kind = PREVIEW_ASSETS[symbol]
+    matching = [p for p in positions if isinstance(p, dict) and p.get("asset_class") == kind
+                and canonical_preview_symbol(p.get("symbol"), kind) == broker_symbol]
+    if side == "buy" and matching:
+        return {"blocked": "Existing holding; this initial scanner does not add to positions."}
+    if side == "sell" and len(matching) != 1:
+        return {"blocked": "No single matching long position; no short-selling proposal."}
+    with localcontext() as ctx:
+        ctx.prec = 60
+        ref = decimal_number(f"{ref:.12f}".rstrip("0").rstrip("."))
+        if ref is None or ref <= 0:
+            return {"blocked": "Reference precision unsupported."}
+        tick = decimal_number(asset.get("price_increment")) if kind == "crypto" else (Decimal("0.01") if ref >= 1 else Decimal("0.0001"))
+        inc = decimal_number(asset.get("min_trade_increment")) if kind == "crypto" else Decimal(1)
+        if tick is None or tick <= 0 or inc is None or inc <= 0:
+            return {"blocked": "Broker price or quantity rules unavailable."}
+        # Reference is last completed historical RAW close, not a bid or ask.
+        price = (ref/tick).to_integral_value(rounding=ROUND_FLOOR if side=="buy" else ROUND_CEILING)*tick
+        if price <= 0:
+            return {"blocked": "Rounded hypothetical reference price is invalid."}
+        if side == "buy":
+            mode, size = "budget", STRATEGY_BUDGET
+        else:
+            p = matching[0]
+            held = decimal_number(p.get("qty"))
+            avail = decimal_number(p.get("qty_available"))
+            if p.get("side") != "long" or held is None or avail is None or held <= 0 or not 0 < avail <= held:
+                return {"blocked": "Explicit available long quantity is required for a sell proposal."}
+            # Restrict the simulated test to at most $500 of reference notional.
+            mode, size = "quantity", ((min(avail, STRATEGY_BUDGET/price)//inc)*inc).normalize()
+            if size <= 0:
+                return {"blocked": "Available quantity or test-value cap is below a tradable increment."}
+        result = evaluate_preview(symbol, side, mode, price.normalize(), size, account, positions, pending, asset)
+        return {"symbol": symbol, "side": side, "price": price, "result": result}
+
+
+def strategy_color(signal):
+    return {"BUY": GREEN, "SELL": RED, "HOLD": AMBER}.get(signal, GRAY)
+
+
+def show_strategy_scanner(credentials):
+    st.subheader("Strategy signal engine")
+    st.caption("Daily trend & momentum v1 · experimental, unvalidated research · PAPER proposals only")
+    cols = st.columns([3,1])
+    with cols[0]:
+        scope = st.selectbox("Scan universe", list(STRATEGY_SCOPES), key="alpaca_strategy_scope")
+    with cols[1]:
+        scan_clicked = st.button("Scan market", key="alpaca_strategy_scan_button", use_container_width=True)
+    scan = st.session_state.get(STRATEGY_STATE)
+    now = datetime.now(timezone.utc)
+    if not strategy_scan_usable(scan, credentials, now) or scan.get("scope") != scope:
+        st.session_state.pop(STRATEGY_STATE, None)
+        st.session_state.pop(STRATEGY_REVIEW_STATE, None)
+        scan = None
+    if scan_clicked:
+        st.session_state.pop(STRATEGY_STATE, None)
+        st.session_state.pop(STRATEGY_REVIEW_STATE, None)
+        with st.spinner("Checking trading sessions and downloading completed daily prices…"):
+            try:
+                scan = run_strategy_scan(scope, credentials)
+            except Exception:
+                st.warning("Market scan could not complete. No previous signals are substituted.")
+                return
+        if not strategy_scan_usable(scan, credentials, datetime.now(timezone.utc)):
+            st.warning("Scan expired or crossed a market-day boundary. Run again.")
+            return
+        st.session_state[STRATEGY_STATE] = scan
+    if scan is None:
+        st.caption("Scan on demand. No automatic orders, background jobs or database writes.")
+        return
+    if scan["calendar_issue"]:
+        st.warning("Equity session calendar unavailable: " + scan["calendar_issue"])
+    rows = scan["rows"]
+    available = [r for r in rows if r["score"] is not None]
+    st.caption(f"Scan completed {scan['finished']:%Y-%m-%d %H:%M:%S} UTC · expires 10 min after start. "
+               "Yahoo daily bars; current UTC crypto day and current New York equity date excluded. "
+               "Equities use adjusted closes for indicators and raw closes for hypothetical prices.")
+    cols = st.columns(4)
+    for col, label, color in zip(cols, ("BUY","SELL","HOLD","UNAVAILABLE"), (GREEN,RED,AMBER,GRAY)):
+        card(col, label + " research", str(sum(r["signal"] == label for r in rows)), color,
+             "Missing or incomplete data" if label=="UNAVAILABLE" else "Rule-based direction, not a trade instruction")
+    if available:
+        fig = go.Figure(go.Bar(x=[r["score"] for r in available[::-1]], y=[r["symbol"] for r in available[::-1]],
+                               orientation="h", marker_color=[strategy_color(r["signal"]) for r in available[::-1]],
+                               text=[str(r["score"]) for r in available[::-1]], textposition="auto",
+                               hovertemplate="%{y}: %{x}<extra></extra>"))
+        fig.update_layout(height=max(260, 29*len(available)+80), margin=dict(l=12,r=10,t=8,b=40),
+                          xaxis=dict(title="Signed heuristic score (−100 to +100)", range=[-110,110], zeroline=True),
+                          yaxis=dict(type="category"), showlegend=False)
+        st.plotly_chart(fig, use_container_width=True, key="alpaca_strategy_rank")
+    st.caption("Scores are not probabilities or expected returns. Each of five correlated trend/momentum tests "
+               "contributes +20, 0 or −20; BUY ≥60, SELL ≤−60, otherwise HOLD. No strategy backtest yet.")
+    analytics_table([{"Asset": r["symbol"], "Signal": r["signal"], "Score": str(r["score"]) if r["score"] is not None else "—",
+                      "Last completed close": money(r["reference"]), "Bar date": r["bar_date"],
+                      "Expected date": r["expected"], "Data check": r["reason"],
+                      "5-bar %": percent(r["metrics"].get("5-bar %")), "20-bar %": percent(r["metrics"].get("20-bar %"))}
+                     for r in rows])
+    if not available:
+        return
+    choices = [r["symbol"] for r in available]
+    selected = st.selectbox("Inspect asset / preview hypothetical order", choices, key="alpaca_strategy_asset")
+    row = next(r for r in available if r["symbol"] == selected)
+    with st.expander("Signal details", expanded=False):
+        analytics_table([{"Test": label, "Points": points} for label, points in row["factors"]])
+        st.caption("History validation checks session labels and positive values, not independent price accuracy.")
+    review = st.session_state.get(STRATEGY_REVIEW_STATE)
+    if not isinstance(review, dict) or review.get("nonce") != scan["nonce"] or review.get("symbol") != selected:
+        st.session_state.pop(STRATEGY_REVIEW_STATE, None)
+        review = None
+    if row["signal"] == "HOLD":
+        st.info("HOLD research signal — no order proposal.")
+        return
+    st.caption("One independent paper test at a time: $500 maximum hypothetical limit value, no adding to an existing "
+               "holding and no shorts. Historical close is not an executable quote. All existing paper risk limits still apply.")
+    if st.button("Check hypothetical order (no submission)", key="alpaca_strategy_review_button"):
+        st.session_state.pop(STRATEGY_REVIEW_STATE, None)
+        with st.spinner("Reading fresh broker account, positions, orders and asset rules…"):
+            try:
+                account, positions, pending, asset, started, finished = read_preview_inputs(selected, *credentials)
+                proposal = strategy_proposal(row, account, positions, pending, asset)
+            except PaperReadError as err:
+                st.warning(str(err))
+                return
+            except Exception:
+                st.warning("Hypothetical review unavailable; no order was created.")
+                return
+        if not strategy_scan_usable(scan, credentials, datetime.now(timezone.utc)):
+            st.warning("Market scan expired during risk review; rescan.")
+            return
+        review = {"nonce": scan["nonce"], "symbol": selected, "proposal": proposal,
+                  "started": started, "finished": finished}
+        st.session_state[STRATEGY_REVIEW_STATE] = review
+    if review:
+        p = review["proposal"]
+        st.caption(f"Independent preview based on broker reads {review['started']:%H:%M:%S}–"
+                   f"{review['finished']:%H:%M:%S} UTC. Not reserved cash or standing approval.")
+        if "blocked" in p:
+            st.warning(p["blocked"])
+        else:
+            result = p["result"]
+            passed = bool(result["checks"]) and all(ok for _, ok, _ in result["checks"])
+            (st.success if passed else st.warning)("Hypothetical risk checks passed — no order sent."
+                                                  if passed else "Hypothetical order blocked by risk rules — no order sent.")
+            c = st.columns(4)
+            card(c[0], "Side / asset", p["side"].upper()+" "+selected, strategy_color(p["side"].upper()), "PAPER example")
+            card(c[1], "Reference limit", dec_limit(p["price"]), BLUE, "Rounded historical close")
+            card(c[2], "Quantity", dec_text(result["quantity"]), BLUE, "Illustrative size")
+            card(c[3], "Limit value", dec_money(result["value"]), PURPLE, "Before fees")
+            analytics_table([{"Check": label, "Result": "PASS" if ok else "BLOCKED", "Details": detail}
+                             for label, ok, detail in result["checks"]])
+            st.caption(f"Postulated asset exposure: {exposure_text(result['symbol_after'])}; "
+                       f"total: {exposure_text(result['gross_after'])}. "
+                       "No quote/market-hours check, no submission controls or manual draft created here.")
+
+
 def show_snapshot(snapshot, credentials=None):
     account = snapshot["account"]
     currency = text(account.get("currency"), "")
@@ -1644,6 +1988,7 @@ def show_snapshot(snapshot, credentials=None):
                "Cash flows or broker snapshot timing may affect it.")
 
     if credentials is not None:
+        show_strategy_scanner(credentials)
         show_portfolio_analytics(credentials)
         show_order_preview(credentials)
         show_order_status_lookup(credentials)
@@ -1743,6 +2088,8 @@ def main():
     st.caption("Snapshot refresh is manual. Desk access expires after 30 minutes on the next app interaction.")
     if refresh:
         st.session_state.pop(ANALYTICS_STATE, None)
+        st.session_state.pop(STRATEGY_STATE, None)
+        st.session_state.pop(STRATEGY_REVIEW_STATE, None)
         # Refresh consumes a prepared draft; new preview required.
         st.session_state.pop(DRAFT_STATE, None)
         # Never leave an earlier snapshot visible as though it were the latest one.
