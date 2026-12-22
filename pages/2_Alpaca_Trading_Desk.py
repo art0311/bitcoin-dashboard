@@ -1,4 +1,4 @@
-"""Phase 11 Steps 6–14 — paper trading desk with optional manual paper LIMIT orders.
+"""Phase 11 Steps 6–15 — paper trading desk with optional manual paper LIMIT orders.
 
 GET-only by default; one tightly gated POST route to the fixed PAPER origin.
 No live orders, cancellations, automated submissions or database writes.
@@ -234,6 +234,7 @@ def clear_desk():
     st.session_state.pop(ADAPTIVE_STATE, None)
     st.session_state.pop(SHADOW_LEDGER_STATE, None)
     st.session_state.pop(PORTFOLIO_RISK_STATE, None)
+    st.session_state.pop(PLANNER_STATE, None)
 
 
 def fingerprint(access_token):
@@ -3097,6 +3098,358 @@ def show_portfolio_risk(snapshot, credentials):
 
 
 
+# Phase 11 Step 15 — research-to-portfolio planner. No broker writes.
+PLANNER_STATE = "_alpaca_macro_swing_planner"
+PLANNER_MODEL = "p11s15-consensus-review-r1"
+PLANNER_EXPERIMENT = "p11s13-v1-v2-r1"
+
+
+def planner_number(value):
+    d=decimal_number(value)
+    if d is None or d<0 or d>Decimal("1000000") or d.as_tuple().exponent < -2:
+        raise ValueError("Enter a nonnegative hypothetical USD budget with at most two decimal places.")
+    return d
+
+
+def planner_inputs(macro_pct,macro_budget,swing_budget):
+    pct,_=parse_risk_plan(macro_pct,[])
+    return pct,planner_number(macro_budget),planner_number(swing_budget)
+
+
+def read_planner_macro():
+    """Use the existing macro research source and exact executive classification.
+
+    Reuse the verified single-page resolver; do not execute the page's main()
+    or call its persistence/UI functions. No source history is modified.
+    """
+    from macro_cycle_snapshot_job import load_dashboard_module, ROOT
+    from macro_cycle_live import refresh
+    from macro_executive_overview import executive_snapshot
+    module=load_dashboard_module()
+    frame=pd.read_csv(ROOT/"macro_cycle_data"/"daily_indicators.csv",usecols=["date","close"])
+    frame["date"]=pd.to_datetime(frame["date"],errors="raise")
+    frame=frame.sort_values("date")
+    if (frame.empty or frame.date.isna().any() or frame.date.duplicated().any()
+            or not frame.date.diff().dropna().eq(pd.Timedelta(days=1)).all()):
+        raise ValueError("Macro source history is incomplete")
+    if any(num(x) is None or float(x)<=0 for x in frame.close):
+        raise ValueError("Invalid macro history prices")
+    # Same through-now refresh as the current Macro Cycle dashboard; the
+    # existing refresh removes the unfinished UTC candle and checks overlap.
+    daily,error=refresh(frame.set_index("date").close,through_now=True)
+    now=datetime.now(timezone.utc)
+    if daily.empty or num(error) is None or not 0<=float(error)<=.02:
+        raise ValueError("Verified macro price refresh unavailable")
+    last=pd.Timestamp(daily.date.iloc[-1])
+    if pd.isna(last) or last.tzinfo is not None or last!=last.normalize() or last.date()>=now.date():
+        raise ValueError("Invalid completed macro candle")
+    # Do not render or load adaptive forecast ledgers. These two existing
+    # research functions use completed daily data only.
+    signals=module.adaptive_signals(daily)
+    fresh=last.date()==now.date()-timedelta(days=1)
+    state=executive_snapshot(signals,daily,fresh)
+    return {"asof":state["date"],"primary":state["primary"][0],
+            "structure":state["structure"][0],"price":state["price"],
+            "source_fresh":state["fresh"],"overlap_error":float(error),
+            "read_at":now}
+
+
+def read_planner_swing(now):
+    # Narrow GET-only reuse of Step 13's existing server-side ledger client.
+    import strategy_shadow_core as shadow
+    if shadow.EXPERIMENT!=PLANNER_EXPERIMENT or tuple(shadow.SYMBOLS)!=STRATEGY_CORE:
+        raise ValueError("Forward strategy identity mismatch")
+    def secret(name):
+        value=os.environ.get(name)
+        if not value:
+            try: value=st.secrets.get(name,"")
+            except Exception: value=""
+        return value.strip() if isinstance(value,str) else ""
+    ledger=shadow.Ledger(secret("SUPABASE_URL"),secret("STRATEGY_SHADOW_SUPABASE_KEY") or secret("SUPABASE_KEY"))
+    return ledger.read(shadow.OBS,now.date()-timedelta(days=10))
+
+
+def planner_timestamp(raw):
+    if not isinstance(raw,str):
+        raise ValueError("Missing timestamp")
+    d=datetime.fromisoformat(raw.replace("Z","+00:00"))
+    if d.tzinfo is None:
+        raise ValueError("Timestamp lacks timezone")
+    return d.astimezone(timezone.utc)
+
+
+def planner_latest_observations(rows,now):
+    """Select latest immutable observations, not reconstructed history.
+
+    One malformed record blocks the entire swing input rather than silently
+    substituting an older observation for that asset.
+    """
+    if not isinstance(rows,list) or len(rows)>300:
+        raise ValueError("Forward ledger read is incomplete or oversized")
+    latest={}; seen=set()
+    mapping={"Bullish":"BUY","Recovery":"BUY","Bearish":"SELL","Mixed":"HOLD"}
+    for raw in rows:
+        if not isinstance(raw,dict) or raw.get("experiment")!=PLANNER_EXPERIMENT or raw.get("symbol") not in STRATEGY_CORE:
+            raise ValueError("Unexpected forward ledger record")
+        sym=raw["symbol"]
+        origin=date.fromisoformat(raw["origin_day"])
+        target=date.fromisoformat(raw["target_day"])
+        issued=planner_timestamp(raw["issued_at"])
+        observed=planner_timestamp(raw["observed_at"])
+        target_open=planner_timestamp(raw["target_open_at"])
+        score=raw["v1_score"]
+        action="BUY" if isinstance(score,int) and score>=60 else "SELL" if isinstance(score,int) and score<=-60 else "HOLD"
+        v2=mapping.get(raw.get("v2_regime"))
+        if (type(score) is not int or score not in range(-100,101,20) or raw.get("v1_action")!=action
+            or v2 is None or raw.get("v2_action")!=v2 or not origin<target or
+            not observed<=issued<=now or not issued<target_open or (sym,target) in seen):
+            raise ValueError("Invalid immutable forward record")
+        if PREVIEW_ASSETS[sym][1]=="crypto":
+            if (target!=origin+timedelta(days=2) or origin!=issued.date()-timedelta(days=1)
+                or target_open!=datetime.combine(target,datetime.min.time(),timezone.utc)):
+                raise ValueError("Invalid crypto target timing")
+        else:
+            if (target_open.astimezone(STRATEGY_ET).date()!=target or origin>=issued.astimezone(STRATEGY_ET).date()
+                or (target-origin).days>7 or target.weekday()>=5):
+                raise ValueError("Invalid equity target timing")
+        seen.add((sym,target))
+        out={"symbol":sym,"origin":origin,"target":target,"issued":issued,"target_open":target_open,
+             "score":score,"v1":action,"v2":v2,"regime":raw["v2_regime"]}
+        if sym not in latest or target>latest[sym]["target"]:
+            latest[sym]=out
+    return latest
+
+
+def planner_macro_status(source, now):
+    if not isinstance(source,dict):
+        return {"primary":"Unavailable","asof":None,"structure":None,"fresh":False,"intent":"WAIT",
+                "reason":"Verified macro source not available."}
+    primary=source.get("primary")
+    choices={"ACCUMULATION ZONE":("ACCUMULATION REVIEW","Research accumulation conditions; recovery not confirmed."),
+             "RECOVERY SETUP":("RECOVERY REVIEW","Research recovery conditions confirmed."),
+             "EXIT WATCH":("EXIT REVIEW","Research exit conditions; no sell proposal without attributed inventory."),
+             "WAIT / MONITOR":("MONITOR","No confirmed primary macro entry or exit setup.")}
+    try:
+        asof=date.fromisoformat(source["asof"])
+        price=decimal_number(source["price"])
+        overlap=decimal_number(source["overlap_error"])
+        valid=(primary in choices and price is not None and price>0 and overlap is not None and 0<=overlap<=D_TWO_PERCENT
+               and source.get("source_fresh") is True and asof==now.date()-timedelta(days=1))
+    except (TypeError,ValueError,KeyError):
+        valid=False
+        asof=None
+    if not valid:
+        return {"primary":primary if primary in choices else "Unavailable","asof":asof,
+                "structure":source.get("structure"),"fresh":False,"intent":"WAIT",
+                "reason":"Expected completed UTC candle or source validation unavailable. No macro candidate."}
+    intent,why=choices[primary]
+    return {"primary":primary,"asof":asof,"structure":source.get("structure"),"fresh":True,"intent":intent,"reason":why}
+
+
+D_TWO_PERCENT=Decimal("0.02")
+
+
+def build_research_plan(macro_source, swing_rows, snapshot, inputs, now):
+    """Create a maximum four-slot notional-only scenario and reuse Step 14.
+
+    Macro uses the existing legacy executive state; swing tests an explicitly
+    unvalidated V1/V2 agreement gate. No SELL order, order price, position
+    assignment, broker eligibility claim, or automatic execution is produced.
+    """
+    pct,macro_budget,swing_budget=inputs
+    base=portfolio_risk_review(snapshot,pct,[],now)
+    known=base["metrics"] is not None
+    held={p["symbol"] for p in base["positions"]} if known else set()
+    status=planner_macro_status(macro_source,now)
+    proposals=[]
+    if status["fresh"] and status["intent"] in ("ACCUMULATION REVIEW","RECOVERY REVIEW"):
+        if not known:
+            status["disposition"]="BLOCK · holdings unavailable"
+        elif "BTC/USD" in held:
+            status["disposition"]="REVIEW · existing BTC holding is unassigned"
+        elif not macro_budget:
+            status["disposition"]="SKIP · zero test budget"
+        else:
+            status["disposition"]="HYPOTHETICAL BUY CANDIDATE"
+            proposals.append(("Macro BTC","BTC/USD",macro_budget))
+    elif status["intent"]=="EXIT REVIEW":
+        status["disposition"]="REVIEW ONLY · no sale or ownership inferred"
+    else:
+        status["disposition"]="NO NEW BUY CANDIDATE"
+
+    latest={}; swing_available=False
+    if swing_rows is not None:
+        try:
+            latest=planner_latest_observations(swing_rows,now)
+            swing_available=True
+        except (ValueError,TypeError,KeyError,OverflowError):
+            # Ledger malformed; no candidates, never substitute partial reads.
+            pass
+    visible=[]; candidates=[]
+    for sym in STRATEGY_CORE:
+        row=latest.get(sym)
+        item={"symbol":sym,"origin":None,"target_open":None,"issued":None,"v1":None,"score":None,
+              "v2":None,"regime":None,"state":"UNAVAILABLE","reason":"No valid saved forward observation."}
+        if row is not None:
+            item.update(origin=row["origin"],target_open=row["target_open"],issued=row["issued"],
+                        v1=row["v1"],score=row["score"],v2=row["v2"],regime=row["regime"])
+            live_window=row["target_open"]>now+timedelta(seconds=30)
+            if not live_window:
+                item.update(state="TARGET PASSED",reason="Original target is open or too near; no backdated candidate.")
+            elif sym=="BTC/USD":
+                item.update(state="MACRO RESERVED",reason="BTC is reserved for the macro sleeve in this test.")
+            elif row["v1"]==row["v2"]=="SELL":
+                item.update(state="EXIT REVIEW",reason="Both models indicate SELL; no existing holding attributed to swing.")
+            elif row["v1"]==row["v2"]=="BUY":
+                if not known:
+                    item.update(state="BLOCK",reason="Complete broker holdings unavailable.")
+                elif sym in held:
+                    item.update(state="REVIEW",reason="Existing position is unassigned; no automated addition.")
+                elif not swing_budget:
+                    item.update(state="SKIP",reason="Zero swing test budget.")
+                else:
+                    item.update(state="QUALIFIED FOR TEST",reason="Both research rules indicate BUY before original target.")
+                    candidates.append(item)
+            else:
+                item.update(state="MONITOR",reason="Both BUY conditions not present; no new-risk candidate.")
+        visible.append(item)
+    # Fixed deterministic priority, not a ranking of predicted returns.
+    candidates.sort(key=lambda r:(-r["score"],r["symbol"]))
+    for i,item in enumerate(candidates):
+        if i<3:
+            item.update(state="HYPOTHETICAL BUY CANDIDATE",reason="Consensus gate; prioritized by V1 score, then symbol.")
+            proposals.append(("Swing",item["symbol"],swing_budget))
+        else:
+            item.update(state="WAIT · SLOT LIMIT",reason="Three swing slots maximum; not a risk or return ranking.")
+
+    risk=portfolio_risk_review(snapshot,pct,proposals,now)
+    blocked=[label for label,ok,_ in risk["checks"] if not ok]
+    return {"macro":status,"swing":visible,"swing_available":swing_available,"proposals":proposals,
+            "risk":risk,"blocked":blocked,"eligible_swing":len(candidates),
+            "status":"BLOCK" if blocked else "RESEARCH LIMITS PASS" if proposals else "NO BUY CANDIDATES"}
+
+
+def render_planner_result(result, macro_source, report):
+    a,b,c,d=st.columns(4)
+    macro=result["macro"]
+    card(a,"Macro research state",macro["primary"],BLUE if macro["fresh"] else GRAY,
+         f"Completed UTC candle {macro['asof']}" if macro["asof"] else "Source unavailable")
+    card(b,"Swing consensus candidates",str(result["eligible_swing"]),PURPLE,"At most three selected for test")
+    card(c,"Proposed notional",dec_money(sum((r[2] for r in result["proposals"]),Decimal(0))),BLUE,"No executable quantities")
+    card(d,"Portfolio gate",result["status"],RED if result["blocked"] else GREEN if result["proposals"] else GRAY,
+         "Research only · never submits")
+    st.markdown("**Macro BTC decision research**")
+    st.write(macro["intent"]+" · "+macro["disposition"])
+    st.caption(macro["reason"] + (f" · Market structure: {macro['structure']}" if macro["structure"] else ""))
+    if macro["fresh"] and isinstance(macro_source,dict):
+        st.caption(f"Verified macro completed close: {dec_money(decimal_number(macro_source['price']))} · "
+                   f"Maximum historical overlap difference: {macro_source['overlap_error']:.2%}. Not a live quote.")
+    if report.get("macro_error"):
+        st.warning(report["macro_error"])
+    st.markdown("**Swing · saved forward research observations**")
+    if not result["swing_available"]:
+        st.warning(report.get("swing_error") or "Forward ledger data unavailable or inconsistent; all swing candidates withheld.")
+    analytics_table([{"Asset":r["symbol"],"Origin":str(r["origin"]) if r["origin"] else None,
+                      "Original target open (UTC)":r["target_open"].strftime("%Y-%m-%d %H:%M:%S") if r["target_open"] else None,
+                      "V1 score":r["score"],"V1":r["v1"],"V2":r["v2"],"V2 regime":r["regime"],
+                      "Planner status":r["state"],"Reason":r["reason"]} for r in result["swing"]])
+    st.caption("Uses the most recent recorded Step 13 observation per asset. A past target is displayed but never reused for a new candidate. "
+               "This is a new, unvalidated agreement rule, not a strategy selected for superior expected returns. BTC is macro-only here.")
+    st.markdown("**Combined hypothetical allocation**")
+    if result["proposals"]:
+        analytics_table([{"Sleeve":s,"Asset":sym,"USD test notional":dec_money(amount),"Batch risk":result["status"]}
+                         for s,sym,amount in result["proposals"]])
+    else:
+        st.info("No hypothetical buy candidates under the current research rules. Exit and hold conditions are review-only.")
+    risk=result["risk"]
+    if risk["metrics"] is not None:
+        m=risk["metrics"]
+        w1,w2,w3=st.columns(3)
+        w1.metric("Projected gross",f"{m['gross_after']/m['equity']*100:.2f}%")
+        w2.metric("Projected cash after buffer",dec_money(m["cash_after"]))
+        w3.metric("Projected crypto-related exposure",f"{m['crypto_after']/m['equity']*100:.2f}%")
+        analytics_table([{"Sleeve":s["sleeve"],"Capital budget":dec_money(s["cap"]),"Existing unassigned":dec_money(s["unassigned"]),
+                          "Proposed buys":dec_money(s["request"]),"Remaining envelope":dec_money(s["headroom"])}
+                         for s in risk["sleeves"]])
+    if result["blocked"]:
+        st.error("Step 14 portfolio checks blocked the entire hypothetical batch: "+", ".join(result["blocked"]))
+    elif result["proposals"]:
+        st.success("Step 14 research limits passed. Not an order approval; no orders sent.")
+    st.markdown("**Step 15 portfolio checks**")
+    analytics_table([{"Check":label,"Result":"PASS" if ok else "BLOCK","Details":detail} for label,ok,detail in risk["checks"]])
+    st.warning("Research planner only. No order transmission, live quote checks, position ownership, automatic repeated buys or "
+               "selling, or database writes. Future strategy attribution and execution readiness require separate validation.")
+
+
+def show_research_planner(main_snapshot, credentials):
+    with st.expander("Step 15 · Macro & swing research planner",expanded=False):
+        st.caption("Read-only integration of the existing macro executive assessment, Step 13 saved observations, and Step 14 portfolio policy.")
+        pct=st.slider("Macro share (% of paper equity)",min_value=0,max_value=20,value=10,step=1,key="alpaca_planner_pct")
+        a,b=st.columns(2)
+        with a:
+            macro_budget=st.number_input("Macro BTC candidate test budget (USD)",min_value=0.,max_value=1000000.,
+                                         value=500.,step=100.,format="%.2f",key="alpaca_planner_macro")
+        with b:
+            swing_budget=st.number_input("Per swing candidate test budget (USD)",min_value=0.,max_value=1000000.,
+                                         value=500.,step=100.,format="%.2f",key="alpaca_planner_swing")
+        st.caption("Fixed research scenario: macro accumulation/recovery only if no BTC position; swing uses V1 and V2 BUY agreement and ranks qualifying "
+                   "assets by V1 score then symbol. Existing holdings remain unassigned; no adds, duplicate slots or sale proposals. "
+                   "Zero budget disables that sleeve. The 20% aggregate paper policy remains unchanged.")
+        clicked=st.button("Read research sources & test combined plan",use_container_width=True,key="alpaca_planner_run")
+        try:
+            inputs=planner_inputs(pct,macro_budget,swing_budget)
+        except ValueError as exc:
+            st.session_state.pop(PLANNER_STATE,None)
+            if clicked: st.error(str(exc))
+            return
+        report=st.session_state.get(PLANNER_STATE)
+        now=datetime.now(timezone.utc)
+        if (not isinstance(report,dict) or report.get("binding")!=account_binding(credentials) or report.get("inputs")!=inputs
+            or not risk_snapshot_fresh(report.get("started"),report.get("finished"),now)):
+            st.session_state.pop(PLANNER_STATE,None)
+            report=None
+        receipt=st.session_state.get(RECEIPT_STATE)
+        if report is not None:
+            moments=(main_snapshot.get("finished_utc"),receipt.get("created_utc") if isinstance(receipt,dict) else None)
+            if any(isinstance(t,datetime) and t.tzinfo is not None and t>=report["started"] for t in moments):
+                st.session_state.pop(PLANNER_STATE,None)
+                report=None
+        if clicked:
+            st.session_state.pop(PLANNER_STATE,None)
+            macro=rows=None
+            macro_error=swing_error=None
+            with st.spinner("Reading verified macro BTC context, saved swing observations and fresh paper balances…"):
+                try: macro=read_planner_macro()
+                except Exception: macro_error="Macro refresh or validation unavailable. No macro candidate; check the Macro Cycle page and try later."
+                try: rows=read_planner_swing(datetime.now(timezone.utc))
+                except Exception: swing_error="Saved forward ledger unavailable. No swing candidates; check Step 13 and try later."
+                try:
+                    paper=read_portfolio_risk_snapshot(credentials)
+                except PaperReadError as exc:
+                    st.error("Fresh paper review unavailable. "+str(exc))
+                    return
+                except Exception:
+                    st.error("Fresh paper review unavailable. No orders sent.")
+                    return
+            report={"binding":account_binding(credentials),"inputs":inputs,"started":paper["started"],"finished":paper["finished"],
+                    "snapshot":paper,"macro":macro,"rows":rows,"macro_error":macro_error,"swing_error":swing_error}
+            st.session_state[PLANNER_STATE]=report
+        if report is None:
+            st.info("Run the planner to read research and test the batch. No background requests. Results expire on interaction after five minutes or input changes.")
+            return
+        try:
+            # Re-check time-sensitive eligibility on each UI rerun.
+            result=build_research_plan(report["macro"],report["rows"],report["snapshot"],inputs,datetime.now(timezone.utc))
+        except Exception:
+            st.session_state.pop(PLANNER_STATE,None)
+            st.error("Planner data could not be validated. No hypothetical allocation approved and no orders sent.")
+            return
+        st.caption(f"Broker snapshot {report['started']:%Y-%m-%d %H:%M:%S}–{report['finished']:%H:%M:%S} UTC · "
+                   "hypothetical notional amounts only; non-atomic GET reads.")
+        render_planner_result(result,report["macro"],report)
+
+
+
 def show_snapshot(snapshot, credentials=None):
     account = snapshot["account"]
     currency = text(account.get("currency"), "")
@@ -3136,6 +3489,7 @@ def show_snapshot(snapshot, credentials=None):
         show_adaptive_research(credentials)
         show_strategy_forward_ledger(credentials)
         show_portfolio_risk(snapshot, credentials)
+        show_research_planner(snapshot, credentials)
         show_portfolio_analytics(credentials)
         show_order_preview(credentials)
         show_order_status_lookup(credentials)
