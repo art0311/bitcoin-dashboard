@@ -1,4 +1,4 @@
-"""Phase 11 Steps 6–12 — paper trading desk with optional manual paper LIMIT orders.
+"""Phase 11 Steps 6–14 — paper trading desk with optional manual paper LIMIT orders.
 
 GET-only by default; one tightly gated POST route to the fixed PAPER origin.
 No live orders, cancellations, automated submissions or database writes.
@@ -233,6 +233,7 @@ def clear_desk():
     st.session_state.pop(BACKTEST_STATE, None)
     st.session_state.pop(ADAPTIVE_STATE, None)
     st.session_state.pop(SHADOW_LEDGER_STATE, None)
+    st.session_state.pop(PORTFOLIO_RISK_STATE, None)
 
 
 def fingerprint(access_token):
@@ -2772,6 +2773,330 @@ def show_strategy_forward_ledger(credentials):
 
 
 
+# Phase 11 Step 14 — portfolio research / hypothetical allocation only.
+# Deliberately separate from Step 7/8 risk checks and all broker write paths.
+PORTFOLIO_RISK_STATE = "_alpaca_portfolio_risk_review"
+PORTFOLIO_RISK_SECONDS = 300
+RISK_CRYPTO_RELATED_CAP = Decimal("0.10")
+RISK_EQUITY_CHANGE_BRAKE = Decimal("0.02")
+RISK_RECONCILE_TOL = Decimal("0.001")
+RISK_CRYPTO_PROXIES = frozenset(("IBIT", "COIN", "MSTR"))
+RISK_SLEEVES = ("Macro BTC", "Swing")
+
+
+def risk_crypto_related(kind, broker_symbol):
+    """Conservative grouping of direct crypto and selected listed proxies."""
+    return kind == "crypto" or (kind == "us_equity" and broker_symbol in RISK_CRYPTO_PROXIES)
+
+
+def risk_snapshot_fresh(started, finished, now):
+    if not all(isinstance(v, datetime) and v.tzinfo is not None for v in (started, finished, now)):
+        return False
+    return started <= finished <= now and (now-started).total_seconds() <= PORTFOLIO_RISK_SECONDS
+
+
+def read_portfolio_risk_snapshot(credentials):
+    """Three explicit allowlisted paper GETs; never called on initial page load."""
+    started = datetime.now(timezone.utc)
+    account = read_paper("account", *credentials)
+    positions = read_paper("positions", *credentials)
+    pending = read_paper("open_orders", *credentials)
+    return {"account":account, "positions":positions, "pending":pending,
+            "started":started, "finished":datetime.now(timezone.utc),
+            "binding":account_binding(credentials)}
+
+
+def parse_risk_plan(macro_pct, proposals):
+    """Validate bounded hypothetical dollar amounts; zero disables a slot."""
+    pct = decimal_number(macro_pct)
+    if pct is None or pct < 0 or pct > GROSS_EQUITY_CAP*100 or pct != pct.to_integral_value():
+        raise ValueError("Macro envelope must be a whole percent from 0 to 20.")
+    if not isinstance(proposals, (list, tuple)) or len(proposals) > 4:
+        raise ValueError("At most four hypothetical allocation slots.")
+    rows = []
+    for row in proposals:
+        if not isinstance(row, (list,tuple)) or len(row) != 3:
+            raise ValueError("Invalid proposal slot.")
+        sleeve, symbol, raw = row
+        if sleeve not in RISK_SLEEVES or (sleeve == "Macro BTC" and symbol != "BTC/USD") or (sleeve == "Swing" and symbol not in STRATEGY_CORE):
+            raise ValueError("Macro supports BTC only; swing supports the core watchlist.")
+        amount = decimal_number(raw)
+        if amount is None or not 0 <= amount <= Decimal("1000000") or amount.as_tuple().exponent < -2:
+            raise ValueError("Enter a nonnegative USD amount with no more than two decimal places.")
+        if amount:
+            rows.append((sleeve,symbol,amount))
+    if sum(sleeve == "Macro BTC" for sleeve,_,_ in rows) > 1 or sum(sleeve == "Swing" for sleeve,_,_ in rows) > 3:
+        raise ValueError("At most one macro and three swing allocations.")
+    return pct,tuple(rows)
+
+
+def portfolio_risk_review(snapshot, macro_pct, proposals, now):
+    """Evaluate the entire hypothetical buy batch against one paper snapshot.
+
+    No fills, fees, quantities, prices, strategy signals, or sleeve ownership
+    are inferred. All existing inventory is unassigned; its full marked value
+    reduces each requested sleeve's headroom conservatively and only counts once
+    towards aggregate portfolio exposure. Sells and broker routing are out of scope.
+    """
+    pct, rows = parse_risk_plan(macro_pct,proposals)
+    result = {"checks":[], "positions":[], "projected":[], "sleeves":[], "stress":[],
+              "proposals":rows, "macro_pct":pct, "metrics":None}
+    checks=result["checks"]
+
+    def check(label, ok, detail):
+        checks.append((label, bool(ok), detail))
+        return bool(ok)
+
+    if not isinstance(snapshot,dict):
+        check("Snapshot available",False,"Read a paper account snapshot first.")
+        return result
+    if not check("Snapshot freshness",risk_snapshot_fresh(snapshot.get("started"),snapshot.get("finished"),now),
+                 "All broker reads must have started no more than five minutes ago."):
+        return result
+    account,positions,pending = (snapshot.get(k) for k in ("account","positions","pending"))
+    if not check("Required broker responses",isinstance(account,dict) and isinstance(positions,list) and isinstance(pending,list),
+                 "Account, positions and open orders must all be available; missing is not empty."):
+        return result
+    equity,cash,bp,prior = (decimal_number(account.get(k)) for k in ("equity","cash","non_marginable_buying_power","last_equity"))
+    if not check("Reported equity and cash",equity is not None and equity>0 and cash is not None and cash>=0 and bp is not None and bp>=0,
+                 "Positive USD equity and nonnegative cash / non-marginable buying power required."):
+        return result
+    check("Account active / USD / unrestricted",
+          account.get("status")=="ACTIVE" and account.get("currency")=="USD" and
+          all(account.get(k) is False for k in ("account_blocked","trading_blocked","trade_suspended_by_user")),
+          "All three account restriction flags must explicitly be false.")
+    if not check("USD valuation",account.get("currency")=="USD","Other account currencies are not supported."):
+        return result
+    check("No open orders",len(pending)==0,
+          f"{len(pending)} open orders returned; pending-order cash and fills are not modeled.")
+    if any(PREVIEW_ASSETS[symbol][1]=="crypto" for _,symbol,_ in rows):
+        check("Crypto account active",account.get("crypto_status")=="ACTIVE","Broker crypto permission must explicitly be active.")
+
+    with localcontext() as ctx:
+        ctx.prec=60
+        by_asset={}
+        for p in positions:
+            if not isinstance(p,dict):
+                break
+            kind=p.get("asset_class")
+            sym=canonical_preview_symbol(p.get("symbol"),kind)
+            qty,value=decimal_number(p.get("qty")),decimal_number(p.get("market_value"))
+            raw_available=p.get("qty_available")
+            available=qty if raw_available is None else decimal_number(raw_available)
+            ident=(kind,sym)
+            if (kind not in ("crypto","us_equity") or not sym or not re.fullmatch(r"[A-Z0-9.\-]{1,32}",sym)
+                or p.get("side")!="long" or qty is None or qty<=0 or value is None or value<=0
+                or available is None or available<0 or available>qty or ident in by_asset):
+                break
+            by_asset[ident]=value
+        if not check("Complete long-only holdings",len(by_asset)==len(positions),
+                     "All positions, including non-watchlist holdings, must have valid positive marks and no shorts or duplicates."):
+            return result
+        gross=sum(by_asset.values(),Decimal(0))
+        crypto=sum((value for (kind,sym),value in by_asset.items() if risk_crypto_related(kind,sym)),Decimal(0))
+        total=sum((amount for _,_,amount in rows),Decimal(0))
+        cap=min(ORDER_DOLLAR_CAP,equity*ORDER_EQUITY_CAP)
+        gross_cap=equity*GROSS_EQUITY_CAP
+        symbol_cap=equity*SYMBOL_EQUITY_CAP
+        cluster_cap=equity*RISK_CRYPTO_RELATED_CAP
+        cash_floor=equity*(1-GROSS_EQUITY_CAP)
+        cash_capacity=min(cash,bp)
+        cash_needed=total*(1+BUY_RESERVE)
+        cash_after=cash-cash_needed
+        discrepancy=cash+gross-equity
+        check("Equity / holdings reconciliation",abs(discrepancy)<=max(Decimal("1"),equity*RISK_RECONCILE_TOL),
+              f"Cash + marked holdings minus equity: {dec_money(discrepancy)}. Non-atomic reads tolerate the greater of $1 or 0.10% of equity.")
+        delta=(equity/prior-1) if prior is not None and prior>0 else None
+        check("Broker equity-change brake",delta is not None and delta>-RISK_EQUITY_CHANGE_BRAKE,
+              "New-risk test blocked if equity is down at least 2% from broker last_equity, or baseline is missing. Not cash-flow-adjusted P/L or peak drawdown.")
+        after=dict(by_asset)
+        added={}
+        by_sleeve={s:Decimal(0) for s in RISK_SLEEVES}
+        seen=set()
+        for sleeve,symbol,amount in rows:
+            legacy,kind=PREVIEW_ASSETS[symbol]
+            ident=(kind,legacy)
+            check(f"{sleeve} · {symbol} · per-buy budget", MIN_BUY_VALUE<=amount<=cap,
+                  f"{dec_money(amount)} proposed; range {dec_money(MIN_BUY_VALUE)}–{dec_money(cap)} before buffer.")
+            check(f"{symbol} · no repeated buy slot",ident not in seen,
+                  "Duplicate active symbols across both sleeves are blocked until strategy inventory attribution exists.")
+            seen.add(ident)
+            added[ident]=added.get(ident,Decimal(0))+amount
+            after[ident]=after.get(ident,Decimal(0))+amount
+            by_sleeve[sleeve]+=amount
+        gross_after=gross+total
+        cluster_after=sum((v for (k,s),v in after.items() if risk_crypto_related(k,s)),Decimal(0))
+        check("Cash-only batch capacity",cash_needed<=cash_capacity,
+              f"Combined proposed value plus 1% test buffer {dec_money(cash_needed)}; usable cash-only capacity {dec_money(cash_capacity)}.")
+        check("Minimum cash reserve",cash_after>=cash_floor,
+              f"Projected cash after buffer {dec_money(cash_after)}; required reserve {dec_money(cash_floor)} (80% of snapshot equity).")
+        check("Aggregate marked exposure",gross_after<=gross_cap,
+              f"Projected gross {dec_money(gross_after)}; fixed cap {dec_money(gross_cap)} (20% of snapshot equity).")
+        max_asset=max(after.values(),default=Decimal(0))
+        check("Maximum single-asset exposure",max_asset<=symbol_cap,
+              f"Largest projected position {dec_money(max_asset)}; cap {dec_money(symbol_cap)} (5%). All current holdings included.")
+        check("Crypto-related concentration",cluster_after<=cluster_cap,
+              f"Projected {dec_money(cluster_after)}; cap {dec_money(cluster_cap)} (10%). Direct crypto + IBIT, COIN, MSTR; not ETF look-through.")
+        for sleeve,weight in (("Macro BTC",pct/100),("Swing",GROSS_EQUITY_CAP-pct/100)):
+            budget=equity*weight
+            req=by_sleeve[sleeve]
+            remaining=max(Decimal(0),budget-gross-req)
+            # An inactive sleeve is not a requirement to liquidate existing,
+            # unassigned inventory. Any active sleeve reserves all of it.
+            if req:
+                check(f"{sleeve} envelope",gross+req<=budget,
+                      f"Existing unassigned inventory {dec_money(gross)} plus this sleeve's proposal {dec_money(req)} must fit {dec_money(budget)}.")
+            result["sleeves"].append({"sleeve":sleeve,"cap":budget,"fraction":weight*100,
+                                      "unassigned":gross,"request":req,"headroom":remaining})
+        for ident,value in sorted(after.items(),key=lambda kv:(-kv[1],kv[0])):
+            kind,sym=ident
+            now_value=by_asset.get(ident,Decimal(0))
+            symbol=next((s for s,v in PREVIEW_ASSETS.items() if v==(sym,kind)),sym)
+            result["projected"].append({"symbol":symbol,"group":"Crypto-related" if risk_crypto_related(kind,sym) else "Other US equity",
+                                        "current":now_value,"added":added.get(ident,Decimal(0)),
+                                        "projected":value,"weight":value/equity*100,"within":value<=symbol_cap})
+        result["positions"]=[r for r in result["projected"] if r["current"]>0]
+        # Simultaneous illustrative mark shocks, excluding buffer which is
+        # an affordability reserve rather than a booked actual fee.
+        for name,cr,eq in (("Illustrative selloff",Decimal("0.20"),Decimal("0.10")),
+                           ("Illustrative severe selloff",Decimal("0.40"),Decimal("0.20"))):
+            current_loss=crypto*cr+(gross-crypto)*eq
+            projected_loss=cluster_after*cr+(gross_after-cluster_after)*eq
+            result["stress"].append({"scenario":name,"crypto_shock":-cr*100,"equity_shock":-eq*100,
+                                     "current_loss":-current_loss,"projected_loss":-projected_loss,
+                                     "projected_equity_loss":-projected_loss/equity*100})
+        result["metrics"]={"equity":equity,"cash":cash,"gross":gross,"gross_after":gross_after,
+                           "crypto":crypto,"crypto_after":cluster_after,"gross_cap":gross_cap,"symbol_cap":symbol_cap,
+                           "cash_floor":cash_floor,"cash_after":cash_after,"cash_needed":cash_needed,
+                           "cash_capacity":cash_capacity,"total":total,"per_buy_cap":cap,
+                           "gross_headroom":max(Decimal(0),gross_cap-gross),
+                           "cash_headroom":max(Decimal(0),min(cash_capacity,cash-cash_floor)/(1+BUY_RESERVE)),
+                           "delta":None if delta is None else delta*100}
+    return result
+
+
+def show_portfolio_risk(snapshot, credentials):
+    with st.expander("Step 14 · Portfolio risk & capital allocation",expanded=False):
+        st.caption("PAPER research only · one shared account, macro BTC and swing envelopes · hypothetical simultaneous buy budgets. "
+                   "No orders, database writes, or changes to manual execution.")
+        pct=st.slider("Macro envelope (% of paper equity)",min_value=0,max_value=20,value=10,step=1,
+                      key="alpaca_risk_macro_pct",help="The remainder of the fixed 20% aggregate exposure budget is assigned to swing.")
+        st.caption("Illustrative test limits: total gross exposure 20%; minimum cash reserve 80%; single asset 5%; "
+                   "crypto-related cluster 10%; each buy ≤ $1,000 or 1% of equity, whichever is lower; 1% affordability buffer. "
+                   "New risk blocked at −2% broker equity change from last_equity, or if the baseline is unavailable.")
+        macro_col,swing_col=st.columns([1,2])
+        with macro_col:
+            st.markdown("**Macro BTC**")
+            macro_amount=st.number_input("BTC/USD hypothetical buy budget (USD)",min_value=0.,max_value=1000000.,
+                                        value=0.,step=100.,format="%.2f",key="alpaca_risk_macro_amount")
+        proposals=[("Macro BTC","BTC/USD",macro_amount)]
+        with swing_col:
+            st.markdown("**Swing · up to three candidate buys**")
+            for i in range(3):
+                a,b=st.columns([1,1])
+                with a:
+                    sym=st.selectbox(f"Asset {i+1}",list(STRATEGY_CORE),
+                                     index=(1+i)%len(STRATEGY_CORE),key=f"alpaca_risk_swing_symbol_{i}")
+                with b:
+                    amount=st.number_input(f"USD budget {i+1}",min_value=0.,max_value=1000000.,
+                                           value=0.,step=100.,format="%.2f",key=f"alpaca_risk_swing_amount_{i}")
+                proposals.append(("Swing",sym,amount))
+        st.caption("Zero disables a slot. Enter notional budgets only, not quantities or limit prices. No strategy signals or live quotes "
+                   "are used, no position ownership is inferred, and this is not an executable trade plan.")
+        clicked=st.button("Read paper snapshot & test portfolio limits",key="alpaca_risk_review",use_container_width=True)
+        report=st.session_state.get(PORTFOLIO_RISK_STATE)
+        try:
+            parsed=parse_risk_plan(pct,proposals)
+        except ValueError as err:
+            if clicked: st.error(str(err))
+            st.session_state.pop(PORTFOLIO_RISK_STATE,None)
+            return
+        if (not isinstance(report,dict) or report.get("binding")!=account_binding(credentials)
+            or report.get("inputs")!=parsed or not risk_snapshot_fresh(report.get("started"),report.get("finished"),datetime.now(timezone.utc))):
+            st.session_state.pop(PORTFOLIO_RISK_STATE,None)
+            report=None
+        # Main snapshot refresh or a manual submission receipt invalidates the older research view.
+        receipt=st.session_state.get(RECEIPT_STATE)
+        if report is not None:
+            newest_main=snapshot.get("finished_utc")
+            receipt_time=receipt.get("created_utc") if isinstance(receipt,dict) else None
+            if any(isinstance(t,datetime) and t.tzinfo is not None and t>=report["started"] for t in (newest_main,receipt_time)):
+                st.session_state.pop(PORTFOLIO_RISK_STATE,None)
+                report=None
+        if clicked:
+            st.session_state.pop(PORTFOLIO_RISK_STATE,None)
+            report=None
+            try:
+                with st.spinner("Reading account, positions and open orders; testing hypothetical limits…"):
+                    current=read_portfolio_risk_snapshot(credentials)
+                    reviewed=portfolio_risk_review(current,pct,proposals,datetime.now(timezone.utc))
+                    report={**current,"inputs":parsed,"reviewed":reviewed}
+                st.session_state[PORTFOLIO_RISK_STATE]=report
+            except PaperReadError as err:
+                st.error("Portfolio snapshot unavailable. "+str(err))
+                return
+            except Exception:
+                st.error("Portfolio risk review could not complete. No orders sent.")
+                return
+        if report is None:
+            st.info("Run the review to see current exposure and proposed risk results. Results expire after five minutes or input changes.")
+            return
+        r=report["reviewed"]
+        st.caption(f"Paper snapshot {report['started']:%Y-%m-%d %H:%M:%S}–{report['finished']:%H:%M:%S} UTC · "
+                   "separate, non-atomic account reads; not a quote or broker approval.")
+        failed=[label for label,ok,_ in r["checks"] if not ok]
+        if failed:
+            st.error(f"Hypothetical portfolio risk checks blocked ({len(failed)}). No orders sent.")
+        elif r["proposals"]:
+            st.success("Hypothetical portfolio limits passed · NOT order approval · no orders sent.")
+        else:
+            st.info("Current snapshot satisfies the displayed policy checks. No nonzero buy budget entered.")
+        m=r["metrics"]
+        if m is not None:
+            cols=st.columns(5)
+            card(cols[0],"Paper equity",dec_money(m["equity"]),BLUE,"Reported account equity")
+            card(cols[1],"Current gross",f"{m['gross']/m['equity']*100:.2f}%",BLUE,dec_money(m["gross"])+" marked")
+            card(cols[2],"Projected gross",f"{m['gross_after']/m['equity']*100:.2f}%",
+                 RED if m["gross_after"]>m["gross_cap"] else GREEN,"20% test cap")
+            card(cols[3],"Crypto-related after",f"{m['crypto_after']/m['equity']*100:.2f}%",
+                 RED if m["crypto_after"]>m["equity"]*RISK_CRYPTO_RELATED_CAP else PURPLE,"10% test cap")
+            card(cols[4],"Projected cash",dec_money(m["cash_after"]),
+                 RED if m["cash_after"]<m["cash_floor"] else GREEN,"After illustrative buffer")
+            c1,c2,c3=st.columns(3)
+            c1.metric("Aggregate exposure headroom",dec_money(m["gross_headroom"]))
+            c2.metric("Cash-reserve-limited headroom",dec_money(m["cash_headroom"]))
+            c3.metric("Combined proposed buys",dec_money(m["total"]))
+            st.caption("Headroom values are separate upper bounds, not approved buying capacity. Individual, concentration, sleeve and other checks may reduce or block them.")
+            st.markdown("**Capital envelopes**")
+            analytics_table([{"Sleeve":s["sleeve"],"Cap (% equity)":f"{s['fraction']:.0f}%",
+                              "Capital budget":dec_money(s["cap"]),"Existing unassigned":dec_money(s["unassigned"]),
+                              "Proposed buys":dec_money(s["request"]),"Remaining envelope":dec_money(s["headroom"])} for s in r["sleeves"]])
+            st.caption("Current broker holdings are unassigned. Their full marked value conservatively reduces each active sleeve's budget; "
+                       "global exposure counts it only once. This is not attribution of positions or P/L to either strategy.")
+            if r["projected"]:
+                st.markdown("**Current versus projected exposure by asset**")
+                analytics_table([{"Asset":p["symbol"],"Risk group":p["group"],"Current":dec_money(p["current"]),
+                                  "Proposed":dec_money(p["added"]),"Projected":dec_money(p["projected"]),
+                                  "Projected weight":f"{p['weight']:.2f}%","5% cap":"PASS" if p["within"] else "BLOCK"}
+                                 for p in r["projected"]])
+            else:
+                st.info("No held positions or proposed buy allocations.")
+            st.markdown("**Illustrative mark-to-market stress scenarios**")
+            analytics_table([{"Scenario":s["scenario"],"Crypto-related shock":f"{s['crypto_shock']:.0f}%",
+                              "Other equity shock":f"{s['equity_shock']:.0f}%",
+                              "Current modeled P/L":dec_money(s["current_loss"]),
+                              "Projected modeled P/L":dec_money(s["projected_loss"]),
+                              "Projected loss / equity":f"{s['projected_equity_loss']:.2f}%"} for s in r["stress"]])
+            st.caption("Simultaneous hypothetical price shocks (not forecasts, probability estimates, or worst-case limits). "
+                       "Underlying marks and the snapshot equity denominator are fixed; no liquidation, margin, fees, or ETF look-through modeled.")
+        st.markdown("**Portfolio policy checks**")
+        analytics_table([{"Check":label,"Result":"PASS" if ok else "BLOCK","Details":detail} for label,ok,detail in r["checks"]])
+        st.warning("Step 14 is a separate research sandbox. It does not change Step 8's manually confirmed paper limit orders, "
+                   "authorize any automated trades, assign holdings to strategies, or make position recommendations. "
+                   "Actual broker quotes, tradability, quantity increments, market hours, fees and fill behavior are not checked here.")
+
+
+
 def show_snapshot(snapshot, credentials=None):
     account = snapshot["account"]
     currency = text(account.get("currency"), "")
@@ -2810,6 +3135,7 @@ def show_snapshot(snapshot, credentials=None):
         show_strategy_backtest(credentials)
         show_adaptive_research(credentials)
         show_strategy_forward_ledger(credentials)
+        show_portfolio_risk(snapshot, credentials)
         show_portfolio_analytics(credentials)
         show_order_preview(credentials)
         show_order_status_lookup(credentials)
