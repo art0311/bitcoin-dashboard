@@ -1,7 +1,8 @@
-"""Phase 11 Steps 6–15 — paper trading desk with optional manual paper LIMIT orders.
+"""Phase 11 Steps 6–16 — paper trading desk with optional manual paper LIMIT orders.
 
 GET-only by default; one tightly gated POST route to the fixed PAPER origin.
-No live orders, cancellations, automated submissions or database writes.
+No live orders, cancellations or automated submissions. Step 16 explicitly saves
+verified terminal manual paper order records to a separate Supabase journal.
 Snapshots are session-local. Keep the app private and use a separate desk passphrase.
 """
 from __future__ import annotations
@@ -121,7 +122,10 @@ def sanitize_response(name, payload):
 def read_paper(name: str, key: str, secret: str, *, symbol: str | None = None,
                client_id: str | None = None, history_range: str | None = None,
                page_token: str | None = None):
-    if (name == "backtest_calendar" and symbol is None and client_id is None
+    if name in ("journal_identity", "journal_recent") and all(
+            v is None for v in (symbol,client_id,history_range,page_token)):
+        path = PATHS["account" if name=="journal_identity" else "recent_orders"]
+    elif (name == "backtest_calendar" and symbol is None and client_id is None
         and history_range is None and page_token is None):
         calendar_start, _, _, calendar_exclusive_end = backtest_bounds(datetime.now(timezone.utc))
         calendar_end = calendar_exclusive_end - timedelta(days=1)
@@ -168,6 +172,10 @@ def read_paper(name: str, key: str, secret: str, *, symbol: str | None = None,
         if len(raw) > MAX_RESPONSE_BYTES:
             raise PaperReadError("Response exceeds the safe size limit.")
         payload = json.loads(raw)
+        if name == "journal_identity":
+            return journal_account_ref(payload)
+        if name == "journal_recent":
+            return sanitize_journal_recent(payload)
         if name == "strategy_calendar":
             return sanitize_strategy_calendar(payload, calendar_start, calendar_end)
         if name == "backtest_calendar":
@@ -235,6 +243,7 @@ def clear_desk():
     st.session_state.pop(SHADOW_LEDGER_STATE, None)
     st.session_state.pop(PORTFOLIO_RISK_STATE, None)
     st.session_state.pop(PLANNER_STATE, None)
+    st.session_state.pop(JOURNAL_STATE, None)
 
 
 def fingerprint(access_token):
@@ -3450,6 +3459,433 @@ def show_research_planner(main_snapshot, credentials):
 
 
 
+# Phase 11 Step 16 — immutable, confirmed manual paper-order evidence.
+# No broker writes; never assign net account inventory or authorize trading.
+JOURNAL_STATE = "_alpaca_paper_order_journal"
+JOURNAL_TABLE = "strategy_paper_order_journal"
+JOURNAL_SOURCE = "p11s16-step8-filled-r1"
+JOURNAL_MAX_ROWS = 500
+JOURNAL_FIELDS = ("account_ref","order_id","client_order_id","owner","source","symbol","side",
+                  "filled_qty","filled_avg_price","submitted_at","filled_at")
+JOURNAL_REF = re.compile(r"[0-9a-f]{64}\Z")
+
+
+def journal_uuid(value):
+    if not isinstance(value,str):
+        raise ValueError("Missing broker order/account identity")
+    canonical=str(uuid.UUID(value))
+    if canonical != value.lower() or canonical == str(uuid.UUID(int=0)):
+        raise ValueError("Invalid broker identity")
+    return canonical
+
+
+def journal_account_ref(payload):
+    # Stable across credential rotation; raw account ID never leaves this function.
+    try:
+        if not isinstance(payload,dict) or payload.get("currency")!="USD":
+            raise ValueError("USD paper account required")
+        stable=journal_uuid(payload.get("id"))
+        return hashlib.sha256(("alpaca-paper-account-v1:"+stable).encode()).hexdigest()
+    except (TypeError,ValueError,AttributeError):
+        raise PaperReadError("Stable USD paper account identity unavailable.") from None
+
+
+def sanitize_journal_recent(payload):
+    clean=sanitize_response("recent_orders",payload)
+    # Private internal-only order identity; normal account/order tables unchanged.
+    for row, raw in zip(clean,payload):
+        row["id"]=_scalar(raw.get("id"))
+    return clean
+
+
+def journal_number(value):
+    d=decimal_number(value)
+    if d is None or d<=0:
+        raise ValueError("Invalid journal number")
+    return dec_text(d)
+
+
+def journal_canonical(raw, account_ref, now, *, stored=False):
+    """Normalize broker evidence; reject inconsistent/foreign/invalid stored rows."""
+    if not isinstance(raw,dict) or not isinstance(account_ref,str) or not JOURNAL_REF.fullmatch(account_ref):
+        raise ValueError("Invalid journal account")
+    r={k:raw.get(k) for k in JOURNAL_FIELDS}
+    if (r["account_ref"]!=account_ref or r["owner"]!="MANUAL" or r["source"]!=JOURNAL_SOURCE
+        or not valid_client_id(r["client_order_id"]) or r["side"] not in ("buy","sell")
+        or r["client_order_id"].split("-")[-1]!=r["side"] or r["symbol"] not in PREVIEW_ASSETS):
+        raise ValueError("Unsupported journal provenance")
+    r["order_id"]=journal_uuid(r["order_id"])
+    for k in ("filled_qty","filled_avg_price"):
+        r[k]=journal_number(r[k])
+    submitted,filled=utc_stamp(r["submitted_at"]),utc_stamp(r["filled_at"])
+    if (submitted is None or filled is None or submitted.year<2000 or not submitted<=filled<=now
+        or submitted.strftime("%Y%m%d")!=r["client_order_id"].split("-")[1]):
+        raise ValueError("Invalid broker fill chronology")
+    r.update(submitted_at=submitted.isoformat(),filled_at=filled.isoformat())
+    if stored:
+        captured=utc_stamp(raw.get("captured_at"))
+        if captured is None or not filled<=captured<=now+timedelta(seconds=5):
+            raise ValueError("Invalid server capture timestamp")
+        r["captured_at"]=captured.isoformat()
+    return r
+
+
+def journal_evidence(order, account_ref, now):
+    """Use fully filled manual limit order facts, not hypothetical previews.
+    Canceled/partial/open orders are never represented as completed fills.
+    """
+    cid=order.get("client_order_id")
+    if not valid_client_id(cid):
+        return None,"Outside Step 8 manual scope"
+    if order.get("status")!="filled":
+        return None,"Not fully filled · excluded"
+    sym=activity_symbol(order.get("symbol"))
+    q,filled=decimal_number(order.get("qty")),decimal_number(order.get("filled_qty"))
+    if (sym not in PREVIEW_ASSETS or q is None or q<=0 or filled!=q or order.get("type")!="limit"
+        or order.get("time_in_force")!=("gtc" if PREVIEW_ASSETS[sym][1]=="crypto" else "day")):
+        raise ValueError("Incompatible filled Step 8 order")
+    row={"account_ref":account_ref,"order_id":order.get("id"),"client_order_id":cid,
+         "owner":"MANUAL","source":JOURNAL_SOURCE,"symbol":sym,"side":order.get("side"),
+         "filled_qty":order.get("filled_qty"),"filled_avg_price":order.get("filled_avg_price"),
+         "submitted_at":order.get("submitted_at"),"filled_at":order.get("filled_at")}
+    return journal_canonical(row,account_ref,now),"Fully filled"
+
+
+def journal_unique(rows):
+    return (len({r["order_id"] for r in rows})==len(rows)
+            and len({r["client_order_id"] for r in rows})==len(rows))
+
+
+def journal_equality(row):
+    return tuple(row[k] for k in JOURNAL_FIELDS)
+
+
+def journal_compare(recent,saved,ref,now):
+    """Separate recorded evidence, new evidence, and exclusion reasons."""
+    if not isinstance(recent,list) or len(recent)>100 or not journal_unique(saved):
+        raise ValueError("Incomplete or duplicate journal inputs")
+    by_id={r["order_id"]:r for r in saved}
+    by_client={r["client_order_id"]:r for r in saved}
+    scanned, skipped, candidates=[],[],[]
+    for order in recent:
+        if not isinstance(order,dict):
+            raise ValueError("Malformed broker order")
+        row,reason=journal_evidence(order,ref,now)
+        if row is None:
+            # Keep only recognizable Step 8 orders in the diagnostic table.
+            if valid_client_id(order.get("client_order_id")):
+                if order["client_order_id"] in by_client:
+                    raise ValueError("Previously recorded terminal order no longer matches broker")
+                skipped.append({"Client order ID":order["client_order_id"],"Status":text(order.get("status")),"Journal":reason})
+            continue
+        scanned.append(row)
+        previous=by_id.get(row["order_id"])
+        other=by_client.get(row["client_order_id"])
+        if previous is not None or other is not None:
+            if (previous is None or other is None or previous["order_id"]!=other["order_id"]
+                or journal_equality(previous)!=journal_equality(row)):
+                raise ValueError("Stored order evidence conflicts with broker; no import")
+        else:
+            candidates.append(row)
+    if not journal_unique(scanned):
+        raise ValueError("Repeated broker order identity")
+    return sorted(candidates,key=lambda r:(r["filled_at"],r["order_id"])),skipped
+
+
+def journal_secret(name):
+    v=os.environ.get(name)
+    if not v:
+        try: v=st.secrets.get(name,"")
+        except Exception: v=""
+    return v.strip() if isinstance(v,str) else ""
+
+
+class OrderJournal:
+    """Narrow service-role client for ONE journal table. No update or delete route."""
+    def __init__(self):
+        # Reuse existing Supabase origin validation/key handling.
+        from strategy_shadow_core import Ledger
+        client=Ledger(journal_secret("SUPABASE_URL"),
+                      journal_secret("STRATEGY_SHADOW_SUPABASE_KEY") or journal_secret("SUPABASE_KEY"))
+        self.url=client.base+JOURNAL_TABLE
+        self.headers=client.headers
+
+    def _request(self,query,rows=None):
+        # Decimal JSON parsing avoids silently rounding stored broker quantities.
+        try:
+            url=self.url+"?"+urlencode(query)
+            headers=dict(self.headers)
+            if rows is not None:
+                headers["Prefer"]="resolution=ignore-duplicates,return=representation"
+            data=None if rows is None else json.dumps(rows,allow_nan=False,separators=(",",":")).encode()
+            req=Request(url,headers=headers,method="GET" if rows is None else "POST",data=data)
+            with build_opener(NoRedirect()).open(req,timeout=15) as response:
+                if response.geturl()!=url:
+                    raise ValueError("Unexpected URL")
+                body=response.read(MAX_RESPONSE_BYTES+1)
+            if len(body)>MAX_RESPONSE_BYTES:
+                raise ValueError("Response too large")
+            result=json.loads(body,parse_float=Decimal)
+            if not isinstance(result,list):
+                raise ValueError("Unexpected response")
+            return result
+        except HTTPError as exc:
+            raise RuntimeError(f"Journal database request failed (HTTP {exc.code}).") from None
+        except Exception:
+            raise RuntimeError("Journal database response unavailable or invalid.") from None
+
+    def read(self,ref):
+        if not isinstance(ref,str) or not JOURNAL_REF.fullmatch(ref):
+            raise ValueError("Invalid account scope")
+        rows=[];last=None
+        # Keyset pagination, including a final empty query. Do not assume the
+        # server page-count cap or treat a truncated view as the complete journal.
+        for _ in range(JOURNAL_MAX_ROWS+1):
+            q={"select":",".join(JOURNAL_FIELDS+("captured_at",)),
+               "account_ref":"eq."+ref,"order":"order_id.asc","limit":100}
+            if last is not None: q["order_id"]="gt."+last
+            page=self._request(q)
+            if not page:
+                if not journal_unique(rows):
+                    raise ValueError("Journal duplicate identity")
+                return rows
+            if len(page)>100 or len(rows)+len(page)>JOURNAL_MAX_ROWS:
+                raise ValueError("Journal exceeds this version's complete-read limit (500); no writes allowed")
+            for raw in page:
+                r=journal_canonical(raw,ref,datetime.now(timezone.utc),stored=True)
+                if last is not None and r["order_id"]<=last:
+                    raise ValueError("Unstable journal pagination")
+                rows.append(r);last=r["order_id"]
+        raise ValueError("Incomplete journal read")
+
+    def insert(self,ref,rows):
+        if not rows or len(rows)>100:
+            raise ValueError("Invalid journal write batch")
+        now=datetime.now(timezone.utc)
+        body=[journal_canonical(r,ref,now) for r in rows]
+        if not journal_unique(body):
+            raise ValueError("Repeated journal write identity")
+        # Conflict ignore for exact account+order identity. Never update existing
+        # evidence; client ID uniqueness also guards conflicting order identities.
+        return self._request({"on_conflict":"account_ref,order_id"},body)
+
+
+def journal_access(credentials):
+    settings=get_settings()
+    return (isinstance(credentials,tuple) and len(credentials)==2 and
+        all(isinstance(v,str) and v for v in (*credentials,settings[CREDENTIALS[2]]))
+        and hmac.compare_digest(credentials[0].encode(),settings[CREDENTIALS[0]].encode())
+        and hmac.compare_digest(credentials[1].encode(),settings[CREDENTIALS[1]].encode())
+        and authorized(st.session_state.get(AUTH_STATE),settings[CREDENTIALS[2]],time.monotonic()))
+
+
+def load_order_journal(credentials,ledger=None):
+    if not journal_access(credentials):
+        raise ValueError("Desk access expired")
+    started=datetime.now(timezone.utc)
+    ledger=ledger if ledger is not None else OrderJournal()
+    ref=read_paper("journal_identity",*credentials)
+    saved=ledger.read(ref)
+    recent=read_paper("journal_recent",*credentials)
+    positions=read_paper("positions",*credentials)
+    if read_paper("journal_identity",*credentials)!=ref:
+        raise ValueError("Paper account identity changed; journal read blocked")
+    finished=datetime.now(timezone.utc)
+    if not risk_snapshot_fresh(started,finished,finished) or not journal_access(credentials):
+        raise ValueError("Journal preview expired")
+    candidates,skipped=journal_compare(recent,saved,ref,finished)
+    return dict(binding=account_binding(credentials),account_ref=ref,started=started,finished=finished,
+                saved=saved,candidates=candidates,skipped=skipped,positions=positions,recent_count=len(recent))
+
+
+def save_order_journal(preview,credentials,confirmation,ledger=None):
+    """Explicit, short-lived DB-only import. Re-read and verify exact approved rows.
+    Concurrent identical inserts are harmless. Ambiguous writes are never retried.
+    """
+    if (confirmation is not True or not journal_access(credentials) or
+        not isinstance(preview,dict) or preview.get("binding")!=account_binding(credentials) or
+        not risk_snapshot_fresh(preview.get("started"),preview.get("finished"),datetime.now(timezone.utc))):
+        raise ValueError("Journal preview expired or not confirmed. No database write attempted.")
+    ledger=ledger if ledger is not None else OrderJournal()
+    fresh=load_order_journal(credentials,ledger)
+    if fresh["account_ref"]!=preview["account_ref"]:
+        raise ValueError("Different paper account; no write attempted.")
+    # Existing exact evidence may have been committed by another session.
+    approved=preview["candidates"]
+    if not approved:
+        raise ValueError("No new evidence selected.")
+    actual={r["order_id"]:r for r in fresh["saved"]+fresh["candidates"]}
+    existing={r["order_id"] for r in fresh["saved"]}
+    for r in approved:
+        if r["order_id"] not in actual or journal_equality(r)!=journal_equality(actual[r["order_id"]]):
+            raise ValueError("Broker/ledger evidence changed. Review again; no write attempted.")
+    body=[r for r in approved if r["order_id"] not in existing]
+    if len(fresh["saved"])+len(body)>JOURNAL_MAX_ROWS:
+        raise ValueError("Journal capacity reached; no write attempted.")
+    if not journal_access(credentials) or not risk_snapshot_fresh(
+            preview["started"],preview["finished"],datetime.now(timezone.utc)):
+        raise ValueError("Desk access or preview expired; no write attempted.")
+    if body:
+        try:
+            ledger.insert(fresh["account_ref"],body)
+        except Exception:
+            raise RuntimeError("Journal write outcome not confirmed. Refresh the saved journal before taking any further action.") from None
+    try:
+        saved=ledger.read(fresh["account_ref"])
+        stored={r["order_id"]:r for r in saved}
+        if any(r["order_id"] not in stored or journal_equality(stored[r["order_id"]])!=journal_equality(r)
+               for r in approved):
+            raise ValueError("Missing/conflicting evidence")
+        if read_paper("journal_identity",*credentials)!=fresh["account_ref"]:
+            raise ValueError("Account changed")
+        if not journal_access(credentials):
+            raise ValueError("Access expired")
+        fresh["saved"]=saved
+        fresh["candidates"]=[r for r in fresh["candidates"] if r["order_id"] not in stored]
+        fresh["verified"]=len(approved)
+        return fresh
+    except Exception:
+        raise RuntimeError("Journal persistence not confirmed. Refresh before attempting another import.") from None
+
+
+def journal_totals(rows):
+    with localcontext() as ctx:
+        ctx.prec=60
+        buys=sells=Decimal(0);gross={}
+        for r in rows:
+            q,p=Decimal(r["filled_qty"]),Decimal(r["filled_avg_price"])
+            if r["side"]=="buy": buys+=q*p
+            else: sells+=q*p
+            gross[r["symbol"]]=gross.get(r["symbol"],Decimal(0))+(q if r["side"]=="buy" else -q)
+        return buys,sells,gross
+
+
+def journal_position_comparison(rows,positions):
+    if not isinstance(positions,list):
+        raise ValueError("Position read unavailable")
+    gross=journal_totals(rows)[2];held={}
+    for p in positions:
+        sym=activity_symbol(p.get("symbol"));q=decimal_number(p.get("qty"))
+        if (sym is None or q is None or q<0 or p.get("side")!="long" or sym in held
+            or p.get("asset_class") not in ("crypto","us_equity")
+            or (p.get("asset_class")=="crypto")!=sym.endswith("/USD")):
+            raise ValueError("Unsupported/ambiguous broker position")
+        held[sym]=(q,decimal_number(p.get("market_value")),decimal_number(p.get("unrealized_pl")))
+    result=[]
+    for sym in sorted(set(gross)|set(held)):
+        q,mv,pl=held.get(sym,(Decimal(0),None,None))
+        recorded=gross.get(sym,Decimal(0))
+        diff=q-recorded
+        result.append({"Asset":sym,"Recorded manual gross qty":dec_text(recorded),
+                       "Broker net qty":dec_text(q),"Difference":dec_text(diff),
+                       "Current market value":money(mv),"Broker unrealized P/L":money(pl,signed=True),
+                       "Position owner":"UNASSIGNED" if q>0 else "No open holding",
+                       "Quantity check":"Matches (not ownership proof)" if abs(diff)<=QTY_TOLERANCE else "Review missing fills / fees / adjustments"})
+    return result
+
+
+def journal_display_row(r,stored):
+    q,p=Decimal(r["filled_qty"]),Decimal(r["filled_avg_price"])
+    return {"Client order ID":r["client_order_id"],"Owner":r["owner"].title(),"Asset":r["symbol"],
+            "Side":r["side"].upper(),"Filled qty":dec_text(q),"Avg fill price":money(p),
+            "Approx. gross value":money(q*p),"Filled UTC":utc_time(r["filled_at"]),
+            "Captured UTC":utc_time(r.get("captured_at")) if stored else "Not saved",
+            "Status":"Saved" if stored else "Eligible for import"}
+
+
+def show_order_journal(main_snapshot,credentials):
+    with st.expander("Step 16 · Strategy ownership & paper trade journal",expanded=False):
+        st.caption("Append-only journal of fully filled Step 8 manual PAPER limit orders. Import uses broker GETs and a separately confirmed "
+                   "database insert. No broker order creation, no strategy position ownership changes, no automation.")
+        clicked=st.button("Load / preview paper journal",use_container_width=True,key="alpaca_journal_load")
+        report=st.session_state.get(JOURNAL_STATE)
+        if (not isinstance(report,dict) or report.get("binding")!=account_binding(credentials)
+            or not risk_snapshot_fresh(report.get("started"),report.get("finished"),datetime.now(timezone.utc))):
+            st.session_state.pop(JOURNAL_STATE,None);report=None
+        receipt=st.session_state.get(RECEIPT_STATE)
+        if report is not None:
+            moments=(main_snapshot.get("finished_utc"),receipt.get("created_utc") if isinstance(receipt,dict) else None)
+            if any(isinstance(t,datetime) and t.tzinfo is not None and t>=report["started"] for t in moments):
+                st.session_state.pop(JOURNAL_STATE,None);report=None
+        if clicked:
+            st.session_state.pop(JOURNAL_STATE,None);report=None
+            try:
+                with st.spinner("Reading the account-scoped journal and recent broker orders…"):
+                    report=load_order_journal(credentials)
+                # Confirmation is tied to this exact preview, never reused on refresh.
+                report["nonce"]=uuid.uuid4().hex
+                st.session_state[JOURNAL_STATE]=report
+            except Exception:
+                st.error("Journal read or evidence validation unavailable. Check the Step 16 SQL migration, existing Supabase credentials and paper account. No database write attempted.")
+                return
+        if report is None:
+            st.info("Load the journal to preview eligible historical paper orders. Nothing is saved automatically.")
+            return
+        if report.get("verified") is not None:
+            st.success(f"{report['verified']} approved order record(s) verified in Supabase. Duplicate imports retain the original capture time.")
+        saved=report["saved"];pending=report["candidates"]
+        buy,sell,_=journal_totals(saved)
+        c=st.columns(4)
+        card(c[0],"Recorded manual orders",str(len(saved)),BLUE,"Immutable order records")
+        card(c[1],"New eligible orders",str(len(pending)),PURPLE,"Not saved yet")
+        card(c[2],"Macro-managed orders","0",GRAY,"No strategy execution in Step 16")
+        card(c[3],"Swing-managed orders","0",GRAY,"No strategy execution in Step 16")
+        st.caption(f"Paper and ledger reads {report['started']:%Y-%m-%d %H:%M:%S}–{report['finished']:%H:%M:%S} UTC · "
+                   f"{report['recent_count']} recent broker orders scanned (limit 100). Not full order history. "
+                   "Read scope is the same stable paper account across DEV and MAIN even after key rotation.")
+        if pending:
+            st.markdown("**New broker-confirmed records — preview**")
+            analytics_table([journal_display_row(r,False) for r in pending])
+            check=st.checkbox("I confirm saving these existing MANUAL paper order records to Supabase (no trades).",
+                              key="alpaca_journal_confirm_"+report["nonce"],value=False)
+            if st.button("Save verified manual records",disabled=check is not True,key="alpaca_journal_save_"+report["nonce"]):
+                # Consume preview before network request. To recover from an uncertain
+                # insert, explicitly reload; never automatically retry.
+                st.session_state.pop(JOURNAL_STATE,None)
+                try:
+                    with st.spinner("Rechecking broker evidence and recording only new immutable rows…"):
+                        result=save_order_journal(report,credentials,check)
+                    result["nonce"]=uuid.uuid4().hex
+                    st.session_state[JOURNAL_STATE]=result
+                except (ValueError,RuntimeError) as exc:
+                    # Only fixed, safe message; no raw network exceptions, IDs or URLs.
+                    st.error("Journal save was not confirmed. Reload preview to verify what is already saved; do not assume a failed response means no rows were inserted.")
+                    return
+                except Exception:
+                    st.error("Journal save was not confirmed. Reload preview before any further action.")
+                    return
+                st.rerun()
+        else:
+            st.info("No new eligible manual order records. Already-saved orders are not duplicated.")
+        if report["skipped"]:
+            st.markdown("**Excluded Step 8 orders**")
+            analytics_table(report["skipped"])
+        st.markdown("**Saved trade journal**")
+        if saved:
+            analytics_table([journal_display_row(r,True) for r in sorted(saved,key=lambda r:(r["filled_at"],r["order_id"]),reverse=True)])
+        else:
+            st.caption("No saved manual orders for this paper account.")
+        st.markdown("**Strategy activity & capital attribution**")
+        analytics_table([
+            {"Strategy":"Macro BTC","Recorded orders":0,"Recorded gross buys":"$0.00","Recorded gross sells":"$0.00","Owned capital / net P/L":"Not established"},
+            {"Strategy":"Swing","Recorded orders":0,"Recorded gross buys":"$0.00","Recorded gross sells":"$0.00","Owned capital / net P/L":"Not established"},
+            {"Strategy":"Manual","Recorded orders":len(saved),"Recorded gross buys":money(buy),"Recorded gross sells":money(sell),"Owned capital / net P/L":"Not established"}
+        ])
+        st.caption("Gross order values use broker filled quantity × reported average price; rounding, fees and unrecorded orders "
+                   "can affect totals. Gross buy/sell turnover is not invested capital or realized P/L. Step 9 remains the account-level P/L view.")
+        st.markdown("**Broker position reconciliation — not an ownership assignment**")
+        try:
+            comparison=journal_position_comparison(saved,report["positions"])
+            if comparison: analytics_table(comparison)
+            else: st.info("No recorded order inventory or open broker positions.")
+        except ValueError:
+            st.warning("Broker position reconciliation unavailable; no ownership inferred.")
+        st.warning("Existing holdings remain UNASSIGNED even when order quantities match. Crypto fees, outside/manual orders, "
+                   "partial or canceled fills, older orders and other account activities can change net inventory. "
+                   "No future strategy entries/exits, strategy P/L or automated execution are authorized by this journal.")
+
+
+
 def show_snapshot(snapshot, credentials=None):
     account = snapshot["account"]
     currency = text(account.get("currency"), "")
@@ -3490,6 +3926,7 @@ def show_snapshot(snapshot, credentials=None):
         show_strategy_forward_ledger(credentials)
         show_portfolio_risk(snapshot, credentials)
         show_research_planner(snapshot, credentials)
+        show_order_journal(snapshot, credentials)
         show_portfolio_analytics(credentials)
         show_order_preview(credentials)
         show_order_status_lookup(credentials)
@@ -3553,13 +3990,13 @@ def show_snapshot(snapshot, credentials=None):
             st.write(label + ":", "Yes" if flag is True else "No" if flag is False else "Not reported")
         st.caption("Fixed Alpaca paper trading host only. Manual limit POST is gated by the DEV paper flag, "
                    "explicit confirmation, fresh validation and a broker client ID. "
-                   "No live brokerage endpoints, cancellations, automation or database writes.")
+                   "No live brokerage endpoints, cancellations or automation. Only the separate Step 16 confirmed journal import writes to Supabase.")
 
 
 def main():
     st.set_page_config(page_title="Alpaca Trading Desk", layout="wide")
     st.title("Alpaca Trading Desk")
-    st.caption("PAPER TRADING ONLY · " + ("MANUAL EXECUTION ENABLED" if execution_enabled() else "READ-ONLY")
+    st.caption("PAPER TRADING ONLY · " + ("MANUAL EXECUTION ENABLED" if execution_enabled() else "BROKER READ-ONLY")
                + " · Simulated buying power and trades")
     settings = get_settings()
     missing = [name for name in CREDENTIALS if not settings[name]]
@@ -3591,6 +4028,7 @@ def main():
         st.session_state.pop(ANALYTICS_STATE, None)
         st.session_state.pop(STRATEGY_STATE, None)
         st.session_state.pop(STRATEGY_REVIEW_STATE, None)
+        st.session_state.pop(JOURNAL_STATE, None)
         # Refresh consumes a prepared draft; new preview required.
         st.session_state.pop(DRAFT_STATE, None)
         # Never leave an earlier snapshot visible as though it were the latest one.
