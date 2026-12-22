@@ -1,8 +1,9 @@
-"""Phase 11 Steps 6–16 — paper trading desk with optional manual paper LIMIT orders.
+"""Phase 11 Steps 6–17 — paper trading desk with optional manual paper LIMIT orders.
 
 GET-only by default; one tightly gated POST route to the fixed PAPER origin.
 No live orders, cancellations or automated submissions. Step 16 explicitly saves
 verified terminal manual paper order records to a separate Supabase journal.
+Step 17 exercises persistent non-executable strategy control reservations only.
 Snapshots are session-local. Keep the app private and use a separate desk passphrase.
 """
 from __future__ import annotations
@@ -148,6 +149,8 @@ def read_paper(name: str, key: str, secret: str, *, symbol: str | None = None,
         if page_token is not None:
             params["page_token"] = page_token
         path = "/v2/account/activities?" + urlencode(params)
+    elif name == "control_test_lookup" and symbol is None and valid_control_test_id(client_id) and history_range is None and page_token is None:
+        path = "/v2/orders:by_client_order_id?" + urlencode({"client_order_id":client_id})
     elif name == "order_lookup" and symbol is None and valid_client_id(client_id) and history_range is None and page_token is None:
         path = "/v2/orders:by_client_order_id?client_order_id=" + client_id
     elif name == "asset" and client_id is None and symbol in PREVIEW_ASSETS and history_range is None and page_token is None:
@@ -180,14 +183,14 @@ def read_paper(name: str, key: str, secret: str, *, symbol: str | None = None,
             return sanitize_strategy_calendar(payload, calendar_start, calendar_end)
         if name == "backtest_calendar":
             return sanitize_backtest_calendar(payload, calendar_start, calendar_end)
-        if name == "order_lookup":
+        if name in ("order_lookup","control_test_lookup"):
             return sanitize_order_record(payload, client_id)
         if name in ("portfolio_history", "analytics_activities"):
             return sanitize_analytics_response(name, payload)
         return sanitize_response(name, payload)
     except HTTPError as err:
         code = err.code
-        if name == "order_lookup" and code == 404:
+        if name in ("order_lookup","control_test_lookup") and code == 404:
             return None
         if code in (401, 403):
             raise PaperReadError(f"Paper API authentication/permission error (HTTP {code}).") from None
@@ -244,6 +247,7 @@ def clear_desk():
     st.session_state.pop(PORTFOLIO_RISK_STATE, None)
     st.session_state.pop(PLANNER_STATE, None)
     st.session_state.pop(JOURNAL_STATE, None)
+    st.session_state.pop(CONTROL_STATE, None)
 
 
 def fingerprint(access_token):
@@ -3886,6 +3890,378 @@ def show_order_journal(main_snapshot,credentials):
 
 
 
+# Phase 11 Step 17 — durable execution-control TEST harness. There is no broker
+# submission path for these IDs, no quantity/price/side, and no strategy ownership.
+CONTROL_STATE="_alpaca_strategy_execution_control"
+CONTROL_ID_PATTERN=re.compile(r"p11s17t-(m|s)-[0-9]{8}-[a-z0-9]{1,12}\Z")
+CONTROL_MODES=("STOPPED","TEST_OPEN")
+CONTROL_SWING=tuple(s for s in STRATEGY_CORE if s!="BTC/USD")
+CONTROL_EVENTS={"ENABLE_TEST","STOP","RESERVE_TEST","COMPLETE_TEST","RECOVERY_UNAVAILABLE","UNEXPECTED_BROKER_RECORD"}
+CONTROL_CODES=CONTROL_EVENTS|{"ALREADY_STOPPED","ALREADY_TEST_OPEN","STALE_REVISION","ACTIVE_RESERVATION",
+                             "STOPPED","INVALID_SLOT","DUPLICATE_SLOT","NO_OPEN_TEST","INVALID_PROBE"}
+
+
+class ControlTestBlocked(Exception):
+    """Safe local test rejection (no reservation submitted)."""
+
+
+def control_slot(strategy,symbol,day):
+    if not isinstance(day,date) or isinstance(day,datetime):
+        raise ValueError("Invalid control test day")
+    if strategy=="MACRO_BTC" and symbol=="BTC/USD": kind="m"
+    elif strategy=="SWING" and symbol in CONTROL_SWING: kind="s"
+    else: raise ValueError("Invalid strategy/asset test slot")
+    return f"p11s17t-{kind}-{day:%Y%m%d}-{symbol.replace('/','').lower()}"
+
+
+def valid_control_test_id(cid):
+    if not isinstance(cid,str) or CONTROL_ID_PATTERN.fullmatch(cid) is None:
+        return False
+    try:
+        _,kind,day,token=cid.split("-")
+        d=datetime.strptime(day,"%Y%m%d").date()
+        candidates=("BTC/USD",) if kind=="m" else CONTROL_SWING
+        return any(control_slot("MACRO_BTC" if kind=="m" else "SWING",s,d)==cid for s in candidates)
+    except (ValueError,TypeError):
+        return False
+
+
+def control_validate_reservation(row,ref,now):
+    if not isinstance(row,dict) or row.get("account_ref")!=ref or row.get("purpose")!="CONTROL_TEST_ONLY":
+        raise ValueError("Invalid reservation scope or purpose")
+    strategy,symbol,cid=row.get("strategy"),row.get("symbol"),row.get("client_order_id")
+    day=date.fromisoformat(row["test_day"])
+    created=utc_stamp(row.get("reserved_at"))
+    closed=utc_stamp(row.get("closed_at"))
+    status,probe=row.get("status"),row.get("last_probe")
+    if (cid!=control_slot(strategy,symbol,day) or not valid_control_test_id(cid) or created is None or
+        created.date()!=day or created>now+timedelta(seconds=5)):
+        raise ValueError("Invalid reservation identity or chronology")
+    if status=="OPEN_TEST":
+        ok=closed is None and row.get("closed_at") is None and probe in (None,"UNAVAILABLE")
+    elif status=="CLOSED_TEST":
+        ok=closed is not None and created<=closed<=now+timedelta(seconds=5) and probe=="ABSENT"
+    elif status=="QUARANTINED":
+        ok=closed is None and row.get("closed_at") is None and probe=="FOUND"
+    else: ok=False
+    if not ok: raise ValueError("Invalid reservation lifecycle")
+    # Normalize only known fields. No order payload, secrets or raw broker account ID.
+    return {k:row.get(k) for k in ("account_ref","client_order_id","strategy","symbol","test_day",
+                                    "purpose","status","reserved_at","closed_at","last_probe")}
+
+
+def control_validate_state(raw,ref,now):
+    if not isinstance(raw,dict) or raw.get("account_ref")!=ref or raw.get("mode") not in CONTROL_MODES:
+        raise ValueError("Invalid control account state")
+    rev=raw.get("revision");mode=raw["mode"];stamp=utc_stamp(raw.get("changed_at"))
+    if (type(rev) is not int or rev<0 or (rev==0 and mode!="STOPPED") or
+        (rev>0 and stamp is None) or (raw.get("changed_at") is not None and stamp is None) or
+        (stamp is not None and stamp>now+timedelta(seconds=5))):
+        raise ValueError("Invalid control revision")
+    active,recent,events=(raw.get(k) for k in ("active","recent","events"))
+    if (not isinstance(active,list) or len(active)>1 or not isinstance(recent,list) or len(recent)>50
+        or not isinstance(events,list) or len(events)>50):
+        raise ValueError("Invalid control history")
+    active=[control_validate_reservation(r,ref,now) for r in active]
+    recent=[control_validate_reservation(r,ref,now) for r in recent]
+    if (len({r["client_order_id"] for r in recent})!=len(recent) or
+        [r for r in recent if r["status"] in ("OPEN_TEST","QUARANTINED")]!=active or
+        any(r["status"]=="QUARANTINED" for r in active) and mode!="STOPPED"):
+        raise ValueError("Inconsistent active reservation")
+    clean_events=[]
+    for i,e in enumerate(events):
+        if not isinstance(e,dict) or e.get("account_ref")!=ref or type(e.get("revision")) is not int:
+            raise ValueError("Invalid control audit scope")
+        when=utc_stamp(e.get("event_at"))
+        action=e.get("action");cid=e.get("client_order_id")
+        if (e["revision"]!=rev-i or e["revision"]<=0 or action not in CONTROL_EVENTS or
+            when is None or when>now+timedelta(seconds=5) or
+            (action in ("ENABLE_TEST","STOP") and cid is not None) or
+            (action not in ("ENABLE_TEST","STOP") and not valid_control_test_id(cid))):
+            raise ValueError("Invalid control audit chronology")
+        clean_events.append({k:e.get(k) for k in ("revision","action","client_order_id","event_at")})
+    if len(clean_events)!=min(50,rev):
+        raise ValueError("Control audit history unavailable")
+    return dict(account_ref=ref,mode=mode,revision=rev,changed_at=raw.get("changed_at"),
+                active=active,recent=recent,events=clean_events)
+
+
+class StrategyControlDB:
+    """Two exact Supabase RPCs, no arbitrary routes/table writes."""
+    def __init__(self):
+        from strategy_shadow_core import Ledger
+        cfg=Ledger(journal_secret("SUPABASE_URL"),
+                   journal_secret("STRATEGY_SHADOW_SUPABASE_KEY") or journal_secret("SUPABASE_KEY"))
+        self.base=cfg.base+"rpc/"
+        self.headers=cfg.headers
+
+    def _rpc(self,name,body):
+        if name not in ("strategy_control_read","strategy_control_transition"):
+            raise ValueError("Unknown control RPC")
+        try:
+            url=self.base+name
+            data=json.dumps(body,allow_nan=False,separators=(",",":")).encode()
+            req=Request(url,headers=self.headers,method="POST",data=data)
+            with build_opener(NoRedirect()).open(req,timeout=15) as response:
+                if response.geturl()!=url: raise ValueError("Unexpected response URL")
+                raw=response.read(MAX_RESPONSE_BYTES+1)
+            if len(raw)>MAX_RESPONSE_BYTES: raise ValueError("Response too large")
+            result=json.loads(raw)
+            if not isinstance(result,dict): raise ValueError("Invalid control RPC response")
+            return result
+        except HTTPError as exc:
+            raise RuntimeError(f"Control database request failed (HTTP {exc.code}).") from None
+        except Exception:
+            raise RuntimeError("Control database response unavailable or invalid.") from None
+
+    def read(self,ref):
+        if not isinstance(ref,str) or not JOURNAL_REF.fullmatch(ref): raise ValueError("Invalid account scope")
+        raw=self._rpc("strategy_control_read",{"p_account_ref":ref})
+        return control_validate_state(raw,ref,datetime.now(timezone.utc))
+
+    def transition(self,ref,action,revision,*,strategy=None,symbol=None,day=None,cid=None,probe=None):
+        if (not isinstance(ref,str) or not JOURNAL_REF.fullmatch(ref) or
+            action not in ("ENABLE_TEST","STOP","RESERVE_TEST","COMPLETE_TEST") or
+            (action!="STOP" and (type(revision) is not int or revision<0))):
+            raise ValueError("Invalid control mutation")
+        if action=="RESERVE_TEST" and (cid!=control_slot(strategy,symbol,day) or not valid_control_test_id(cid)):
+            raise ValueError("Invalid deterministic test slot")
+        if action=="COMPLETE_TEST" and (not valid_control_test_id(cid) or probe not in ("ABSENT","FOUND","UNAVAILABLE")):
+            raise ValueError("Invalid test recovery request")
+        raw=self._rpc("strategy_control_transition",dict(
+            p_account_ref=ref,p_action=action,p_expected_revision=revision,
+            p_strategy=strategy,p_symbol=symbol,p_test_day=day.isoformat() if day else None,
+            p_client_id=cid,p_broker_result=probe))
+        if (raw.get("code") not in CONTROL_CODES or type(raw.get("revision")) is not int or raw["revision"]<0
+            or (raw.get("client_order_id") is not None and not valid_control_test_id(raw["client_order_id"]))):
+            raise RuntimeError("Control mutation response not confirmed.")
+        return raw
+
+
+def load_strategy_control(credentials,db=None):
+    if not journal_access(credentials): raise ControlTestBlocked("Unlock the paper desk first.")
+    db=db if db is not None else StrategyControlDB()
+    started=datetime.now(timezone.utc)
+    ref=read_paper("journal_identity",*credentials)
+    state=db.read(ref)
+    if (read_paper("journal_identity",*credentials)!=ref or not journal_access(credentials) or
+        not risk_snapshot_fresh(started,datetime.now(timezone.utc),datetime.now(timezone.utc))):
+        raise ControlTestBlocked("Account identity or access changed; reload controls.")
+    return dict(binding=account_binding(credentials),account_ref=ref,started=started,
+                finished=datetime.now(timezone.utc),state=state)
+
+
+def control_test_baseline(snapshot,strategy,symbol,now):
+    # Baseline risk and unassigned position isolation ONLY; test slots have no
+    # executable size, quote, side or strategy signal. This is not order approval.
+    control_slot(strategy,symbol,now.date())
+    risk=portfolio_risk_review(snapshot,10,[],now)
+    if not risk.get("checks") or not all(ok for _,ok,_ in risk["checks"]):
+        raise ControlTestBlocked("Fresh account baseline risk checks failed. No test reservation created.")
+    legacy,kind=PREVIEW_ASSETS[symbol]
+    if kind=="crypto" and snapshot["account"].get("crypto_status")!="ACTIVE":
+        raise ControlTestBlocked("Paper crypto permission not active. No test reservation created.")
+    for p in snapshot["positions"]:
+        if p.get("asset_class")==kind and canonical_preview_symbol(p.get("symbol"),kind)==legacy:
+            raise ControlTestBlocked(f"{symbol} already has unassigned broker inventory. No test reservation created.")
+    return risk
+
+
+def control_broker_probe(credentials,cid):
+    if not valid_control_test_id(cid): raise ValueError("Invalid test-only order identity")
+    try:
+        result=read_paper("control_test_lookup",*credentials,client_id=cid)
+        return "ABSENT" if result is None else "FOUND"
+    except Exception:
+        return "UNAVAILABLE"
+
+
+def control_mutation(credentials,action,preview=None,strategy=None,symbol=None,db=None):
+    """Only TEST control RPCs + fixed Alpaca GET reads. Never an order POST."""
+    if not journal_access(credentials): raise ControlTestBlocked("Desk access expired.")
+    db=db if db is not None else StrategyControlDB()
+    ref=read_paper("journal_identity",*credentials)
+    if not isinstance(ref,str) or not JOURNAL_REF.fullmatch(ref): raise ControlTestBlocked("Paper identity unavailable.")
+    now=datetime.now(timezone.utc);rev=None;kw={}
+    if action!="STOP":
+        if (not isinstance(preview,dict) or preview.get("binding")!=account_binding(credentials)
+            or preview.get("account_ref")!=ref or not risk_snapshot_fresh(preview.get("started"),preview.get("finished"),now)):
+            raise ControlTestBlocked("Control snapshot expired or belongs to another account. Reload it.")
+        state=preview["state"];rev=state["revision"]
+        if action=="RESERVE_TEST":
+            day=now.date();cid=control_slot(strategy,symbol,day)
+            kw=dict(strategy=strategy,symbol=symbol,day=day,cid=cid)
+            # If previous view is STOPPED, submit to the DB gate for its explicit
+            # rejection; a concurrent open changes revision, so cannot reserve.
+            if state["mode"]=="TEST_OPEN":
+                snapshot=read_portfolio_risk_snapshot(credentials)
+                control_test_baseline(snapshot,strategy,symbol,datetime.now(timezone.utc))
+                probe=control_broker_probe(credentials,cid)
+                if probe!="ABSENT":
+                    # Fail closed without reserving or transmitting an order.
+                    if not journal_access(credentials):
+                        raise ControlTestBlocked("Desk access expired; no reservation created.")
+                    result=db.transition(ref,"STOP",None)
+                    report=load_strategy_control(credentials,db)
+                    if report["account_ref"]!=ref or report["state"]["revision"]<result["revision"]:
+                        raise RuntimeError("Stop outcome not confirmed")
+                    return report,{"code":"BROKER_PROBE_BLOCK","probe":probe,"revision":result["revision"]}
+        elif action=="COMPLETE_TEST":
+            active=state["active"]
+            if len(active)!=1 or active[0]["status"]!="OPEN_TEST":
+                raise ControlTestBlocked("No open recoverable test reservation. Quarantine cannot be cleared here.")
+            cid=active[0]["client_order_id"]
+            kw=dict(cid=cid,probe=control_broker_probe(credentials,cid))
+        elif action!="ENABLE_TEST":
+            raise ControlTestBlocked("Unsupported test action.")
+        if read_paper("journal_identity",*credentials)!=ref:
+            raise ControlTestBlocked("Paper account identity changed. No transition attempted.")
+        if not risk_snapshot_fresh(preview["started"],preview["finished"],datetime.now(timezone.utc)):
+            raise ControlTestBlocked("Control snapshot expired during checks. Reload it.")
+    if not journal_access(credentials): raise ControlTestBlocked("Desk access expired.")
+    result=db.transition(ref,action,rev,**kw)
+    report=load_strategy_control(credentials,db)
+    if report["account_ref"]!=ref or report["state"]["revision"]<result["revision"]:
+        raise RuntimeError("Control transition not verified; reload state.")
+    # At the returned revision, successful transitions must have matching durable
+    # evidence. A later revision is displayed as a concurrent state change.
+    actual=report["state"]
+    if actual["revision"]==result["revision"]:
+        code=result["code"]
+        rid=result.get("client_order_id")
+        if (code in ("STOP","ALREADY_STOPPED","COMPLETE_TEST","RECOVERY_UNAVAILABLE","UNEXPECTED_BROKER_RECORD")
+                and actual["mode"]!="STOPPED"):
+            raise RuntimeError("Stop state not verified")
+        if code in ("ENABLE_TEST","ALREADY_TEST_OPEN","RESERVE_TEST") and actual["mode"]!="TEST_OPEN":
+            raise RuntimeError("Test gate state not verified")
+        if code in ("RESERVE_TEST","RECOVERY_UNAVAILABLE","UNEXPECTED_BROKER_RECORD","COMPLETE_TEST"):
+            expected={"RESERVE_TEST":"OPEN_TEST","RECOVERY_UNAVAILABLE":"OPEN_TEST",
+                      "UNEXPECTED_BROKER_RECORD":"QUARANTINED","COMPLETE_TEST":"CLOSED_TEST"}[code]
+            if not any(r["client_order_id"]==rid and r["status"]==expected for r in actual["recent"]):
+                raise RuntimeError("Reservation transition not verified")
+    # Do not resubmit after an ambiguous RPC. Display the independently read state.
+    return report,result
+
+
+def control_reservation_display(r):
+    return {"Client test ID":r["client_order_id"],"Strategy":"Macro BTC" if r["strategy"]=="MACRO_BTC" else "Swing",
+            "Asset":r["symbol"],"Test day (UTC)":r["test_day"],"State":r["status"],
+            "Created (UTC)":utc_time(r["reserved_at"]),"Closed (UTC)":utc_time(r["closed_at"]),
+            "Broker probe":text(r["last_probe"]),"Purpose":"TEST ONLY · never executable"}
+
+
+CONTROL_MESSAGES={
+    "ENABLE_TEST":"Reservation TEST mode opened. Strategy execution remains disabled.",
+    "STOP":"Persistent strategy test stop recorded. Existing test reservations are retained.",
+    "ALREADY_STOPPED":"Test control was already stopped.",
+    "ALREADY_TEST_OPEN":"Reservation TEST mode is already open.",
+    "RESERVE_TEST":"Unique persistent TEST reservation created. No broker order sent.",
+    "DUPLICATE_SLOT":"BLOCK · This exact strategy/asset/date test slot is permanently reserved in the journal. No duplicate created.",
+    "ACTIVE_RESERVATION":"BLOCK · Another unresolved test reservation exists. Complete its recovery first.",
+    "STOPPED":"BLOCK · Persistent emergency stop is engaged. No reservation created.",
+    "STALE_REVISION":"BLOCK · Control state changed in another session. Review the freshly loaded state before trying again.",
+    "INVALID_SLOT":"BLOCK · Invalid strategy, asset or UTC-date test slot.",
+    "COMPLETE_TEST":"Broker GET found no record for this non-executable test ID. Test permanently closed; gate stopped.",
+    "RECOVERY_UNAVAILABLE":"Broker probe unavailable. Reservation retained, test gate stopped. Reload and recheck later.",
+    "UNEXPECTED_BROKER_RECORD":"Unexpected broker record for a forbidden test ID. Quarantined; test gate stopped. No automatic release.",
+    "NO_OPEN_TEST":"No open recoverable test reservation.",
+    "INVALID_PROBE":"Invalid recovery evidence; no closure.",
+    "BROKER_PROBE_BLOCK":"Broker lookup did not confirm a missing test ID before reservation. Stop requested; no new reservation attempted."
+}
+
+
+def show_strategy_control(main_snapshot,credentials):
+    with st.expander("Step 17 · Strategy execution control (TEST ONLY)",expanded=False):
+        st.caption("Account-scoped Supabase control test · persistent stop · unique reservation IDs · recovery via broker GET only. "
+                   "All reservations are CONTROL_TEST_ONLY, have no price, quantity, side or trading signal, and can never be submitted by this app.")
+        load=st.button("Load / refresh execution controls",use_container_width=True,key="alpaca_control_load")
+        report=st.session_state.get(CONTROL_STATE)
+        if (not isinstance(report,dict) or report.get("binding")!=account_binding(credentials) or
+            not risk_snapshot_fresh(report.get("started"),report.get("finished"),datetime.now(timezone.utc))):
+            st.session_state.pop(CONTROL_STATE,None);report=None
+        if load:
+            st.session_state.pop(CONTROL_STATE,None);report=None
+            try:
+                with st.spinner("Reading persistent test state and paper account identity…"):
+                    report=load_strategy_control(credentials)
+                st.session_state[CONTROL_STATE]=report
+            except Exception:
+                st.error("Execution control read unavailable. Treat the test gate as blocked/unknown. Verify the Step 17 SQL migration and existing credentials.")
+        # STOP does not rely on a cached revision or on healthy positions/market data.
+        stop=st.button("Engage strategy emergency stop",type="primary",use_container_width=True,key="alpaca_control_stop")
+        open_test=False;reserve=False;complete=False;strategy=None;symbol=None
+        if report is not None:
+            state=report["state"]
+            open_test=st.button("Enable reservation TEST mode",disabled=state["mode"]=="TEST_OPEN" or bool(state["active"]),
+                                use_container_width=True,key="alpaca_control_enable")
+            a,b=st.columns(2)
+            with a:
+                label=st.selectbox("Test strategy",["Swing","Macro BTC"],key="alpaca_control_strategy")
+                strategy="SWING" if label=="Swing" else "MACRO_BTC"
+            with b:
+                options=list(CONTROL_SWING) if strategy=="SWING" else ["BTC/USD"]
+                symbol=st.selectbox("Test asset",options,index=options.index("DIS") if "DIS" in options else 0,
+                                    key="alpaca_control_symbol_"+strategy)
+            st.caption("Synthetic control fixture, regardless of current market signals. One test ID per strategy, asset and UTC day. "
+                       "Existing unassigned positions and pending orders block new slots. No funds reserved or orders sent.")
+            reserve=st.button("Attempt TEST reservation",use_container_width=True,key="alpaca_control_reserve")
+            if state["active"] and state["active"][0]["status"]=="OPEN_TEST":
+                complete=st.button("Check broker & close TEST reservation",use_container_width=True,key="alpaca_control_complete")
+        actions=[name for name,clicked in (("STOP",stop),("ENABLE_TEST",open_test),("RESERVE_TEST",reserve),("COMPLETE_TEST",complete)) if clicked]
+        if len(actions)==1:
+            # Consume the cached preview before mutation. No automatic retries.
+            st.session_state.pop(CONTROL_STATE,None)
+            try:
+                with st.spinner("Checking and recording the TEST control transition…"):
+                    report,result=control_mutation(credentials,actions[0],report,strategy,symbol)
+                report["result"]=result
+                st.session_state[CONTROL_STATE]=report
+            except ControlTestBlocked as exc:
+                st.warning(str(exc))
+                report=None
+            except Exception:
+                st.error("Control transition not confirmed. Reload persistent state before taking another action. No strategy orders are transmitted by Step 17.")
+                report=None
+        elif len(actions)>1:
+            st.error("Select only one control action. Nothing changed.")
+        if report is None:
+            st.info("Load controls for the current paper account. Missing or unverified control state must be treated as blocked.")
+            st.caption("Emergency stop affects Step 17 test reservations only. Step 8 manual paper controls are separate; no automated strategy execution exists.")
+            return
+        state=report["state"];result=report.get("result")
+        if result:
+            msg=CONTROL_MESSAGES.get(result.get("code"),"Control action outcome unrecognized; reload.")
+            if result.get("code") in ("ENABLE_TEST","STOP","ALREADY_STOPPED","ALREADY_TEST_OPEN","RESERVE_TEST","COMPLETE_TEST"):
+                st.success(msg)
+            else: st.warning(msg)
+            if isinstance(result.get("revision"),int) and state["revision"]!=result["revision"]:
+                st.warning("Another session changed the control state after this action. Current independently re-read state is shown below.")
+        cols=st.columns(4)
+        card(cols[0],"Strategy test gate",state["mode"],GREEN if state["mode"]=="TEST_OPEN" else RED,"Persistent account control")
+        card(cols[1],"Unresolved test slots",str(len(state["active"])),AMBER if state["active"] else GRAY,"One per account maximum")
+        card(cols[2],"Control revision",str(state["revision"]),BLUE,"Serialized across sessions")
+        card(cols[3],"Strategy execution","DISABLED",GRAY,"No broker order route")
+        st.caption(f"Control snapshot {report['finished']:%Y-%m-%d %H:%M:%S} UTC · state expires after five minutes. "
+                   "A STOP never cancels broker orders or liquidates positions; it retains unresolved tests.")
+        if state["active"]:
+            st.markdown("**Unresolved reservation — recover before opening another slot**")
+            analytics_table([control_reservation_display(r) for r in state["active"]])
+            if state["active"][0]["status"]=="QUARANTINED":
+                st.error("Unexpected broker record detected. This test is quarantined; no automatic closure or release.")
+        st.markdown("**Persistent test reservation history (latest 50)**")
+        if state["recent"]: analytics_table([control_reservation_display(r) for r in state["recent"]])
+        else: st.caption("No test reservations created.")
+        st.markdown("**Control audit history (latest 50 successful transitions)**")
+        if state["events"]:
+            analytics_table([{"Revision":e["revision"],"Action":e["action"],"Client test ID":text(e["client_order_id"]),
+                              "Recorded (UTC)":utc_time(e["event_at"])} for e in state["events"]])
+        else: st.caption("No recorded control changes. Missing initialization means STOPPED.")
+        st.warning("Only test reservations are supported. A broker 404 is not proof that an actual submission failed; closure here applies solely to "
+                   "non-executable test IDs. No strategy-owned positions, real execution intents, submission/retry code, P/L attribution or "
+                   "cancellation is implemented. The emergency stop does not change Step 8 manual execution.")
+
+
+
 def show_snapshot(snapshot, credentials=None):
     account = snapshot["account"]
     currency = text(account.get("currency"), "")
@@ -3927,6 +4303,7 @@ def show_snapshot(snapshot, credentials=None):
         show_portfolio_risk(snapshot, credentials)
         show_research_planner(snapshot, credentials)
         show_order_journal(snapshot, credentials)
+        show_strategy_control(snapshot, credentials)
         show_portfolio_analytics(credentials)
         show_order_preview(credentials)
         show_order_status_lookup(credentials)
@@ -3990,7 +4367,7 @@ def show_snapshot(snapshot, credentials=None):
             st.write(label + ":", "Yes" if flag is True else "No" if flag is False else "Not reported")
         st.caption("Fixed Alpaca paper trading host only. Manual limit POST is gated by the DEV paper flag, "
                    "explicit confirmation, fresh validation and a broker client ID. "
-                   "No live brokerage endpoints, cancellations or automation. Only the separate Step 16 confirmed journal import writes to Supabase.")
+                   "No live brokerage endpoints, cancellations or automation. Step 16 confirmed journal imports and Step 17 non-executable test controls write to Supabase.")
 
 
 def main():
@@ -4029,6 +4406,7 @@ def main():
         st.session_state.pop(STRATEGY_STATE, None)
         st.session_state.pop(STRATEGY_REVIEW_STATE, None)
         st.session_state.pop(JOURNAL_STATE, None)
+        st.session_state.pop(CONTROL_STATE, None)
         # Refresh consumes a prepared draft; new preview required.
         st.session_state.pop(DRAFT_STATE, None)
         # Never leave an earlier snapshot visible as though it were the latest one.
