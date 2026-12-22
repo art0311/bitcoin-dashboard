@@ -1,9 +1,10 @@
-"""Phase 11 Steps 6–17 — paper trading desk with optional manual paper LIMIT orders.
+"""Phase 11 Steps 6–18 — paper trading desk with optional manual paper LIMIT orders.
 
 GET-only by default; one tightly gated POST route to the fixed PAPER origin.
 No live orders, cancellations or automated submissions. Step 16 explicitly saves
 verified terminal manual paper order records to a separate Supabase journal.
 Step 17 exercises persistent non-executable strategy control reservations only.
+Step 18 adds quote-backed non-executable preparation, with no writes.
 Snapshots are session-local. Keep the app private and use a separate desk passphrase.
 """
 from __future__ import annotations
@@ -248,6 +249,7 @@ def clear_desk():
     st.session_state.pop(PLANNER_STATE, None)
     st.session_state.pop(JOURNAL_STATE, None)
     st.session_state.pop(CONTROL_STATE, None)
+    st.session_state.pop(PREPARATION_STATE, None)
 
 
 def fingerprint(access_token):
@@ -4262,6 +4264,369 @@ def show_strategy_control(main_snapshot,credentials):
 
 
 
+# Step 18 — quote-backed, non-executable research review. No broker write path.
+PREPARATION_STATE = "_alpaca_strategy_preparation"
+MARKET_DATA_ORIGIN = "https://data.alpaca.markets"
+QUOTE_TTL = timedelta(seconds=60)
+QUOTE_FUTURE = timedelta(seconds=2)
+PREP_TTL = timedelta(seconds=120)
+PREP_MODES = ("Synthetic quote-sizing TEST", "Step 15 research candidates")
+
+
+class PreparationBlocked(ValueError):
+    """Safe, user-facing preparation block."""
+
+
+def normalize_market_quote(symbol, payload):
+    if symbol not in STRATEGY_CORE or not isinstance(payload, dict):
+        raise PaperReadError("Invalid quote response.")
+    kind = PREVIEW_ASSETS[symbol][1]
+    if kind == "crypto":
+        quotes = payload.get("quotes")
+        if not isinstance(quotes, dict) or set(quotes) != {symbol}:
+            raise PaperReadError("Requested crypto quote unavailable or mismatched.")
+        raw = quotes[symbol]
+        feed = "Alpaca crypto US"
+    else:
+        if payload.get("symbol") != symbol:
+            raise PaperReadError("Requested equity quote unavailable or mismatched.")
+        raw = payload.get("quote")
+        feed = "Alpaca IEX (single exchange)"
+    if not isinstance(raw, dict):
+        raise PaperReadError("Quote unavailable.")
+    ts = utc_stamp(raw.get("t"))
+    bid, ask, bs, az = (decimal_number(raw.get(k)) for k in ("bp", "ap", "bs", "as"))
+    if ts is None or any(v is None or v <= 0 for v in (bid, ask, bs, az)) or bid > ask:
+        raise PaperReadError("Invalid timestamp, two-sided prices, sizes or crossed quote.")
+    return dict(symbol=symbol, feed=feed, timestamp=ts, bid=bid, ask=ask, bid_size=bs, ask_size=az)
+
+
+def read_market_quote(symbol, credentials):
+    """Fixed, allowlisted market-data GETs only; no alternate hosts or feeds."""
+    if symbol not in STRATEGY_CORE:
+        raise PaperReadError("Quote asset is outside the core universe.")
+    if not journal_access(credentials):
+        raise PaperReadError("Desk access expired.")
+    if PREVIEW_ASSETS[symbol][1] == "crypto":
+        path = "/v1beta3/crypto/us/latest/quotes?" + urlencode({"symbols":symbol})
+    else:
+        path = "/v2/stocks/" + symbol + "/quotes/latest?feed=iex"
+    url = MARKET_DATA_ORIGIN + path
+    try:
+        req = Request(url, headers={"APCA-API-KEY-ID":credentials[0],
+                                    "APCA-API-SECRET-KEY":credentials[1],
+                                    "Accept":"application/json"}, method="GET")
+        with build_opener(NoRedirect()).open(req, timeout=TIMEOUT_SEC) as response:
+            if response.geturl() != url:
+                raise PaperReadError("Unexpected market data response destination.")
+            raw = response.read(MAX_RESPONSE_BYTES + 1)
+        if len(raw) > MAX_RESPONSE_BYTES:
+            raise PaperReadError("Market data response exceeds size limit.")
+        return normalize_market_quote(symbol, json.loads(raw, parse_float=Decimal))
+    except PaperReadError:
+        raise
+    except HTTPError as exc:
+        raise PaperReadError(f"Market data GET failed (HTTP {exc.code}). No fallback feed used.") from None
+    except Exception:
+        raise PaperReadError("Market data response unavailable or invalid. No fallback feed used.") from None
+
+
+def prep_current_time(timestamp, now, ttl=QUOTE_TTL):
+    return isinstance(timestamp, datetime) and timestamp.tzinfo is not None and -QUOTE_FUTURE <= now-timestamp < ttl
+
+
+def prep_clock_ok(clock, now):
+    if not clock_open(clock, now):
+        return False
+    stamp, close = utc_stamp(clock.get("timestamp")), utc_stamp(clock.get("next_close"))
+    return prep_current_time(stamp, now) and close is not None and close > now
+
+
+def prep_checks_pass(checks):
+    return bool(checks) and all(ok for _,ok,_ in checks)
+
+
+def prepare_quote_batch(snapshot, pct, proposals, quotes, assets, clock, control, started, now):
+    """Pure whole-batch sizing and policy check. No order payloads or reservations."""
+    _, proposals = parse_risk_plan(pct, proposals)
+    checks = []
+    rows = []
+    def check(label, ok, detail):
+        checks.append((label, bool(ok), detail))
+        return bool(ok)
+    check("Preparation window", prep_current_time(started,now,PREP_TTL),
+          "All reads must finish within 120 seconds.")
+    check("Current broker snapshot", isinstance(snapshot,dict) and
+          prep_current_time(snapshot.get("started"),now) and
+          risk_snapshot_fresh(snapshot.get("started"),snapshot.get("finished"),now),
+          "Fresh non-atomic account, position and open-order GETs; at most 60 seconds old.")
+    check("Step 17 control read", isinstance(control,dict) and control.get("mode") in ("STOPPED","TEST_OPEN")
+          and type(control.get("revision")) is int and control["revision"] >= 0 and control.get("active") == [],
+          "Read-only review needs a verified control state and no unresolved test. Neither mode authorizes execution.")
+    base = portfolio_risk_review(snapshot,pct,proposals,now)
+    checks.extend(("Requested budgets · "+label,ok,detail) for label,ok,detail in base["checks"])
+    final_proposals = []
+    expires = [started+PREP_TTL, now+QUOTE_TTL]
+    if isinstance(snapshot,dict) and isinstance(snapshot.get("started"),datetime):
+        expires.append(snapshot["started"]+QUOTE_TTL)
+    for sleeve,symbol,budget in proposals:
+        q = quotes.get(symbol)
+        asset = assets.get(symbol)
+        equity = PREVIEW_ASSETS[symbol][1] == "us_equity"
+        row = dict(sleeve=sleeve,symbol=symbol,budget=budget,quote=q,price=None,quantity=None,value=None,spread=None)
+        rows.append(row)
+        if not check(symbol+" · quote available", isinstance(q,dict) and q.get("symbol")==symbol,
+                     "Exact symbol, two-sided price and positive displayed sizes required."):
+            continue
+        fresh = prep_current_time(q["timestamp"],now)
+        check(symbol+" · quote freshness",fresh,"Quote age must be under 60 seconds; max 2 seconds future clock tolerance.")
+        expires.append(q["timestamp"]+QUOTE_TTL)
+        if equity:
+            session = prep_clock_ok(clock,now)
+            check(symbol+" · regular market session",session,"Equity preparation requires a fresh Alpaca clock, open regular session and time before close.")
+            if session:
+                expires.extend([utc_stamp(clock["timestamp"])+QUOTE_TTL,utc_stamp(clock["next_close"])])
+        with localcontext() as ctx:
+            ctx.prec=60
+            spread=(q["ask"]-q["bid"])/((q["ask"]+q["bid"])/2)
+            row["spread"]=spread*100
+            cap=Decimal("0.005") if equity else Decimal("0.01")
+            check(symbol+" · spread",spread<=cap,f"Maximum illustrative spread {cap*100}% of midpoint.")
+            tick=(Decimal("0.01") if q["ask"]>=1 else Decimal("0.0001")) if equity else decimal_number(asset.get("price_increment")) if isinstance(asset,dict) else None
+            if not check(symbol+" · price increment",tick is not None and tick>0,"Whole-share equity convention; broker increment for crypto."):
+                continue
+            price=decimal_number((q["ask"]//tick*tick).normalize())
+            if not check(symbol+" · rounded ask reference",price is not None and price>0 and price>=q["bid"],
+                         "Round observed ask DOWN to the valid tick; cannot exceed ask or fall below bid. Not a guaranteed executable price."):
+                continue
+            result=evaluate_preview(symbol,"buy","budget",price,budget,
+                                    snapshot.get("account"),snapshot.get("positions"),snapshot.get("pending"),asset)
+            checks.extend((symbol+" · "+label,ok,detail) for label,ok,detail in result["checks"])
+            check(symbol+" · no existing holding",result["held_qty"]==0,"No adds to existing unassigned positions.")
+            quantity,value = result["quantity"],result["value"]
+            if not check(symbol+" · usable sizing",quantity is not None and value is not None and 0<value<=budget,
+                         "Quantity rounded down to the broker size increment within the test budget."):
+                continue
+            row.update(price=price,quantity=quantity,value=value)
+            check(symbol+" · displayed ask size",quantity<=q["ask_size"],
+                  "Calculated quantity must fit observed ask size; display is not liquidity reservation.")
+            final_proposals.append((sleeve,symbol,value.quantize(Decimal("0.01"),rounding=ROUND_CEILING)))
+    final = None
+    if proposals:
+        if check("Complete sizing batch",len(final_proposals)==len(proposals),"No partial batch approval."):
+            final=portfolio_risk_review(snapshot,pct,final_proposals,now)
+            checks.extend(("Rounded notionals · "+label,ok,detail) for label,ok,detail in final["checks"])
+    expiry=min(expires)
+    check("Review still current",expiry>now,"No reuse after the earliest quote, account, clock or preparation deadline.")
+    status="BLOCK" if not prep_checks_pass(checks) else "REVIEW PASS" if proposals else "WAIT · NO BUY CANDIDATES"
+    return dict(status=status,checks=checks,rows=rows,expires=expiry,prepared=now,
+                total=sum((r["value"] for r in rows if r["value"] is not None),Decimal(0)),risk=final)
+
+
+def prep_source_plan(report, snapshot, credentials, now):
+    if (not isinstance(report,dict) or report.get("binding")!=account_binding(credentials) or
+        not risk_snapshot_fresh(report.get("started"),report.get("finished"),now)):
+        raise PreparationBlocked("Run Step 15 first; its research source snapshot must be less than five minutes old.")
+    macro=report.get("macro")
+    if not isinstance(macro,dict) or not prep_current_time(macro.get("read_at"),now,timedelta(minutes=5)):
+        macro=None
+    plan=build_research_plan(macro,report.get("rows"),snapshot,report["inputs"],now)
+    # A missing sleeve source is not interpreted as a valid flat/no-signal result.
+    if (report["inputs"][1]>0 and not plan["macro"]["fresh"]) or (report["inputs"][2]>0 and not plan["swing_available"]):
+        raise PreparationBlocked("Enabled research sleeve source is missing or stale. Refresh Step 15; no research drafts prepared.")
+    return plan
+
+
+def prep_source_evidence(plan, proposals):
+    evidence={}
+    for sleeve,symbol,_ in proposals:
+        if sleeve=="Macro BTC":
+            s=plan["macro"]
+            evidence[symbol]=dict(origin=str(s["asof"]),signal=s["primary"],intent=s["intent"])
+        else:
+            s=next(r for r in plan["swing"] if r["symbol"]==symbol)
+            evidence[symbol]=dict(origin=str(s["origin"]),target_open=s["target_open"].isoformat(),
+                                  issued=s["issued"].isoformat(),v1=s["v1"],score=s["score"],v2=s["v2"],regime=s["regime"])
+    return evidence
+
+
+def load_preparation(credentials, mode, symbol, budget, planner_report=None):
+    if not journal_access(credentials) or mode not in PREP_MODES:
+        raise PreparationBlocked("Unlock the paper desk and select a valid review mode.")
+    started=datetime.now(timezone.utc)
+    ref=read_paper("journal_identity",*credentials)
+    db=StrategyControlDB()
+    before=db.read(ref)
+    initial=read_portfolio_risk_snapshot(credentials)
+    plan=None
+    if mode==PREP_MODES[0]:
+        budget=planner_number(budget)
+        if symbol not in STRATEGY_CORE or not 0<budget<=Decimal("1000"):
+            raise PreparationBlocked("Select a core asset and a positive test budget of at most $1,000.")
+        pct=Decimal(10)
+        proposals=[("Macro BTC" if symbol=="BTC/USD" else "Swing",symbol,budget)]
+        evidence={symbol:dict(signal="SYNTHETIC TEST · no strategy signal",origin=started.date().isoformat())}
+    else:
+        plan=prep_source_plan(planner_report,initial,credentials,datetime.now(timezone.utc))
+        pct=planner_report["inputs"][0]
+        proposals=plan["proposals"]
+        evidence=prep_source_evidence(plan,proposals)
+    quotes={}; assets={}; errors=[]
+    for _,sym,_ in proposals:
+        try: assets[sym]=read_paper("asset",*credentials,symbol=sym)
+        except PaperReadError: errors.append(sym+": broker asset metadata unavailable.")
+        try: quotes[sym]=read_market_quote(sym,credentials)
+        except PaperReadError as exc: errors.append(sym+": "+str(exc))
+    clock=None
+    if any(PREVIEW_ASSETS[s][1]=="us_equity" for _,s,_ in proposals):
+        try: clock=read_paper("clock",*credentials)
+        except PaperReadError: errors.append("Broker market clock unavailable.")
+    snapshot=read_portfolio_risk_snapshot(credentials)
+    after=db.read(ref)
+    if read_paper("journal_identity",*credentials)!=ref or not journal_access(credentials):
+        raise PreparationBlocked("Paper account identity or access changed. No review retained.")
+    now=datetime.now(timezone.utc)
+    result=prepare_quote_batch(snapshot,pct,proposals,quotes,assets,clock,after,started,now)
+    def block(label,detail):
+        result["checks"].append((label,False,detail))
+        result["status"]="BLOCK"
+    if (before["revision"],before["mode"],before["active"])!=(after["revision"],after["mode"],after["active"]):
+        block("Control state stable","Control changed during preparation; repeat the full review.")
+    for error in errors: block("Data availability",error)
+    if plan is not None:
+        updated=prep_source_plan(planner_report,snapshot,credentials,now)
+        if updated["proposals"]!=proposals or prep_source_evidence(updated,updated["proposals"])!=evidence:
+            block("Research source eligibility","Candidate set or original target changed during reads.")
+        result["expires"]=min(result["expires"],planner_report["started"]+timedelta(minutes=5))
+        if isinstance(planner_report.get("macro"),dict) and isinstance(planner_report["macro"].get("read_at"),datetime) and planner_report["inputs"][1]>0:
+            result["expires"]=min(result["expires"],planner_report["macro"]["read_at"]+timedelta(minutes=5),datetime.combine(now.date()+timedelta(days=1),datetime.min.time(),timezone.utc))
+        for item in evidence.values():
+            if "target_open" in item:
+                result["expires"]=min(result["expires"],utc_stamp(item["target_open"])-timedelta(seconds=30))
+    if result["expires"]<=now: block("Source deadline","Review expired before completion.")
+    result.update(binding=account_binding(credentials),mode=mode,inputs=(symbol,budget) if mode==PREP_MODES[0] else None,
+                  planner_started=planner_report["started"] if plan is not None else None,started=started,
+                  control_mode=after["mode"],control_revision=after["revision"],evidence=evidence)
+    return result
+
+
+def prep_review_id(report, row):
+    evidence=report["evidence"][row["symbol"]]
+    date_token=(evidence.get("target_open") or evidence["origin"])[:10].replace("-","")
+    scope="t" if report["mode"]==PREP_MODES[0] else "r"
+    sleeve="m" if row["sleeve"]=="Macro BTC" else "s"
+    return f"p11s18{scope}-{sleeve}-{date_token}-{row['symbol'].lower().replace('/','')}"
+
+
+def prep_audit(report):
+    """Redacted session research record, not a broker order or authorization."""
+    if report["status"]!="REVIEW PASS":
+        raise PreparationBlocked("Only passing, current review records may be exported.")
+    items=[]
+    for row in report["rows"]:
+        q=row["quote"]; symbol=row["symbol"]; evidence=report["evidence"][symbol]
+        items.append(dict(review_id=prep_review_id(report,row),sleeve=row["sleeve"],asset=symbol,research=evidence,
+                          quote={k:v.isoformat() if isinstance(v,datetime) else dec_text(v) if isinstance(v,Decimal) else v for k,v in q.items()},
+                          test_budget=dec_text(row["budget"]),reference_price=dec_text(row["price"]),
+                          calculated_units=dec_text(row["quantity"]),hypothetical_value=dec_text(row["value"])))
+    record=dict(schema="p11s18-review-v1",purpose="NON_EXECUTABLE_RESEARCH_ONLY",mode=report["mode"],
+                prepared_utc=report["prepared"].isoformat(),expires_utc=report["expires"].isoformat(),
+                control_mode=report["control_mode"],control_revision=report["control_revision"],strategy_execution="DISABLED",
+                candidates=items,checks=[dict(check=l,passed=ok,details=d) for l,ok,d in report["checks"]])
+    canonical=json.dumps(record,sort_keys=True,separators=(",",":"),allow_nan=False)
+    record["content_sha256"]=hashlib.sha256(canonical.encode()).hexdigest()
+    return json.dumps(record,indent=2,sort_keys=True,allow_nan=False)
+
+
+def show_strategy_preparation(main_snapshot,credentials):
+    with st.expander("Step 18 · Quote-backed strategy order preparation (REVIEW ONLY)",expanded=False):
+        st.caption("Fresh Alpaca bid/ask · calculated buy sizes · Step 7 and Step 14 risk checks. No order submission, funds reservation, database writes or automated execution. Step 17 STOP remains unchanged.")
+        mode=st.radio("Preparation source",PREP_MODES,key="alpaca_preparation_mode")
+        symbol=None; budget=None
+        if mode==PREP_MODES[0]:
+            a,b=st.columns(2)
+            with a:
+                symbol=st.selectbox("Synthetic test asset",STRATEGY_CORE,index=STRATEGY_CORE.index("ETH/USD"),key="alpaca_preparation_asset")
+            with b:
+                budget=st.number_input("Test USD budget (before buffer)",min_value=1.,max_value=1000.,value=100.,step=25.,format="%.2f",key="alpaca_preparation_budget")
+            st.caption("TEST ONLY · ignores trading signals; fixed 10% Macro / 10% Swing envelopes. No additions to existing positions.")
+        else:
+            st.caption("Run Step 15 first. Re-evaluates its saved research sources and original future target against fresh broker state. No historical-price fallback; an equity candidate must also pass the regular-session clock.")
+        clicked=st.button("Prepare quote-backed review (no orders)",use_container_width=True,key="alpaca_preparation_run")
+        planner=st.session_state.get(PLANNER_STATE)
+        report=st.session_state.get(PREPARATION_STATE)
+        now=datetime.now(timezone.utc)
+        if report is not None:
+            receipt=st.session_state.get(RECEIPT_STATE)
+            control=st.session_state.get(CONTROL_STATE)
+            control_revision=control.get("state",{}).get("revision") if isinstance(control,dict) else None
+            invalid=(report.get("binding")!=account_binding(credentials) or report.get("mode")!=mode
+                     or (mode==PREP_MODES[0] and report.get("inputs")!=(symbol,planner_number(budget)))
+                     or (mode==PREP_MODES[1] and (not isinstance(planner,dict) or report.get("planner_started")!=planner.get("started")))
+                     or (isinstance(control_revision,int) and control_revision>report["control_revision"])
+                     or any(isinstance(stamp,datetime) and stamp>=report["started"] for stamp in
+                            (main_snapshot.get("finished_utc"),receipt.get("created_utc") if isinstance(receipt,dict) else None)))
+            if invalid:
+                st.session_state.pop(PREPARATION_STATE,None);report=None
+        if clicked:
+            st.session_state.pop(PREPARATION_STATE,None);report=None
+            try:
+                with st.spinner("Reading market quotes, fresh paper balances and persistent test controls…"):
+                    report=load_preparation(credentials,mode,symbol,budget,planner)
+                st.session_state[PREPARATION_STATE]=report
+            except (PaperReadError,PreparationBlocked) as exc:
+                # Only explicit user-safe errors from our own validators or broker GET wrapper.
+                st.warning(str(exc))
+            except Exception:
+                st.error("Preparation data or persistent controls unavailable. Nothing was submitted or saved.")
+        if report is None:
+            st.info("Select a source and prepare a fresh review. The synthetic mode tests the infrastructure without trading.")
+            return
+        expired=datetime.now(timezone.utc)>=report["expires"]
+        status="EXPIRED" if expired else report["status"]
+        passed=status=="REVIEW PASS"
+        a,b,c,d=st.columns(4)
+        card(a,"Preparation status",status,GREEN if passed else RED if status in ("BLOCK","EXPIRED") else GRAY,"Never an order approval")
+        card(b,"Reviewable drafts",str(len(report["rows"]) if passed else 0),BLUE,"All-or-nothing batch")
+        card(c,"Hypothetical buy value",dec_money(report["total"]) if passed else "—",PURPLE,"Before fees")
+        card(d,"Strategy execution","DISABLED",GRAY,"No route from this review")
+        st.caption(f"Prepared {report['prepared']:%Y-%m-%d %H:%M:%S} UTC · review deadline {report['expires']:%H:%M:%S} UTC · "
+                   f"Step 17 read-only state {report['control_mode']} / revision {report['control_revision']}. Expiry checked on interaction; no continuous monitoring.")
+        if expired:
+            st.warning("Review expired. Prepare again; previous calculations are not current.")
+            return
+        if report["rows"]:
+            st.markdown("**Broker quote & calculated size**")
+            analytics_table([{"Sleeve":r["sleeve"],"Asset":r["symbol"],"Feed":r["quote"]["feed"] if r["quote"] else "Unavailable",
+                              "Quote UTC":r["quote"]["timestamp"].isoformat() if r["quote"] else None,
+                              "Bid":dec_text(r["quote"]["bid"]) if r["quote"] else None,"Ask":dec_text(r["quote"]["ask"]) if r["quote"] else None,
+                              "Spread %":f"{r['spread']:.4f}%" if r["spread"] is not None else None,
+                              "Budget":dec_money(r["budget"]),"Reference price":dec_text(r["price"]) if passed else None,
+                              "Calculated units":dec_text(r["quantity"]) if passed else None,
+                              "Hypothetical value":dec_money(r["value"]) if passed else None}
+                             for r in report["rows"]])
+        if passed:
+            st.success("Quote and portfolio checks passed · REVIEW ONLY · no orders sent.")
+            st.markdown("**Non-executable review records**")
+            analytics_table([{"Review ID":prep_review_id(report,r),"Asset":r["symbol"],
+                              "Source origin":report["evidence"][r["symbol"]]["origin"],
+                              "Research evidence":report["evidence"][r["symbol"]].get("signal") or "V1 / V2 BUY agreement",
+                              "Original target UTC":report["evidence"][r["symbol"]].get("target_open")}
+                             for r in report["rows"]])
+            st.download_button("Export non-executable review JSON",data=prep_audit(report),file_name="strategy_preparation_review.json",
+                               mime="application/json",key="alpaca_preparation_export")
+            st.caption("Export contains source evidence, quote, calculations, policy results and a content hash. Session-local only; not a durable ledger, signature or submission authorization.")
+        elif status=="BLOCK":
+            st.warning("At least one check blocked the entire review. No drafts approved and no orders sent.")
+            st.caption("Blocked checks: "+", ".join(label for label,ok,_ in report["checks"] if not ok))
+        else:
+            st.info("No qualifying Step 15 buy candidate. No quote-based trade draft created.")
+        st.markdown("**Preparation checks**")
+        analytics_table([{"Check":label,"Result":"PASS" if ok else "BLOCK","Details":detail} for label,ok,detail in report["checks"]])
+        st.caption("US crypto and IEX quotes are feed-specific, not consolidated prices or fill guarantees. Test limits: quote under 60 seconds old; spread ≤0.5% equities / 1% crypto; size no larger than displayed ask; ask rounded down; cash-only, no existing-position additions. Step 18 never creates a broker client order ID or sends an order.")
+
+
+
 def show_snapshot(snapshot, credentials=None):
     account = snapshot["account"]
     currency = text(account.get("currency"), "")
@@ -4304,6 +4669,7 @@ def show_snapshot(snapshot, credentials=None):
         show_research_planner(snapshot, credentials)
         show_order_journal(snapshot, credentials)
         show_strategy_control(snapshot, credentials)
+        show_strategy_preparation(snapshot, credentials)
         show_portfolio_analytics(credentials)
         show_order_preview(credentials)
         show_order_status_lookup(credentials)
@@ -4407,6 +4773,7 @@ def main():
         st.session_state.pop(STRATEGY_REVIEW_STATE, None)
         st.session_state.pop(JOURNAL_STATE, None)
         st.session_state.pop(CONTROL_STATE, None)
+        st.session_state.pop(PREPARATION_STATE, None)
         # Refresh consumes a prepared draft; new preview required.
         st.session_state.pop(DRAFT_STATE, None)
         # Never leave an earlier snapshot visible as though it were the latest one.
