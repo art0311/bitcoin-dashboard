@@ -1,10 +1,11 @@
-"""Phase 11 Steps 6–18 — paper trading desk with optional manual paper LIMIT orders.
+"""Phase 11 Steps 6–19 — paper trading desk with optional manual paper LIMIT orders.
 
 GET-only by default; one tightly gated POST route to the fixed PAPER origin.
 No live orders, cancellations or automated submissions. Step 16 explicitly saves
 verified terminal manual paper order records to a separate Supabase journal.
 Step 17 exercises persistent non-executable strategy control reservations only.
 Step 18 adds quote-backed non-executable preparation, with no writes.
+Step 19 explicitly records confirmed non-executable review intents in Supabase.
 Snapshots are session-local. Keep the app private and use a separate desk passphrase.
 """
 from __future__ import annotations
@@ -250,6 +251,8 @@ def clear_desk():
     st.session_state.pop(JOURNAL_STATE, None)
     st.session_state.pop(CONTROL_STATE, None)
     st.session_state.pop(PREPARATION_STATE, None)
+    st.session_state.pop(INTENT_STATE, None)
+    st.session_state.pop(INTENT_ATTEMPT, None)
 
 
 def fingerprint(access_token):
@@ -4627,6 +4630,436 @@ def show_strategy_preparation(main_snapshot,credentials):
 
 
 
+# Step 19 — explicit, immutable Supabase capture of NON-EXECUTABLE reviews.
+INTENT_STATE = "_alpaca_strategy_intent_journal"
+INTENT_ATTEMPT = "_alpaca_strategy_intent_attempt"
+INTENT_BATCH_RE = re.compile(r"p11s19[tr]-[0-9a-f]{64}\Z")
+INTENT_CODES = {"RECORDED","ALREADY_RECORDED","DUPLICATE_SLOT","CONFLICT","CONTROL_CHANGED",
+                "CONTROL_UNINITIALIZED","EXPIRED","INVALID_REVIEW","INVALID_RECHECK"}
+
+
+class IntentBlocked(ValueError):
+    """User-safe pre-write failure."""
+
+
+def intent_number(value):
+    if not isinstance(value,str) or not re.fullmatch(r"[0-9]{1,13}(?:\.[0-9]{1,24})?",value):
+        raise ValueError("Invalid intent decimal")
+    d=Decimal(value)
+    if not d.is_finite() or d<=0:
+        raise ValueError("Invalid positive intent decimal")
+    return d
+
+
+def intent_candidate(candidate,scope,prepared,expires):
+    """Validate the journal identity and the redacted non-executable numbers."""
+    if (not isinstance(candidate,dict) or set(candidate)!={"review_id","sleeve","asset","research","quote",
+        "test_budget","reference_price","calculated_units","hypothetical_value"}):
+        raise ValueError("Invalid candidate record")
+    symbol,sleeve=candidate["asset"],candidate["sleeve"]
+    if not ((sleeve=="Macro BTC" and symbol=="BTC/USD") or (sleeve=="Swing" and symbol in CONTROL_SWING)):
+        raise ValueError("Invalid intent sleeve")
+    evidence=candidate["research"]
+    if not isinstance(evidence,dict): raise ValueError("Invalid source evidence")
+    origin=date.fromisoformat(evidence["origin"])
+    if scope=="TEST_ONLY":
+        if (set(evidence)!={"origin","signal"} or evidence["signal"]!="SYNTHETIC TEST · no strategy signal" or origin!=prepared.date()):
+            raise ValueError("Invalid synthetic source")
+        day=origin
+    elif sleeve=="Macro BTC":
+        if (set(evidence)!={"origin","signal","intent"} or
+            (evidence["signal"],evidence["intent"]) not in (("ACCUMULATION ZONE","ACCUMULATION REVIEW"),("RECOVERY SETUP","RECOVERY REVIEW")) or
+            origin!=prepared.date()-timedelta(days=1) or expires>datetime.combine(prepared.date()+timedelta(days=1),datetime.min.time(),timezone.utc)):
+            raise ValueError("Invalid macro source")
+        day=origin
+    else:
+        target=utc_stamp(evidence.get("target_open")); issued=utc_stamp(evidence.get("issued"))
+        if (set(evidence)!={"origin","target_open","issued","v1","score","v2","regime"} or target is None or issued is None
+            or not origin<target.date() or not issued<=prepared or expires>target-timedelta(seconds=30)
+            or evidence["v1"]!="BUY" or evidence["v2"]!="BUY" or evidence["score"] not in (60,80,100)
+            or evidence["regime"] not in ("Bullish","Recovery")):
+            raise ValueError("Invalid swing source")
+        day=target.date()
+    tag="t" if scope=="TEST_ONLY" else "r"
+    code="m" if sleeve=="Macro BTC" else "s"
+    expected=f"p11s18{tag}-{code}-{day:%Y%m%d}-{symbol.lower().replace('/','')}"
+    if candidate["review_id"]!=expected:
+        raise ValueError("Invalid review identity")
+    q=candidate["quote"]
+    if not isinstance(q,dict) or set(q)!={"symbol","feed","timestamp","bid","ask","bid_size","ask_size"}:
+        raise ValueError("Invalid quote evidence")
+    raw={"t":q["timestamp"],"bp":q["bid"],"ap":q["ask"],"bs":q["bid_size"],"as":q["ask_size"]}
+    clean=normalize_market_quote(symbol,{"quotes":{symbol:raw}} if "/" in symbol else {"symbol":symbol,"quote":raw})
+    if (q["symbol"]!=symbol or q["feed"]!=clean["feed"] or not prep_current_time(clean["timestamp"],prepared)
+        or expires>clean["timestamp"]+QUOTE_TTL):
+        raise ValueError("Invalid quote chronology")
+    budget,price,qty,value=(intent_number(candidate[k]) for k in ("test_budget","reference_price","calculated_units","hypothetical_value"))
+    with localcontext() as ctx:
+        ctx.prec=60
+        spread=(clean["ask"]-clean["bid"])/((clean["ask"]+clean["bid"])/2)
+        if not (budget<=1000 and budget==budget.quantize(Decimal("0.01")) and 1<=value<=budget and value==price*qty
+                and clean["bid"]<=price<=clean["ask"] and qty<=clean["ask_size"]
+                and spread<=(Decimal("0.01") if "/" in symbol else Decimal("0.005"))
+                and ("/" in symbol or qty==qty.to_integral_value())):
+            raise ValueError("Invalid sizing evidence")
+    return day
+
+
+def intent_validate_check_dicts(checks,limit=200):
+    if (not isinstance(checks,list) or not 1<=len(checks)<=limit or
+        any(not isinstance(c,dict) or set(c)!={"check","passed","details"} or c["passed"] is not True
+            or not isinstance(c["check"],str) or not 1<=len(c["check"])<=200
+            or not isinstance(c["details"],str) or len(c["details"])>1000 for c in checks)):
+        raise ValueError("Invalid passed check evidence")
+
+
+def intent_validate_review(audit):
+    if (not isinstance(audit,dict) or set(audit)!={"schema","purpose","mode","prepared_utc","expires_utc","control_mode",
+        "control_revision","strategy_execution","candidates","checks","content_sha256"}
+        or audit["schema"]!="p11s18-review-v1" or audit["purpose"]!="NON_EXECUTABLE_RESEARCH_ONLY"
+        or audit["strategy_execution"]!="DISABLED" or audit["control_mode"]!="STOPPED"
+        or audit["mode"] not in PREP_MODES or type(audit["control_revision"]) is not int or audit["control_revision"]<0
+        or not isinstance(audit["content_sha256"],str) or not JOURNAL_REF.fullmatch(audit["content_sha256"])):
+        raise ValueError("Invalid review record")
+    scope="TEST_ONLY" if audit["mode"]==PREP_MODES[0] else "RESEARCH_ONLY"
+    prepared,expires=utc_stamp(audit["prepared_utc"]),utc_stamp(audit["expires_utc"])
+    if prepared is None or expires is None or not prepared<expires<=prepared+QUOTE_TTL:
+        raise ValueError("Invalid review deadline")
+    rows=audit["candidates"]
+    if not isinstance(rows,list) or not 1<=len(rows)<=(1 if scope=="TEST_ONLY" else 4):
+        raise ValueError("Invalid review batch size")
+    for r in rows: intent_candidate(r,scope,prepared,expires)
+    if (len({r["review_id"] for r in rows})!=len(rows) or len({r["asset"] for r in rows})!=len(rows)
+        or sum(r["sleeve"]=="Macro BTC" for r in rows)>1 or sum(r["sleeve"]=="Swing" for r in rows)>3):
+        raise ValueError("Invalid review batch identity")
+    intent_validate_check_dicts(audit["checks"])
+    canonical=json.dumps({k:v for k,v in audit.items() if k!="content_sha256"},sort_keys=True,separators=(",",":"),allow_nan=False)
+    if hashlib.sha256(canonical.encode()).hexdigest()!=audit["content_sha256"] or len(canonical.encode())>100000:
+        raise ValueError("Review content integrity check failed")
+    bid=f"p11s19{'t' if scope=='TEST_ONLY' else 'r'}-{audit['content_sha256']}"
+    return bid,scope,prepared,expires
+
+
+def intent_review_preview(report,credentials,now):
+    if (not journal_access(credentials) or not isinstance(report,dict) or report.get("binding")!=account_binding(credentials)
+        or report.get("status")!="REVIEW PASS" or report.get("control_mode")!="STOPPED" or not prep_checks_pass(report.get("checks",[]))):
+        raise IntentBlocked("Prepare a passing Step 18 review with Step 17 STOPPED before recording an intent.")
+    try:
+        audit=json.loads(prep_audit(report))
+        bid,scope,prepared,expires=intent_validate_review(audit)
+        if not prepared<=now<expires:
+            raise IntentBlocked("Step 18 review expired. Prepare a fresh review; no database write attempted.")
+        return dict(audit=audit,batch_id=bid,scope=scope,prepared=prepared,expires=expires)
+    except IntentBlocked: raise
+    except Exception:
+        raise IntentBlocked("Step 18 review evidence could not be validated; no database write attempted.") from None
+
+
+def intent_check_payload(check):
+    return [dict(check=str(label),passed=ok,details=str(detail)) for label,ok,detail in check]
+
+
+def intent_validate_capture_checks(payload,prepared,expires):
+    if (not isinstance(payload,dict) or set(payload)!={"schema","macro_pct","snapshot_started_utc","snapshot_finished_utc","checks"}
+        or payload["schema"]!="p11s19-capture-checks-v1"):
+        raise ValueError("Invalid capture checks")
+    pct=decimal_number(payload["macro_pct"])
+    start,end=utc_stamp(payload["snapshot_started_utc"]),utc_stamp(payload["snapshot_finished_utc"])
+    if pct is None or pct!=pct.to_integral_value() or not 0<=pct<=20 or start is None or end is None or not prepared<=start<=end<expires:
+        raise ValueError("Invalid capture check chronology")
+    intent_validate_check_dicts(payload["checks"])
+    if len(json.dumps(payload,allow_nan=False).encode())>50000:
+        raise ValueError("Capture evidence too large")
+
+
+def intent_validate_read(raw,ref,requested=None):
+    if (not isinstance(raw,dict) or raw.get("account_ref")!=ref or not JOURNAL_REF.fullmatch(ref)
+        or set(raw)!={"account_ref","server_now","totals","recent","lookup"}):
+        raise ValueError("Wrong journal account scope")
+    now=utc_stamp(raw["server_now"])
+    if now is None: raise ValueError("Journal clock unavailable")
+    totals,recent=raw["totals"],raw["recent"]
+    if (not isinstance(totals,dict) or set(totals)!={"test","research","unexpired","expired"}
+        or any(type(v) is not int or v<0 for v in totals.values()) or totals["test"]+totals["research"]!=totals["unexpired"]+totals["expired"]
+        or not isinstance(recent,list) or len(recent)!=min(50,totals["test"]+totals["research"])):
+        raise ValueError("Invalid journal totals")
+    seen=set()
+    for r in recent:
+        if not isinstance(r,dict) or set(r)!={"review_id","batch_id","scope","sleeve","symbol","slot_day","candidate",
+                                               "prepared_at","recorded_at","expires_at","control_revision","status"}:
+            raise ValueError("Invalid journal history")
+        prepared,recorded,expires=(utc_stamp(r[k]) for k in ("prepared_at","recorded_at","expires_at"))
+        if (prepared is None or recorded is None or expires is None or not prepared<=recorded<expires<=prepared+QUOTE_TTL
+            or recorded>now or r["scope"] not in ("TEST_ONLY","RESEARCH_ONLY")
+            or not isinstance(r["batch_id"],str) or not INTENT_BATCH_RE.fullmatch(r["batch_id"])
+            or (r["batch_id"][6]=="t")!=(r["scope"]=="TEST_ONLY")
+            or type(r["control_revision"]) is not int or r["control_revision"]<0):
+            raise ValueError("Invalid journal chronology")
+        c=r["candidate"]
+        day=intent_candidate(c,r["scope"],prepared,expires)
+        if (r["review_id"]!=c["review_id"] or r["review_id"] in seen
+            or r["sleeve"]!=c["sleeve"] or r["symbol"]!=c["asset"] or str(day)!=r["slot_day"]
+            or r["status"]!=("EXPIRED" if expires<=now else "RECORDED")):
+            raise ValueError("Inconsistent journal slot")
+        seen.add(r["review_id"])
+    lookup=raw["lookup"]
+    if lookup is not None:
+        if (not isinstance(lookup,dict) or set(lookup)!={"batch_id","scope","purpose","prepared_at","recorded_at","expires_at",
+                 "control_revision","review","capture_checks","status"} or lookup["batch_id"]!=requested):
+            raise ValueError("Unexpected batch lookup")
+        bid,scope,prepared,expires=intent_validate_review(lookup["review"])
+        recorded=utc_stamp(lookup["recorded_at"])
+        if (bid!=lookup["batch_id"] or scope!=lookup["scope"] or lookup["purpose"]!="NON_EXECUTABLE_RESEARCH_ONLY"
+            or prepared!=utc_stamp(lookup["prepared_at"]) or expires!=utc_stamp(lookup["expires_at"])
+            or recorded is None or not prepared<=recorded<expires or recorded>now
+            or lookup["status"]!=("EXPIRED" if expires<=now else "RECORDED")
+            or lookup["control_revision"]!=lookup["review"]["control_revision"]):
+            raise ValueError("Inconsistent batch lookup")
+        intent_validate_capture_checks(lookup["capture_checks"],prepared,expires)
+    return raw
+
+
+class StrategyIntentDB:
+    """Exactly two scoped journal RPCs. No trading calls or control transitions."""
+    def __init__(self):
+        from strategy_shadow_core import Ledger
+        cfg=Ledger(journal_secret("SUPABASE_URL"),
+                   journal_secret("STRATEGY_SHADOW_SUPABASE_KEY") or journal_secret("SUPABASE_KEY"))
+        self.base=cfg.base+"rpc/"
+        self.headers=cfg.headers
+
+    def _rpc(self,name,body):
+        if name not in ("strategy_intent_read","strategy_intent_capture"):
+            raise ValueError("Unknown intent RPC")
+        try:
+            url=self.base+name
+            data=json.dumps(body,allow_nan=False,separators=(",",":")).encode()
+            request=Request(url,headers=self.headers,method="POST",data=data)
+            with build_opener(NoRedirect()).open(request,timeout=15) as response:
+                if response.geturl()!=url: raise ValueError("Unexpected journal response URL")
+                raw=response.read(MAX_RESPONSE_BYTES+1)
+            if len(raw)>MAX_RESPONSE_BYTES: raise ValueError("Journal response too large")
+            result=json.loads(raw)
+            if not isinstance(result,dict): raise ValueError("Invalid journal response")
+            return result
+        except Exception:
+            raise RuntimeError("Intent journal RPC not confirmed; no automatic retry.") from None
+
+    def read(self,ref,batch_id=None):
+        if not isinstance(ref,str) or not JOURNAL_REF.fullmatch(ref) or (batch_id is not None and
+            (not isinstance(batch_id,str) or not INTENT_BATCH_RE.fullmatch(batch_id))):
+            raise ValueError("Invalid journal scope")
+        return intent_validate_read(self._rpc("strategy_intent_read",{"p_account_ref":ref,"p_batch_id":batch_id}),ref,batch_id)
+
+    def capture(self,ref,audit,checks):
+        if not isinstance(ref,str) or not JOURNAL_REF.fullmatch(ref):
+            raise ValueError("Invalid journal scope")
+        bid,_,prepared,expires=intent_validate_review(audit)
+        intent_validate_capture_checks(checks,prepared,expires)
+        raw=self._rpc("strategy_intent_capture",{"p_account_ref":ref,"p_review":audit,"p_capture_checks":checks})
+        code=raw.get("code");returned=raw.get("batch_id")
+        if (code not in INTENT_CODES or
+            (code in ("RECORDED","ALREADY_RECORDED","CONFLICT") and returned!=bid) or
+            (code=="DUPLICATE_SLOT" and (not isinstance(returned,str) or not INTENT_BATCH_RE.fullmatch(returned))) or
+            (code not in ("RECORDED","ALREADY_RECORDED","CONFLICT","DUPLICATE_SLOT") and returned is not None)):
+            raise RuntimeError("Unrecognized intent capture response; verify journal.")
+        return raw
+
+
+def load_intent_journal(credentials,batch_id=None,db=None):
+    if not journal_access(credentials): raise IntentBlocked("Unlock the paper desk first.")
+    db=db if db is not None else StrategyIntentDB()
+    ref=read_paper("journal_identity",*credentials)
+    data=db.read(ref,batch_id)
+    if not journal_access(credentials) or read_paper("journal_identity",*credentials)!=ref:
+        raise IntentBlocked("Paper account identity or desk access changed.")
+    return dict(binding=account_binding(credentials),read_at=datetime.now(timezone.utc),data=data,requested=batch_id)
+
+
+def capture_intent_review(report,planner,credentials,confirmed,db=None,controls=None):
+    """Explicit DB-only capture after new GET risk checks and server-side control lock."""
+    if confirmed is not True:
+        raise IntentBlocked("Confirm the exact current review before recording.")
+    approval=intent_review_preview(report,credentials,datetime.now(timezone.utc))
+    audit=approval["audit"];candidate_rows=audit["candidates"];bid=approval["batch_id"]
+    db=db if db is not None else StrategyIntentDB()
+    controls=controls if controls is not None else StrategyControlDB()
+    ref=read_paper("journal_identity",*credentials)
+    state=controls.read(ref)
+    if state["mode"]!="STOPPED" or state["active"] or state["revision"]!=audit["control_revision"]:
+        raise IntentBlocked("Step 17 control changed or a test is unresolved. Stop and prepare a new review.")
+    snapshot=read_portfolio_risk_snapshot(credentials)
+    assets={c["asset"]:read_paper("asset",*credentials,symbol=c["asset"]) for c in candidate_rows}
+    clock=read_paper("clock",*credentials) if any("/" not in c["asset"] for c in candidate_rows) else None
+    if read_paper("journal_identity",*credentials)!=ref or not journal_access(credentials):
+        raise IntentBlocked("Paper account identity or access changed; no write attempted.")
+    now=datetime.now(timezone.utc)
+    if not approval["prepared"]<=snapshot["started"]<=snapshot["finished"]<=now<approval["expires"]:
+        raise IntentBlocked("Review expired during fresh account reads. Prepare again.")
+    pct=report["risk"]["macro_pct"]
+    requested=[(c["sleeve"],c["asset"],intent_number(c["test_budget"])) for c in candidate_rows]
+    with localcontext() as ctx:
+        ctx.prec=60
+        rounded=[(c["sleeve"],c["asset"],intent_number(c["hypothetical_value"]).quantize(Decimal("0.01"),rounding=ROUND_CEILING)) for c in candidate_rows]
+    checks=[]
+    for title,proposals in (("Requested budgets",requested),("Rounded notionals",rounded)):
+        assessed=portfolio_risk_review(snapshot,pct,proposals,now)
+        checks.extend((title+" · "+label,ok,detail) for label,ok,detail in assessed["checks"])
+    for c in candidate_rows:
+        sym=c["asset"]
+        price,qty,value=(intent_number(c[k]) for k in ("reference_price","calculated_units","hypothetical_value"))
+        tested=evaluate_preview(sym,"buy","quantity",price,qty,snapshot["account"],snapshot["positions"],snapshot["pending"],assets[sym])
+        checks.extend((sym+" · "+label,ok,detail) for label,ok,detail in tested["checks"])
+        checks.append((sym+" · exact sizing and no holding",tested["held_qty"]==0 and tested["quantity"]==qty and tested["value"]==value,
+                       "Original calculated units, value and no existing position must still pass."))
+        checks.append((sym+" · recorded quote freshness",prep_current_time(utc_stamp(c["quote"]["timestamp"]),now),
+                       "Original quote must remain within its review lifetime; no stale repricing."))
+        if "/" not in sym:
+            checks.append((sym+" · regular market session",prep_clock_ok(clock,now),"Fresh regular-session clock must remain open."))
+    if approval["scope"]=="RESEARCH_ONLY":
+        try:
+            if planner["started"]!=report["planner_started"]: raise ValueError("Changed source")
+            plan=prep_source_plan(planner,snapshot,credentials,now)
+            if plan["proposals"]!=requested or prep_source_evidence(plan,requested)!={c["asset"]:c["research"] for c in candidate_rows}:
+                raise ValueError("Changed candidates")
+        except Exception:
+            raise IntentBlocked("Step 15 source eligibility or candidate set changed. Prepare a fresh review.") from None
+        checks.append(("Step 15 sources","RESEARCH_ONLY"==approval["scope"],"Original candidate set and source identities revalidated."))
+    if not prep_checks_pass(checks):
+        raise IntentBlocked("Capture recheck blocked: "+", ".join(l for l,ok,_ in checks if not ok)+". No write attempted.")
+    payload=dict(schema="p11s19-capture-checks-v1",macro_pct=dec_text(pct),
+                 snapshot_started_utc=snapshot["started"].isoformat(),snapshot_finished_utc=snapshot["finished"].isoformat(),
+                 checks=intent_check_payload(checks))
+    intent_validate_capture_checks(payload,approval["prepared"],approval["expires"])
+    if datetime.now(timezone.utc)>=approval["expires"] or not journal_access(credentials):
+        raise IntentBlocked("Approval deadline or desk access expired; no write attempted.")
+    # Record recovery ID BEFORE the one write. Never automatically retry a POST.
+    st.session_state[INTENT_ATTEMPT]=dict(binding=account_binding(credentials),batch_id=bid)
+    try:
+        result=db.capture(ref,audit,payload)
+    except Exception:
+        raise RuntimeError("Intent write outcome is unconfirmed. Use exact batch lookup; do not retry automatically.") from None
+    code=result["code"]; lookup=result.get("batch_id")
+    try:
+        data=db.read(ref,lookup)
+        if code in ("RECORDED","ALREADY_RECORDED"):
+            if not data["lookup"] or data["lookup"]["review"]!=audit:
+                raise ValueError("Stored evidence differs")
+        if code=="DUPLICATE_SLOT" and not data["lookup"]:
+            raise ValueError("Original slot not verified")
+        if read_paper("journal_identity",*credentials)!=ref or not journal_access(credentials):
+            raise ValueError("Scope changed")
+        return dict(binding=account_binding(credentials),read_at=datetime.now(timezone.utc),
+                    data=data,requested=lookup,result=code)
+    except Exception:
+        raise RuntimeError("Journal result not verified. Recover by exact batch lookup before taking further action.") from None
+
+
+INTENT_MESSAGES={
+    "RECORDED":"Saved and verified the complete non-executable batch in Supabase. No order sent.",
+    "ALREADY_RECORDED":"This exact review was already saved. Original capture preserved; no duplicate.",
+    "DUPLICATE_SLOT":"BLOCK · At least one source slot was already recorded. Entire new batch rejected; original preserved, including after expiry.",
+    "CONFLICT":"BLOCK · Conflicting evidence for this batch ID. No update allowed.",
+    "CONTROL_CHANGED":"BLOCK · Control revision changed, gate is not STOPPED or a test remains unresolved.",
+    "CONTROL_UNINITIALIZED":"BLOCK · Initialize Step 17 test controls first; Step 19 never creates or changes control state.",
+    "EXPIRED":"BLOCK · Database clock confirms the review expired. Prepare a new review.",
+    "INVALID_REVIEW":"BLOCK · Database rejected review evidence.",
+    "INVALID_RECHECK":"BLOCK · Database rejected capture recheck evidence."
+}
+
+
+def show_strategy_intent_journal(credentials):
+    with st.expander("Step 19 · Persistent strategy order intent journal (NO EXECUTION)",expanded=False):
+        st.caption("Append-only Supabase research journal. Record a complete passing Step 18 review with separate confirmation. "
+                   "Synthetic tests and research have separate permanent slot identities. No broker order ID, execution permit, position assignment or funds reservation.")
+        report=st.session_state.get(PREPARATION_STATE)
+        approval=None
+        if isinstance(report,dict):
+            try: approval=intent_review_preview(report,credentials,datetime.now(timezone.utc))
+            except IntentBlocked as exc: st.caption(str(exc))
+        if approval is None:
+            st.info("Prepare a fresh passing Step 18 review first, with Step 17 STOPPED. WAIT, blocked and expired reviews cannot be recorded.")
+        else:
+            st.markdown("**Current review available for permanent recording**")
+            st.caption(f"{approval['scope']} · {len(approval['audit']['candidates'])} candidate(s) · "
+                       f"record before {approval['expires']:%H:%M:%S} UTC. A prior slot can never be reused by refreshing a quote.")
+            analytics_table([{"Review ID":c["review_id"],"Sleeve":c["sleeve"],"Asset":c["asset"],
+                              "Reference price":c["reference_price"],"Calculated units":c["calculated_units"],
+                              "Hypothetical value":dec_money(intent_number(c["hypothetical_value"]))}
+                             for c in approval["audit"]["candidates"]])
+            st.code(approval["batch_id"],language=None)
+            confirmed=st.checkbox("I confirm recording this specific NON-EXECUTABLE review in Supabase.",
+                                 key="alpaca_intent_confirm_"+approval["batch_id"])
+            record=st.button("Record confirmed intent batch (no orders)",disabled=not confirmed,
+                             use_container_width=True,key="alpaca_intent_record")
+            if record:
+                st.session_state.pop(INTENT_STATE,None)
+                try:
+                    with st.spinner("Checking fresh paper balances, controls and immutable review evidence…"):
+                        saved=capture_intent_review(report,st.session_state.get(PLANNER_STATE),credentials,confirmed)
+                    st.session_state[INTENT_STATE]=saved
+                except (IntentBlocked,PaperReadError) as exc:
+                    st.warning(str(exc))
+                except Exception:
+                    st.error("Journal capture or verification unavailable. Check exact batch ID below before trying again. No broker order was sent.")
+        attempt=st.session_state.get(INTENT_ATTEMPT)
+        if isinstance(attempt,dict) and attempt.get("binding")==account_binding(credentials):
+            st.caption("Last attempted batch ID (for exact read-only recovery):")
+            st.code(attempt["batch_id"],language=None)
+        a,b=st.columns([2,1])
+        with a:
+            lookup=st.text_input("Optional exact batch ID to recover",value="",key="alpaca_intent_lookup").strip()
+        with b:
+            refresh=st.button("Load / refresh intent journal",use_container_width=True,key="alpaca_intent_load")
+        if refresh:
+            st.session_state.pop(INTENT_STATE,None)
+            if lookup and not INTENT_BATCH_RE.fullmatch(lookup):
+                st.warning("Enter the complete Step 19 batch ID or leave the field blank.")
+            else:
+                try:
+                    with st.spinner("Reading immutable journal and server-side expiration…"):
+                        st.session_state[INTENT_STATE]=load_intent_journal(credentials,lookup or None)
+                except Exception:
+                    st.error("Intent journal unavailable. Confirm the Step 19 SQL migration and existing Supabase credentials.")
+        saved=st.session_state.get(INTENT_STATE)
+        if not isinstance(saved,dict) or saved.get("binding")!=account_binding(credentials):
+            st.caption("Load the account-scoped journal to see its history.")
+            return
+        data=saved["data"]; totals=data["totals"]
+        if saved.get("result"):
+            code=saved["result"];message=INTENT_MESSAGES.get(code,"Unknown result; refresh the journal.")
+            if code in ("RECORDED","ALREADY_RECORDED"): st.success(message)
+            else: st.warning(message)
+        # Server expiration as-of read; locally age historical RECORDED rows as
+        # interactions continue. Never present cached counts as current authority.
+        st.caption(f"Journal read {saved['read_at']:%Y-%m-%d %H:%M:%S} UTC · server as-of {data['server_now']}. "
+                   "Refresh for current counts; expiry is not an execution state.")
+        a,b,c,d=st.columns(4)
+        card(a,"Recorded TEST intents",str(totals["test"]),BLUE,"Never executable")
+        card(b,"Recorded research intents",str(totals["research"]),PURPLE,"Never executable")
+        card(c,"Expired at last read",str(totals["expired"]),GRAY,f"{totals['unexpired']} unexpired at that read")
+        card(d,"Strategy execution","DISABLED",GRAY,"No order route")
+        if data["recent"]:
+            now=datetime.now(timezone.utc)
+            analytics_table([{"Review ID":r["review_id"],"Batch ID":r["batch_id"],"Scope":r["scope"],"Sleeve":r["sleeve"],
+                              "Asset":r["symbol"],"Slot day":r["slot_day"],"Reference":r["candidate"]["reference_price"],
+                              "Units":r["candidate"]["calculated_units"],"Value":dec_money(intent_number(r["candidate"]["hypothetical_value"])),
+                              "Recorded UTC":r["recorded_at"],"Expires UTC":r["expires_at"],
+                              "Status":"EXPIRED" if r["status"]=="EXPIRED" or utc_stamp(r["expires_at"])<=now else "RECORDED"}
+                             for r in data["recent"]])
+        else: st.info("No saved strategy intent slots yet.")
+        if saved.get("requested"):
+            found=data["lookup"]
+            if found:
+                st.success("Exact batch located in Supabase. Original evidence is immutable.")
+                if st.checkbox("Show saved source, quote and policy evidence",key="alpaca_intent_evidence_"+found["batch_id"]):
+                    st.json({"review":found["review"],"capture_checks":found["capture_checks"],
+                             "recorded_at":found["recorded_at"],"expires_at":found["expires_at"]})
+            else: st.warning("No record found for that batch in this paper account as of the read. Do not infer an uncertain write failed solely from absence.")
+        st.caption("Latest 50 slots shown. RECORDED means saved before deadline, not permission to execute. EXPIRED is derived, not a deletion; no automatic reactivation, submission, cancellation or retry.")
+
+
+
 def show_snapshot(snapshot, credentials=None):
     account = snapshot["account"]
     currency = text(account.get("currency"), "")
@@ -4670,6 +5103,7 @@ def show_snapshot(snapshot, credentials=None):
         show_order_journal(snapshot, credentials)
         show_strategy_control(snapshot, credentials)
         show_strategy_preparation(snapshot, credentials)
+        show_strategy_intent_journal(credentials)
         show_portfolio_analytics(credentials)
         show_order_preview(credentials)
         show_order_status_lookup(credentials)
@@ -4774,6 +5208,7 @@ def main():
         st.session_state.pop(JOURNAL_STATE, None)
         st.session_state.pop(CONTROL_STATE, None)
         st.session_state.pop(PREPARATION_STATE, None)
+        st.session_state.pop(INTENT_STATE, None)
         # Refresh consumes a prepared draft; new preview required.
         st.session_state.pop(DRAFT_STATE, None)
         # Never leave an earlier snapshot visible as though it were the latest one.
