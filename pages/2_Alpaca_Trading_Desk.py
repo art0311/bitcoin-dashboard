@@ -1,4 +1,4 @@
-"""Phase 11 Steps 6–21 — paper trading desk with optional manual paper LIMIT orders.
+"""Phase 11 Steps 6–22 — paper trading desk with optional manual paper LIMIT orders.
 
 GET-only by default; separately gated POST routes to the fixed PAPER origin.
 No live orders, cancellations or automated submissions. Step 16 explicitly saves
@@ -8,6 +8,7 @@ Step 18 adds quote-backed non-executable preparation, with no writes.
 Step 19 explicitly records confirmed non-executable review intents in Supabase.
 Step 20 rehearses persistent gateway reservations and simulated dispatch; no broker write.
 Step 21 tests one separately authorized supervised PAPER limit IOC order.
+Step 22 captures verified, immutable terminal orders, fills and fees; no ownership assignment.
 Snapshots are session-local. Keep the app private and use a separate desk passphrase.
 """
 from __future__ import annotations
@@ -259,6 +260,7 @@ def clear_desk():
     st.session_state.pop(GATEWAY_ATTEMPT, None)
     st.session_state.pop(SUP21_STATE, None)
     st.session_state.pop(SUP21_DRAFT, None)
+    st.session_state.pop(FILL_AUDIT_STATE, None)
 
 
 def fingerprint(access_token):
@@ -6071,6 +6073,488 @@ def show_supervised_execution(credentials):
 
 
 
+# Step 22: terminal broker execution and fee evidence; no ownership mutation or order transport.
+FILL_AUDIT_STATE="_alpaca_fill_ownership_audit"
+FILL_AUDIT_MAX=500
+FILL_AUDIT_SOURCE_MAX=50
+FILL_ORDER_KEYS={"order_id","client_order_id","provenance","symbol","side","type","time_in_force","status","qty","filled_qty",
+                 "filled_avg_price","limit_price","submitted_at","filled_at"}
+FILL_EVENT_KEYS={"activity_id","order_id","symbol","side","qty","price","type","transaction_utc"}
+FILL_FEE_KEYS={"activity_id","activity_type","date","symbol","status","qty","net_amount","price"}
+FILL_PROVENANCE=("MANUAL_STEP8","SUPERVISED_TEST")
+
+
+class FillAuditBlocked(ValueError):
+    """Safe operator message; no broker order mutation."""
+
+
+def fill_audit_flags_off():
+    for key in ("ALPACA_PAPER_MANUAL_EXECUTION", "ALPACA_PAPER_SUPERVISED_EXECUTION"):
+        value=os.environ.get(key)
+        if value is None:
+            try:value=st.secrets.get(key)
+            except Exception:value=None
+        if value!="OFF":return False
+    return True
+
+
+def fill_audit_num(v,positive=False,optional=False):
+    if v is None and optional:return None
+    d=decimal_number(v)
+    if d is None or (positive and d<=0):raise ValueError("Invalid execution/fee decimal")
+    out=dec_text(d)
+    if abs(d)>Decimal("1000000000000") or not re.fullmatch(r"-?[0-9]{1,13}(\.[0-9]{1,12})?",out):raise ValueError("Execution/fee decimal exceeds audit bounds")
+    return out
+
+
+def fill_audit_order(raw,source,now):
+    """Normalize actual terminal order GET; source is immutable Step 16 or 21 evidence."""
+    if not isinstance(raw,dict) or not isinstance(source,dict):raise ValueError("Missing broker order")
+    oid=journal_uuid(raw.get("id"));cid=raw.get("client_order_id")
+    symbol=activity_symbol(raw.get("symbol"));side=raw.get("side");status=raw.get("status")
+    qty,filled,limit=(decimal_number(raw.get(k)) for k in ("qty","filled_qty","limit_price"))
+    average=decimal_number(raw.get("filled_avg_price"))
+    submitted=utc_stamp(raw.get("submitted_at"));filled_at=utc_stamp(raw.get("filled_at"))
+    if (symbol not in PREVIEW_ASSETS or side not in ("buy","sell") or status not in SUP21_TERMINAL
+        or raw.get("type")!="limit" or qty is None or qty<=0 or filled is None or not 0<=filled<=qty
+        or limit is None or limit<=0 or submitted is None or submitted>now or
+        (raw.get("filled_at") is not None and filled_at is None)
+        or (filled_at is not None and not submitted<=filled_at<=now)
+        or (status=="filled" and (qty!=filled or filled_at is None))
+        or (filled>0 and (average is None or average<=0))
+        or (filled==0 and raw.get("filled_avg_price") is not None and average!=0)):
+        raise ValueError("Terminal broker order facts invalid")
+    prov=source["provenance"]
+    if prov=="MANUAL_STEP8":
+        j=source["record"]
+        if (not valid_client_id(cid) or status!="filled" or oid!=j["order_id"] or cid!=j["client_order_id"]
+            or symbol!=j["symbol"] or side!=j["side"] or filled!=decimal_number(j["filled_qty"])
+            or average!=decimal_number(j["filled_avg_price"]) or submitted!=utc_stamp(j["submitted_at"])
+            or filled_at!=utc_stamp(j["filled_at"]) or raw.get("time_in_force")!=("gtc" if "/" in symbol else "day")):
+            raise ValueError("Step 16 source differs from exact broker order")
+    elif prov=="SUPERVISED_TEST":
+        j=source["record"];r=j["broker_record"]
+        if j["status"]!="TERMINAL" or oid!=r["order_id"] or cid!=j["client_order_id"] or not valid_supervised_id(cid):
+            raise ValueError("Step 21 source not terminal or identity mismatch")
+        matched=supervised_order_record(raw,j["payload"],utc_stamp(j["claimed_at"]),now)
+        # Only observed time is new; original terminal order evidence must match.
+        if {k:v for k,v in matched.items() if k!="observed_at"}!={k:v for k,v in r.items() if k!="observed_at"}:
+            raise ValueError("Step 21 terminal facts changed")
+    else:raise ValueError("Unsupported provenance")
+    return dict(order_id=oid,client_order_id=cid,provenance=prov,symbol=symbol,side=side,type="limit",
+        time_in_force=raw["time_in_force"],status=status,qty=fill_audit_num(qty,True),filled_qty=fill_audit_num(filled),
+        filled_avg_price=fill_audit_num(average,True) if filled else None,limit_price=fill_audit_num(limit,True),
+        submitted_at=submitted.isoformat(),filled_at=filled_at.isoformat() if filled_at else None)
+
+
+def fill_audit_exact_get(credentials,oid):
+    """GET only; canonical UUID path, fixed paper origin, no arbitrary URL."""
+    if not journal_access(credentials):raise FillAuditBlocked("Desk access expired.")
+    oid=journal_uuid(oid);url=PAPER_ORIGIN+"/v2/orders/"+oid
+    try:
+        req=Request(url,headers={"APCA-API-KEY-ID":credentials[0],"APCA-API-SECRET-KEY":credentials[1],
+            "Accept":"application/json"},method="GET")
+        with build_opener(NoRedirect()).open(req,timeout=TIMEOUT_SEC) as response:
+            if response.geturl()!=url:raise ValueError("Unexpected order URL")
+            raw=response.read(MAX_RESPONSE_BYTES+1)
+        if len(raw)>MAX_RESPONSE_BYTES:raise ValueError("Order response exceeds size bound")
+        value=json.loads(raw,parse_float=Decimal)
+        if not isinstance(value,dict) or journal_uuid(value.get("id"))!=oid:raise ValueError("Order identity mismatch")
+        return value
+    except HTTPError as exc:raise PaperReadError(f"Exact paper order GET failed (HTTP {exc.code}).") from None
+    except Exception:raise PaperReadError("Exact paper order GET unavailable or inconsistent.") from None
+
+
+def fill_audit_event(row,now):
+    if not isinstance(row,dict) or row.get("activity_type")!="FILL" or not valid_activity_token(row.get("id")):
+        raise ValueError("Invalid fill activity ID/type")
+    symbol=activity_symbol(row.get("symbol"));when=utc_stamp(row.get("transaction_time"))
+    if (symbol not in PREVIEW_ASSETS or row.get("side") not in ("buy","sell") or row.get("type") not in ("fill","partial_fill")
+        or when is None or when>now or when.year<2000):raise ValueError("Invalid fill activity facts")
+    return dict(activity_id=row["id"],order_id=journal_uuid(row.get("order_id")),symbol=symbol,side=row["side"],
+        qty=fill_audit_num(row.get("qty"),positive=True),price=fill_audit_num(row.get("price"),positive=True),
+        type=row["type"],transaction_utc=when.isoformat())
+
+
+def fill_audit_fee(row,now):
+    if not isinstance(row,dict) or row.get("activity_type") not in ("FEE","CFEE") or not valid_activity_token(row.get("id")):
+        raise ValueError("Invalid fee activity")
+    if not isinstance(row.get("status"),str) or row["status"].lower()!="executed":raise ValueError("Fee not confirmed posted")
+    day=date.fromisoformat(row["date"])
+    if not date(2000,1,1)<=day<=now.date():raise ValueError("Invalid fee posting date")
+    # Unknown symbol stays unallocated; don't infer a trade/order from date or amount.
+    raw=row.get("symbol")
+    if raw is not None and (not isinstance(raw,str) or len(raw)>32):raise ValueError("Invalid fee symbol")
+    qty,cash,price=(fill_audit_num(row.get(k),optional=True) for k in ("qty","net_amount","price"))
+    if (qty is None and cash is None) or (price is not None and Decimal(price)<0):raise ValueError("Missing/invalid fee amount")
+    return dict(activity_id=row["id"],activity_type=row["activity_type"],date=day.isoformat(),
+        symbol=activity_symbol(raw) or raw,status="executed",qty=qty,net_amount=cash,price=price)
+
+
+def fill_audit_bundle(order,events):
+    """Exact quantity reconciliation. Average price may be broker-rounded; tolerance is
+    at most one cent per unit and at most 0.001% of reported average. No inferred fills.
+    """
+    if not isinstance(order,dict) or set(order)!=FILL_ORDER_KEYS or not isinstance(events,list):raise ValueError("Invalid bundle")
+    qty,filled,price=map(Decimal,(order["qty"],order["filled_qty"],order["limit_price"]))
+    submitted=utc_stamp(order["submitted_at"]);terminal_fill=utc_stamp(order["filled_at"])
+    if len(events)>FILL_AUDIT_MAX or len({f["activity_id"] for f in events})!=len(events):raise ValueError("Duplicate fill ID")
+    with localcontext() as ctx:
+        ctx.prec=60
+        total=value=Decimal(0)
+        for f in events:
+            if set(f)!=FILL_EVENT_KEYS or f["order_id"]!=order["order_id"] or f["symbol"]!=order["symbol"] or f["side"]!=order["side"]:
+                raise ValueError("Execution identity differs from order")
+            q,p=Decimal(f["qty"]),Decimal(f["price"]);when=utc_stamp(f["transaction_utc"])
+            if (q<=0 or p<=0 or when is None or submitted is None or when<submitted
+                or (terminal_fill is not None and when>terminal_fill+timedelta(seconds=2))
+                or (order["side"]=="buy" and p>price) or (order["side"]=="sell" and p<price)):
+                raise ValueError("Execution timestamp or limit price conflicts")
+            total+=q;value+=q*p
+        if total!=filled:raise ValueError("Individual fill quantities do not equal terminal broker filled quantity")
+        if total:
+            avg=Decimal(order["filled_avg_price"])
+            if abs(value/total-avg)>min(Decimal("0.01"),avg*Decimal("0.00001")):
+                raise ValueError("Weighted fill price differs from terminal broker average")
+        elif order["filled_avg_price"] is not None:raise ValueError("Zero-fill order has unexpected average")
+        if not 0<=filled<=qty:raise ValueError("Invalid total fill amount")
+    return dict(order=order,fills=sorted(events,key=lambda f:f["activity_id"]))
+
+
+def fill_audit_validate_saved(raw,ref):
+    if (not isinstance(raw,dict) or raw.get("account_ref")!=ref or not JOURNAL_REF.fullmatch(ref)
+        or set(raw)!={"account_ref","server_now","orders","fills","fees"} or utc_stamp(raw["server_now"]) is None):
+        raise ValueError("Invalid fill audit account response")
+    if any(not isinstance(raw[k],list) or len(raw[k])>FILL_AUDIT_MAX for k in ("orders","fills","fees")):
+        raise ValueError("Fill audit complete-read bound exceeded (500 per table); no capture")
+    now=utc_stamp(raw["server_now"])
+    orders={};groups={};fees={};captured={}
+    seen=set()
+    for row in raw["orders"]:
+        o=row["order"];oid=journal_uuid(o["order_id"]);t=utc_stamp(row["captured_at"])
+        if (set(o)!=FILL_ORDER_KEYS or oid in orders or t is None or t>now or o["provenance"] not in FILL_PROVENANCE
+            or o["symbol"] not in PREVIEW_ASSETS or o["type"]!="limit" or o["side"] not in ("buy","sell")
+            or o["status"] not in SUP21_TERMINAL or utc_stamp(o["submitted_at"]) is None
+            or (o["provenance"]=="MANUAL_STEP8" and not valid_client_id(o["client_order_id"]))
+            or (o["provenance"]=="SUPERVISED_TEST" and not valid_supervised_id(o["client_order_id"]))):
+            raise ValueError("Invalid stored audit order")
+        for k in ("qty","limit_price","filled_qty"):
+            if fill_audit_num(o[k],positive=k!="filled_qty")!=o[k]:raise ValueError("Noncanonical order decimal")
+        if o["filled_avg_price"] is not None and fill_audit_num(o["filled_avg_price"],positive=True)!=o["filled_avg_price"]:
+            raise ValueError("Noncanonical average")
+        orders[oid]=o;groups[oid]=[];captured[oid]=row["captured_at"]
+    if len({o["client_order_id"] for o in orders.values()})!=len(orders):raise ValueError("Duplicate order client ID")
+    for f in raw["fills"]:
+        if set(f)!=FILL_EVENT_KEYS or f["activity_id"] in seen or f["order_id"] not in orders:raise ValueError("Invalid stored execution identity")
+        normalized=fill_audit_event(dict(activity_type="FILL",id=f["activity_id"],order_id=f["order_id"],symbol=f["symbol"],
+            side=f["side"],qty=f["qty"],price=f["price"],type=f["type"],transaction_time=f["transaction_utc"]),now)
+        if normalized!=f:raise ValueError("Noncanonical stored execution")
+        groups[f["order_id"]].append(f);seen.add(f["activity_id"])
+    for row in raw["fees"]:
+        f=row["fee"];t=utc_stamp(row["captured_at"])
+        if set(f)!=FILL_FEE_KEYS or f["activity_id"] in seen or t is None or t>now:raise ValueError("Invalid fee identity")
+        if fill_audit_fee({**f,"id":f["activity_id"]},now)!=f:raise ValueError("Noncanonical stored fee")
+        fees[f["activity_id"]]=f;seen.add(f["activity_id"])
+    return dict(bundles={oid:fill_audit_bundle(o,groups[oid]) for oid,o in orders.items()},fees=fees,captured=captured)
+
+
+class FillAuditDB:
+    def __init__(self):
+        from strategy_shadow_core import Ledger
+        cfg=Ledger(journal_secret("SUPABASE_URL"),journal_secret("STRATEGY_SHADOW_SUPABASE_KEY") or journal_secret("SUPABASE_KEY"))
+        self.base=cfg.base+"rpc/";self.headers=cfg.headers
+
+    def _rpc(self,name,body):
+        if name not in ("strategy_fill_read","strategy_fill_capture"):raise ValueError("Unknown fill audit RPC")
+        try:
+            url=self.base+name
+            req=Request(url,headers=self.headers,method="POST",data=json.dumps(body,allow_nan=False,separators=(",",":")).encode())
+            with build_opener(NoRedirect()).open(req,timeout=15) as response:
+                if response.geturl()!=url:raise ValueError("Unexpected database response URL")
+                raw=response.read(MAX_RESPONSE_BYTES+1)
+            if len(raw)>MAX_RESPONSE_BYTES:raise ValueError("Oversized audit response")
+            value=json.loads(raw)
+            if not isinstance(value,dict):raise ValueError("Invalid audit database response")
+            return value
+        except Exception:raise RuntimeError("Fill audit database result unavailable or unconfirmed. Reload; don't assume capture.") from None
+
+    def read(self,ref):
+        if not JOURNAL_REF.fullmatch(ref):raise ValueError("Invalid audit account")
+        return fill_audit_validate_saved(self._rpc("strategy_fill_read",{"p_account_ref":ref}),ref)
+
+    def capture(self,ref,bundles,fees,read_at):
+        if not JOURNAL_REF.fullmatch(ref) or len(bundles)>FILL_AUDIT_SOURCE_MAX or len(fees)>FILL_AUDIT_MAX:raise ValueError("Invalid capture scope")
+        for b in bundles:
+            if fill_audit_bundle(b["order"],b["fills"])!=b:raise ValueError("Invalid confirmation evidence")
+        result=self._rpc("strategy_fill_capture",dict(p_account_ref=ref,p_orders=bundles,p_fees=fees,p_read_utc=read_at.isoformat()))
+        if result.get("code") not in ("RECORDED","BLOCKED_CONTROLS","EXPIRED"):raise RuntimeError("Unknown capture outcome.")
+        if result["code"]=="RECORDED" and any(type(result.get(k)) is not int or result[k]<0 for k in ("new_orders","new_fills","new_fees")):
+            raise RuntimeError("Unconfirmed capture counts.")
+        return result
+
+
+def fill_audit_sources(ref,manual=None,supervised=None):
+    """Only exact positive provenance from existing journals. No prefix-only classification."""
+    rows=(manual if manual is not None else OrderJournal()).read(ref)
+    s=(supervised if supervised is not None else SupervisedDB()).read(ref)
+    sources=[];pending=[]
+    for r in rows:sources.append(dict(provenance="MANUAL_STEP8",oid=r["order_id"],record=r))
+    for r in s["recent"]:
+        if r["status"]=="TERMINAL":
+            sources.append(dict(provenance="SUPERVISED_TEST",oid=r["broker_record"]["order_id"],record=r))
+        else:pending.append(dict(client_order_id=r["client_order_id"],status=r["status"],source="SUPERVISED_TEST"))
+    if len(sources)>FILL_AUDIT_SOURCE_MAX or len({x["oid"] for x in sources})!=len(sources):
+        raise FillAuditBlocked("Source order count exceeds this version's 50-order exact-read bound, or duplicates exist.")
+    return sources,pending,s
+
+
+def fill_audit_load(credentials,db=None,manual=None,supervised=None,controls=None,gateway=None):
+    if not journal_access(credentials):raise FillAuditBlocked("Unlock the desk first.")
+    started=datetime.now(timezone.utc);ref=read_paper("journal_identity",*credentials)
+    db=db if db is not None else FillAuditDB()
+    saved=db.read(ref)
+    sources,pending,s=fill_audit_sources(ref,manual,supervised)
+    c,g=supervised_parents(ref,controls,gateway)
+    orders={};issues=[];conflicts=[]
+    for src in sources:
+        try:
+            raw=fill_audit_exact_get(credentials,src["oid"])
+            order=fill_audit_order(raw,src,datetime.now(timezone.utc))
+            orders[order["order_id"]]=order
+        except (PaperReadError,ValueError,TypeError,KeyError) as exc:
+            # An existing immutable record must never be silently replaced by changed evidence.
+            issues.append({"Client order ID":src["record"]["client_order_id"],"Check":"Unavailable / mismatch","Details":str(exc) if isinstance(exc,(PaperReadError,ValueError)) else "Invalid source data"})
+            if src["oid"] in saved["bundles"]:conflicts.append("Prior order could not be independently reverified.")
+    activities,complete,issue=get_activity_history(credentials)
+    positions=read_paper("positions",*credentials);open_orders=read_paper("open_orders",*credentials)
+    if read_paper("journal_identity",*credentials)!=ref or not journal_access(credentials):raise FillAuditBlocked("Paper account or access changed.")
+    finished=datetime.now(timezone.utc)
+    if not risk_snapshot_fresh(started,finished,finished):raise FillAuditBlocked("Audit reads exceeded five minutes; try again.")
+    groups={};all_events={};fee_rows={};invalid_fills=0;invalid_fees=0
+    for row in activities:
+        if row.get("activity_type")=="FILL":
+            try:
+                f=fill_audit_event(row,finished)
+                if f["activity_id"] in all_events:raise ValueError("Duplicate execution")
+                all_events[f["activity_id"]]=f;groups.setdefault(f["order_id"],[]).append(f)
+            except (ValueError,TypeError,KeyError):invalid_fills+=1
+        elif row.get("activity_type") in ("FEE","CFEE"):
+            try:
+                f=fill_audit_fee(row,finished)
+                if f["activity_id"] in fee_rows:raise ValueError("Duplicate fee")
+                fee_rows[f["activity_id"]]=f
+            except (ValueError,TypeError,KeyError):invalid_fees+=1
+    bundles={}
+    for oid,o in orders.items():
+        try:bundles[oid]=fill_audit_bundle(o,groups.get(oid,[]))
+        except (ValueError,TypeError,KeyError) as exc:
+            issues.append({"Client order ID":o["client_order_id"],"Check":"WAIT / mismatch","Details":str(exc)})
+            if oid in saved["bundles"]:conflicts.append("Prior terminal fill evidence no longer reconciles.")
+    # Exact prior evidence must match any current verification; never replace stored facts.
+    for oid,b in bundles.items():
+        if oid in saved["bundles"] and saved["bundles"][oid]!=b:conflicts.append("Stored order/execution evidence conflict.")
+    for fid,f in fee_rows.items():
+        if fid in saved["fees"] and saved["fees"][fid]!=f:conflicts.append("Stored fee activity conflict.")
+    for oid in saved["bundles"]:
+        if oid not in bundles:conflicts.append("Previously saved terminal order outside verified source/scan or unmatched.")
+    if complete and any(fid not in fee_rows for fid in saved["fees"]):conflicts.append("Previously saved fee missing or changed.")
+    saved_fill_ids={f["activity_id"] for b in saved["bundles"].values() for f in b["fills"]}
+    if set(all_events)&set(saved["fees"]) or set(fee_rows)&saved_fill_ids or set(all_events)&set(fee_rows):
+        conflicts.append("Activity ID used in conflicting evidence type.")
+    if issue:issues.append({"Client order ID":"—","Check":"Activity scan incomplete","Details":issue})
+    for p in pending:issues.append({"Client order ID":p["client_order_id"],"Check":p["status"],"Details":"Open/unknown order is not terminal; reconcile Step 21 first."})
+    capture_ok=(complete and not invalid_fills and not conflicts and fill_audit_flags_off() and
+        supervised_parents_ok(c,g) and s["mode"]=="STOPPED" and not s["active"] and isinstance(open_orders,list) and not open_orders)
+    new_orders=[b for oid,b in sorted(bundles.items()) if oid not in saved["bundles"]]
+    new_fees=[f for fid,f in sorted(fee_rows.items()) if fid not in saved["fees"]]
+    return dict(binding=account_binding(credentials),ref=ref,started=started,finished=finished,saved=saved,bundles=bundles,
+        activities=activities,complete=complete,all_events=all_events,fee_rows=fee_rows,positions=positions,open_orders=open_orders,
+        new_orders=new_orders,new_fees=new_fees,capture_ok=capture_ok,conflicts=sorted(set(conflicts)),issues=issues,
+        invalid_fills=invalid_fills,invalid_fees=invalid_fees,parent=c,gateway=g,supervised=s,source_count=len(sources))
+
+
+def fill_audit_confirm(preview,credentials,confirmed,db=None,manual=None,supervised=None,controls=None,gateway=None):
+    if (confirmed is not True or not isinstance(preview,dict) or preview.get("binding")!=account_binding(credentials)
+        or not preview.get("capture_ok") or not risk_snapshot_fresh(preview.get("started"),preview.get("finished"),datetime.now(timezone.utc))
+        or not journal_access(credentials)):
+        raise FillAuditBlocked("Load a fresh, eligible audit and confirm its specific new evidence.")
+    db=db if db is not None else FillAuditDB()
+    approved_orders=preview["new_orders"];approved_fees=preview["new_fees"]
+    if not approved_orders and not approved_fees:raise FillAuditBlocked("No new evidence to capture.")
+    # Re-read exact orders and complete activities, positions, pending orders, controls.
+    # No approval widening if new evidence arrived meanwhile.
+    fresh=fill_audit_load(credentials,db,manual,supervised,controls,gateway)
+    if (fresh["ref"]!=preview["ref"] or not fresh["capture_ok"]
+        or any(fresh["bundles"].get(b["order"]["order_id"])!=b for b in approved_orders)
+        or any(fresh["fee_rows"].get(f["activity_id"])!=f for f in approved_fees)):
+        raise FillAuditBlocked("Fresh evidence or controls changed; no insert. Load and review again.")
+    if not journal_access(credentials) or not fill_audit_flags_off() or not prep_current_time(fresh["finished"],datetime.now(timezone.utc),timedelta(seconds=120)):
+        raise FillAuditBlocked("Read or access expired; no insert.")
+    result=db.capture(fresh["ref"],approved_orders,approved_fees,fresh["finished"])
+    if result["code"]!="RECORDED":raise FillAuditBlocked("Database blocked capture: "+result["code"]+". No broker action.")
+    saved=db.read(fresh["ref"])
+    if (any(saved["bundles"].get(b["order"]["order_id"])!=b for b in approved_orders)
+        or any(saved["fees"].get(f["activity_id"])!=f for f in approved_fees)
+        or read_paper("journal_identity",*credentials)!=fresh["ref"] or not journal_access(credentials)):
+        raise RuntimeError("Capture not independently verified; refresh audit.")
+    fresh["saved"]=saved;fresh["verified"]=result
+    fresh["new_orders"]=[b for b in fresh["new_orders"] if b["order"]["order_id"] not in saved["bundles"]]
+    fresh["new_fees"]=[f for f in fresh["new_fees"] if f["activity_id"] not in saved["fees"]]
+    return fresh
+
+
+def fill_audit_report(data):
+    """Conservative provenance diagnostics. No strategy-owned lots, no net P/L assignment.
+    Gross realized FIFO by source only for a fully matched, isolated symbol.
+    """
+    with localcontext() as ctx:
+        ctx.prec=60
+        saved=data["saved"];bundles=saved["bundles"]
+        # Use only freshly reverified stored order bundles for source summaries.
+        verified={oid:b for oid,b in bundles.items() if data["bundles"].get(oid)==b}
+        proven={f["activity_id"]:(b["order"]["provenance"],f) for b in verified.values() for f in b["fills"]}
+        fills,invalid=fill_records(data["activities"])
+        fee_rows,fee_qty=fee_activity_rows(data["activities"])
+        sells,gross_qty,unmatched,ambiguous=gross_fifo(fills)
+        rec,matched=reconcile_quantities(gross_qty,fee_qty,data["positions"])
+        unknown=sorted({r["activity_type"] for r in data["activities"] if r["activity_type"] not in KNOWN_CASH_ONLY|{"FILL"}})
+        source_by_symbol={};unlinked={}
+        for f in fills:
+            symbol=f["symbol"];hit=proven.get(f["id"])
+            if hit is None or data["all_events"].get(f["id"])!=hit[1]:
+                unlinked[symbol]=unlinked.get(symbol,0)+1
+            else:source_by_symbol.setdefault(symbol,set()).add(hit[0])
+        reconciliation={r["Asset"]:r for r in (rec or [])}
+        trustworthy=(data["complete"] and not invalid and not data["invalid_fills"] and not data["invalid_fees"] and
+            not unmatched and not ambiguous and not unknown and not data["conflicts"] and rec is not None
+            and isinstance(data["open_orders"],list) and not data["open_orders"])
+        isolated={sym:next(iter(provs)) for sym,provs in source_by_symbol.items()
+            if trustworthy and len(provs)==1 and not unlinked.get(sym) and reconciliation.get(sym,{}).get("Check")=="Matched"}
+        summaries=[]
+        for prov,label in (("MACRO","Macro BTC"),("SWING","Swing"),("MANUAL_STEP8","Manual Step 8"),("SUPERVISED_TEST","Supervised test")):
+            bs=[b for b in verified.values() if b["order"]["provenance"]==prov]
+            fs=[f for b in bs for f in b["fills"]]
+            buy=sum((Decimal(f["qty"])*Decimal(f["price"]) for f in fs if f["side"]=="buy"),Decimal(0))
+            sell=sum((Decimal(f["qty"])*Decimal(f["price"]) for f in fs if f["side"]=="sell"),Decimal(0))
+            traded={f["symbol"] for f in fs}
+            reportable=bool(traded) and all(isolated.get(sym)==prov for sym in traded)
+            real=[r["gross_pl"] for r in sells if r["symbol"] in traded]
+            realized=sum(real,Decimal(0)) if reportable and real and all(v is not None for v in real) else None
+            summaries.append({"Provenance":label,"Verified terminal orders":len(bs),"Execution fills":len(fs),
+                "Gross buy value":dec_money(buy),"Gross sell value":dec_money(sell),
+                "Gross realized FIFO (before fees)":dec_money(realized),"Net realized / owned unrealized":"Not established",
+                "Owned qty":"Not assigned"})
+        ownership=[]
+        held={activity_symbol(p.get("symbol")):p for p in data["positions"]} if isinstance(data["positions"],list) else {}
+        all_syms=sorted(set(held)-{None}|set(reconciliation)|set(source_by_symbol))
+        for symbol in all_syms:
+            row=reconciliation.get(symbol);pos=held.get(symbol,{})
+            qty=decimal_number(pos.get("qty",0))
+            sources=", ".join(sorted(source_by_symbol.get(symbol,set()))) or "None verified"
+            ownership.append({"Asset":symbol,"Verified execution provenance":sources,"Unlinked fill count":unlinked.get(symbol,0),
+                "Gross fill qty":dec_text(row["Gross fill qty"]) if row else "—",
+                "Posted coin fee qty":dec_text(row["Posted coin fee qty"]) if row else "—",
+                "Expected net qty":dec_text(row["Expected qty after posted fees"]) if row else "—",
+                "Broker net qty":dec_text(qty),"Difference":dec_text(row["Difference"]) if row else "—",
+                "Quantity check":row["Check"] if row else "Unverified",
+                "Broker unrealized P/L (asset)":money(decimal_number(pos.get("unrealized_pl")),signed=True),
+                "Position owner":"UNASSIGNED" if qty is not None and qty>0 else "No open holding / unassigned",
+                "Strategy sell-eligible qty":"0"})
+        return dict(summaries=summaries,ownership=ownership,matched=matched and trustworthy,unknown=unknown,
+            unlinked=sum(unlinked.values()),verified=verified,fee_rows=fee_rows)
+
+
+def show_fill_ownership(credentials):
+    with st.expander("Step 22 · Paper fill ledger & ownership reconciliation (AUDIT ONLY)",expanded=False):
+        st.caption("Exact terminal order GET + individual FILL activities; separately recorded posted fees. Step 16 manual and Step 21 supervised provenance only. No ownership assignment, sell authority or broker submission.")
+        if not fill_audit_flags_off():
+            st.warning("Read-only preview available. Disable both execution flags in DEV and PROD before confirming a capture.")
+        h=st.session_state.get(FILL_AUDIT_STATE)
+        if not isinstance(h,dict) or h.get("binding")!=account_binding(credentials):
+            h=None;st.session_state.pop(FILL_AUDIT_STATE,None)
+        if st.button("Load / preview paper fill audit",use_container_width=True,key="fill22_load"):
+            st.session_state.pop(FILL_AUDIT_STATE,None);h=None
+            try:
+                with st.spinner("Reading exact paper orders, executions, fees, positions and journals…"):
+                    h=fill_audit_load(credentials)
+                st.session_state[FILL_AUDIT_STATE]=h
+            except (FillAuditBlocked,PaperReadError,ValueError) as exc:st.warning(str(exc))
+            except Exception:st.error("Audit unavailable. Verify the Step 22 SQL and paper/Supabase access.")
+        if not h:
+            st.info("Load to compare broker transactions with the existing order journals. No writes until separate confirmation.")
+            return
+        saved=h["saved"];report=fill_audit_report(h)
+        if h.get("verified"):
+            v=h["verified"];st.success(f"Capture verified in Supabase · {v['new_orders']} new terminal orders, {v['new_fills']} new executions, {v['new_fees']} new fee records. No broker order sent.")
+        a,b,c,d=st.columns(4)
+        card(a,"Saved terminal orders",str(len(saved["bundles"])),BLUE,"Includes zero-fill terminal orders")
+        card(b,"Saved individual fills",str(sum(len(x["fills"]) for x in saved["bundles"].values())),GREEN,"Matched broker activity IDs")
+        card(c,"Saved posted fees",str(len(saved["fees"])),PURPLE,"Not assigned to trades")
+        card(d,"Strategy-owned capital","UNASSIGNED",GRAY,"No strategy sell authorization")
+        st.caption(f"Read {h['started']:%Y-%m-%d %H:%M:%S}–{h['finished']:%H:%M:%S} UTC · exact terminal source orders {h['source_count']} (cap 50); activity coverage {'complete within 500-row bound' if h['complete'] else 'incomplete'} · Step 21 sources are its latest 50 records.")
+        for msg in h["conflicts"]:st.error(msg+" Capture blocked.")
+        if h["invalid_fills"] or h["invalid_fees"]:
+            st.warning(f"Unverified/malformed fill activities: {h['invalid_fills']}; fee activities pending or unverified: {h['invalid_fees']}. Net attribution withheld.")
+        st.markdown("**Terminal order evidence preview**")
+        def order_display(b):
+            o=b["order"];q=Decimal(o["filled_qty"])
+            return {"Client order ID":o["client_order_id"],"Provenance":o["provenance"],"Asset":o["symbol"],"Side":o["side"],
+                "Broker status":o["status"],"Requested qty":o["qty"],"Filled qty":o["filled_qty"],
+                "Avg fill price":o["filled_avg_price"],"Matched activity count":len(b["fills"]),
+                "Gross executed value":dec_money(sum((Decimal(f["qty"])*Decimal(f["price"]) for f in b["fills"]),Decimal(0))),
+                "Audit":"Saved / reverified" if o["order_id"] in saved["bundles"] else "New evidence"}
+        if h["bundles"]:analytics_table([order_display(x) for x in h["bundles"].values()])
+        else:st.info("No fully reconciled terminal order evidence in current reads.")
+        if h["issues"]:analytics_table(h["issues"])
+        new_count=len(h["new_orders"]);new_fills=sum(len(x["fills"]) for x in h["new_orders"]);new_fees=len(h["new_fees"])
+        st.markdown("**Confirm permanent evidence capture**")
+        st.caption(f"New terminal orders: {new_count} · new execution activities: {new_fills} · new posted fee activities: {new_fees}. Duplicate evidence retains its original timestamp.")
+        current=risk_snapshot_fresh(h["started"],h["finished"],datetime.now(timezone.utc))
+        if not h["capture_ok"]:st.warning("Capture blocked: requires complete activities, no invalid fills or conflicts, no open orders, Steps 17/20/21 stopped and clear, and both execution flags OFF.")
+        elif not current:st.warning("Audit snapshot expired. Load a new preview.")
+        elif new_count or new_fees:
+            key=hashlib.sha256(json.dumps([h["new_orders"],h["new_fees"]],sort_keys=True,separators=(",",":")).encode()).hexdigest()
+            confirmed=st.checkbox("I confirm recording only these verified paper executions and fee activities in Supabase.",key="fill22_confirm_"+key)
+            if st.button("Record confirmed fill & fee evidence (no orders)",use_container_width=True,key="fill22_save",disabled=not confirmed):
+                try:
+                    with st.spinner("Rechecking evidence and persisting immutable records…"):
+                        h=fill_audit_confirm(h,credentials,confirmed)
+                    st.session_state[FILL_AUDIT_STATE]=h
+                except (FillAuditBlocked,PaperReadError,ValueError) as exc:
+                    st.session_state.pop(FILL_AUDIT_STATE,None);st.warning(str(exc));return
+                except Exception:
+                    st.session_state.pop(FILL_AUDIT_STATE,None);st.error("Capture result unconfirmed. Reload audit; do not assume success.");return
+                else:st.rerun()
+        else:st.info("No new eligible execution or fee evidence. Existing records are not duplicated.")
+        st.markdown("**Individual saved executions**")
+        rows=[]
+        for b in saved["bundles"].values():
+            for f in b["fills"]:
+                rows.append({"Fill activity ID":f["activity_id"],"Client order ID":b["order"]["client_order_id"],"Asset":f["symbol"],"Side":f["side"],
+                    "Fill qty":f["qty"],"Fill price":f["price"],"Gross value":dec_money(Decimal(f["qty"])*Decimal(f["price"])),
+                    "UTC":f["transaction_utc"],"Captured UTC":saved["captured"].get(f["order_id"])})
+        if rows:analytics_table(sorted(rows,key=lambda r:r["UTC"],reverse=True))
+        else:st.info("No saved individual fill activities. A canceled zero-fill order correctly has no execution row.")
+        st.markdown("**Posted broker fee evidence (account level, unallocated)**")
+        if saved["fees"]:
+            fees,_=fee_activity_rows(list(saved["fees"].values()))
+            analytics_table([{"Activity ID":f["activity_id"],"Date":f["date"],"Type":f["activity_type"],"Asset":f["symbol"],
+                "Broker fee qty":f["qty"],"USD net amount":f["net_amount"],"Activity price":f["price"],
+                "Reported USD cost":dec_money(r["Fee USD equivalent"]),"Allocation":"UNASSIGNED"} for f,r in zip(saved["fees"].values(),fees)])
+        else:st.info("No saved posted fee activities. Missing fees are not assumed zero.")
+        st.markdown("**Execution provenance & gross realized FIFO**")
+        analytics_table(report["summaries"])
+        st.caption("Gross FIFO excludes fees and is shown only for fully matched, isolated, reverified source activity with reconciled account inventory; net or strategy-level P/L is not established.")
+        st.markdown("**Position reconciliation & strategy exit ownership gate**")
+        if report["ownership"]:analytics_table(report["ownership"])
+        else:st.info("No positions or fill quantities to compare.")
+        if report["unknown"]:st.warning("Unsupported activity types prevent complete attribution: "+", ".join(report["unknown"]))
+        if report["unlinked"]:st.warning(f"{report['unlinked']} broker fill activities lack freshly reverified saved order provenance. Existing holdings remain unassigned.")
+        if not report["matched"]:st.warning("Full inventory reconciliation not established; fee posting, missing activity or adjustments may explain a difference.")
+        st.warning("Strategy exit ownership gate: BLOCKED. A matching quantity is not proof of ownership. All strategy sell-eligible quantities remain zero. No order, allocation change, fee estimate or ownership transfer is made by Step 22.")
+
+
+
 def show_snapshot(snapshot, credentials=None):
     account = snapshot["account"]
     currency = text(account.get("currency"), "")
@@ -6117,6 +6601,7 @@ def show_snapshot(snapshot, credentials=None):
         show_strategy_intent_journal(credentials)
         show_strategy_gateway(credentials)
         show_supervised_execution(credentials)
+        show_fill_ownership(credentials)
         show_portfolio_analytics(credentials)
         show_order_preview(credentials)
         show_order_status_lookup(credentials)
@@ -6225,6 +6710,7 @@ def main():
         st.session_state.pop(GATEWAY_STATE, None)
         st.session_state.pop(SUP21_STATE, None)
         st.session_state.pop(SUP21_DRAFT, None)
+        st.session_state.pop(FILL_AUDIT_STATE, None)
         # Refresh consumes a prepared draft; new preview required.
         st.session_state.pop(DRAFT_STATE, None)
         # Never leave an earlier snapshot visible as though it were the latest one.
