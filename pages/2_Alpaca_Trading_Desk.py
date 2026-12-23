@@ -1,4 +1,4 @@
-"""Phase 11 Steps 6–22 — paper trading desk with optional manual paper LIMIT orders.
+"""Phase 11 Steps 6–25 — paper trading desk with optional manual paper LIMIT orders.
 
 GET-only by default; separately gated POST routes to the fixed PAPER origin.
 No live orders, cancellations or automated submissions. Step 16 explicitly saves
@@ -9,6 +9,7 @@ Step 19 explicitly records confirmed non-executable review intents in Supabase.
 Step 20 rehearses persistent gateway reservations and simulated dispatch; no broker write.
 Step 21 tests one separately authorized supervised PAPER limit IOC order.
 Step 22 captures verified, immutable terminal orders, fills and fees; no ownership assignment.
+Step 25 reads bounded scheduled shadow decision history; no broker writes.
 Snapshots are session-local. Keep the app private and use a separate desk passphrase.
 """
 from __future__ import annotations
@@ -264,6 +265,7 @@ def clear_desk():
     st.session_state.pop(OWN23_STATE, None)
     st.session_state.pop(DEC24_STATE, None)
     st.session_state.pop(DEC24_TEST_STATE, None)
+    st.session_state.pop(MON25_STATE, None)
 
 
 def fingerprint(access_token):
@@ -6150,9 +6152,9 @@ def fill_audit_order(raw,source,now):
         submitted_at=submitted.isoformat(),filled_at=filled_at.isoformat() if filled_at else None)
 
 
-def fill_audit_exact_get(credentials,oid):
+def fill_audit_exact_get(credentials,oid,*,monitor=False):
     """GET only; canonical UUID path, fixed paper origin, no arbitrary URL."""
-    if not journal_access(credentials):raise FillAuditBlocked("Desk access expired.")
+    if not (monitor25_read_access(credentials) if monitor else journal_access(credentials)):raise FillAuditBlocked("Desk access expired.")
     oid=journal_uuid(oid);url=PAPER_ORIGIN+"/v2/orders/"+oid
     try:
         req=Request(url,headers={"APCA-API-KEY-ID":credentials[0],"APCA-API-SECRET-KEY":credentials[1],
@@ -6311,8 +6313,9 @@ def fill_audit_sources(ref,manual=None,supervised=None):
     return sources,pending,s
 
 
-def fill_audit_load(credentials,db=None,manual=None,supervised=None,controls=None,gateway=None):
-    if not journal_access(credentials):raise FillAuditBlocked("Unlock the desk first.")
+def fill_audit_load(credentials,db=None,manual=None,supervised=None,controls=None,gateway=None,*,monitor=False):
+    access=monitor25_read_access if monitor else journal_access
+    if not access(credentials):raise FillAuditBlocked("Unlock the desk first.")
     started=datetime.now(timezone.utc);ref=read_paper("journal_identity",*credentials)
     db=db if db is not None else FillAuditDB()
     saved=db.read(ref)
@@ -6321,7 +6324,7 @@ def fill_audit_load(credentials,db=None,manual=None,supervised=None,controls=Non
     orders={};issues=[];conflicts=[]
     for src in sources:
         try:
-            raw=fill_audit_exact_get(credentials,src["oid"])
+            raw=fill_audit_exact_get(credentials,src["oid"],monitor=True) if monitor else fill_audit_exact_get(credentials,src["oid"])
             order=fill_audit_order(raw,src,datetime.now(timezone.utc))
             orders[order["order_id"]]=order
         except (PaperReadError,ValueError,TypeError,KeyError) as exc:
@@ -6330,7 +6333,7 @@ def fill_audit_load(credentials,db=None,manual=None,supervised=None,controls=Non
             if src["oid"] in saved["bundles"]:conflicts.append("Prior order could not be independently reverified.")
     activities,complete,issue=get_activity_history(credentials)
     positions=read_paper("positions",*credentials);open_orders=read_paper("open_orders",*credentials)
-    if read_paper("journal_identity",*credentials)!=ref or not journal_access(credentials):raise FillAuditBlocked("Paper account or access changed.")
+    if read_paper("journal_identity",*credentials)!=ref or not access(credentials):raise FillAuditBlocked("Paper account or access changed.")
     finished=datetime.now(timezone.utc)
     if not risk_snapshot_fresh(started,finished,finished):raise FillAuditBlocked("Audit reads exceeded five minutes; try again.")
     groups={};all_events={};fee_rows={};invalid_fills=0;invalid_fees=0
@@ -6911,20 +6914,21 @@ def decision24_fixture():
     return results
 
 
-def decision24_load(credentials):
-    if not journal_access(credentials):raise ValueError("Unlock the desk first.")
+def decision24_load(credentials,*,monitor=False):
+    access=monitor25_read_access if monitor else journal_access
+    if not access(credentials):raise ValueError("Unlock the desk first.")
     started=datetime.now(timezone.utc)
     macro=swing=None;macro_error=swing_error=None
     try:macro=read_planner_macro()
     except Exception:macro_error="Macro research refresh unavailable; no entry or exit signal inferred."
     try:swing=read_planner_swing(datetime.now(timezone.utc))
     except Exception:swing_error="Step 13 saved observations unavailable; no substitute signal inferred."
-    audit=fill_audit_load(credentials)
+    audit=fill_audit_load(credentials,monitor=True) if monitor else fill_audit_load(credentials)
     report=fill_audit_report(audit)
     counts,exact=ownership_actual_summary(audit,report)
     account=read_paper("account",*credentials)
     saved=OwnershipRehearsalDB().read(audit["ref"])
-    if read_paper("journal_identity",*credentials)!=audit["ref"] or not journal_access(credentials):
+    if read_paper("journal_identity",*credentials)!=audit["ref"] or not access(credentials):
         raise ValueError("Paper account or access changed; reload.")
     finished=datetime.now(timezone.utc)
     return dict(binding=account_binding(credentials),ref=audit["ref"],started=started,finished=finished,
@@ -7051,6 +7055,142 @@ def show_strategy_decision_engine(credentials):
         st.warning("Research-only engine. No automatic trading, actual ownership assignment, strategy sale, price or quantity, or authorization. Hypothetical EXIT_REVIEW never means a broker sell.")
 
 
+
+# Step 25: bounded hourly snapshots. No broker write path or order parameters.
+MON25_STATE="_alpaca_shadow_monitor"
+MON25_POLICY="STEP24_SHADOW_V1"
+MON25_ASSETS=STRATEGY_CORE
+MON25_DECISIONS={"ENTRY_REVIEW","BLOCK_CONTEXT","BLOCK_UNASSIGNED","BLOCK_OWNERSHIP_UNKNOWN",
+    "WAIT_SOURCE","WAIT_TARGET","WAIT_NO_POSITION","WAIT_NO_SIGNAL","WAIT_DISABLED","WAIT_SLOT_LIMIT",
+    "BLOCK_ENABLED_SOURCE","BLOCK_ENTRY_RISK"}
+
+
+def monitor25_read_access(credentials):
+    """Non-interactive read capability; never used by any mutation or UI authorization."""
+    expected=tuple(os.environ.get(k,"").strip() for k in CREDENTIALS[:2])
+    return (os.environ.get("STRATEGY_MONITOR_JOB")=="SHADOW_ONLY"
+        and all(os.environ.get(k)=="OFF" for k in ("ALPACA_PAPER_MANUAL_EXECUTION","ALPACA_PAPER_SUPERVISED_EXECUTION"))
+        and isinstance(credentials,tuple) and len(credentials)==2 and all(expected)
+        and all(isinstance(x,str) and hmac.compare_digest(x.encode(),y.encode()) for x,y in zip(credentials,expected)))
+
+
+def monitor25_payload(result=None):
+    """Store decision states and original source dates, never holdings, orders, prices or credentials."""
+    if result is None:
+        return dict(policy=MON25_POLICY,context=False,entries=0,source_ok=False,blocked_gates=["READ_UNAVAILABLE"],
+            decisions=[dict(asset=a,signal="UNAVAILABLE",inventory="UNKNOWN",decision="BLOCK_CONTEXT",origin=None,target=None) for a in MON25_ASSETS])
+    rows=[]
+    for r in result["rows"]:
+        rows.append(dict(asset=r["Asset"],signal=r["Signal state"],inventory=r["Actual inventory"],
+            decision=r["Decision"],origin=None if r["Source origin"]=="—" else r["Source origin"],
+            target=None if r["Original target UTC"]=="—" else r["Original target UTC"]))
+    payload=dict(policy=MON25_POLICY,context=result["context"],entries=result["entry_count"],
+        source_ok=result["sources_ok"],blocked_gates=[k for k,ok,_ in result["gates"] if not ok],decisions=rows)
+    return monitor25_validate(payload)
+
+
+def monitor25_validate(p):
+    keys={"policy","context","entries","source_ok","blocked_gates","decisions"}
+    allowed_gates={"READ_UNAVAILABLE","Snapshot freshness","Step 22 exact broker evidence","Step 23 rehearsal saved",
+        "Both execution flags OFF","All three prior controls stopped","Complete holdings valuation",
+        "Enabled research sources","Combined hypothetical entry policy"}
+    if (not isinstance(p,dict) or set(p)!=keys or p["policy"]!=MON25_POLICY
+        or type(p["context"]) is not bool or type(p["source_ok"]) is not bool or type(p["entries"]) is not int
+        or not 0<=p["entries"]<=4 or not isinstance(p["blocked_gates"],list)
+        or any(not isinstance(g,str) or g not in allowed_gates for g in p["blocked_gates"])
+        or len(p["blocked_gates"])!=len(set(p["blocked_gates"]))
+        or not isinstance(p["decisions"],list) or len(p["decisions"])!=len(MON25_ASSETS)):
+        raise ValueError("Invalid shadow snapshot summary")
+    seen=set()
+    for r in p["decisions"]:
+        if not isinstance(r,dict) or set(r)!={"asset","signal","inventory","decision","origin","target"}:raise ValueError("Invalid decision evidence")
+        a=r["asset"]
+        if (a not in MON25_ASSETS or a in seen or r["signal"] not in DEC24_SIGNALS
+            or r["inventory"] not in ("FLAT","UNASSIGNED","UNKNOWN") or r["decision"] not in MON25_DECISIONS):
+            raise ValueError("Invalid actual decision")
+        seen.add(a)
+        for key,pattern in (("origin",r"\d{4}-\d{2}-\d{2}"),("target",r"\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}")):
+            v=r[key]
+            if v is not None:
+                if not isinstance(v,str) or not re.fullmatch(pattern,v):raise ValueError("Invalid research date")
+                datetime.fromisoformat(v)
+        if not p["context"] and r["decision"]!="BLOCK_CONTEXT":raise ValueError("Unverified context must block decisions")
+        if r["decision"]=="ENTRY_REVIEW" and (not p["source_ok"] or r["signal"]!="ENTRY" or r["inventory"]!="FLAT"):
+            raise ValueError("Invalid shadow entry review")
+    if sum(r["decision"]=="ENTRY_REVIEW" for r in p["decisions"])!=p["entries"]:raise ValueError("Inconsistent entry count")
+    return p
+
+
+class Monitor25ReadDB:
+    """Service-role RPC restricted to history reads. No page-side write method."""
+    def __init__(self):
+        from strategy_shadow_core import Ledger
+        cfg=Ledger(journal_secret("SUPABASE_URL"),journal_secret("STRATEGY_SHADOW_SUPABASE_KEY") or journal_secret("SUPABASE_KEY"))
+        self.base=cfg.base+"rpc/";self.headers=cfg.headers
+
+    def _rpc(self,ref):
+        if not isinstance(ref,str) or not JOURNAL_REF.fullmatch(ref):raise ValueError("Invalid account")
+        url=self.base+"strategy_monitor_read"
+        try:
+            req=Request(url,headers=self.headers,method="POST",data=json.dumps({"p_account_ref":ref}).encode())
+            with build_opener(NoRedirect()).open(req,timeout=15) as response:
+                if response.geturl()!=url:raise ValueError("Unexpected database URL")
+                raw=response.read(MAX_RESPONSE_BYTES+1)
+            if len(raw)>MAX_RESPONSE_BYTES:raise ValueError("Oversized response")
+            return json.loads(raw)
+        except Exception:raise RuntimeError("Shadow history unavailable.") from None
+
+    def read(self,ref):
+        rows=self._rpc(ref)
+        if not isinstance(rows,list) or len(rows)>48:raise ValueError("Invalid shadow history")
+        last=None
+        for row in rows:
+            if not isinstance(row,dict) or set(row)!={"slot_utc","observed_utc","payload"}:raise ValueError("Malformed history")
+            slot=planner_timestamp(row["slot_utc"]);obs=planner_timestamp(row["observed_utc"])
+            if slot!=obs.replace(minute=0,second=0,microsecond=0) or (last is not None and slot>=last):raise ValueError("Invalid shadow history order")
+            if obs>datetime.now(timezone.utc)+timedelta(seconds=30):raise ValueError("Future shadow evidence")
+            monitor25_validate(row["payload"]);last=slot
+        return rows
+
+
+def show_strategy_monitor(credentials):
+    with st.expander("Step 25 · Scheduled strategy monitoring & decision history (SHADOW ONLY)",expanded=False):
+        st.caption("Scheduled runner reuses Step 24 decisions at fixed hypothetical $500 / $500 budgets and 10% / 10% sleeves. One snapshot per UTC hour, 14-day rolling retention. No orders, ownership or execution authority. This panel only reads history.")
+        if st.button("Load / refresh shadow decision history",use_container_width=True,key="mon25_read"):
+            st.session_state.pop(MON25_STATE,None)
+            try:
+                if not journal_access(credentials):raise ValueError("Desk access expired")
+                ref=read_paper("journal_identity",*credentials)
+                rows=Monitor25ReadDB().read(ref)
+                if read_paper("journal_identity",*credentials)!=ref or not journal_access(credentials):raise ValueError("Account or access changed")
+                st.session_state[MON25_STATE]={"binding":account_binding(credentials),"rows":rows,"read_at":datetime.now(timezone.utc)}
+            except Exception:st.error("Shadow history unavailable. Verify the Step 25 SQL migration and account credentials.")
+        h=st.session_state.get(MON25_STATE)
+        now=datetime.now(timezone.utc)
+        if not isinstance(h,dict) or h.get("binding")!=account_binding(credentials) or not prep_current_time(h.get("read_at"),now,timedelta(minutes=5)):
+            st.info("Load saved history. No scheduler has been started by this page.");return
+        rows=h["rows"]
+        if not rows:st.info("No saved shadow snapshots yet. Run the separate scheduled job in save mode.");return
+        latest=rows[0];p=latest["payload"];obs=planner_timestamp(latest["observed_utc"])
+        age=(now-obs).total_seconds()/60
+        a,b,c,d=st.columns(4)
+        card(a,"Latest observation","STALE" if age>90 else "RECENT",AMBER if age>90 else GREEN,f"{max(age,0):.0f} minutes ago")
+        card(b,"Latest review context","VERIFIED" if p["context"] else "BLOCKED",GREEN if p["context"] else RED,"Historical, not authorization")
+        card(c,"Entry review candidates",str(p["entries"]),BLUE,"Hypothetical, at last observation")
+        card(d,"Strategy execution","DISABLED",RED,"No broker order route")
+        st.caption(f"Last saved {obs:%Y-%m-%d %H:%M:%S} UTC. History read {h['read_at']:%H:%M:%S} UTC. Missing hourly slots are not inferred or backfilled.")
+        if p["blocked_gates"]:st.warning("Latest recorded blocks: "+" · ".join(p["blocked_gates"]))
+        st.markdown("**Latest recorded decisions (historical)**")
+        analytics_table([{"Asset":r["asset"],"Source origin":r["origin"] or "—","Original target UTC":r["target"] or "—",
+            "Signal":r["signal"],"Inventory":r["inventory"],"Decision":r["decision"]} for r in p["decisions"]])
+        st.markdown("**Recent hourly observations (up to 48)**")
+        analytics_table([{"Slot UTC":r["slot_utc"],"Observed UTC":r["observed_utc"],"Context":"VERIFIED" if r["payload"]["context"] else "BLOCKED",
+            "Step 24 source gate":"PASS" if r["payload"]["source_ok"] else "BLOCKED","Entry reviews":r["payload"]["entries"],
+            "Waiting source / target":sum(x["signal"] in ("UNAVAILABLE","STALE_TARGET") for x in r["payload"]["decisions"]),
+            "Blocked gates":" · ".join(r["payload"]["blocked_gates"]) or "—"} for r in rows])
+        st.caption("Hourly schedule is external; gaps and old timestamps indicate missing or delayed observations. A stored review is never a trading instruction.")
+
+
 def show_snapshot(snapshot, credentials=None):
     account = snapshot["account"]
     currency = text(account.get("currency"), "")
@@ -7100,6 +7240,7 @@ def show_snapshot(snapshot, credentials=None):
         show_fill_ownership(credentials)
         show_strategy_ownership_rehearsal(credentials)
         show_strategy_decision_engine(credentials)
+        show_strategy_monitor(credentials)
         show_portfolio_analytics(credentials)
         show_order_preview(credentials)
         show_order_status_lookup(credentials)
@@ -7212,6 +7353,7 @@ def main():
         st.session_state.pop(OWN23_STATE, None)
         st.session_state.pop(DEC24_STATE, None)
         st.session_state.pop(DEC24_TEST_STATE, None)
+        st.session_state.pop(MON25_STATE, None)
         # Refresh consumes a prepared draft; new preview required.
         st.session_state.pop(DRAFT_STATE, None)
         # Never leave an earlier snapshot visible as though it were the latest one.
