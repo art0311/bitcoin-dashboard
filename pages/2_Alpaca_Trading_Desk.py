@@ -1,4 +1,4 @@
-"""Phase 11 Steps 6–19 — paper trading desk with optional manual paper LIMIT orders.
+"""Phase 11 Steps 6–20 — paper trading desk with optional manual paper LIMIT orders.
 
 GET-only by default; one tightly gated POST route to the fixed PAPER origin.
 No live orders, cancellations or automated submissions. Step 16 explicitly saves
@@ -6,6 +6,7 @@ verified terminal manual paper order records to a separate Supabase journal.
 Step 17 exercises persistent non-executable strategy control reservations only.
 Step 18 adds quote-backed non-executable preparation, with no writes.
 Step 19 explicitly records confirmed non-executable review intents in Supabase.
+Step 20 rehearses persistent gateway reservations and simulated dispatch; no broker write.
 Snapshots are session-local. Keep the app private and use a separate desk passphrase.
 """
 from __future__ import annotations
@@ -253,6 +254,8 @@ def clear_desk():
     st.session_state.pop(PREPARATION_STATE, None)
     st.session_state.pop(INTENT_STATE, None)
     st.session_state.pop(INTENT_ATTEMPT, None)
+    st.session_state.pop(GATEWAY_STATE, None)
+    st.session_state.pop(GATEWAY_ATTEMPT, None)
 
 
 def fingerprint(access_token):
@@ -5060,6 +5063,478 @@ def show_strategy_intent_journal(credentials):
 
 
 
+# Step 20 — durable execution gateway REHEARSAL. No trading POST or order payload.
+GATEWAY_STATE="_alpaca_gateway_rehearsal"
+GATEWAY_ATTEMPT="_alpaca_gateway_rehearsal_attempt"
+GATEWAY_TEST_RE=re.compile(r"p11s20t-[ms]-[0-9]{8}-[a-z0-9]{1,12}\Z")
+GATEWAY_MODES=("STOPPED","REHEARSAL_OPEN")
+GATEWAY_ACTIVE=("RESERVED","SIMULATED_DISPATCH","QUARANTINED")
+GATEWAY_EVENTS={"ENABLE_REHEARSAL","STOP","RESERVE","SIMULATE_DISPATCH","RECOVER_ABSENT","RECOVER_UNAVAILABLE","RECOVER_FOUND"}
+GATEWAY_CODES=GATEWAY_EVENTS|{"INVALID_REQUEST","CONTROL_UNINITIALIZED","STALE_REVISION","ALREADY_STOPPED",
+    "NO_RECOVERABLE_SLOT","CONTROL_CHANGED","ACTIVE_SLOT","ALREADY_OPEN","STOPPED","NOT_RESERVED",
+    "EXPIRED","INVALID_PREFLIGHT","DUPLICATE_SLOT","INVALID_REVIEW","EXPIRED_OR_INVALID_SLOT","NO_JOURNAL_SLOT"}
+
+
+class GatewayBlocked(ValueError):
+    """User-safe non-executable rehearsal block."""
+
+
+def gateway_id(sleeve,symbol,day):
+    if sleeve not in ("Macro BTC","Swing") or not isinstance(day,date) or isinstance(day,datetime):
+        raise ValueError("Invalid rehearsal slot")
+    strategy="MACRO_BTC" if sleeve=="Macro BTC" else "SWING"
+    return "p11s20t-"+control_slot(strategy,symbol,day)[8:]
+
+
+def valid_gateway_test_id(value):
+    if not isinstance(value,str) or not GATEWAY_TEST_RE.fullmatch(value):
+        return False
+    try:
+        _,tag,day_token,asset=value.split("-")
+        day=datetime.strptime(day_token,"%Y%m%d").date()
+        sleeve="Macro BTC" if tag=="m" else "Swing"
+        symbol=next(s for s in STRATEGY_CORE if s.lower().replace("/","")==asset)
+        return value==gateway_id(sleeve,symbol,day)
+    except (ValueError,StopIteration):
+        return False
+
+
+def gateway_broker_probe(credentials,test_id):
+    """Only a fixed PAPER GET for a forbidden rehearsal ID, never a broker POST."""
+    if not valid_gateway_test_id(test_id):
+        raise ValueError("Invalid rehearsal identity")
+    if not journal_access(credentials):
+        return "UNAVAILABLE"
+    url=PAPER_ORIGIN+"/v2/orders:by_client_order_id?"+urlencode({"client_order_id":test_id})
+    try:
+        req=Request(url,headers={"APCA-API-KEY-ID":credentials[0],"APCA-API-SECRET-KEY":credentials[1],
+                                 "Accept":"application/json"},method="GET")
+        with build_opener(NoRedirect()).open(req,timeout=TIMEOUT_SEC) as response:
+            if response.geturl()!=url: return "UNAVAILABLE"
+            raw=response.read(MAX_RESPONSE_BYTES+1)
+        if len(raw)>MAX_RESPONSE_BYTES:return "UNAVAILABLE"
+        sanitize_order_record(json.loads(raw),test_id)
+        return "FOUND"
+    except HTTPError as exc:
+        return "ABSENT" if exc.code==404 else "UNAVAILABLE"
+    except Exception:
+        return "UNAVAILABLE"
+
+
+def gateway_check_evidence(payload,prepared,expires):
+    if (not isinstance(payload,dict) or set(payload)!={"schema","broker_probe","snapshot_started_utc","snapshot_finished_utc","checks"}
+        or payload["schema"]!="p11s20-preflight-v1" or payload["broker_probe"]!="ABSENT"):
+        raise ValueError("Invalid rehearsal check evidence")
+    start,end=utc_stamp(payload["snapshot_started_utc"]),utc_stamp(payload["snapshot_finished_utc"])
+    if start is None or end is None or not prepared<=start<=end<expires:
+        raise ValueError("Invalid rehearsal check chronology")
+    intent_validate_check_dicts(payload["checks"],limit=100)
+    if len(json.dumps(payload,allow_nan=False).encode())>50000:raise ValueError("Rehearsal evidence too large")
+
+
+GATEWAY_SUMMARY_FIELDS={"test_id","review_id","source_batch_id","sleeve","symbol","slot_day","purpose","status",
+                        "reserved_at","expires_at","dispatched_at","resolved_at","last_probe"}
+
+
+def gateway_summary(row,server_now,full=False):
+    if not isinstance(row,dict) or set(row)!=(GATEWAY_SUMMARY_FIELDS|{"control_revision","review","reserve_checks","dispatch_checks"} if full else GATEWAY_SUMMARY_FIELDS):
+        raise ValueError("Invalid gateway row")
+    day=date.fromisoformat(row["slot_day"])
+    tid=gateway_id(row["sleeve"],row["symbol"],day)
+    if (row["test_id"]!=tid or row["review_id"]!="p11s18t-"+tid[8:] or
+        not isinstance(row["source_batch_id"],str) or not INTENT_BATCH_RE.fullmatch(row["source_batch_id"])
+        or not row["source_batch_id"].startswith("p11s19t-") or row["purpose"]!="GATEWAY_REHEARSAL_ONLY"):
+        raise ValueError("Invalid gateway provenance")
+    reserved,expires,dispatched,resolved=(utc_stamp(row[k]) for k in ("reserved_at","expires_at","dispatched_at","resolved_at"))
+    if reserved is None or expires is None or not reserved<expires<=reserved+QUOTE_TTL or reserved>server_now:
+        raise ValueError("Invalid gateway chronology")
+    if ((row["dispatched_at"] is not None and (dispatched is None or not reserved<=dispatched<expires or dispatched>server_now)) or
+        (row["resolved_at"] is not None and (resolved is None or not (dispatched or reserved)<=resolved<=server_now))):
+        raise ValueError("Invalid gateway lifecycle chronology")
+    status,probe=row["status"],row["last_probe"]
+    valid=((status=="RESERVED" and dispatched is None and resolved is None and probe in (None,"UNAVAILABLE")) or
+           (status=="SIMULATED_DISPATCH" and dispatched is not None and resolved is None and probe in (None,"UNAVAILABLE")) or
+           (status=="CLOSED_NO_ORDER" and resolved is not None and probe=="ABSENT") or
+           (status=="QUARANTINED" and resolved is None and probe=="FOUND"))
+    if not valid:raise ValueError("Invalid gateway lifecycle")
+    if full:
+        bid,scope,prepared,review_expires=intent_validate_review(row["review"])
+        c=row["review"]["candidates"][0]
+        if (scope!="TEST_ONLY" or c["review_id"]!=row["review_id"] or c["asset"]!=row["symbol"]
+            or prepared>reserved or review_expires!=expires or row["control_revision"]!=row["review"]["control_revision"]):
+            raise ValueError("Invalid stored rehearsal quote")
+        gateway_check_evidence(row["reserve_checks"],prepared,expires)
+        if utc_stamp(row["reserve_checks"]["snapshot_finished_utc"])>reserved:
+            raise ValueError("Reservation predates preflight")
+        if dispatched is not None:
+            gateway_check_evidence(row["dispatch_checks"],prepared,expires)
+            if utc_stamp(row["dispatch_checks"]["snapshot_finished_utc"])>dispatched or utc_stamp(row["dispatch_checks"]["snapshot_started_utc"])<reserved:
+                raise ValueError("Simulated dispatch predates preflight")
+        elif row["dispatch_checks"] is not None:raise ValueError("Unexpected dispatch evidence")
+    return row
+
+
+def gateway_validate_state(raw,ref):
+    if (not isinstance(raw,dict) or set(raw)!={"account_ref","mode","revision","control_revision","changed_at",
+            "server_now","active","recent","events"} or raw["account_ref"]!=ref or raw["mode"] not in GATEWAY_MODES
+        or type(raw["revision"]) is not int or raw["revision"]<0):
+        raise ValueError("Invalid gateway account scope")
+    now=utc_stamp(raw["server_now"]);changed=utc_stamp(raw["changed_at"]);rev=raw["revision"]
+    if (now is None or (raw["changed_at"] is not None and (changed is None or changed>now)) or
+        (rev>0 and changed is None) or (raw["mode"]=="REHEARSAL_OPEN" and
+        (type(raw["control_revision"]) is not int or raw["control_revision"]<0)) or
+        (raw["mode"]=="STOPPED" and raw["control_revision"] is not None)):
+        raise ValueError("Invalid gateway control")
+    active,recent,events=(raw[k] for k in ("active","recent","events"))
+    if not all(isinstance(x,list) for x in (active,recent,events)) or len(active)>1 or len(recent)>50 or len(events)!=min(50,rev):
+        raise ValueError("Incomplete gateway state")
+    for r in active:gateway_summary(r,now,full=True)
+    for r in recent:gateway_summary(r,now)
+    if (len({r["test_id"] for r in recent})!=len(recent) or
+        [r for r in recent if r["status"] in GATEWAY_ACTIVE]!=[{k:r[k] for k in GATEWAY_SUMMARY_FIELDS} for r in active] or
+        any(r["status"]=="QUARANTINED" for r in active) and raw["mode"]!="STOPPED"):
+        raise ValueError("Inconsistent unresolved rehearsal")
+    for i,e in enumerate(events):
+        if (not isinstance(e,dict) or set(e)!={"revision","action","test_id","recorded_at"} or e["revision"]!=rev-i
+            or e["action"] not in GATEWAY_EVENTS or utc_stamp(e["recorded_at"]) is None or utc_stamp(e["recorded_at"])>now
+            or (e["action"] in ("STOP","ENABLE_REHEARSAL") and e["test_id"] is not None)
+            or (e["action"] not in ("STOP","ENABLE_REHEARSAL") and not valid_gateway_test_id(e["test_id"]))):
+            raise ValueError("Invalid gateway event history")
+    return raw
+
+
+class StrategyGatewayDB:
+    """Two fixed Supabase RPCs. Broker calls are GET-only and isolated."""
+    def __init__(self):
+        from strategy_shadow_core import Ledger
+        cfg=Ledger(journal_secret("SUPABASE_URL"),journal_secret("STRATEGY_SHADOW_SUPABASE_KEY") or journal_secret("SUPABASE_KEY"))
+        self.base=cfg.base+"rpc/";self.headers=cfg.headers
+
+    def _rpc(self,name,body):
+        if name not in ("strategy_gateway_read","strategy_gateway_transition"):raise ValueError("Unknown gateway RPC")
+        try:
+            url=self.base+name
+            req=Request(url,headers=self.headers,method="POST",data=json.dumps(body,allow_nan=False,separators=(",",":")).encode())
+            with build_opener(NoRedirect()).open(req,timeout=15) as response:
+                if response.geturl()!=url:raise ValueError("Unexpected gateway response URL")
+                raw=response.read(MAX_RESPONSE_BYTES+1)
+            if len(raw)>MAX_RESPONSE_BYTES:raise ValueError("Gateway response too large")
+            data=json.loads(raw)
+            if not isinstance(data,dict):raise ValueError("Invalid gateway response")
+            return data
+        except Exception:
+            raise RuntimeError("Gateway database result unavailable or unconfirmed. No automatic retry.") from None
+
+    def read(self,ref):
+        if not isinstance(ref,str) or not JOURNAL_REF.fullmatch(ref):raise ValueError("Invalid gateway scope")
+        return gateway_validate_state(self._rpc("strategy_gateway_read",{"p_account_ref":ref}),ref)
+
+    def transition(self,ref,action,revision=None,control_revision=None,test_id=None,review=None,checks=None,probe=None):
+        if (not isinstance(ref,str) or not JOURNAL_REF.fullmatch(ref) or action not in ("ENABLE_REHEARSAL","STOP","RESERVE","SIMULATE_DISPATCH","RECOVER")
+            or (action!="STOP" and (type(revision) is not int or revision<0))
+            or (action in ("ENABLE_REHEARSAL","RESERVE","SIMULATE_DISPATCH") and (type(control_revision) is not int or control_revision<0))):
+            raise ValueError("Invalid gateway transition")
+        if action in ("RESERVE","SIMULATE_DISPATCH","RECOVER") and not valid_gateway_test_id(test_id):raise ValueError("Invalid gateway test ID")
+        if action=="RESERVE":
+            _,scope,prepared,expires=intent_validate_review(review)
+            if scope!="TEST_ONLY" or test_id!="p11s20t-"+review["candidates"][0]["review_id"][8:]:raise ValueError("Invalid synthetic review")
+            gateway_check_evidence(checks,prepared,expires)
+        if action=="RECOVER" and probe not in ("ABSENT","FOUND","UNAVAILABLE"):raise ValueError("Invalid broker probe")
+        raw=self._rpc("strategy_gateway_transition",dict(p_account_ref=ref,p_action=action,p_expected_revision=revision,
+                   p_expected_control_revision=control_revision,p_test_id=test_id,p_review=review,p_checks=checks,p_probe=probe))
+        if (raw.get("code") not in GATEWAY_CODES or
+            (raw.get("code") not in ("INVALID_REQUEST","CONTROL_UNINITIALIZED") and (type(raw.get("revision")) is not int or raw["revision"]<0))
+            or (raw.get("test_id") is not None and not valid_gateway_test_id(raw["test_id"]))):
+            raise RuntimeError("Unrecognized gateway result; reload state.")
+        return raw
+
+
+def gateway_approval(report,credentials,now):
+    try: approval=intent_review_preview(report,credentials,now)
+    except IntentBlocked as exc: raise GatewayBlocked(str(exc)) from None
+    if approval["scope"]!="TEST_ONLY":raise GatewayBlocked("Step 20 accepts synthetic TEST reviews only; research records remain non-executable.")
+    c=approval["audit"]["candidates"][0]
+    if date.fromisoformat(c["research"]["origin"])!=now.date():raise GatewayBlocked("Synthetic review must belong to the current UTC day.")
+    approval["test_id"]="p11s20t-"+c["review_id"][8:]
+    if not valid_gateway_test_id(approval["test_id"]):raise GatewayBlocked("Invalid rehearsal identity.")
+    return approval
+
+
+def gateway_parent_ok(parent):
+    return isinstance(parent,dict) and parent.get("mode")=="STOPPED" and parent.get("active")==[] and type(parent.get("revision")) is int
+
+
+def gateway_load(credentials,db=None,controls=None):
+    if not journal_access(credentials):raise GatewayBlocked("Unlock the paper desk first.")
+    db=db if db is not None else StrategyGatewayDB()
+    controls=controls if controls is not None else StrategyControlDB()
+    ref=read_paper("journal_identity",*credentials)
+    state=db.read(ref);parent=controls.read(ref)
+    if read_paper("journal_identity",*credentials)!=ref or not journal_access(credentials):raise GatewayBlocked("Account or access changed.")
+    return dict(binding=account_binding(credentials),ref=ref,state=state,parent=parent,read_at=datetime.now(timezone.utc))
+
+
+def gateway_preflight(approval,credentials,ref,controls):
+    """Re-read risk, asset, clock and exact rehearsal ID. No quote fallback or repricing."""
+    audit=approval["audit"];c=audit["candidates"][0];sym=c["asset"]
+    parent=controls.read(ref)
+    if not gateway_parent_ok(parent) or parent["revision"]!=audit["control_revision"]:
+        raise GatewayBlocked("Step 17 state changed. Keep it STOPPED with zero unresolved tests.")
+    snapshot=read_portfolio_risk_snapshot(credentials)
+    asset=read_paper("asset",*credentials,symbol=sym)
+    clock=read_paper("clock",*credentials) if "/" not in sym else None
+    probe=gateway_broker_probe(credentials,approval["test_id"])
+    if probe!="ABSENT":raise GatewayBlocked("Exact rehearsal ID broker GET did not confirm absence. No dispatch; recover any retained reservation.")
+    if read_paper("journal_identity",*credentials)!=ref or not journal_access(credentials):
+        raise GatewayBlocked("Paper account identity or desk access changed.")
+    now=datetime.now(timezone.utc)
+    if not approval["prepared"]<=snapshot["started"]<=snapshot["finished"]<=now<approval["expires"]:
+        raise GatewayBlocked("Quote review expired during preflight. No simulated dispatch.")
+    if not prep_current_time(utc_stamp(c["quote"]["timestamp"]),now):
+        raise GatewayBlocked("Original broker quote exceeded its permitted age.")
+    qty,price,budget,value=(intent_number(c[k]) for k in ("calculated_units","reference_price","test_budget","hypothetical_value"))
+    with localcontext() as ctx:
+        ctx.prec=60
+        rounded=value.quantize(Decimal("0.01"),rounding=ROUND_CEILING)
+    checks=[]
+    for name,amount in (("Requested budget",budget),("Conservative rounded value",rounded)):
+        risk=portfolio_risk_review(snapshot,10,[(c["sleeve"],sym,amount)],now)
+        checks.extend((name+" · "+l,ok,d) for l,ok,d in risk["checks"])
+    evaluated=evaluate_preview(sym,"buy","quantity",price,qty,snapshot["account"],snapshot["positions"],snapshot["pending"],asset)
+    checks.extend((sym+" · "+l,ok,d) for l,ok,d in evaluated["checks"])
+    checks.append(("Exact original sizing and no holding",evaluated["held_qty"]==0 and evaluated["quantity"]==qty and evaluated["value"]==value,
+                   "Original review price and size remain valid; no existing-position additions."))
+    checks.append(("Review quote freshness",True,"No historical price fallback or repricing; original quote remains within review deadline."))
+    if "/" not in sym:checks.append(("Regular market clock",prep_clock_ok(clock,now),"Fresh open regular session required."))
+    if not prep_checks_pass(checks):
+        raise GatewayBlocked("Preflight blocked: "+", ".join(label for label,ok,_ in checks if not ok))
+    payload=dict(schema="p11s20-preflight-v1",broker_probe="ABSENT",snapshot_started_utc=snapshot["started"].isoformat(),
+                 snapshot_finished_utc=snapshot["finished"].isoformat(),checks=intent_check_payload(checks))
+    gateway_check_evidence(payload,approval["prepared"],approval["expires"])
+    return payload
+
+
+def gateway_verified_result(credentials,db,controls,ref,result):
+    loaded=gateway_load(credentials,db,controls)
+    state=loaded["state"]
+    if loaded["ref"]!=ref or ("revision" in result and state["revision"]<result["revision"]):
+        raise RuntimeError("Gateway mutation not verified; reload without retrying.")
+    if state["revision"]==result.get("revision"):
+        code=result["code"];tid=result.get("test_id")
+        expected={"RESERVE":"RESERVED","SIMULATE_DISPATCH":"SIMULATED_DISPATCH","RECOVER_ABSENT":"CLOSED_NO_ORDER","RECOVER_FOUND":"QUARANTINED"}
+        if code in expected and not any(r["test_id"]==tid and r["status"]==expected[code] for r in state["recent"]):
+            raise RuntimeError("Expected gateway lifecycle not verified.")
+        if code=="RECOVER_UNAVAILABLE" and not any(r["test_id"]==tid and r["last_probe"]=="UNAVAILABLE" for r in state["active"]):
+            raise RuntimeError("Retained recovery state not verified.")
+        if code in ("STOP","ALREADY_STOPPED","RECOVER_ABSENT","RECOVER_UNAVAILABLE","RECOVER_FOUND") and state["mode"]!="STOPPED":
+            raise RuntimeError("Gateway stop not verified.")
+        if code in ("ENABLE_REHEARSAL","ALREADY_OPEN") and state["mode"]!="REHEARSAL_OPEN":
+            raise RuntimeError("Gateway gate not verified.")
+    loaded["result"]=result
+    return loaded
+
+
+def gateway_control_action(credentials,action,preview=None,db=None,controls=None):
+    """Rehearsal gate and recovery only; Step 17 is never mutated here."""
+    if not journal_access(credentials):raise GatewayBlocked("Desk access expired.")
+    db=db if db is not None else StrategyGatewayDB()
+    controls=controls if controls is not None else StrategyControlDB()
+    ref=read_paper("journal_identity",*credentials)
+    kwargs={}
+    if action!="STOP":
+        if (not isinstance(preview,dict) or preview.get("ref")!=ref or preview.get("binding")!=account_binding(credentials)
+            or not prep_current_time(preview.get("read_at"),datetime.now(timezone.utc),timedelta(minutes=5))):
+            raise GatewayBlocked("Load / refresh gateway rehearsal first.")
+        state=preview["state"];kwargs["revision"]=state["revision"]
+        if action=="ENABLE_REHEARSAL":
+            parent=controls.read(ref)
+            if not gateway_parent_ok(parent):raise GatewayBlocked("Step 17 must be STOPPED with no unresolved test.")
+            kwargs["control_revision"]=parent["revision"]
+        elif action=="RECOVER":
+            if len(state["active"])!=1 or state["active"][0]["status"] not in ("RESERVED","SIMULATED_DISPATCH"):
+                raise GatewayBlocked("No recoverable rehearsal; quarantine is never released automatically.")
+            tid=state["active"][0]["test_id"]
+            kwargs.update(test_id=tid,probe=gateway_broker_probe(credentials,tid))
+        else:raise GatewayBlocked("Unsupported gateway action.")
+    if not journal_access(credentials) or read_paper("journal_identity",*credentials)!=ref:raise GatewayBlocked("Account identity or access changed.")
+    result=db.transition(ref,action,**kwargs)
+    return gateway_verified_result(credentials,db,controls,ref,result)
+
+
+def gateway_reserve_and_simulate(report,credentials,preview,confirmed,db=None,controls=None):
+    """Two durable phases; the second phase is local/database simulation, NEVER a broker send."""
+    if confirmed is not True:raise GatewayBlocked("Confirm this exact non-executable rehearsal.")
+    approval=gateway_approval(report,credentials,datetime.now(timezone.utc))
+    db=db if db is not None else StrategyGatewayDB()
+    controls=controls if controls is not None else StrategyControlDB()
+    ref=read_paper("journal_identity",*credentials)
+    if (not isinstance(preview,dict) or preview.get("ref")!=ref or preview.get("binding")!=account_binding(credentials)
+        or not prep_current_time(preview.get("read_at"),datetime.now(timezone.utc),timedelta(minutes=5))):
+        raise GatewayBlocked("Load gateway state before reserving a rehearsal.")
+    state=db.read(ref)
+    if state["revision"]!=preview["state"]["revision"]:
+        raise GatewayBlocked("Gateway revision changed; refresh state before proceeding.")
+    if state["mode"]!="REHEARSAL_OPEN":raise GatewayBlocked("Gateway rehearsal STOP is engaged. No reservation created.")
+    if state["control_revision"]!=approval["audit"]["control_revision"]:raise GatewayBlocked("Step 17 revision changed; stop and re-enable rehearsal.")
+    if state["active"]:raise GatewayBlocked("An unresolved or quarantined rehearsal already exists. Recover before making new reservations.")
+    checks=gateway_preflight(approval,credentials,ref,controls)
+    tid=approval["test_id"]
+    st.session_state[GATEWAY_ATTEMPT]=dict(binding=account_binding(credentials),test_id=tid)
+    # Persist and independently verify the reservation BEFORE the simulated dispatch.
+    # Ambiguous reservation results must not proceed to phase two.
+    result=db.transition(ref,"RESERVE",revision=state["revision"],control_revision=state["control_revision"],
+                         test_id=tid,review=approval["audit"],checks=checks)
+    loaded=gateway_verified_result(credentials,db,controls,ref,result)
+    if result["code"]!="RESERVE":return loaded
+    actual=loaded["state"];active=actual["active"]
+    if (actual["revision"]!=result["revision"] or len(active)!=1 or active[0]["test_id"]!=tid or active[0]["status"]!="RESERVED"
+        or active[0]["review"]!=approval["audit"] or active[0]["reserve_checks"]!=checks):
+        raise RuntimeError("Reservation evidence not verified. Reload and recover; no dispatch attempted.")
+    if actual["mode"]!="REHEARSAL_OPEN" or not gateway_parent_ok(loaded["parent"]):
+        loaded["detail"]="Reservation retained; control changed before simulated dispatch. Recover the exact test ID."
+        return loaded
+    try:
+        second=gateway_preflight(approval,credentials,ref,controls)
+        if utc_stamp(second["snapshot_started_utc"])<utc_stamp(active[0]["reserved_at"]):
+            raise GatewayBlocked("Dispatch preflight did not occur after durable reservation.")
+    except (GatewayBlocked,PaperReadError):
+        loaded["detail"]="Reservation retained; second preflight blocked or expired. Recover the exact test ID; no dispatch attempted."
+        return loaded
+    # The database rechecks control revision, deadline and current reservation.
+    # There is no broker submission transport in Step 20.
+    result=db.transition(ref,"SIMULATE_DISPATCH",revision=actual["revision"],control_revision=actual["control_revision"],
+                         test_id=tid,checks=second)
+    return gateway_verified_result(credentials,db,controls,ref,result)
+
+
+GATEWAY_MESSAGES={
+    "ENABLE_REHEARSAL":"Gateway REHEARSAL opened. Step 17 remains STOPPED; no real submission route.",
+    "ALREADY_OPEN":"Gateway rehearsal already open.",
+    "STOP":"Gateway rehearsal stopped. Unresolved reservations are retained.",
+    "ALREADY_STOPPED":"Gateway rehearsal already stopped.",
+    "RESERVE":"Persistent test reservation recorded. It is not a broker order.",
+    "SIMULATE_DISPATCH":"Reservation and simulated dispatch verified in Supabase. No broker order sent.",
+    "RECOVER_ABSENT":"Exact Alpaca PAPER GET returned no record for the forbidden test ID. Rehearsal closed permanently; gate stopped.",
+    "RECOVER_UNAVAILABLE":"Broker lookup unavailable. Rehearsal retained; gate stopped. Refresh and recover later.",
+    "RECOVER_FOUND":"Unexpected broker record for a forbidden test ID. Rehearsal quarantined; no automatic release.",
+    "DUPLICATE_SLOT":"BLOCK · This exact UTC-day rehearsal slot already exists. No duplicate reservation or simulated dispatch.",
+    "ACTIVE_SLOT":"BLOCK · An unresolved rehearsal exists; recover it first.",
+    "STOPPED":"BLOCK · Gateway rehearsal stop is engaged.",
+    "CONTROL_CHANGED":"BLOCK · Step 17 state/revision changed or a control test is unresolved.",
+    "STALE_REVISION":"BLOCK · Gateway revision changed. Reload state.",
+    "NO_JOURNAL_SLOT":"BLOCK · Matching Step 19 TEST_ONLY journal slot not found for this asset and UTC day. Record it first.",
+    "EXPIRED":"BLOCK · Review expired. Any existing reservation remains until recovered.",
+    "EXPIRED_OR_INVALID_SLOT":"BLOCK · Review expired or its synthetic slot is invalid.",
+    "INVALID_PREFLIGHT":"BLOCK · Preflight evidence rejected. No simulated dispatch.",
+    "INVALID_REVIEW":"BLOCK · Review evidence rejected.",
+    "NOT_RESERVED":"BLOCK · No current RESERVED rehearsal for this ID.",
+    "NO_RECOVERABLE_SLOT":"BLOCK · No recoverable reservation.",
+    "CONTROL_UNINITIALIZED":"BLOCK · Step 17 account controls are not initialized.",
+    "INVALID_REQUEST":"BLOCK · Invalid rehearsal request."
+}
+
+
+def show_strategy_gateway(credentials):
+    with st.expander("Step 20 · Paper order execution gateway (REHEARSAL ONLY)",expanded=False):
+        st.caption("Persistent reservation → fresh second preflight → simulated dispatch → exact broker GET recovery. TEST_ONLY evidence only; Step 17 stays STOPPED. "
+                   "Step 20 has its own rehearsal stop. There is no broker order POST, real execution permit, automatic retry or position assignment.")
+        history=st.session_state.get(GATEWAY_STATE)
+        if not isinstance(history,dict) or history.get("binding")!=account_binding(credentials):
+            history=None;st.session_state.pop(GATEWAY_STATE,None)
+        load=st.button("Load / refresh gateway rehearsal",use_container_width=True,key="alpaca_gateway_load")
+        if load:
+            st.session_state.pop(GATEWAY_STATE,None);history=None
+            try:history=gateway_load(credentials);st.session_state[GATEWAY_STATE]=history
+            except Exception:st.error("Gateway rehearsal state unavailable. Verify the Step 20 SQL migration and Supabase credentials.")
+        stop=st.button("Engage gateway rehearsal stop",type="primary",use_container_width=True,key="alpaca_gateway_stop")
+        state=history["state"] if history else None
+        if stop:
+            try:history=gateway_control_action(credentials,"STOP");st.session_state[GATEWAY_STATE]=history
+            except Exception:st.session_state.pop(GATEWAY_STATE,None);history=None;st.error("Gateway stop result not verified. Reload state; do not assume the change succeeded.")
+        if history is None:
+            st.info("Load the current paper-account gateway state. Default gate is STOPPED; execution is always disabled.")
+            return
+        state=history["state"];parent=history["parent"]
+        # Stop and recovery stay available on expired quotes and internet failures.
+        enable=st.button("Enable gateway REHEARSAL (no orders)",use_container_width=True,
+                         disabled=bool(state["active"]) or (state["mode"]=="REHEARSAL_OPEN" and state["control_revision"]==parent.get("revision")),
+                         key="alpaca_gateway_enable")
+        if enable:
+            try:history=gateway_control_action(credentials,"ENABLE_REHEARSAL",history);st.session_state[GATEWAY_STATE]=history
+            except (GatewayBlocked,PaperReadError) as exc:st.warning(str(exc))
+            except Exception:st.session_state.pop(GATEWAY_STATE,None);st.error("Enable result unconfirmed. Reload before another change.");return
+        state=history["state"];parent=history["parent"]
+        recoverable=bool(state["active"]) and state["active"][0]["status"] in ("RESERVED","SIMULATED_DISPATCH")
+        if recoverable and st.button("Check broker & close rehearsal reservation",use_container_width=True,key="alpaca_gateway_recover"):
+            try:history=gateway_control_action(credentials,"RECOVER",history);st.session_state[GATEWAY_STATE]=history
+            except (GatewayBlocked,PaperReadError) as exc:st.warning(str(exc))
+            except Exception:st.session_state.pop(GATEWAY_STATE,None);st.error("Recovery result unconfirmed. Reload before another change.");return
+        state=history["state"];parent=history["parent"]
+        report=st.session_state.get(PREPARATION_STATE)
+        try:approval=gateway_approval(report,credentials,datetime.now(timezone.utc))
+        except GatewayBlocked:approval=None
+        if approval is not None:
+            c=approval["audit"]["candidates"][0]
+            st.markdown("**Fresh synthetic review for gateway rehearsal**")
+            analytics_table([{"Test ID":approval["test_id"],"Journal slot":c["review_id"],"Asset":c["asset"],
+                              "Reference price":c["reference_price"],"Calculated units":c["calculated_units"],
+                              "Hypothetical value":dec_money(intent_number(c["hypothetical_value"]))}])
+            st.caption(f"Original review deadline {approval['expires']:%H:%M:%S} UTC. Existing Step 19 TEST_ONLY source slot required; its historical price is never used.")
+            confirmed=st.checkbox("I confirm recording and simulating this exact NON-EXECUTABLE rehearsal.",
+                                 key="alpaca_gateway_confirm_"+approval["audit"]["content_sha256"])
+            if st.button("Reserve & simulate dispatch (no orders)",use_container_width=True,disabled=not confirmed,key="alpaca_gateway_run"):
+                try:
+                    with st.spinner("Fresh preflight, durable reservation, independent second preflight and simulated dispatch…"):
+                        history=gateway_reserve_and_simulate(report,credentials,history,confirmed)
+                    st.session_state[GATEWAY_STATE]=history
+                except (GatewayBlocked,PaperReadError) as exc:st.warning(str(exc))
+                except Exception:
+                    st.session_state.pop(GATEWAY_STATE,None)
+                    st.error("Rehearsal result not verified. Load gateway state and recover any retained reservation; never retry automatically. No broker POST exists.")
+                    return
+        else:
+            st.info("Prepare a fresh Step 18 synthetic review for an asset with a Step 19 TEST_ONLY entry for today. Expired or research reviews are not accepted.")
+        state=history["state"];parent=history["parent"]
+        result=history.get("result")
+        if result:
+            code=result["code"];message=GATEWAY_MESSAGES.get(code,"Unknown outcome; refresh state.")
+            if code in ("ENABLE_REHEARSAL","ALREADY_OPEN","STOP","ALREADY_STOPPED","RESERVE","SIMULATE_DISPATCH","RECOVER_ABSENT"):st.success(message)
+            else:st.warning(message)
+        if history.get("detail"):st.warning(history["detail"])
+        gate=state["mode"]
+        if gate=="REHEARSAL_OPEN" and (not gateway_parent_ok(parent) or state["control_revision"]!=parent["revision"]):gate="BLOCKED · STEP 17"
+        active=state["active"]
+        a,b,c,d=st.columns(4)
+        card(a,"Gateway rehearsal gate",gate,GREEN if gate=="REHEARSAL_OPEN" else RED,"Separate test control only")
+        card(b,"Unresolved rehearsal",str(len(active)),AMBER if active else GRAY,"One per account maximum")
+        card(c,"Gateway revision",str(state["revision"]),BLUE,"Serialized database transitions")
+        card(d,"Strategy execution","DISABLED",GRAY,"No broker POST")
+        st.caption(f"Gateway read {history['read_at']:%Y-%m-%d %H:%M:%S} UTC · Step 17 as read {parent['mode']} / revision {parent['revision']}. "
+                   "Cached display, not authorization. All mutations revalidate persistent state.")
+        attempt=st.session_state.get(GATEWAY_ATTEMPT)
+        if isinstance(attempt,dict) and attempt.get("binding")==account_binding(credentials):
+            st.caption("Last attempted test ID (recover via gateway state, never submit): "+attempt["test_id"])
+        def display(r):
+            return {"Test ID":r["test_id"],"Source slot":r["review_id"],"Asset":r["symbol"],"State":r["status"],
+                    "Reserved UTC":r["reserved_at"],"Deadline UTC":r["expires_at"],"Simulated UTC":r["dispatched_at"],
+                    "Resolved UTC":r["resolved_at"],"Broker GET":r["last_probe"],"Purpose":r["purpose"]}
+        if active:
+            st.markdown("**Unresolved reservation — retained until explicit recovery**")
+            analytics_table([display(r) for r in active])
+            if active[0]["status"]=="QUARANTINED":st.error("Unexpected broker record; quarantine is permanent in this version.")
+            elif utc_stamp(active[0]["expires_at"])<=datetime.now(timezone.utc):st.warning("Review deadline passed; no dispatch allowed. Resolve through exact broker GET, not expiry deletion.")
+            if st.checkbox("Show stored reservation and preflight evidence",key="alpaca_gateway_details_"+active[0]["test_id"]):
+                st.json({k:active[0][k] for k in ("source_batch_id","review","reserve_checks","dispatch_checks")})
+        st.markdown("**Persistent gateway rehearsal history (latest 50)**")
+        if state["recent"]:analytics_table([display(r) for r in state["recent"]])
+        else:st.info("No gateway rehearsals recorded.")
+        st.markdown("**Gateway event history (latest 50)**")
+        if state["events"]:analytics_table([{"Revision":e["revision"],"Action":e["action"],"Test ID":e["test_id"],"Recorded UTC":e["recorded_at"]} for e in state["events"]])
+        else:st.caption("No recorded gateway transitions.")
+        st.caption("A 404 permits closure only because these IDs have no submission route. An actual unknown broker POST would need a separate reconciliation protocol. Neither Step 19 nor Step 20 records authorize a trade.")
+
+
+
 def show_snapshot(snapshot, credentials=None):
     account = snapshot["account"]
     currency = text(account.get("currency"), "")
@@ -5104,6 +5579,7 @@ def show_snapshot(snapshot, credentials=None):
         show_strategy_control(snapshot, credentials)
         show_strategy_preparation(snapshot, credentials)
         show_strategy_intent_journal(credentials)
+        show_strategy_gateway(credentials)
         show_portfolio_analytics(credentials)
         show_order_preview(credentials)
         show_order_status_lookup(credentials)
@@ -5209,6 +5685,7 @@ def main():
         st.session_state.pop(CONTROL_STATE, None)
         st.session_state.pop(PREPARATION_STATE, None)
         st.session_state.pop(INTENT_STATE, None)
+        st.session_state.pop(GATEWAY_STATE, None)
         # Refresh consumes a prepared draft; new preview required.
         st.session_state.pop(DRAFT_STATE, None)
         # Never leave an earlier snapshot visible as though it were the latest one.
