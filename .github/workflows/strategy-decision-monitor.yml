@@ -1,0 +1,51 @@
+name: Strategy Decision Monitor - Step 25
+on:
+  workflow_dispatch:
+    inputs:
+      mode:
+        description: 'Dry run reads only; save records a single hourly shadow snapshot'
+        type: choice
+        required: true
+        default: dry_run
+        options:
+          - dry_run
+          - save
+  schedule:
+    - cron: '53 * * * *'
+permissions:
+  contents: read
+concurrency:
+  group: strategy-decision-monitor-step25
+  cancel-in-progress: false
+jobs:
+  shadow-monitor:
+    if: github.ref == 'refs/heads/main' && (github.event_name == 'workflow_dispatch' || vars.STRATEGY_MONITOR_CAPTURE == '1')
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - name: Install existing dashboard dependencies
+        run: python -m pip install -r requirements.txt
+      - name: Evaluate read-only shadow decisions
+        env:
+          SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
+          SUPABASE_KEY: ${{ secrets.SUPABASE_KEY }}
+          STRATEGY_SHADOW_SUPABASE_KEY: ${{ secrets.STRATEGY_SHADOW_SUPABASE_KEY }}
+          ALPACA_PAPER_API_KEY: ${{ secrets.ALPACA_PAPER_API_KEY }}
+          ALPACA_PAPER_SECRET_KEY: ${{ secrets.ALPACA_PAPER_SECRET_KEY }}
+          ALPACA_PAPER_MANUAL_EXECUTION: 'OFF'
+          ALPACA_PAPER_SUPERVISED_EXECUTION: 'OFF'
+          STRATEGY_MONITOR_JOB: SHADOW_ONLY
+          MODE: ${{ inputs.mode }}
+          EVENT: ${{ github.event_name }}
+        run: |
+          if [ "$EVENT" = schedule ] || [ "$MODE" = save ]; then
+            python strategy_decision_monitor.py --mode save
+          else
+            python strategy_decision_monitor.py --mode dry_run
+          fi
