@@ -1,4 +1,4 @@
-"""Phase 11 Steps 6–25 — paper trading desk with optional manual paper LIMIT orders.
+"""Phase 11 Steps 6–26 — paper trading desk with optional manual paper LIMIT orders.
 
 GET-only by default; separately gated POST routes to the fixed PAPER origin.
 No live orders, cancellations or automated submissions. Step 16 explicitly saves
@@ -10,6 +10,7 @@ Step 20 rehearses persistent gateway reservations and simulated dispatch; no bro
 Step 21 tests one separately authorized supervised PAPER limit IOC order.
 Step 22 captures verified, immutable terminal orders, fills and fees; no ownership assignment.
 Step 25 reads bounded scheduled shadow decision history; no broker writes.
+Step 26 diagnoses research source coverage; no broker or database writes.
 Snapshots are session-local. Keep the app private and use a separate desk passphrase.
 """
 from __future__ import annotations
@@ -266,6 +267,7 @@ def clear_desk():
     st.session_state.pop(DEC24_STATE, None)
     st.session_state.pop(DEC24_TEST_STATE, None)
     st.session_state.pop(MON25_STATE, None)
+    st.session_state.pop(SOURCE26_STATE, None)
 
 
 def fingerprint(access_token):
@@ -3251,6 +3253,24 @@ def planner_latest_observations(rows,now):
     return latest
 
 
+def research_metric_number(value):
+    """Exact finite research metric; not an order quantity or currency amount.
+
+    Research overlap ratios and provider float closes may have >12 decimal
+    places. Keep the original finite magnitude bound without applying the
+    order-sizing precision restriction. Never use for executable quantities.
+    """
+    if value is None or isinstance(value,bool) or not isinstance(value,(str,int,float,Decimal)):
+        return None
+    raw=str(value).strip()
+    if not raw or len(raw)>64:return None
+    try:
+        d=Decimal(raw)
+        return d if d.is_finite() and d.copy_abs()<=MAX_NUMBER else None
+    except (DecimalException,ValueError,OverflowError):
+        return None
+
+
 def planner_macro_status(source, now):
     if not isinstance(source,dict):
         return {"primary":"Unavailable","asof":None,"structure":None,"fresh":False,"intent":"WAIT",
@@ -3262,8 +3282,8 @@ def planner_macro_status(source, now):
              "WAIT / MONITOR":("MONITOR","No confirmed primary macro entry or exit setup.")}
     try:
         asof=date.fromisoformat(source["asof"])
-        price=decimal_number(source["price"])
-        overlap=decimal_number(source["overlap_error"])
+        price=research_metric_number(source["price"])
+        overlap=research_metric_number(source["overlap_error"])
         valid=(primary in choices and price is not None and price>0 and overlap is not None and 0<=overlap<=D_TWO_PERCENT
                and source.get("source_fresh") is True and asof==now.date()-timedelta(days=1))
     except (TypeError,ValueError,KeyError):
@@ -7191,6 +7211,117 @@ def show_strategy_monitor(credentials):
         st.caption("Hourly schedule is external; gaps and old timestamps indicate missing or delayed observations. A stored review is never a trading instruction.")
 
 
+
+# Step 26: explicit source diagnostics. No broker routes, job triggers, or writes.
+SOURCE26_STATE="_alpaca_research_source_health"
+
+
+def source26_report(macro,swing,now):
+    """Diagnose existing research evidence; never recompute/issue a forward observation."""
+    if not isinstance(now,datetime) or now.tzinfo is None:raise ValueError("UTC timestamp required")
+    now=now.astimezone(timezone.utc)
+    expected=now.date()-timedelta(days=1)
+    source=macro if isinstance(macro,dict) else {}
+    primary=source.get("primary")
+    try:origin=date.fromisoformat(source["asof"])
+    except (ValueError,TypeError,KeyError):origin=None
+    price=research_metric_number(source.get("price"))
+    overlap=research_metric_number(source.get("overlap_error"))
+    checks=[
+        ("Macro source returned",isinstance(macro,dict),"Completed BTC history and executive classification"),
+        ("Completed daily candle",origin==expected,f"Expected {expected}; observed {origin if origin else 'unavailable'}"),
+        ("Provider freshness",source.get("source_fresh") is True,"Existing completed-candle freshness flag"),
+        ("Macro classification",primary in ("ACCUMULATION ZONE","RECOVERY SETUP","EXIT WATCH","WAIT / MONITOR"),
+            primary if primary in ("ACCUMULATION ZONE","RECOVERY SETUP","EXIT WATCH","WAIT / MONITOR") else "Unavailable or unknown"),
+        ("Valid positive research close",price is not None and price>0,"Finite positive close within existing bounds"),
+        ("Historical overlap within 2%",overlap is not None and 0<=overlap<=D_TWO_PERCENT,
+            f"{overlap*100:.6f}%" if overlap is not None and 0<=overlap<=1 else "Invalid or unavailable"),
+        ("Recent explicit source read",prep_current_time(source.get("read_at"),now,timedelta(seconds=300)),
+            "Five-minute freshness, as in Step 24")
+    ]
+    # Use the exact existing decision engine status with the same read freshness rule.
+    review=planner_macro_status(source if checks[-1][1] else {**source,"source_fresh":False},now)
+    macro_ok=review["fresh"]
+    if macro_ok!=all(ok for _,ok,_ in checks):raise ValueError("Macro diagnostic mismatch")
+    latest={};ledger_ok=False
+    if swing is not None:
+        try:
+            latest=planner_latest_observations(swing,now)
+            ledger_ok=True
+        except (ValueError,TypeError,KeyError,OverflowError):pass
+    rows=[]
+    for asset in CONTROL_SWING:
+        item=latest.get(asset)
+        if not ledger_ok:status="LEDGER_BLOCKED"
+        elif item is None:status="NO_SAVED_OBSERVATION"
+        elif item["target_open"]<=now+timedelta(seconds=30):status="TARGET_PASSED"
+        else:status="FUTURE_TARGET"
+        rows.append({"Asset":asset,"Market":"Crypto" if "/" in asset else "US equity / ETF",
+            "Source status":status,"Origin day":str(item["origin"]) if item else "—",
+            "Issued UTC":item["issued"].strftime("%Y-%m-%d %H:%M:%S") if item else "—",
+            "Original target UTC":item["target_open"].strftime("%Y-%m-%d %H:%M:%S") if item else "—",
+            "V1 / V2":f"{item['v1']} / {item['v2']}" if item else "—"})
+    active=sum(r["Source status"]=="FUTURE_TARGET" for r in rows)
+    missing=sum(r["Source status"]=="NO_SAVED_OBSERVATION" for r in rows)
+    expired=sum(r["Source status"]=="TARGET_PASSED" for r in rows)
+    return dict(macro_ok=macro_ok,macro_status=review,macro_checks=checks,ledger_ok=ledger_ok,
+        active=active,missing=missing,expired=expired,rows=rows,source_gate=macro_ok and ledger_ok,
+        complete_coverage=macro_ok and ledger_ok and active==len(CONTROL_SWING))
+
+
+def source26_load(credentials):
+    if not journal_access(credentials):raise ValueError("Unlock the desk")
+    started=datetime.now(timezone.utc)
+    macro=swing=None
+    try:macro=read_planner_macro()
+    except Exception:pass
+    try:swing=read_planner_swing(datetime.now(timezone.utc))
+    except Exception:pass
+    finished=datetime.now(timezone.utc)
+    if not journal_access(credentials) or not risk_snapshot_fresh(started,finished,finished):
+        raise ValueError("Research read exceeded freshness or access window")
+    return dict(binding=account_binding(credentials),started=started,finished=finished,macro=macro,swing=swing)
+
+
+def show_strategy_source_health(credentials):
+    with st.expander("Step 26 · Research source readiness & coverage (DIAGNOSTICS ONLY)",expanded=False):
+        st.caption("Current source evidence, separate from historical Step 25 observations. Uses existing macro and immutable Step 13 research; no broker requests, new observations, target changes, or database writes.")
+        if st.button("Load / diagnose research sources",use_container_width=True,key="source26_load"):
+            st.session_state.pop(SOURCE26_STATE,None)
+            try:
+                with st.spinner("Checking completed macro data and saved forward research…"):
+                    h=source26_load(credentials)
+                st.session_state[SOURCE26_STATE]=h
+            except Exception:st.error("Source diagnostic unavailable or access expired. No data written.")
+        h=st.session_state.get(SOURCE26_STATE)
+        now=datetime.now(timezone.utc)
+        if (not isinstance(h,dict) or h.get("binding")!=account_binding(credentials)
+            or not journal_access(credentials) or not risk_snapshot_fresh(h.get("started"),h.get("finished"),now)):
+            st.session_state.pop(SOURCE26_STATE,None)
+            st.info("Load a fresh research diagnostic. No source calls on initial render.");return
+        try:r=source26_report(h["macro"],h["swing"],now)
+        except Exception:
+            st.session_state.pop(SOURCE26_STATE,None);st.error("Source diagnostic inconsistent; reload.");return
+        a,b,c,d=st.columns(4)
+        card(a,"Macro BTC source","VERIFIED" if r["macro_ok"] else "BLOCKED",GREEN if r["macro_ok"] else RED,"Completed UTC candle")
+        card(b,"Swing ledger","VALID" if r["ledger_ok"] else "BLOCKED",GREEN if r["ledger_ok"] else RED,"Existing Step 13 observations")
+        card(c,"Swing future targets",f"{r['active']} / {len(CONTROL_SWING)}",BLUE if r["active"] else AMBER,"Valid original targets only")
+        card(d,"Step 24 source gate","PASS" if r["source_gate"] else "BLOCK",GREEN if r["source_gate"] else RED,"Source checks only · no order authority")
+        st.caption(f"Source read {h['started']:%Y-%m-%d %H:%M:%S}–{h['finished']:%H:%M:%S} UTC · targets rechecked on interaction · five-minute cache.")
+        st.markdown("**Macro BTC validation**")
+        analytics_table([{"Check":k,"Result":"PASS" if ok else "BLOCK","Evidence":v} for k,ok,v in r["macro_checks"]])
+        st.markdown("**Swing research coverage**")
+        if r["ledger_ok"]:
+            st.caption(f"{r['active']} future targets · {r['expired']} passed / too near · {r['missing']} assets without a saved observation in the queried 10-day target window.")
+        else:
+            st.warning("Ledger read or immutable validation failed. No usable forward signals inferred.")
+        analytics_table(r["rows"])
+        if r["missing"]:st.warning("Missing observations: inspect the Step 13 forward-shadow workflow's SKIP / partial capture messages. Do not reconstruct expired targets. A valid ledger read is not proof of full asset coverage.")
+        if r["expired"]:st.info("Original targets at or within 30 seconds of opening are no longer reviewable. This is normal after a session opens; a future target must be issued by the existing Step 13 rules.")
+        st.caption("The source gate mirrors Step 24 with both hypothetical budgets enabled. Full asset coverage is a separate diagnostic, not a trading rule. BTC inventory protection and every other account/risk gate remain unchanged.")
+        st.warning("Diagnostics only. No trade or strategy execution is authorized.")
+
+
 def show_snapshot(snapshot, credentials=None):
     account = snapshot["account"]
     currency = text(account.get("currency"), "")
@@ -7241,6 +7372,7 @@ def show_snapshot(snapshot, credentials=None):
         show_strategy_ownership_rehearsal(credentials)
         show_strategy_decision_engine(credentials)
         show_strategy_monitor(credentials)
+        show_strategy_source_health(credentials)
         show_portfolio_analytics(credentials)
         show_order_preview(credentials)
         show_order_status_lookup(credentials)
@@ -7354,6 +7486,7 @@ def main():
         st.session_state.pop(DEC24_STATE, None)
         st.session_state.pop(DEC24_TEST_STATE, None)
         st.session_state.pop(MON25_STATE, None)
+        st.session_state.pop(SOURCE26_STATE, None)
         # Refresh consumes a prepared draft; new preview required.
         st.session_state.pop(DRAFT_STATE, None)
         # Never leave an earlier snapshot visible as though it were the latest one.
