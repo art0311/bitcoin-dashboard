@@ -261,6 +261,7 @@ def clear_desk():
     st.session_state.pop(SUP21_STATE, None)
     st.session_state.pop(SUP21_DRAFT, None)
     st.session_state.pop(FILL_AUDIT_STATE, None)
+    st.session_state.pop(OWN23_STATE, None)
 
 
 def fingerprint(access_token):
@@ -6555,6 +6556,289 @@ def show_fill_ownership(credentials):
 
 
 
+
+# Step 23: isolated deterministic ownership rehearsal, never actual capital or order authority.
+OWN23_STATE="_alpaca_ownership_rehearsal"
+OWN23_VERSION="OWNERSHIP_REHEARSAL_V1"
+OWN23_SCOPE="SYNTHETIC_ONLY"
+OWN23_FIXTURE={
+    "version":OWN23_VERSION,"scope":OWN23_SCOPE,
+    "starting_cash":{"MACRO_BTC":"1000","SWING":"1000"},
+    "marks":{"BTC/USD":"45000","ETH/USD":"1600","DIS":"110"},
+    "events":[
+        {"id":"SIM-01","sleeve":"MACRO_BTC","asset":"BTC/USD","side":"buy","qty":"0.01","price":"40000","fee_coin":"0.0001","fee_usd":"0"},
+        {"id":"SIM-02","sleeve":"MACRO_BTC","asset":"BTC/USD","side":"buy","qty":"0.005","price":"44000","fee_coin":"0","fee_usd":"1"},
+        {"id":"SIM-03","sleeve":"SWING","asset":"ETH/USD","side":"buy","qty":"0.201","price":"1500","fee_coin":"0.001","fee_usd":"0"},
+        {"id":"SIM-04","sleeve":"SWING","asset":"DIS","side":"buy","qty":"2","price":"100","fee_coin":"0","fee_usd":"0.2"},
+        {"id":"SIM-05","sleeve":"SWING","asset":"BTC/USD","side":"sell","qty":"0.001","price":"45000","fee_coin":"0","fee_usd":"0"},
+        {"id":"SIM-06","sleeve":"MACRO_BTC","asset":"BTC/USD","side":"sell","qty":"0.02","price":"45000","fee_coin":"0","fee_usd":"0"},
+        {"id":"SIM-07","sleeve":"MACRO_BTC","asset":"BTC/USD","side":"sell","qty":"0.01","price":"45000","fee_coin":"0","fee_usd":"1"},
+        {"id":"SIM-08","sleeve":"SWING","asset":"ETH/USD","side":"sell","qty":"0.1","price":"1600","fee_coin":"0","fee_usd":"0.5"},
+        {"id":"SIM-09","sleeve":"SWING","asset":"DIS","side":"sell","qty":"2","price":"110","fee_coin":"0","fee_usd":"0.3"},
+        {"id":"SIM-10","sleeve":"SWING","asset":"ETH/USD","side":"buy","qty":"2","price":"1600","fee_coin":"0","fee_usd":"0"},
+        {"id":"SIM-01","sleeve":"MACRO_BTC","asset":"BTC/USD","side":"buy","qty":"0.01","price":"40000","fee_coin":"0.0001","fee_usd":"0"}
+    ]
+}
+OWN23_LABEL={"MACRO_BTC":"Macro BTC","SWING":"Swing"}
+OWN23_KEYS={"id","sleeve","asset","side","qty","price","fee_coin","fee_usd"}
+
+
+class OwnershipBlocked(ValueError):
+    """A safe Step 23 message; no broker order can originate here."""
+
+
+def ownership_fixture():
+    # Fresh copy: no caller can mutate the canonical fixture.
+    return json.loads(json.dumps(OWN23_FIXTURE))
+
+
+def ownership_replay(fixture):
+    """Pure fictitious long-only FIFO accounting. No actual orders/assignments.
+    Buy coin fee reduces credited inventory; full buy cost stays in net lot.
+    Cash fee on buy capitalized, on sell deducted. Unallocated/unknown fee
+    never enters this model. Sell coin fees are unsupported and rejected.
+    """
+    if not isinstance(fixture,dict) or set(fixture)!={"version","scope","starting_cash","marks","events"} or fixture["version"]!=OWN23_VERSION or fixture["scope"]!=OWN23_SCOPE:
+        raise ValueError("Invalid rehearsal version/scope")
+    if not isinstance(fixture["starting_cash"],dict) or set(fixture["starting_cash"])!=set(OWN23_LABEL) or not isinstance(fixture["events"],list) or len(fixture["events"])>100:
+        raise ValueError("Invalid rehearsal fixture")
+    with localcontext() as ctx:
+        ctx.prec=60
+        start={k:Decimal(fill_audit_num(v,True)) for k,v in fixture["starting_cash"].items()}
+        if set(fixture["marks"])-set(PREVIEW_ASSETS):raise ValueError("Unsupported synthetic mark")
+        marks={k:Decimal(fill_audit_num(v,True)) for k,v in fixture["marks"].items()}
+        cash=dict(start);realized={k:Decimal(0) for k in start};lots={};seen={};decisions=[]
+        for event in fixture["events"]:
+            if (not isinstance(event,dict) or set(event)!=OWN23_KEYS or not isinstance(event["id"],str)
+                or re.fullmatch(r"SIM-[0-9]{2,3}",event["id"]) is None):
+                raise ValueError("Invalid synthetic event identity")
+            eid,sleeve,asset,side=(event[k] for k in ("id","sleeve","asset","side"))
+            if sleeve not in start or asset not in marks or side not in ("buy","sell"):raise ValueError("Invalid synthetic asset/sleeve/side")
+            q,p,coin,usd=(Decimal(fill_audit_num(event[k],positive=k in ("qty","price"))) for k in ("qty","price","fee_coin","fee_usd"))
+            if coin<0 or usd<0:raise ValueError("Negative synthetic fee")
+            key=(sleeve,asset);owned=lots.get(key,[])
+            total=sum((x["qty"] for x in owned),Decimal(0));gross=q*p;pl=None;basis=None
+            if eid in seen:
+                code="DUPLICATE" if seen[eid]==event else "CONFLICT"
+            else:
+                seen[eid]=dict(event)
+                allowed=(sleeve=="MACRO_BTC" and asset=="BTC/USD") or (sleeve=="SWING" and asset in CONTROL_SWING)
+                if not allowed:code="WRONG_SLEEVE"
+                elif coin and (side!="buy" or not asset.endswith("/USD") or coin>=q):code="UNSUPPORTED_FEE"
+                elif side=="buy" and gross+usd>cash[sleeve]:code="INSUFFICIENT_CASH"
+                elif side=="sell" and q>total:code="INSUFFICIENT_OWNED_QTY"
+                elif side=="sell" and usd>gross:code="UNSUPPORTED_FEE"
+                elif side=="buy":
+                    basis=gross+usd
+                    lots.setdefault(key,[]).append({"id":eid,"qty":q-coin,"basis":basis})
+                    cash[sleeve]-=basis;code="APPLIED_BUY"
+                else:
+                    rem=q;basis=Decimal(0)
+                    # Allocate only within sleeve+asset. Last piece consumes exact remaining basis.
+                    while rem>0:
+                        lot=owned[0];take=min(rem,lot["qty"])
+                        part=lot["basis"] if take==lot["qty"] else min(lot["basis"],(lot["basis"]*take/lot["qty"]).quantize(Decimal("0.000000000001")))
+                        basis+=part;lot["qty"]-=take;lot["basis"]-=part;rem-=take
+                        if lot["qty"]==0:owned.pop(0)
+                    net=gross-usd;cash[sleeve]+=net;pl=net-basis;realized[sleeve]+=pl;code="APPLIED_SELL"
+            decisions.append({"Event":eid,"Sleeve":OWN23_LABEL[sleeve],"Asset":asset,"Side":side,"Gross qty":dec_text(q),
+                "Coin fee qty":dec_text(coin),"USD fee":dec_money(usd),"Price":dec_text(p),"Decision":code,
+                "FIFO basis":dec_money(basis),"Net realized":dec_money(pl),
+                "After owned qty":dec_text(sum((x["qty"] for x in lots.get(key,[])),Decimal(0))),
+                "After sleeve cash":dec_money(cash[sleeve])})
+        positions=[];sleeves=[];lot_rows=[]
+        for sleeve in start:
+            cost=value=Decimal(0)
+            for (owner,asset),remaining in sorted(lots.items()):
+                if owner!=sleeve or not remaining:continue
+                qty=sum((x["qty"] for x in remaining),Decimal(0));basis=sum((x["basis"] for x in remaining),Decimal(0))
+                current=qty*marks[asset];cost+=basis;value+=current
+                positions.append(dict(sleeve=sleeve,asset=asset,qty=qty,basis=basis,mark=marks[asset],value=current,unrealized=current-basis))
+                for lot in remaining:lot_rows.append(dict(sleeve=sleeve,asset=asset,**lot))
+            if cash[sleeve]+cost != start[sleeve]+realized[sleeve]:raise ValueError("Synthetic capital conservation failed")
+            sleeves.append(dict(sleeve=sleeve,starting=start[sleeve],cash=cash[sleeve],basis=cost,value=value,
+                realized=realized[sleeve],unrealized=value-cost,equity=cash[sleeve]+value))
+        return dict(decisions=decisions,positions=positions,sleeves=sleeves,lots=lot_rows)
+
+
+def ownership_validate_db(raw,ref):
+    if not JOURNAL_REF.fullmatch(ref) or not isinstance(raw,dict) or set(raw)!={"account_ref","server_now","fixture","recorded_at","counts"} or raw["account_ref"]!=ref:
+        raise ValueError("Invalid ownership rehearsal response")
+    server=utc_stamp(raw["server_now"])
+    if server is None:raise ValueError("Invalid rehearsal server time")
+    if raw["fixture"] is None:
+        if raw["recorded_at"] is not None or raw["counts"] is not None:raise ValueError("Incomplete rehearsal record")
+        return None
+    t=utc_stamp(raw["recorded_at"]);counts=raw["counts"]
+    if raw["fixture"]!=ownership_fixture() or t is None or t>server or not ownership_counts_valid(counts):
+        raise ValueError("Unexpected saved synthetic rehearsal evidence")
+    return dict(fixture=raw["fixture"],recorded_at=raw["recorded_at"],counts=counts)
+
+
+def ownership_counts_valid(counts):
+    return isinstance(counts,dict) and set(counts)=={"orders","fills","fees"} and all(type(v) is int and 0<=v<=500 for v in counts.values())
+
+
+class OwnershipRehearsalDB:
+    def __init__(self):
+        from strategy_shadow_core import Ledger
+        cfg=Ledger(journal_secret("SUPABASE_URL"),journal_secret("STRATEGY_SHADOW_SUPABASE_KEY") or journal_secret("SUPABASE_KEY"))
+        self.base=cfg.base+"rpc/";self.headers=cfg.headers
+
+    def _rpc(self,name,body):
+        if name not in ("strategy_ownership_rehearsal_read","strategy_ownership_rehearsal_record"):raise ValueError("Unknown ownership rehearsal RPC")
+        try:
+            url=self.base+name
+            req=Request(url,headers=self.headers,method="POST",data=json.dumps(body,allow_nan=False,separators=(",",":")).encode())
+            with build_opener(NoRedirect()).open(req,timeout=15) as response:
+                if response.geturl()!=url:raise ValueError("Unexpected database response URL")
+                raw=response.read(MAX_RESPONSE_BYTES+1)
+            if len(raw)>MAX_RESPONSE_BYTES:raise ValueError("Oversized ownership response")
+            r=json.loads(raw)
+            if not isinstance(r,dict):raise ValueError("Invalid rehearsal response")
+            return r
+        except Exception:raise RuntimeError("Rehearsal database result unconfirmed. Reload; no broker order sent.") from None
+
+    def read(self,ref):
+        if not JOURNAL_REF.fullmatch(ref):raise ValueError("Invalid account")
+        return ownership_validate_db(self._rpc("strategy_ownership_rehearsal_read",{"p_account_ref":ref}),ref)
+
+    def record(self,ref,counts,revisions,read_at):
+        if (not JOURNAL_REF.fullmatch(ref) or not ownership_counts_valid(counts)
+            or not isinstance(revisions,tuple) or len(revisions)!=3 or any(type(x) is not int or x<0 for x in revisions)):
+            raise ValueError("Invalid rehearsal confirmation")
+        r=self._rpc("strategy_ownership_rehearsal_record",dict(p_account_ref=ref,p_counts=counts,p_control_revision=revisions[0],
+            p_gateway_revision=revisions[1],p_supervised_revision=revisions[2],p_read_utc=read_at.isoformat()))
+        if set(r)!={"code"} or r["code"] not in ("RECORDED","ALREADY_RECORDED","BLOCKED_CONTROLS","STALE_EVIDENCE","EXPIRED"):
+            raise RuntimeError("Unconfirmed rehearsal capture result")
+        return r["code"]
+
+
+def ownership_actual_summary(audit,report):
+    """Real Step 22 inventory remains unassigned, never admitted to synthetic lots."""
+    counts=dict(orders=len(audit["saved"]["bundles"]),fills=sum(len(b["fills"]) for b in audit["saved"]["bundles"].values()),
+        fees=len(audit["saved"]["fees"]))
+    exact=(audit["capture_ok"] and report["matched"] and report["unlinked"]==0 and not audit["issues"]
+        and not audit["invalid_fees"] and audit["bundles"]==audit["saved"]["bundles"]
+        and audit["fee_rows"]==audit["saved"]["fees"] and audit["source_count"]==counts["orders"])
+    return counts,exact
+
+
+def ownership_load(credentials,db=None):
+    if not journal_access(credentials):raise OwnershipBlocked("Unlock the desk first.")
+    started=datetime.now(timezone.utc)
+    audit=fill_audit_load(credentials);report=fill_audit_report(audit);counts,exact=ownership_actual_summary(audit,report)
+    account=read_paper("account",*credentials)
+    db=db if db is not None else OwnershipRehearsalDB()
+    saved=db.read(audit["ref"])
+    if read_paper("journal_identity",*credentials)!=audit["ref"] or not journal_access(credentials):
+        raise OwnershipBlocked("Paper account/access changed.")
+    finished=datetime.now(timezone.utc)
+    snapshot=dict(started=started,finished=finished,account=account,positions=audit["positions"],pending=audit["open_orders"])
+    risk=portfolio_risk_review(snapshot,10,[],finished)
+    fresh=risk_snapshot_fresh(started,finished,finished)
+    revisions=tuple(audit[k].get("revision") for k in ("parent","gateway","supervised"))
+    ready=bool(fresh and exact and fill_audit_flags_off() and risk["metrics"] is not None
+        and all(ok for _,ok,_ in risk["checks"]) and all(type(r) is int and r>=0 for r in revisions))
+    return dict(binding=account_binding(credentials),ref=audit["ref"],started=started,finished=finished,counts=counts,
+        ready=ready,revisions=revisions,exact=exact,report=report,risk=risk,saved=saved,
+        fixture=ownership_fixture(),replay=ownership_replay(ownership_fixture()))
+
+
+def ownership_confirm(preview,credentials,confirmed,db=None):
+    if (confirmed is not True or not isinstance(preview,dict) or preview.get("binding")!=account_binding(credentials)
+        or preview.get("fixture")!=ownership_fixture() or not preview.get("ready") or preview.get("saved") is not None
+        or not journal_access(credentials) or not risk_snapshot_fresh(preview.get("started"),preview.get("finished"),datetime.now(timezone.utc))):
+        raise OwnershipBlocked("Load a fresh eligible rehearsal and explicitly confirm.")
+    db=db if db is not None else OwnershipRehearsalDB()
+    fresh=ownership_load(credentials,db)
+    if (not fresh["ready"] or fresh["ref"]!=preview["ref"] or fresh["counts"]!=preview["counts"]
+        or fresh["revisions"]!=preview["revisions"] or not fill_audit_flags_off() or not journal_access(credentials)
+        or not prep_current_time(fresh["finished"],datetime.now(timezone.utc),timedelta(seconds=120))):
+        raise OwnershipBlocked("Controls or audit evidence changed. Reload preview; no capture.")
+    if fresh["saved"] is None:
+        code=db.record(fresh["ref"],fresh["counts"],fresh["revisions"],fresh["finished"])
+        if code not in ("RECORDED","ALREADY_RECORDED"):raise OwnershipBlocked("Rehearsal capture blocked: "+code+". Reload.")
+    else:code="ALREADY_RECORDED"
+    saved=db.read(fresh["ref"])
+    if (saved is None or saved["fixture"]!=ownership_fixture() or read_paper("journal_identity",*credentials)!=fresh["ref"]
+        or not journal_access(credentials)):raise RuntimeError("Rehearsal capture unconfirmed. Reload.")
+    fresh["saved"]=saved;fresh["capture_code"]=code
+    return fresh
+
+
+def show_strategy_ownership_rehearsal(credentials):
+    with st.expander("Step 23 · Strategy-owned position ledger & capital attribution (REHEARSAL ONLY)",expanded=False):
+        st.caption("Actual account inventory remains unassigned. The fixed synthetic FIFO ledger is stored separately; no allocation, strategy order, broker position, or sell permission is created.")
+        h=st.session_state.get(OWN23_STATE)
+        if not isinstance(h,dict) or h.get("binding")!=account_binding(credentials):
+            h=None;st.session_state.pop(OWN23_STATE,None)
+        if st.button("Load / preview ownership rehearsal",use_container_width=True,key="own23_load"):
+            h=None;st.session_state.pop(OWN23_STATE,None)
+            try:
+                with st.spinner("Reverifying Step 22, account and control state…"):h=ownership_load(credentials)
+                st.session_state[OWN23_STATE]=h
+            except (OwnershipBlocked,FillAuditBlocked,PaperReadError,ValueError) as exc:st.warning(str(exc))
+            except Exception:st.error("Ownership rehearsal unavailable. Verify the Step 23 SQL and database access.")
+        if not h:
+            st.info("Load to compare actual unassigned broker inventory with a separate synthetic ownership example.")
+            return
+        saved=h["saved"];fresh=risk_snapshot_fresh(h["started"],h["finished"],datetime.now(timezone.utc))
+        risk=h["risk"];metrics=risk["metrics"]
+        if h.get("capture_code"):st.success("Synthetic ownership rehearsal recorded and verified in Supabase. No broker order sent." if h["capture_code"]=="RECORDED" else "Existing synthetic rehearsal located; original evidence retained.")
+        a,b,c,d=st.columns(4)
+        card(a,"Actual strategy-owned capital", "$0.00" if h["exact"] and fresh else "UNVERIFIED",GRAY,"No eligible strategy provenance")
+        card(b,"Actual unassigned exposure",dec_money(metrics["gross"]) if metrics and fresh else "—",AMBER,"Reported marked broker positions")
+        card(c,"Actual strategy sell authority","BLOCKED",RED,"Zero eligible quantity")
+        card(d,"Synthetic ledger","SAVED" if saved else "PREVIEW",GREEN if saved else BLUE,"Not part of broker inventory")
+        st.caption(f"Read {h['started']:%Y-%m-%d %H:%M:%S}–{h['finished']:%H:%M:%S} UTC · Step 22 saved evidence {h['counts']['orders']} orders / {h['counts']['fills']} fills / {h['counts']['fees']} fees. Snapshot expires after five minutes; no continuous monitoring.")
+        if not fresh:st.warning("Actual broker snapshot expired. Refresh before relying on reconciliation.")
+        if not h["exact"]:st.warning("Step 22 is not fully verified, reconciled and saved; no new rehearsal capture. Actual ownership remains unassigned.")
+        st.markdown("**Actual broker inventory (not strategy owned)**")
+        if h["report"]["ownership"]:analytics_table(h["report"]["ownership"])
+        else:st.info("No broker position rows in current read.")
+        if metrics:
+            st.markdown("**Actual account capital limits — Step 14 policy, not allocations**")
+            analytics_table([{"Sleeve":x["sleeve"],"Illustrative cap":dec_money(x["cap"]),"Actual assigned capital":"$0.00" if h["exact"] and fresh else "Not assigned",
+                "Conservatively reserved unassigned mark":dec_money(x["unassigned"]),
+                "Remaining envelope (not permission)":dec_money(x["headroom"])} for x in risk["sleeves"]])
+            st.caption("Existing unassigned exposure reduces each illustrative 10% sleeve envelope. Aggregate cap remains 20%; other Step 14 limits still apply. No funds are reserved or deployed.")
+        with st.expander("Actual account eligibility checks"):
+            analytics_table([{"Check":k,"Result":"PASS" if ok else "BLOCK","Details":message} for k,ok,message in risk["checks"]])
+        st.divider()
+        st.markdown("**Synthetic ownership ledger (fixed test prices and funds)**")
+        st.caption("Independent fictional $1,000 per sleeve, not funded by the broker. Buy coin fees reduce credited quantity; USD buy fees enter cost basis, USD sell fees reduce proceeds. Marks are fixed examples, not live prices.")
+        replay=h["replay"]
+        analytics_table([{"Sleeve":OWN23_LABEL[x["sleeve"]],"Starting cash":dec_money(x["starting"]),"Remaining cash":dec_money(x["cash"]),
+            "Open cost basis":dec_money(x["basis"]),"Open marked value":dec_money(x["value"]),"Net realized (synthetic)":dec_money(x["realized"]),
+            "Unrealized (synthetic)":dec_money(x["unrealized"]),"Synthetic equity":dec_money(x["equity"])} for x in replay["sleeves"]])
+        st.markdown("**Synthetic remaining FIFO lots**")
+        analytics_table([{"Sleeve":OWN23_LABEL[x["sleeve"]],"Asset":x["asset"],"Source event":x["id"],"Remaining qty":dec_text(x["qty"]),
+            "Remaining basis":dec_money(x["basis"])} for x in replay["lots"]])
+        st.markdown("**Synthetic event ledger & ownership checks**")
+        analytics_table(replay["decisions"])
+        n_applied=sum(x["Decision"].startswith("APPLIED_") for x in replay["decisions"])
+        st.caption(f"{n_applied} fictional events applied · {len(replay['decisions'])-n_applied} attempts rejected/ignored. Blocked cross-sleeve sell, oversell, cash overrun and repeat ID have no accounting effect.")
+        if saved:
+            st.success("Saved / reverified immutable synthetic evidence · originally recorded "+saved["recorded_at"])
+            st.caption(f"Step 22 evidence counts at original record: {saved['counts']['orders']} / {saved['counts']['fills']} / {saved['counts']['fees']}. Existing evidence cannot be duplicated or reset.")
+        elif not h["ready"] or not fresh:
+            st.warning("Recording blocked: both execution flags OFF, Steps 17/20/21 STOPPED and clear, no open orders, complete saved Step 22 reconciliation, fresh account checks required.")
+        else:
+            confirmed=st.checkbox("I confirm recording only this fictional ownership rehearsal in Supabase.",key="own23_confirm_v1")
+            if st.button("Record confirmed ownership rehearsal (no orders)",use_container_width=True,key="own23_save",disabled=not confirmed):
+                try:
+                    with st.spinner("Rechecking sources and recording fixed synthetic evidence…"):
+                        h=ownership_confirm(h,credentials,confirmed)
+                    st.session_state[OWN23_STATE]=h
+                except (OwnershipBlocked,FillAuditBlocked,PaperReadError,ValueError) as exc:
+                    st.session_state.pop(OWN23_STATE,None);st.warning(str(exc));return
+                except Exception:
+                    st.session_state.pop(OWN23_STATE,None);st.error("Capture result unconfirmed. Reload rehearsal; do not assume success.");return
+                else:st.rerun()
+        st.warning("Actual strategy ownership and strategy exits remain disabled. Synthetic holdings, prices, cash and P/L must never be reused by order or risk controls.")
+
+
 def show_snapshot(snapshot, credentials=None):
     account = snapshot["account"]
     currency = text(account.get("currency"), "")
@@ -6602,6 +6886,7 @@ def show_snapshot(snapshot, credentials=None):
         show_strategy_gateway(credentials)
         show_supervised_execution(credentials)
         show_fill_ownership(credentials)
+        show_strategy_ownership_rehearsal(credentials)
         show_portfolio_analytics(credentials)
         show_order_preview(credentials)
         show_order_status_lookup(credentials)
@@ -6711,6 +6996,7 @@ def main():
         st.session_state.pop(SUP21_STATE, None)
         st.session_state.pop(SUP21_DRAFT, None)
         st.session_state.pop(FILL_AUDIT_STATE, None)
+        st.session_state.pop(OWN23_STATE, None)
         # Refresh consumes a prepared draft; new preview required.
         st.session_state.pop(DRAFT_STATE, None)
         # Never leave an earlier snapshot visible as though it were the latest one.
