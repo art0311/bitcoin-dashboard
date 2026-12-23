@@ -262,6 +262,8 @@ def clear_desk():
     st.session_state.pop(SUP21_DRAFT, None)
     st.session_state.pop(FILL_AUDIT_STATE, None)
     st.session_state.pop(OWN23_STATE, None)
+    st.session_state.pop(DEC24_STATE, None)
+    st.session_state.pop(DEC24_TEST_STATE, None)
 
 
 def fingerprint(access_token):
@@ -6839,6 +6841,216 @@ def show_strategy_ownership_rehearsal(credentials):
         st.warning("Actual strategy ownership and strategy exits remain disabled. Synthetic holdings, prices, cash and P/L must never be reused by order or risk controls.")
 
 
+
+# Step 24: position-aware research decisions. No broker order or persistent write path.
+DEC24_STATE="_alpaca_decision_review"
+DEC24_TEST_STATE="_alpaca_decision_fixture_review"
+DEC24_RULE="Step 15 consensus / ownership gate v1"
+DEC24_SIGNALS={"ENTRY","EXIT","NEUTRAL","UNAVAILABLE","STALE_TARGET"}
+DEC24_OWNERSHIP={"FLAT","UNASSIGNED","OWNED","MIXED","UNKNOWN"}
+
+
+def strategy_decision_review(sleeve,asset,signal,ownership,context_ok,entry_risk_ok,selected=True,enabled=True,entry_sources_ok=True):
+    """Pure research state machine, not execution authority.
+    OWNED is admitted only in isolated fictional tests in this version.
+    An entry-specific policy failure does not convert a hypothetical exit
+    into a buy or execution approval. No price, units, order identity or route.
+    """
+    if sleeve not in ("Macro BTC","Swing") or signal not in DEC24_SIGNALS or ownership not in DEC24_OWNERSHIP:
+        raise ValueError("Invalid research decision input")
+    if not all(type(v) is bool for v in (context_ok,entry_risk_ok,selected,enabled,entry_sources_ok)):
+        raise ValueError("Invalid research gate state")
+    allowed=(sleeve=="Macro BTC" and asset=="BTC/USD") or (sleeve=="Swing" and asset in CONTROL_SWING)
+    if not allowed:return "BLOCK_SCOPE","Asset is outside this strategy's existing research scope."
+    if not context_ok:return "BLOCK_CONTEXT","Account, reconciliation, saved rehearsal, stop or snapshot checks incomplete."
+    if ownership=="UNKNOWN":return "BLOCK_OWNERSHIP_UNKNOWN","Complete inventory is unavailable; never treat missing positions as flat."
+    if ownership in ("UNASSIGNED","MIXED"):
+        return "BLOCK_UNASSIGNED","Existing holding is not entirely verified as strategy-owned. No additions or exit authority."
+    if signal=="UNAVAILABLE":return "WAIT_SOURCE","No fresh validated research signal."
+    if signal=="STALE_TARGET":return "WAIT_TARGET","Original forward target has opened or is too near; never backdate."
+    if ownership=="OWNED":
+        if signal=="EXIT":return "EXIT_REVIEW","Owned-lot exit condition for review only; not an order."
+        if signal=="ENTRY":return "HOLD_NO_ADD","Already owned; no repeated buy or automated addition."
+        return "HOLD_REVIEW","No agreed exit signal. Review existing owned inventory; not a trade."
+    if signal=="EXIT":return "WAIT_NO_POSITION","No owned position to exit; never create a short."
+    if signal=="NEUTRAL":return "WAIT_NO_SIGNAL","No shared entry condition."
+    if not enabled:return "WAIT_DISABLED","Zero hypothetical entry budget disables this sleeve's new-entry review."
+    if not selected:return "WAIT_SLOT_LIMIT","Not selected under the existing maximum three swing-slot rule."
+    if not entry_sources_ok:return "BLOCK_ENABLED_SOURCE","An enabled research sleeve source is unavailable or stale."
+    if not entry_risk_ok:return "BLOCK_ENTRY_RISK","Step 14 rejected the complete hypothetical entry batch."
+    return "ENTRY_REVIEW","Existing research entry and hypothetical portfolio checks passed; not an order approval."
+
+
+def decision24_fixture():
+    """Independent invented signals and inventory states; never derived from broker or Step 23 lots."""
+    tests=[
+        ("Macro accumulation while flat","Macro BTC","BTC/USD","ENTRY","FLAT",True,True,True,True,True,"ENTRY_REVIEW"),
+        ("Macro recovery already owned","Macro BTC","BTC/USD","ENTRY","OWNED",True,True,True,True,True,"HOLD_NO_ADD"),
+        ("Macro exit with owned inventory","Macro BTC","BTC/USD","EXIT","OWNED",True,True,True,True,True,"EXIT_REVIEW"),
+        ("Macro exit with manual holding","Macro BTC","BTC/USD","EXIT","UNASSIGNED",True,True,True,True,True,"BLOCK_UNASSIGNED"),
+        ("Swing BUY agreement while flat","Swing","ETH/USD","ENTRY","FLAT",True,True,True,True,True,"ENTRY_REVIEW"),
+        ("Swing SELL agreement with owned position","Swing","DIS","EXIT","OWNED",True,False,True,True,True,"EXIT_REVIEW"),
+        ("Swing SELL agreement while flat","Swing","ETH/USD","EXIT","FLAT",True,True,True,True,True,"WAIT_NO_POSITION"),
+        ("Swing disagreement while owned","Swing","AAPL","NEUTRAL","OWNED",True,True,True,True,True,"HOLD_REVIEW"),
+        ("Expired original target","Swing","ETH/USD","STALE_TARGET","FLAT",True,True,True,True,True,"WAIT_TARGET"),
+        ("Missing forward source","Swing","MSFT","UNAVAILABLE","FLAT",True,True,True,True,True,"WAIT_SOURCE"),
+        ("Missing verified inventory","Swing","ETH/USD","ENTRY","UNKNOWN",True,True,True,True,True,"BLOCK_OWNERSHIP_UNKNOWN"),
+        ("Mixed strategy and unassigned inventory","Swing","DIS","EXIT","MIXED",True,True,True,True,True,"BLOCK_UNASSIGNED"),
+        ("Another sleeve owns BTC scope","Swing","BTC/USD","EXIT","OWNED",True,True,True,True,True,"BLOCK_SCOPE"),
+        ("Account/stop validation fails","Macro BTC","BTC/USD","ENTRY","FLAT",False,True,True,True,True,"BLOCK_CONTEXT"),
+        ("Combined portfolio checks fail","Swing","ETH/USD","ENTRY","FLAT",True,False,True,True,True,"BLOCK_ENTRY_RISK"),
+        ("Three swing candidate slots filled","Swing","NVDA","ENTRY","FLAT",True,True,False,True,True,"WAIT_SLOT_LIMIT"),
+        ("Zero hypothetical entry budget","Swing","ETH/USD","ENTRY","FLAT",True,True,True,False,True,"WAIT_DISABLED"),
+        ("Another enabled source invalid","Swing","ETH/USD","ENTRY","FLAT",True,True,True,True,False,"BLOCK_ENABLED_SOURCE"),
+    ]
+    results=[]
+    for name,sleeve,sym,signal,owner,ctx,risk,selected,enabled,sources,expected in tests:
+        decision,why=strategy_decision_review(sleeve,sym,signal,owner,ctx,risk,selected,enabled,sources)
+        results.append({"Scenario":name,"Sleeve":sleeve,"Asset":sym,"Synthetic signal":signal,"Synthetic inventory":owner,
+            "Expected":expected,"Actual":decision,"Test":"PASS" if decision==expected else "FAIL","Reason":why})
+    return results
+
+
+def decision24_load(credentials):
+    if not journal_access(credentials):raise ValueError("Unlock the desk first.")
+    started=datetime.now(timezone.utc)
+    macro=swing=None;macro_error=swing_error=None
+    try:macro=read_planner_macro()
+    except Exception:macro_error="Macro research refresh unavailable; no entry or exit signal inferred."
+    try:swing=read_planner_swing(datetime.now(timezone.utc))
+    except Exception:swing_error="Step 13 saved observations unavailable; no substitute signal inferred."
+    audit=fill_audit_load(credentials)
+    report=fill_audit_report(audit)
+    counts,exact=ownership_actual_summary(audit,report)
+    account=read_paper("account",*credentials)
+    saved=OwnershipRehearsalDB().read(audit["ref"])
+    if read_paper("journal_identity",*credentials)!=audit["ref"] or not journal_access(credentials):
+        raise ValueError("Paper account or access changed; reload.")
+    finished=datetime.now(timezone.utc)
+    return dict(binding=account_binding(credentials),ref=audit["ref"],started=started,finished=finished,
+        snapshot=dict(started=started,finished=finished,account=account,positions=audit["positions"],pending=audit["open_orders"]),
+        macro=macro,swing=swing,macro_error=macro_error,swing_error=swing_error,exact=exact,counts=counts,
+        rehearsal_saved=saved is not None,ownership_rows=report["ownership"],
+        control_mode=audit["parent"]["mode"],gateway_mode=audit["gateway"]["mode"],supervised_mode=audit["supervised"]["mode"])
+
+
+def decision24_build(data,inputs,now,flags_off):
+    """Re-evaluate original source target and freshness on every interaction.
+    Use step 15 proposals and step 14 combined checks unchanged. All actual
+    holdings remain unassigned; synthetic fixtures never enter this path.
+    """
+    if type(flags_off) is not bool:raise ValueError("Invalid environment flag state")
+    pct,macro_budget,swing_budget=inputs
+    fresh=risk_snapshot_fresh(data["started"],data["finished"],now)
+    macro=data["macro"]
+    if isinstance(macro,dict) and not prep_current_time(macro.get("read_at"),now,timedelta(seconds=300)):
+        macro={**macro,"source_fresh":False}
+    plan=build_research_plan(macro,data["swing"],data["snapshot"],inputs,now)
+    risk=plan["risk"];m=plan["macro"]
+    base=portfolio_risk_review(data["snapshot"],pct,[],now)
+    # Base risk metrics validate complete holdings. Base risk failures such as
+    # equity drawdown are handled in the entry policy, not invented exit permission.
+    positions_valid=base["metrics"] is not None
+    held={p["symbol"] for p in base["positions"]} if positions_valid else set()
+    # Step 22 explicitly never grants ownership. Do not derive real ownership
+    # from a matching position, the Step 23 test, journal prefix or signal.
+    context=bool(fresh and flags_off and data["exact"] and data["rehearsal_saved"] and positions_valid
+        and all(data[k]=="STOPPED" for k in ("control_mode","gateway_mode","supervised_mode")))
+    sources_ok=bool((not macro_budget or m["fresh"]) and (not swing_budget or plan["swing_available"]))
+    risk_ok=bool(risk["metrics"] is not None and not plan["blocked"])
+    proposals={(s,a):v for s,a,v in plan["proposals"]}
+    rows=[]
+    def append(sleeve,asset,signal,source_label,source_asof,target,enabled,origin_state):
+        owner="UNASSIGNED" if positions_valid and asset in held else "FLAT" if positions_valid else "UNKNOWN"
+        selected=(sleeve,asset) in proposals
+        result,why=strategy_decision_review(sleeve,asset,signal,owner,context,risk_ok,selected,enabled,sources_ok)
+        rows.append({"Sleeve":sleeve,"Asset":asset,"Research evidence":source_label,"Source origin":str(source_asof) if source_asof else "—",
+                     "Original target UTC":target.strftime("%Y-%m-%d %H:%M:%S") if target else "—",
+                     "Signal state":signal,"Actual inventory":owner,"Decision":result,"Reason":why,
+                     "Planner candidate":origin_state,
+                     "Hypothetical entry budget":dec_money(proposals[(sleeve,asset)]) if result=="ENTRY_REVIEW" else "—",
+                     "Actual sell-eligible qty":"0"})
+    sig="UNAVAILABLE" if not m["fresh"] else "ENTRY" if m["intent"] in ("ACCUMULATION REVIEW","RECOVERY REVIEW") else "EXIT" if m["intent"]=="EXIT REVIEW" else "NEUTRAL"
+    append("Macro BTC","BTC/USD",sig,m["primary"],m["asof"],None,bool(macro_budget),m["disposition"])
+    for x in plan["swing"]:
+        if x["symbol"]=="BTC/USD":continue # existing macro-only BTC scope
+        sig="UNAVAILABLE" if x["target_open"] is None else "STALE_TARGET" if x["target_open"]<=now+timedelta(seconds=30) else "ENTRY" if x["v1"]==x["v2"]=="BUY" else "EXIT" if x["v1"]==x["v2"]=="SELL" else "NEUTRAL"
+        label=f"V1 {x['v1']} / V2 {x['v2']}" if x["v1"] is not None else "No saved observation"
+        append("Swing",x["symbol"],sig,label,x["origin"],x["target_open"],bool(swing_budget),x["state"])
+    n=sum(r["Decision"]=="ENTRY_REVIEW" for r in rows)
+    gates=[("Snapshot freshness",fresh,"All research and paper reads began within five minutes."),
+           ("Step 22 exact broker evidence",data["exact"],"Complete saved and reverified order, fill, fee and inventory evidence; no unresolved tests or pending orders."),
+           ("Step 23 rehearsal saved",data["rehearsal_saved"],"Valid immutable synthetic rehearsal exists. It confers no actual ownership."),
+           ("Both execution flags OFF",flags_off,"Read-only workflow; no order permitted."),
+           ("All three prior controls stopped",all(data[k]=="STOPPED" for k in ("control_mode","gateway_mode","supervised_mode")),"Step 17 / Step 20 / Step 21 modes from this snapshot."),
+           ("Complete holdings valuation",positions_valid,"Step 14 verified account/holdings data."),
+           ("Enabled research sources",sources_ok,"Fresh completed macro candle for nonzero macro budget; validated Step 13 observations for nonzero swing budget."),
+           ("Combined hypothetical entry policy",risk_ok,"Step 15 proposal batch tested against every Step 14 check.")]
+    return dict(rows=rows,context=context,entry_count=n,risk=risk,gates=gates,plan=plan,fresh=fresh,sources_ok=sources_ok)
+
+
+def show_strategy_decision_engine(credentials):
+    with st.expander("Step 24 · Strategy entry & exit decision engine (REVIEW ONLY)",expanded=False):
+        st.caption("Existing Step 15 research rules + Step 14 portfolio checks + verified Step 22 inventory + Step 23 rehearsal status. No new alpha model, position assignment, order drafting, broker writes or scheduling.")
+        a,b=st.columns(2)
+        with a:macro_budget=st.number_input("Macro hypothetical entry budget (USD)",min_value=0.,max_value=1000000.,value=500.,step=100.,format="%.2f",key="dec24_macro")
+        with b:swing_budget=st.number_input("Per Swing hypothetical entry budget (USD)",min_value=0.,max_value=1000000.,value=500.,step=100.,format="%.2f",key="dec24_swing")
+        st.caption("Same fixed 10% / 10% sleeves and maximum three Swing entries; zero budget disables new-entry review. No repeat buys or exits of unassigned holdings. All candidates are review-only.")
+        clicked=st.button("Load / evaluate strategy decisions",use_container_width=True,key="dec24_load")
+        try:inputs=planner_inputs(10,macro_budget,swing_budget)
+        except ValueError as exc:
+            st.session_state.pop(DEC24_STATE,None);st.warning(str(exc));return
+        h=st.session_state.get(DEC24_STATE)
+        now=datetime.now(timezone.utc)
+        if not isinstance(h,dict) or h.get("binding")!=account_binding(credentials) or h.get("inputs")!=inputs or not risk_snapshot_fresh(h.get("started"),h.get("finished"),now):
+            h=None;st.session_state.pop(DEC24_STATE,None)
+        receipt=st.session_state.get(RECEIPT_STATE)
+        if h is not None and isinstance(receipt,dict):
+            t=receipt.get("created_utc")
+            if isinstance(t,datetime) and t.tzinfo is not None and t>=h["started"]:
+                h=None;st.session_state.pop(DEC24_STATE,None)
+        if clicked:
+            h=None;st.session_state.pop(DEC24_STATE,None)
+            try:
+                with st.spinner("Rechecking research signals, actual inventory and account controls…"):h=decision24_load(credentials)
+                h["inputs"]=inputs;st.session_state[DEC24_STATE]=h
+            except (PaperReadError,FillAuditBlocked,ValueError) as exc:st.warning(str(exc))
+            except Exception:st.error("Decision review unavailable. Check Step 13, Step 22 and Step 23; no orders sent.")
+        if h is None:st.info("Load a fresh review. No broker or research reads occur automatically.")
+        else:
+            try:r=decision24_build(h,inputs,datetime.now(timezone.utc),fill_audit_flags_off())
+            except Exception:
+                st.session_state.pop(DEC24_STATE,None);st.error("Decision inputs inconsistent; reload. No orders sent.");r=None
+            if r is not None:
+                p,q,s,t=st.columns(4)
+                card(p,"Actual review context","VERIFIED" if r["context"] else "BLOCKED",GREEN if r["context"] else RED,"Cached research review only")
+                card(q,"Entry review candidates",str(r["entry_count"]),BLUE,"Hypothetical, no orders")
+                card(s,"Actual sell-eligible positions","0",GRAY,"No strategy-owned inventory")
+                card(t,"Strategy execution","DISABLED",RED,"No broker submission")
+                st.caption(f"Read {h['started']:%Y-%m-%d %H:%M:%S}–{h['finished']:%H:%M:%S} UTC · Step 22 evidence {h['counts']['orders']} / {h['counts']['fills']} / {h['counts']['fees']}. Five-minute snapshot, checked on interaction; no continuous monitoring.")
+                if h["macro_error"]:st.warning(h["macro_error"])
+                if h["swing_error"]:st.warning(h["swing_error"])
+                st.markdown("**Macro and Swing position-aware research decisions**")
+                analytics_table(r["rows"])
+                if r["entry_count"]:st.info("Research entry conditions passed for selected hypothetical candidates. A new Step 18 quote-backed review would still be necessary; this page creates no draft.")
+                else:st.info("No entry review candidate under the current source, ownership and risk conditions.")
+                st.markdown("**Decision gates**")
+                analytics_table([{"Check":k,"Result":"PASS" if ok else "BLOCK","Details":message} for k,ok,message in r["gates"]])
+                with st.expander("Combined hypothetical entry policy checks"):
+                    analytics_table([{"Check":k,"Result":"PASS" if ok else "BLOCK","Details":message} for k,ok,message in r["risk"]["checks"]])
+        st.divider()
+        st.markdown("**Independent synthetic decision tests**")
+        st.caption("Invented signals and position states only; test exit and hold behavior without using any Step 23 balances or real holdings. No requests or database changes.")
+        if st.button("Run synthetic decision tests (no orders)",use_container_width=True,key="dec24_test"):
+            st.session_state[DEC24_TEST_STATE]=account_binding(credentials)
+        if st.session_state.get(DEC24_TEST_STATE)==account_binding(credentials):
+            tests=decision24_fixture();passed=sum(x["Test"]=="PASS" for x in tests)
+            if passed==len(tests):st.success(f"{passed} / {len(tests)} synthetic decision scenarios passed.")
+            else:st.error(f"{passed} / {len(tests)} synthetic decision scenarios passed. No real execution allowed.")
+            analytics_table(tests)
+        st.warning("Research-only engine. No automatic trading, actual ownership assignment, strategy sale, price or quantity, or authorization. Hypothetical EXIT_REVIEW never means a broker sell.")
+
+
 def show_snapshot(snapshot, credentials=None):
     account = snapshot["account"]
     currency = text(account.get("currency"), "")
@@ -6887,6 +7099,7 @@ def show_snapshot(snapshot, credentials=None):
         show_supervised_execution(credentials)
         show_fill_ownership(credentials)
         show_strategy_ownership_rehearsal(credentials)
+        show_strategy_decision_engine(credentials)
         show_portfolio_analytics(credentials)
         show_order_preview(credentials)
         show_order_status_lookup(credentials)
@@ -6997,6 +7210,8 @@ def main():
         st.session_state.pop(SUP21_DRAFT, None)
         st.session_state.pop(FILL_AUDIT_STATE, None)
         st.session_state.pop(OWN23_STATE, None)
+        st.session_state.pop(DEC24_STATE, None)
+        st.session_state.pop(DEC24_TEST_STATE, None)
         # Refresh consumes a prepared draft; new preview required.
         st.session_state.pop(DRAFT_STATE, None)
         # Never leave an earlier snapshot visible as though it were the latest one.
