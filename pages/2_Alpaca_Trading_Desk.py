@@ -1,12 +1,13 @@
-"""Phase 11 Steps 6–20 — paper trading desk with optional manual paper LIMIT orders.
+"""Phase 11 Steps 6–21 — paper trading desk with optional manual paper LIMIT orders.
 
-GET-only by default; one tightly gated POST route to the fixed PAPER origin.
+GET-only by default; separately gated POST routes to the fixed PAPER origin.
 No live orders, cancellations or automated submissions. Step 16 explicitly saves
 verified terminal manual paper order records to a separate Supabase journal.
 Step 17 exercises persistent non-executable strategy control reservations only.
 Step 18 adds quote-backed non-executable preparation, with no writes.
 Step 19 explicitly records confirmed non-executable review intents in Supabase.
 Step 20 rehearses persistent gateway reservations and simulated dispatch; no broker write.
+Step 21 tests one separately authorized supervised PAPER limit IOC order.
 Snapshots are session-local. Keep the app private and use a separate desk passphrase.
 """
 from __future__ import annotations
@@ -256,6 +257,8 @@ def clear_desk():
     st.session_state.pop(INTENT_ATTEMPT, None)
     st.session_state.pop(GATEWAY_STATE, None)
     st.session_state.pop(GATEWAY_ATTEMPT, None)
+    st.session_state.pop(SUP21_STATE, None)
+    st.session_state.pop(SUP21_DRAFT, None)
 
 
 def fingerprint(access_token):
@@ -5535,6 +5538,539 @@ def show_strategy_gateway(credentials):
 
 
 
+# Step 21: separate supervised PAPER test. Neither Step 18, 19 nor 20 can be promoted.
+SUP21_FLAG="ALPACA_PAPER_SUPERVISED_EXECUTION"
+SUP21_ENABLE="DEV_PAPER_TEST_ONLY"
+SUP21_STATE="_alpaca_supervised_execution"
+SUP21_DRAFT="_alpaca_supervised_draft"
+SUP21_ID=re.compile(r"p11s21p-[0-9]{8}-ethusd\Z")
+SUP21_SYMBOL="ETH/USD"
+SUP21_CAP=Decimal("10")
+SUP21_TERMINAL={"filled","canceled","expired","rejected"}
+SUP21_BROKER_STATES=SUP21_TERMINAL|{"new","accepted","pending_new","partially_filled","done_for_day","pending_cancel",
+    "pending_replace","accepted_for_bidding","stopped","suspended","calculated","held","pending_review","replaced"}
+SUP21_CODES={"ARM","STOP","CLAIM","OBSERVE_FOUND","OBSERVE_ABSENT","OBSERVE_UNAVAILABLE","OBSERVE_MISMATCH",
+    "ALREADY_STOPPED","STALE_REVISION","INVALID_REQUEST","CONTROLS_MISSING","NO_UNRESOLVED",
+    "PARENT_BLOCK","DUPLICATE_SLOT","UNRESOLVED","NOT_STOPPED","NOT_ARMED","INVALID_CLAIM"}
+
+
+class SupervisedBlocked(ValueError):
+    """Safe operator-facing block; no raw credentials or broker errors."""
+
+
+def supervised_flag():
+    value=os.environ.get(SUP21_FLAG)
+    if value is None:
+        try:value=st.secrets.get(SUP21_FLAG)
+        except Exception:value=None
+    return value==SUP21_ENABLE
+
+
+def supervised_access(credentials):
+    return supervised_flag() and not execution_enabled() and journal_access(credentials)
+
+
+def supervised_id(day=None):
+    return "p11s21p-"+(day or datetime.now(timezone.utc).date()).strftime("%Y%m%d")+"-ethusd"
+
+
+def valid_supervised_id(cid):
+    if not isinstance(cid,str) or not SUP21_ID.fullmatch(cid):return False
+    try:return cid==supervised_id(datetime.strptime(cid.split("-")[1],"%Y%m%d").date())
+    except ValueError:return False
+
+
+def supervised_payload(payload):
+    if not isinstance(payload,dict) or set(payload)!={"symbol","side","type","time_in_force","qty","limit_price","client_order_id"}:
+        raise ValueError("Invalid supervised payload")
+    if (payload["symbol"],payload["side"],payload["type"],payload["time_in_force"])!=(SUP21_SYMBOL,"buy","limit","ioc") or not valid_supervised_id(payload["client_order_id"]):
+        raise ValueError("Unsupported supervised order")
+    qty,price=(decimal_number(payload[k]) for k in ("qty","limit_price"))
+    if (qty is None or price is None or min(qty,price)<=0 or not Decimal(1)<=qty*price<=SUP21_CAP
+        or any(not isinstance(payload[k],str) or not re.fullmatch(r"[0-9]{1,13}(\.[0-9]{1,12})?",payload[k]) for k in ("qty","limit_price"))):
+        raise ValueError("Invalid supervised test size")
+    return qty,price
+
+
+def supervised_quote_json(q):
+    return {"timestamp":q["timestamp"].isoformat(),"feed":q["feed"],
+            **{k:dec_text(q[k]) for k in ("bid","ask","bid_size","ask_size")}}
+
+
+def supervised_quote_valid(q,qty,price,now):
+    if not isinstance(q,dict) or set(q)!={"timestamp","feed","bid","ask","bid_size","ask_size"} or q["feed"]!="Alpaca crypto US":
+        return False
+    t=utc_stamp(q["timestamp"])
+    b,a,bs,az=(decimal_number(q[k]) for k in ("bid","ask","bid_size","ask_size"))
+    if not prep_current_time(t,now) or any(v is None or v<=0 for v in (b,a,bs,az)) or b>a:return False
+    return qty<=az and (a-b)/((a+b)/2)<=Decimal("0.01") and abs(a-price)/price<=Decimal("0.005")
+
+
+def supervised_order_record(raw,payload,claimed,observed):
+    """Strict match and normalize. Never infer a fill from quote, approval or POST."""
+    qty,price=supervised_payload(payload)
+    if not isinstance(raw,dict) or not record_matches_supervised(raw,payload):
+        raise ValueError("Broker record does not match the reserved order")
+    broker_id=journal_uuid(raw.get("id"))
+    status=raw.get("status");fq=decimal_number(raw.get("filled_qty"))
+    avg=decimal_number(raw.get("filled_avg_price"));t=utc_stamp(raw.get("submitted_at"))
+    if (status not in SUP21_BROKER_STATES or fq is None or not 0<=fq<=qty
+        or (status=="filled" and fq!=qty) or (status=="partially_filled" and not 0<fq<qty)
+        or (fq>0 and (avg is None or not 0<avg<=price)) or
+        (fq==0 and raw.get("filled_avg_price") is not None and avg!=0) or
+        t is None or not claimed-timedelta(seconds=2)<=t<=observed):
+        raise ValueError("Unconfirmed or inconsistent broker order state")
+    return dict(order_id=broker_id,client_order_id=payload["client_order_id"],symbol=SUP21_SYMBOL,
+        side="buy",type="limit",time_in_force="ioc",qty=dec_text(qty),limit_price=dec_text(price),
+        status=status,filled_qty=dec_text(fq),filled_avg_price=dec_text(avg) if fq else None,
+        submitted_at=t.isoformat(),observed_at=observed.isoformat())
+
+
+def record_matches_supervised(raw,payload):
+    return (raw.get("client_order_id")==payload["client_order_id"]
+        and canonical_preview_symbol(raw.get("symbol"),"crypto")=="ETHUSD"
+        and raw.get("side")=="buy" and raw.get("type")=="limit" and raw.get("time_in_force")=="ioc"
+        and decimal_number(raw.get("qty"))==decimal_number(payload["qty"])
+        and decimal_number(raw.get("limit_price"))==decimal_number(payload["limit_price"]))
+
+
+def supervised_probe(credentials,payload,claimed=None):
+    """Exact paper GET; absent after a possible POST is NEVER a release signal."""
+    supervised_payload(payload)
+    if not journal_access(credentials):return "UNAVAILABLE",None
+    cid=payload["client_order_id"]
+    url=PAPER_ORIGIN+"/v2/orders:by_client_order_id?"+urlencode({"client_order_id":cid})
+    try:
+        req=Request(url,headers={"APCA-API-KEY-ID":credentials[0],"APCA-API-SECRET-KEY":credentials[1],
+                                  "Accept":"application/json"},method="GET")
+        with build_opener(NoRedirect()).open(req,timeout=TIMEOUT_SEC) as response:
+            if response.geturl()!=url:return "UNAVAILABLE",None
+            raw=response.read(MAX_RESPONSE_BYTES+1)
+        if len(raw)>MAX_RESPONSE_BYTES:return "UNAVAILABLE",None
+        data=json.loads(raw,parse_float=Decimal)
+        if not record_matches_supervised(data,payload):return "MISMATCH",None
+        if claimed is None:return "FOUND",None
+        try:return "FOUND",supervised_order_record(data,payload,claimed,datetime.now(timezone.utc))
+        except (ValueError,TypeError,KeyError):return "MISMATCH",None
+    except HTTPError as exc:
+        return ("ABSENT" if exc.code==404 else "UNAVAILABLE"),None
+    except Exception:return "UNAVAILABLE",None
+
+
+def supervised_validate_row(row,full=False):
+    if not isinstance(row,dict):raise ValueError("Invalid supervised order row")
+    cid=row.get("client_order_id")
+    if (not valid_supervised_id(cid) or row.get("slot_day")!=datetime.strptime(cid.split("-")[1],"%Y%m%d").date().isoformat()
+        or row.get("purpose")!="SUPERVISED_PAPER_TEST" or row.get("status") not in ("SUBMISSION_UNKNOWN","BROKER_OPEN","TERMINAL")
+        or type(row.get("claim_revision")) is not int or row["claim_revision"]<=0):
+        raise ValueError("Invalid supervised identity or state")
+    p=row["draft"]["payload"] if full else row["payload"]
+    supervised_payload(p)
+    when,expiry=utc_stamp(row.get("claimed_at")),utc_stamp(row.get("expires_at"))
+    if p["client_order_id"]!=cid or when is None or expiry is None or not when<expiry or when.date().isoformat()!=row["slot_day"]:
+        raise ValueError("Invalid supervised claim")
+    record=row.get("broker_record")
+    if (row["status"]=="SUBMISSION_UNKNOWN")!=(record is None):raise ValueError("Missing or unexpected broker observation")
+    if record is not None:
+        observed=utc_stamp(record.get("observed_at"))
+        if observed is None:raise ValueError("Missing observation time")
+        normalized=supervised_order_record({**record,"id":record.get("order_id")},p,when,observed)
+        if normalized!=record or (row["status"]=="TERMINAL")!=(record["status"] in SUP21_TERMINAL):
+            raise ValueError("Invalid stored match")
+    if row["status"]=="TERMINAL" and row.get("last_probe")!="FOUND":raise ValueError("Terminal observation not verified")
+    if row.get("last_probe") not in (None,"FOUND","ABSENT","UNAVAILABLE","MISMATCH"):raise ValueError("Invalid probe")
+    return row
+
+
+def supervised_validate_state(raw,ref):
+    if (not isinstance(raw,dict) or raw.get("account_ref")!=ref or not JOURNAL_REF.fullmatch(ref)
+        or set(raw)!={"account_ref","mode","revision","control_revision","gateway_revision","server_now","active","recent","events"}
+        or raw["mode"] not in ("STOPPED","ARMED","IN_FLIGHT") or type(raw["revision"]) is not int or raw["revision"]<0
+        or utc_stamp(raw["server_now"]) is None):raise ValueError("Invalid supervised gate")
+    for k in ("control_revision","gateway_revision"):
+        if raw[k] is not None and (type(raw[k]) is not int or raw[k]<0):raise ValueError("Invalid parent revision")
+        if raw["mode"]!="STOPPED" and raw[k] is None:raise ValueError("Missing parent binding")
+    active,recent,events=raw["active"],raw["recent"],raw["events"]
+    if not all(isinstance(v,list) for v in (active,recent,events)) or len(active)>1 or len(recent)>50 or len(events)!=min(50,raw["revision"]):
+        raise ValueError("Invalid supervised ledger bounds")
+    for r in recent:supervised_validate_row(r)
+    for r in active:
+        supervised_validate_row(r,True)
+        match=next((x for x in recent if x["client_order_id"]==r["client_order_id"]),None)
+        if r["status"]=="TERMINAL" or match is None or match["status"]!=r["status"] or match["payload"]!=r["draft"]["payload"]:
+            raise ValueError("Unresolved row mismatch")
+    if len({r["client_order_id"] for r in recent})!=len(recent) or (raw["mode"]=="ARMED" and active) or (raw["mode"]=="IN_FLIGHT" and not active):
+        raise ValueError("Inconsistent supervised gate")
+    for i,e in enumerate(events):
+        if (not isinstance(e,dict) or e.get("revision")!=raw["revision"]-i or e.get("action") not in SUP21_CODES
+            or utc_stamp(e.get("recorded_at")) is None or (e.get("client_order_id") is not None and not valid_supervised_id(e["client_order_id"]))):
+            raise ValueError("Invalid supervised audit")
+    return raw
+
+
+class SupervisedDB:
+    """Fixed service-role RPC allowlist. No arbitrary database request."""
+    def __init__(self):
+        from strategy_shadow_core import Ledger
+        cfg=Ledger(journal_secret("SUPABASE_URL"),journal_secret("STRATEGY_SHADOW_SUPABASE_KEY") or journal_secret("SUPABASE_KEY"))
+        self.base=cfg.base+"rpc/";self.headers=cfg.headers
+
+    def _rpc(self,name,body):
+        if name not in ("strategy_supervised_read","strategy_supervised_transition"):raise ValueError("Unknown supervised RPC")
+        try:
+            url=self.base+name
+            req=Request(url,headers=self.headers,method="POST",data=json.dumps(body,allow_nan=False,separators=(",",":")).encode())
+            with build_opener(NoRedirect()).open(req,timeout=15) as response:
+                if response.geturl()!=url:raise ValueError("Unexpected database response URL")
+                raw=response.read(MAX_RESPONSE_BYTES+1)
+            if len(raw)>MAX_RESPONSE_BYTES:raise ValueError("Oversized database response")
+            value=json.loads(raw)
+            if not isinstance(value,dict):raise ValueError("Invalid database response")
+            return value
+        except Exception:raise RuntimeError("Supervised database result unconfirmed. Reload; never resend.") from None
+
+    def read(self,ref):
+        if not JOURNAL_REF.fullmatch(ref):raise ValueError("Invalid account")
+        return supervised_validate_state(self._rpc("strategy_supervised_read",{"p_account_ref":ref}),ref)
+
+    def transition(self,ref,action,revision=None,control_revision=None,gateway_revision=None,cid=None,draft=None,evidence=None,probe=None):
+        if not JOURNAL_REF.fullmatch(ref) or action not in ("ARM","STOP","CLAIM","OBSERVE"):
+            raise ValueError("Invalid supervised transition")
+        if action!="STOP" and (type(revision) is not int or revision<0):raise ValueError("Invalid revision")
+        if action in ("CLAIM","OBSERVE") and not valid_supervised_id(cid):raise ValueError("Invalid supervised client ID")
+        if action=="CLAIM":supervised_payload(draft["payload"])
+        raw=self._rpc("strategy_supervised_transition",dict(p_account_ref=ref,p_action=action,p_expected_revision=revision,
+            p_control_revision=control_revision,p_gateway_revision=gateway_revision,p_client_order_id=cid,p_draft=draft,p_evidence=evidence,p_probe=probe))
+        if raw.get("code") not in SUP21_CODES or (raw["code"]!="CONTROLS_MISSING" and (type(raw.get("revision")) is not int or raw["revision"]<0)):
+            raise RuntimeError("Supervised transition response unconfirmed.")
+        return raw
+
+
+def supervised_parents(ref,controls=None,gateway=None):
+    c=(controls if controls is not None else StrategyControlDB()).read(ref)
+    g=(gateway if gateway is not None else StrategyGatewayDB()).read(ref)
+    return c,g
+
+
+def supervised_parents_ok(c,g):
+    return (gateway_parent_ok(c) and isinstance(g,dict) and g.get("mode")=="STOPPED" and g.get("active")==[]
+        and type(g.get("revision")) is int)
+
+
+def supervised_load(credentials,db=None,controls=None,gateway=None):
+    if not journal_access(credentials):raise SupervisedBlocked("Unlock the paper desk first.")
+    db=db if db is not None else SupervisedDB()
+    ref=read_paper("journal_identity",*credentials)
+    c,g=supervised_parents(ref,controls,gateway);state=db.read(ref)
+    if read_paper("journal_identity",*credentials)!=ref or not journal_access(credentials):raise SupervisedBlocked("Account/access changed.")
+    return dict(ref=ref,binding=account_binding(credentials),state=state,parent=c,gateway=g,read_at=datetime.now(timezone.utc))
+
+
+def supervised_result(credentials,db,ref,result,controls=None,gateway=None):
+    h=supervised_load(credentials,db,controls,gateway)
+    if h["ref"]!=ref or ("revision" in result and h["state"]["revision"]<result["revision"]):raise RuntimeError("Mutation not verified.")
+    h["result"]=result["code"]
+    return h
+
+
+def supervised_arm_or_stop(credentials,action,db=None,controls=None,gateway=None):
+    if not journal_access(credentials):raise SupervisedBlocked("Desk access expired.")
+    if action not in ("ARM","STOP"):raise ValueError("Invalid gate action")
+    db=db if db is not None else SupervisedDB()
+    h=supervised_load(credentials,db,controls,gateway);ref=h["ref"]
+    if action=="ARM":
+        if not supervised_access(credentials):raise SupervisedBlocked("DEV supervised flag required and Step 8 manual flag must be OFF.")
+        if not supervised_parents_ok(h["parent"],h["gateway"]):raise SupervisedBlocked("Keep both Steps 17 and 20 STOPPED with zero unresolved tests.")
+    result=db.transition(ref,action,revision=h["state"]["revision"],control_revision=h["parent"]["revision"],gateway_revision=h["gateway"]["revision"])
+    return supervised_result(credentials,db,ref,result,controls,gateway)
+
+
+def supervised_read_inputs(credentials,ref):
+    if not supervised_access(credentials):raise SupervisedBlocked("Supervised PAPER flag or desk access not valid.")
+    snapshot=read_portfolio_risk_snapshot(credentials)
+    asset=read_paper("asset",*credentials,symbol=SUP21_SYMBOL)
+    quote=read_market_quote(SUP21_SYMBOL,credentials)
+    if read_paper("journal_identity",*credentials)!=ref or not supervised_access(credentials):
+        raise SupervisedBlocked("Account or access changed during broker reads.")
+    return snapshot,asset,quote
+
+
+def supervised_make_draft(credentials,budget,db=None,controls=None,gateway=None):
+    """Independent Step 21 paper-test preview; Step 18/19/20 payloads not accepted."""
+    b=decimal_number(budget)
+    if b is None or b.as_tuple().exponent<-2 or not Decimal(1)<=b<=SUP21_CAP:
+        raise SupervisedBlocked("Enter a test budget from $1 to $10.")
+    if not supervised_access(credentials):raise SupervisedBlocked("Enable DEV supervised flag only; keep Step 8 manual OFF.")
+    h=supervised_load(credentials,db,controls,gateway);ref=h["ref"];state=h["state"]
+    if state["mode"]!="ARMED" or state["active"] or not supervised_parents_ok(h["parent"],h["gateway"]):
+        raise SupervisedBlocked("Arm Step 21 with Steps 17 and 20 stopped and no unresolved work.")
+    if (state["control_revision"]!=h["parent"]["revision"] or state["gateway_revision"]!=h["gateway"]["revision"]):
+        raise SupervisedBlocked("Parent revision changed. STOP and re-arm.")
+    started=datetime.now(timezone.utc)
+    snapshot,asset,quote=supervised_read_inputs(credentials,ref)
+    now=datetime.now(timezone.utc)
+    review=prepare_quote_batch(snapshot,10,[("Swing",SUP21_SYMBOL,b)],{SUP21_SYMBOL:quote},{SUP21_SYMBOL:asset},None,h["parent"],started,now)
+    if review["status"]!="REVIEW PASS":
+        raise SupervisedBlocked("Quote or portfolio preview blocked: "+", ".join(l for l,ok,_ in review["checks"] if not ok))
+    row=review["rows"][0]
+    p=dict(symbol=SUP21_SYMBOL,side="buy",type="limit",time_in_force="ioc",qty=dec_text(row["quantity"]),
+           limit_price=dec_text(row["price"]),client_order_id=supervised_id(now.date()))
+    qty,price=supervised_payload(p);q=supervised_quote_json(quote)
+    if not supervised_quote_valid(q,qty,price,now):raise SupervisedBlocked("Fresh quote outside Step 21 spread, size or price bounds.")
+    if supervised_probe(credentials,p)[0]!="ABSENT":raise SupervisedBlocked("Client ID absence not confirmed. No new order.")
+    now2=datetime.now(timezone.utc)
+    deadline=min(review["expires"],now+timedelta(seconds=60))
+    if now2>=deadline:raise SupervisedBlocked("Preview expired during broker checks; prepare again.")
+    audit=dict(schema="p11s21-supervised-v1",payload=p,budget=dec_text(b),
+        prepared_utc=now.isoformat(),expires_utc=deadline.isoformat(),quote=q,confirmed=False)
+    return dict(binding=account_binding(credentials),ref=ref,revision=state["revision"],control_revision=state["control_revision"],
+        gateway_revision=state["gateway_revision"],audit=audit,checks=review["checks"],nonce=uuid.uuid4().hex)
+
+
+def supervised_draft_current(draft,credentials,now=None):
+    now=now or datetime.now(timezone.utc)
+    try:
+        if draft["binding"]!=account_binding(credentials):return False
+        d=draft["audit"];p=d["payload"];qty,price=supervised_payload(p)
+        prepared,expires=utc_stamp(d["prepared_utc"]),utc_stamp(d["expires_utc"])
+        return (d["schema"]=="p11s21-supervised-v1" and d["confirmed"] is False and prepared is not None and expires is not None
+            and prepared<=now<expires<=prepared+QUOTE_TTL and p["client_order_id"]==supervised_id(now.date())
+            and supervised_quote_valid(d["quote"],qty,price,now) and prep_checks_pass(draft["checks"]))
+    except (TypeError,ValueError,KeyError,AttributeError):return False
+
+
+def supervised_preflight(draft,credentials,ref):
+    d=draft["audit"];p=d["payload"];qty,price=supervised_payload(p)
+    budget=decimal_number(d["budget"])
+    if budget is None or not 1<=qty*price<=budget<=SUP21_CAP or not supervised_draft_current(draft,credentials):
+        raise SupervisedBlocked("Confirmed preview expired or is invalid.")
+    snapshot,asset,quote=supervised_read_inputs(credentials,ref)
+    if supervised_probe(credentials,p)[0]!="ABSENT":raise SupervisedBlocked("Exact client ID not confirmed absent. No submission.")
+    now=datetime.now(timezone.utc)
+    if (not supervised_draft_current(draft,credentials,now) or not prep_current_time(snapshot["started"],now)
+        or not utc_stamp(d["prepared_utc"])<=snapshot["started"]<=snapshot["finished"]<=now):
+        raise SupervisedBlocked("Review expired during fresh preflight. Prepare again.")
+    q=supervised_quote_json(quote)
+    checks=[("Fresh quote, displayed size and frozen limit",supervised_quote_valid(q,qty,price,now),
+             "Spread <=1%; fresh ask within 0.5% of fixed limit; no repricing; displayed size sufficient.")]
+    value=qty*price
+    for name,amount in (("Budget",budget),("Rounded value",value.quantize(Decimal("0.01"),rounding=ROUND_CEILING))):
+        risk=portfolio_risk_review(snapshot,10,[("Swing",SUP21_SYMBOL,amount)],now)
+        checks.extend((name+" · "+l,ok,detail) for l,ok,detail in risk["checks"])
+    result=evaluate_preview(SUP21_SYMBOL,"buy","quantity",price,qty,snapshot["account"],snapshot["positions"],snapshot["pending"],asset)
+    checks.extend(result["checks"])
+    checks.append(("No ETH holding, exact price and quantity",result.get("held_qty")==0 and result.get("quantity")==qty and result.get("value")==value,
+        "No existing-position additions and no changes to the confirmed order."))
+    if not prep_checks_pass(checks):raise SupervisedBlocked("Fresh preflight blocked: "+", ".join(l for l,ok,_ in checks if not ok))
+    return dict(schema="p11s21-preflight-v1",snapshot_started_utc=snapshot["started"].isoformat(),
+        snapshot_finished_utc=snapshot["finished"].isoformat(),quote=q,broker_probe="ABSENT",checks=intent_check_payload(checks))
+
+
+def supervised_observe(credentials,db=None,controls=None,gateway=None):
+    """GET-only reconciliation is available with execution flag OFF and gate STOPPED."""
+    db=db if db is not None else SupervisedDB()
+    h=supervised_load(credentials,db,controls,gateway);ref=h["ref"];state=h["state"]
+    if len(state["active"])!=1:raise SupervisedBlocked("No unresolved supervised order to reconcile.")
+    r=state["active"][0];cid=r["client_order_id"]
+    probe,record=supervised_probe(credentials,r["draft"]["payload"],utc_stamp(r["claimed_at"]))
+    if read_paper("journal_identity",*credentials)!=ref or not journal_access(credentials):raise SupervisedBlocked("Account/access changed.")
+    result=db.transition(ref,"OBSERVE",revision=state["revision"],cid=cid,evidence=record,probe=probe)
+    return supervised_result(credentials,db,ref,result,controls,gateway)
+
+
+def supervised_post_once(draft,credentials,ref,claim,revision,guard,db,controls=None,gateway=None):
+    """Only submit_supervised_order calls this, in the same claimed invocation.
+    No recovery path can call this. A STOP after the final gate read cannot recall an in-flight request.
+    """
+    p=draft["audit"]["payload"];qty,price=supervised_payload(p);cid=p["client_order_id"]
+    if not guard["lock"].locked() or (account_binding(credentials),cid) in guard["attempted"]:
+        raise SupervisedBlocked("Process dispatch guard blocked; retain claim.")
+    # Re-read all parent/account controls and the exact durable claim immediately before the one POST.
+    h=supervised_load(credentials,db,controls,gateway);s=h["state"]
+    if (h["ref"]!=ref or not supervised_parents_ok(h["parent"],h["gateway"]) or s["mode"]!="IN_FLIGHT"
+        or s["revision"]!=revision or s["control_revision"]!=draft["control_revision"] or s["gateway_revision"]!=draft["gateway_revision"]
+        or h["parent"]["revision"]!=draft["control_revision"] or h["gateway"]["revision"]!=draft["gateway_revision"]
+        or s["active"]!=[claim] or claim["claim_revision"]!=revision or claim["status"]!="SUBMISSION_UNKNOWN"
+        or not supervised_access(credentials) or not supervised_draft_current(draft,credentials)
+        or not supervised_quote_valid(claim["fresh_checks"]["quote"],qty,price,datetime.now(timezone.utc))
+        or not prep_current_time(utc_stamp(claim["fresh_checks"]["snapshot_started_utc"]),datetime.now(timezone.utc))):
+        raise SupervisedBlocked("Claim retained; gate, account or quote changed before POST. Reconcile; do not resend.")
+    guard["attempted"].add((account_binding(credentials),cid))
+    # One fixed PAPER URL, one frozen payload, one HTTP attempt. No retry even on HTTP 4xx.
+    url=PAPER_ORIGIN+"/v2/orders"
+    try:
+        req=Request(url,data=json.dumps(p,separators=(",",":")).encode(),headers={
+            "APCA-API-KEY-ID":credentials[0],"APCA-API-SECRET-KEY":credentials[1],"Accept":"application/json",
+            "Content-Type":"application/json"},method="POST")
+        with build_opener(NoRedirect()).open(req,timeout=TIMEOUT_SEC) as response:
+            if response.geturl()!=url:return "POST_RESPONSE_UNCONFIRMED"
+            raw=response.read(MAX_RESPONSE_BYTES+1)
+        if len(raw)>MAX_RESPONSE_BYTES:return "POST_RESPONSE_UNCONFIRMED"
+        result=json.loads(raw,parse_float=Decimal)
+        return "POST_RESPONSE_MATCH" if record_matches_supervised(result,p) else "POST_RESPONSE_UNCONFIRMED"
+    except Exception:return "POST_RESPONSE_UNCONFIRMED"
+
+
+def submit_supervised_order(draft,credentials,confirmed,db=None,controls=None,gateway=None):
+    if confirmed is not True or not supervised_access(credentials) or not supervised_draft_current(draft,credentials):
+        raise SupervisedBlocked("Explicit confirmation, current quote and DEV-only access required.")
+    db=db if db is not None else SupervisedDB()
+    guard=local_execution_guard()
+    if not guard["lock"].acquire(blocking=False):raise SupervisedBlocked("Another local submission is being checked.")
+    try:
+        h=supervised_load(credentials,db,controls,gateway);ref=h["ref"];state=h["state"]
+        if (ref!=draft["ref"] or state["mode"]!="ARMED" or state["active"] or state["revision"]!=draft["revision"]
+            or not supervised_parents_ok(h["parent"],h["gateway"]) or h["parent"]["revision"]!=draft["control_revision"]
+            or h["gateway"]["revision"]!=draft["gateway_revision"]):
+            raise SupervisedBlocked("Gate or parent revision changed. No claim or POST.")
+        if guard["uncertain"]:raise SupervisedBlocked("Local Step 8 uncertainty present. Keep manual execution disabled.")
+        fresh=supervised_preflight(draft,credentials,ref)
+        confirmed_audit={**draft["audit"],"confirmed":True}
+        cid=confirmed_audit["payload"]["client_order_id"]
+        # Atomic claim is the only path to dispatch. Uncertain claim response = never POST.
+        result=db.transition(ref,"CLAIM",revision=state["revision"],control_revision=draft["control_revision"],
+            gateway_revision=draft["gateway_revision"],cid=cid,draft=confirmed_audit,evidence=fresh)
+        h=supervised_result(credentials,db,ref,result,controls,gateway)
+        if result["code"]!="CLAIM":return h
+        s=h["state"]
+        if (s["revision"]!=result["revision"] or s["mode"]!="IN_FLIGHT" or len(s["active"])!=1):
+            raise SupervisedBlocked("Claim not independently verified. Reload and reconcile.")
+        claim=s["active"][0]
+        if (claim["client_order_id"]!=cid or claim["draft"]!=confirmed_audit or claim["fresh_checks"]!=fresh
+            or claim["status"]!="SUBMISSION_UNKNOWN" or claim["claim_revision"]!=result["revision"]):
+            raise SupervisedBlocked("Claim evidence not verified. No POST. Reload and reconcile.")
+        # Never replay a claimed request; consume the session draft even on failure.
+        post_status=supervised_post_once(draft,credentials,ref,claim,result["revision"],guard,db,controls,gateway)
+        # Always use exact broker GET for durable status, even after a matching POST response.
+        # Failure leaves the durable claim unresolved; no automatic additional POST.
+        try:
+            observed=supervised_observe(credentials,db,controls,gateway)
+            observed["post_status"]=post_status
+            return observed
+        except Exception:
+            h["post_status"]=post_status
+            h["detail"]="Broker reconciliation not confirmed. Refresh and check exact client ID; never resend."
+            return h
+    finally:guard["lock"].release()
+
+
+SUP21_MESSAGES={
+ "ARM":"One-shot supervised PAPER gate armed for five minutes. This does not send an order.",
+ "STOP":"Supervised gate stopped. Unresolved orders retained; no cancellation.",
+ "ALREADY_STOPPED":"Supervised gate already stopped.",
+ "OBSERVE_FOUND":"Exact paper broker order matched and observed in Supabase. Read broker status and filled quantity below.",
+ "OBSERVE_ABSENT":"BLOCK · exact client ID not found. A 404 after a possible POST cannot prove no order; claim remains unresolved.",
+ "OBSERVE_UNAVAILABLE":"BLOCK · broker status unavailable. Claim remains unresolved; do not resend.",
+ "OBSERVE_MISMATCH":"BLOCK · broker evidence mismatched. Claim remains unresolved; do not resend.",
+ "DUPLICATE_SLOT":"BLOCK · this UTC day's supervised paper slot is permanently consumed.",
+ "UNRESOLVED":"BLOCK · earlier supervised order is unresolved.",
+ "PARENT_BLOCK":"BLOCK · Steps 17/20 must be stopped and clear; successful completed Step 20 rehearsal required.",
+ "STALE_REVISION":"BLOCK · state changed. Reload without resending.",
+ "NOT_ARMED":"BLOCK · gate expired or parent revision changed. STOP and re-arm if no slot was claimed.",
+ "NOT_STOPPED":"BLOCK · stop the gate before arming again.",
+ "INVALID_CLAIM":"BLOCK · server rejected draft, quote, checks or expiry. No claim or POST.",
+ "CONTROLS_MISSING":"BLOCK · persistent Step 17/20 account controls not initialized.",
+ "NO_UNRESOLVED":"No unresolved order; reload history.",
+ "INVALID_REQUEST":"BLOCK · invalid request."
+}
+
+
+def show_supervised_execution(credentials):
+    with st.expander("Step 21 · Supervised paper execution (MANUAL TEST ONLY)",expanded=False):
+        st.caption("Separate manually confirmed ETH/USD BUY limit IOC test, at most $10 before fees. No strategy signal, ownership, sell, retry, cancellation or live money. Step 17 and Step 20 stay STOPPED.")
+        enabled=supervised_access(credentials)
+        if enabled:st.warning("DEV PAPER test route available. Step 8 manual flag must remain OFF in both apps; use one operator and no outside paper orders during this test.")
+        else:st.info("Submission disabled. Read, STOP and broker reconciliation remain available. DEV-only supervised flag required; Step 8 manual execution must be OFF.")
+        h=st.session_state.get(SUP21_STATE)
+        if not isinstance(h,dict) or h.get("binding")!=account_binding(credentials):
+            h=None;st.session_state.pop(SUP21_STATE,None)
+        if st.button("Load / refresh supervised controls",use_container_width=True,key="sup21_load"):
+            st.session_state.pop(SUP21_DRAFT,None)
+            try:h=supervised_load(credentials);st.session_state[SUP21_STATE]=h
+            except Exception:h=None;st.session_state.pop(SUP21_STATE,None);st.error("Supervised state unavailable. Verify Step 21 SQL and account access.")
+        if st.button("STOP supervised paper execution",type="primary",use_container_width=True,key="sup21_stop"):
+            st.session_state.pop(SUP21_DRAFT,None)
+            try:h=supervised_arm_or_stop(credentials,"STOP");st.session_state[SUP21_STATE]=h
+            except Exception:h=None;st.session_state.pop(SUP21_STATE,None);st.error("STOP result unconfirmed. Reload controls; no new submission.")
+        if h is None:
+            st.info("Load persistent controls first. No broker POST on page load.")
+            return
+        s=h["state"]
+        if st.button("Arm ONE supervised PAPER test",use_container_width=True,key="sup21_arm",
+                     disabled=not enabled or s["mode"]!="STOPPED" or bool(s["active"])):
+            st.session_state.pop(SUP21_DRAFT,None)
+            try:h=supervised_arm_or_stop(credentials,"ARM");st.session_state[SUP21_STATE]=h
+            except (SupervisedBlocked,PaperReadError) as exc:st.warning(str(exc))
+            except Exception:st.session_state.pop(SUP21_STATE,None);st.error("Arm result unconfirmed. Reload controls.");return
+        s=h["state"]
+        if s["active"] and st.button("Reconcile exact PAPER order (GET only)",use_container_width=True,key="sup21_reconcile"):
+            st.session_state.pop(SUP21_DRAFT,None)
+            try:h=supervised_observe(credentials);st.session_state[SUP21_STATE]=h
+            except (SupervisedBlocked,PaperReadError) as exc:st.warning(str(exc))
+            except Exception:st.session_state.pop(SUP21_STATE,None);st.error("Reconciliation unconfirmed. Reload; do not resend.");return
+        s=h["state"]
+        budget=st.number_input("ETH/USD test budget before fees (USD)",min_value=1.0,max_value=10.0,value=10.0,step=1.0,key="sup21_budget")
+        if st.button("Prepare fresh supervised PAPER limit preview (no order yet)",use_container_width=True,key="sup21_prepare",
+                     disabled=not enabled or s["mode"]!="ARMED" or bool(s["active"])):
+            st.session_state.pop(SUP21_DRAFT,None)
+            try:
+                d=supervised_make_draft(credentials,Decimal(str(budget)))
+                st.session_state[SUP21_DRAFT]=d
+            except (SupervisedBlocked,PaperReadError) as exc:st.warning(str(exc))
+            except Exception:st.error("Preview unavailable. No order sent.")
+        d=st.session_state.get(SUP21_DRAFT)
+        if (enabled and supervised_draft_current(d,credentials) and s["mode"]=="ARMED" and d["revision"]==s["revision"]
+            and decimal_number(d["audit"]["budget"])==decimal_number(budget)):
+            p=d["audit"]["payload"];qty,price=supervised_payload(p)
+            st.success("PREVIEW PASS · only the explicitly confirmed Step 21 button can submit a paper order.")
+            analytics_table([{"Client order ID":p["client_order_id"],"Symbol":p["symbol"],"Side":"BUY","Order":"LIMIT / IOC",
+                "Limit price":p["limit_price"],"Quantity":p["qty"],"Maximum value":dec_money(qty*price),"Expires UTC":d["audit"]["expires_utc"]}])
+            st.caption("The price is frozen. IOC can fill fully, fill partly, or cancel the rest; not a fill guarantee. Any resulting position is unassigned.")
+            checked=st.checkbox("I confirm ONE actual Alpaca PAPER order for this exact price and quantity (simulated funds only).",key="sup21_confirm_"+d["nonce"])
+            if st.button("Submit confirmed PAPER order ONCE",type="primary",use_container_width=True,key="sup21_submit",disabled=not checked):
+                st.session_state.pop(SUP21_DRAFT,None)
+                try:
+                    with st.spinner("Fresh checks → durable claim → one PAPER POST → exact broker GET…"):
+                        h=submit_supervised_order(d,credentials,checked)
+                    st.session_state[SUP21_STATE]=h
+                except (SupervisedBlocked,PaperReadError) as exc:
+                    st.session_state.pop(SUP21_STATE,None);st.warning(str(exc));st.info("Reload controls; reconcile any retained claim before proceeding.");return
+                except Exception:
+                    st.session_state.pop(SUP21_STATE,None);st.error("Result unconfirmed. Reload and reconcile. Never resend the order.");return
+        elif d is not None:
+            st.session_state.pop(SUP21_DRAFT,None);st.warning("Preview expired or changed; prepare again if no claim exists.")
+        s=h["state"];code=h.get("result")
+        if code:
+            msg=SUP21_MESSAGES.get(code,"Submission claim recorded; check exact broker outcome.")
+            if code in ("ARM","STOP","ALREADY_STOPPED","OBSERVE_FOUND"):st.success(msg)
+            else:st.warning(msg)
+        if h.get("post_status"):st.caption("Last POST response: "+h["post_status"]+" · only matching GET evidence confirms broker state.")
+        if h.get("detail"):st.warning(h["detail"])
+        a,b,c,e=st.columns(4)
+        card(a,"Supervised gate",s["mode"],GREEN if s["mode"]=="ARMED" else AMBER if s["mode"]=="IN_FLIGHT" else RED,"One-shot paper test")
+        card(b,"Unresolved orders",str(len(s["active"])),AMBER if s["active"] else GRAY,"Retained after errors")
+        card(c,"Control revision",str(s["revision"]),BLUE,"Persistent account scope")
+        card(e,"Supervised route","TEST ENABLED" if enabled else "DISABLED",AMBER if enabled else GRAY,"Manual confirmation only")
+        st.caption(f"Step 17: {h['parent']['mode']} · revision {h['parent']['revision']} | Step 20: {h['gateway']['mode']} · revision {h['gateway']['revision']}. Cached display; claim revalidates.")
+        def display(r):
+            rec=r.get("broker_record") or {};p=r.get("payload") or r["draft"]["payload"]
+            return {"Client order ID":r["client_order_id"],"State":r["status"],"Limit":p["limit_price"],"Requested qty":p["qty"],
+                "Broker status":rec.get("status"),"Filled qty":rec.get("filled_qty"),"Avg fill":rec.get("filled_avg_price"),
+                "Last GET":r.get("last_probe"),"Claimed UTC":r["claimed_at"]}
+        if s["active"]:
+            st.error("Unresolved order: no additional Step 21 POST allowed. A 404 is not clearance. Inspect Alpaca PAPER and use exact GET reconciliation.")
+            analytics_table([display(x) for x in s["active"]])
+            if st.checkbox("Show durable claim and fresh risk evidence",key="sup21_evidence_"+s["active"][0]["client_order_id"]):
+                st.json({k:s["active"][0][k] for k in ("draft","fresh_checks","broker_record")})
+        st.markdown("**Supervised paper order history (latest 50)**")
+        if s["recent"]:analytics_table([display(x) for x in s["recent"]])
+        else:st.info("No supervised paper order claims.")
+        st.markdown("**Supervised event history (latest 50)**")
+        if s["events"]:analytics_table([{"Revision":x["revision"],"Action":x["action"],"Client order ID":x["client_order_id"],"UTC":x["recorded_at"]} for x in s["events"]])
+        st.caption("STOP blocks new claims but cannot recall a network request already authorized/in flight. No automatic retry, cancel or liquidation. Step 8 and outside broker clients do not share this database lock. A missing order after a possible POST is deliberately not releasable in this version. Paper fills are not live-market execution evidence.")
+
+
+
 def show_snapshot(snapshot, credentials=None):
     account = snapshot["account"]
     currency = text(account.get("currency"), "")
@@ -5560,7 +6096,7 @@ def show_snapshot(snapshot, credentials=None):
              ("User trading suspension", account.get("trade_suspended_by_user"))]
     blocked = any(v is True for _, v in flags)
     card(cols[4], "Account status", status, RED if blocked or status != "ACTIVE" else GREEN,
-         "Manual PAPER flag enabled" if execution_enabled() else "Order submission disabled in this app")
+         "Manual PAPER flag enabled" if execution_enabled() else "Supervised PAPER test flag set" if supervised_flag() else "Order submission disabled in this app")
     if blocked:
         st.warning("Broker restriction reported: " + ", ".join(label for label, value in flags if value is True))
     if any(v is None for _, v in flags):
@@ -5580,6 +6116,7 @@ def show_snapshot(snapshot, credentials=None):
         show_strategy_preparation(snapshot, credentials)
         show_strategy_intent_journal(credentials)
         show_strategy_gateway(credentials)
+        show_supervised_execution(credentials)
         show_portfolio_analytics(credentials)
         show_order_preview(credentials)
         show_order_status_lookup(credentials)
@@ -5649,7 +6186,7 @@ def show_snapshot(snapshot, credentials=None):
 def main():
     st.set_page_config(page_title="Alpaca Trading Desk", layout="wide")
     st.title("Alpaca Trading Desk")
-    st.caption("PAPER TRADING ONLY · " + ("MANUAL EXECUTION ENABLED" if execution_enabled() else "BROKER READ-ONLY")
+    st.caption("PAPER TRADING ONLY · " + ("MANUAL EXECUTION ENABLED" if execution_enabled() else "SUPERVISED TEST FLAG SET" if supervised_flag() else "BROKER READ-ONLY")
                + " · Simulated buying power and trades")
     settings = get_settings()
     missing = [name for name in CREDENTIALS if not settings[name]]
@@ -5686,6 +6223,8 @@ def main():
         st.session_state.pop(PREPARATION_STATE, None)
         st.session_state.pop(INTENT_STATE, None)
         st.session_state.pop(GATEWAY_STATE, None)
+        st.session_state.pop(SUP21_STATE, None)
+        st.session_state.pop(SUP21_DRAFT, None)
         # Refresh consumes a prepared draft; new preview required.
         st.session_state.pop(DRAFT_STATE, None)
         # Never leave an earlier snapshot visible as though it were the latest one.
