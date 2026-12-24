@@ -11346,7 +11346,12 @@ def health47_market(archive,current,read_asof,summary=None):
     if len(groups)!=1:
         return status("BLOCKED","Exact next original target is outside or absent from the bounded source window. No restart or gap skipping.")
     group=groups[0];opened=group["opened"]
-    items=[x for x in current["items"] if x["market"]==market and x["target"]==cursor]
+    # Step39 Crypto contains BTC Macro plus four Swing assets. Match the
+    # exact Step43 universe for ALL diagnostic and proposal coverage/timing.
+    # A separate BTC evaluation is neither a missing Swing member nor a
+    # contributor to the Swing checkpoint readiness timestamp.
+    market_items=[x for x in current["items"] if x["market"]==market and x["asset"] in assets]
+    items=[x for x in market_items if x["target"]==cursor]
     by={x["asset"]:x for x in items}
     if len(by)!=len(items) or not set(by)<=set(assets):
         raise ValueError("Duplicate or unexpected next-target evidence")
@@ -11380,7 +11385,7 @@ def health47_market(archive,current,read_asof,summary=None):
         if targets[0]!=cursor:raise ValueError("Checkpoint proposal changed exact cursor")
         stamps=[]
         for target in targets:
-            rows=[x for x in current["items"] if x["market"]==market and x["target"]==target]
+            rows=[x for x in market_items if x["target"]==target]
             if (len(rows)!=len(assets) or {x["asset"] for x in rows}!=set(assets)
                 or any(x["status"]!="EVALUATED" or x["evaluation"] is None for x in rows)):
                 raise ValueError("Proposed checkpoint lacks full evaluation evidence")
