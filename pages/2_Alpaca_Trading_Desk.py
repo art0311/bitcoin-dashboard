@@ -1,4 +1,4 @@
-"""Phase 11 Steps 6–39 — paper trading desk with optional manual paper LIMIT orders.
+"""Phase 11 Steps 6–40 — paper trading desk with optional manual paper LIMIT orders.
 
 GET-only by default; separately gated POST routes to the fixed PAPER origin.
 No live orders, cancellations or automated submissions. Step 16 explicitly saves
@@ -24,6 +24,7 @@ Step 36 diagnoses retained monitoring gaps and actual slot timing without writes
 Step 37 changes the external monitor scheduler and same-hour recovery (separate runner/workflow).
 Step 38 reviews bounded post-change stabilization evidence without writes.
 Step 39 diagnoses original forward issuance coverage and evaluation eligibility without writes.
+Step 40 consolidates existing operational and research reads on the executive overview.
 Snapshots are session-local. Keep the app private and use a separate desk passphrase.
 """
 from __future__ import annotations
@@ -292,6 +293,7 @@ def clear_desk():
     st.session_state.pop(MON36_STATE, None)
     st.session_state.pop(STAB38_STATE, None)
     st.session_state.pop(FWD39_STATE, None)
+    st.session_state.pop(EXEC40_STATE, None)
 
 
 def fingerprint(access_token):
@@ -7812,7 +7814,7 @@ def readiness29_load(credentials):
     if not risk_snapshot_fresh(started,finished,finished):
         raise ValueError("Review exceeded five-minute read window")
     flags_end=fill_audit_flags_off()
-    return dict(binding=account_binding(credentials),started=started,finished=finished,
+    return dict(binding=account_binding(credentials),ref=ref,started=started,finished=finished,
         flags_off=flags_start is True and flags_end is True,decision=decision,
         monitor=monitor,monitor_at=monitor_at,history=history,observations=observations,
         evaluations=evaluations,issues=issues)
@@ -9121,7 +9123,7 @@ def accept35_load(credentials):
         raise ValueError("Account or access changed")
     finished=datetime.now(timezone.utc);flags_end=fill_audit_flags_off()
     if not risk_snapshot_fresh(started,finished,finished):raise ValueError("Acceptance review expired")
-    return dict(binding=account_binding(credentials),started=started,finished=finished,
+    return dict(binding=account_binding(credentials),ref=ref,started=started,finished=finished,
         flags_off=flags_start is True and flags_end is True,ready=ready,benchmark=benchmark,issues=issues)
 
 
@@ -9346,7 +9348,7 @@ def mon36_load(credentials,hours):
         raise ValueError("Account or access changed")
     finished=datetime.now(timezone.utc)
     if not risk_snapshot_fresh(started,finished,finished):raise ValueError("Diagnostic read window expired")
-    return dict(binding=account_binding(credentials),started=started,finished=finished,hours=hours,
+    return dict(binding=account_binding(credentials),ref=ref,started=started,finished=finished,hours=hours,
         report=mon36_report(raw,hours,finished))
 
 
@@ -9778,7 +9780,7 @@ def fwd39_load(credentials):
         raise ValueError("Account or access changed")
     finished=datetime.now(timezone.utc)
     r=fwd39_report(obs,ev,calendar,since,started,finished)
-    return dict(binding=account_binding(credentials),started=started,finished=finished,report=r)
+    return dict(binding=account_binding(credentials),ref=ref,started=started,finished=finished,report=r)
 
 
 def show_forward_collection_health(credentials):
@@ -9848,6 +9850,182 @@ def show_forward_collection_health(credentials):
 
 
 
+# Phase 11 Step 40 — operator overview, no new decision or authorization policy.
+EXEC40_STATE="_alpaca_executive_overview"
+
+
+def exec40_load(credentials):
+    """One manual refresh of three independent, existing read-only reviews."""
+    if not journal_access(credentials):raise ValueError("Unlock desk first")
+    started=datetime.now(timezone.utc);flags_start=fill_audit_flags_off()
+    ref=read_paper("journal_identity",*credentials)
+    if not isinstance(ref,str) or not JOURNAL_REF.fullmatch(ref):raise ValueError("Invalid paper identity")
+    binding=account_binding(credentials);parts={};issues=[]
+    for key,loader,label in (
+        ("acceptance",accept35_load,"Step 35 operational and paired research review"),
+        ("stabilization",stab38_load,"Step 38 post-change monitoring review"),
+        ("collection",fwd39_load,"Step 39 forward collection review"),
+    ):
+        try:h=loader(credentials)
+        except Exception:
+            parts[key]=None;issues.append(label+" unavailable");continue
+        # Never combine evidence returned for a different account, even if the
+        # credentials or outer identity check happen to match.
+        if not isinstance(h,dict) or h.get("binding")!=binding or h.get("ref")!=ref:
+            raise ValueError("Inconsistent account scope")
+        if key=="acceptance" and h.get("ready") is not None and h["ready"].get("ref")!=ref:
+            raise ValueError("Inconsistent Step 29 account scope")
+        now=datetime.now(timezone.utc)
+        if not risk_snapshot_fresh(h.get("started"),h.get("finished"),now) or h["started"]<started:
+            parts[key]=None;issues.append(label+" expired or invalid");continue
+        parts[key]=h
+        if not journal_access(credentials):raise ValueError("Desk access changed")
+    if read_paper("journal_identity",*credentials)!=ref or not journal_access(credentials):
+        raise ValueError("Account or desk access changed")
+    finished=datetime.now(timezone.utc);flags_end=fill_audit_flags_off()
+    if not risk_snapshot_fresh(started,finished,finished):raise ValueError("Overview exceeded five-minute read window")
+    return dict(binding=binding,ref=ref,started=started,finished=finished,
+        flags_off=flags_start is True and flags_end is True,parts=parts,issues=issues)
+
+
+def exec40_report(h,now,flags_now):
+    """Keep each established gate intact; never infer authorization or a return."""
+    if (not isinstance(h,dict) or type(flags_now) is not bool or type(h.get("flags_off")) is not bool
+        or not risk_snapshot_fresh(h.get("started"),h.get("finished"),now)):
+        raise ValueError("Expired or invalid executive snapshot")
+    parts=h["parts"];issues=list(h["issues"])
+    for p in parts.values():
+        if p is not None and (p.get("binding")!=h["binding"] or p.get("ref")!=h["ref"]):
+            raise ValueError("Account scope changed")
+    a,s,f=(parts[k] for k in ("acceptance","stabilization","collection"))
+    if a is not None and a.get("ready") is not None and a["ready"].get("ref")!=h["ref"]:
+        raise ValueError("Step 29 account scope changed")
+    flags_ok=h["flags_off"] and flags_now and all(p.get("flags_off") is True for p in (a,s) if p is not None)
+    if a is not None and a.get("ready") is not None:
+        flags_ok=flags_ok and a["ready"].get("flags_off") is True
+    accept=stab=forward=None
+    if a is not None:
+        try:accept=accept35_report(a,now,flags_ok)
+        except Exception:issues.append("Step 35 evidence needs refresh")
+    if s is not None:
+        try:stab=stab38_report(s,now,flags_ok)
+        except Exception:issues.append("Step 38 evidence needs refresh (including UTC hour rollover)")
+    if f is not None:
+        if risk_snapshot_fresh(f.get("started"),f.get("finished"),now):
+            forward=f["report"]  # eligibility remains as of Step 39 read start
+        else:issues.append("Step 39 evidence needs refresh")
+    ops=accept["operations"] if accept is not None else None
+    rows={x["Check"]:x for x in ops["rows"]} if ops is not None else {}
+    account=rows.get("Step 29 current account / controls / reconciliation",{}).get("Status","UNAVAILABLE")
+    if not flags_ok:account="BLOCKED"
+    policy=rows.get("Step 14 candidate-batch policy",{}).get("Status","UNAVAILABLE")
+    source=rows.get("Current Macro and Swing source integrity",{}).get("Status","UNAVAILABLE")
+    legacy=ops["status"] if ops is not None else "UNAVAILABLE"
+    if not flags_ok:legacy="BLOCKED"
+    markets=accept["markets"] if accept is not None else [accept35_market(None,m) for m in PERF33_MARKETS]
+    if accept is not None:issues.extend(accept["issues"])
+    return dict(account=account,policy=policy,source=source,legacy=legacy,
+        legacy_rows=ops["rows"] if ops is not None else [],stab=stab,forward=forward,markets=markets,
+        flags_ok=flags_ok,issues=list(dict.fromkeys(issues)),execution="DISABLED",
+        effectiveness="NOT ESTABLISHED")
+
+
+def exec40_tone(state):
+    if state in ("VERIFIED","EVIDENCE MET","SAMPLE FLOOR MET","NO FLAGGED GAPS"):return GREEN
+    if state in ("BLOCKED","EVIDENCE ISSUE","REVIEW NEEDED","DISABLED"):return RED
+    if state in ("COLLECTING","WAITING","INCOMPLETE"):return AMBER
+    return GRAY
+
+
+def show_executive_overview(credentials):
+    st.subheader("Executive Trading Desk")
+    st.caption("Step 40 · Paper account and research evidence · no strategy order route")
+    if st.button("Refresh executive overview",use_container_width=True,key="exec40_refresh"):
+        st.session_state.pop(EXEC40_STATE,None)
+        try:
+            with st.spinner("Reading operational, monitoring and forward research evidence…"):
+                st.session_state[EXEC40_STATE]=exec40_load(credentials)
+        except Exception:st.error("Executive review unavailable or account scope changed. No writes attempted.")
+    h=st.session_state.get(EXEC40_STATE);now=datetime.now(timezone.utc)
+    if (not isinstance(h,dict) or h.get("binding")!=account_binding(credentials) or not journal_access(credentials)
+        or not risk_snapshot_fresh(h.get("started"),h.get("finished"),now)):
+        st.session_state.pop(EXEC40_STATE,None)
+        st.info("Refresh for current review evidence. No automatic background reads. Strategy execution remains disabled.")
+        if not fill_audit_flags_off():st.warning("Manual and supervised paper flags are not both explicitly OFF at this interaction.")
+        return
+    try:r=exec40_report(h,now,fill_audit_flags_off())
+    except Exception:
+        st.session_state.pop(EXEC40_STATE,None);st.error("Executive evidence inconsistent. Refresh before reviewing.");return
+    s=r["stab"];f=r["forward"]
+    ms=s["status"] if s is not None else "UNAVAILABLE"
+    fs=f["status"] if f is not None else "UNAVAILABLE"
+    a,b,c,d=st.columns(4)
+    card(a,"Current account context",r["account"],exec40_tone(r["account"]),
+        "Steps 14, 17, 20–24 · account, controls and reconciliation")
+    card(b,"Post-change monitoring",ms,exec40_tone(ms),
+        f"{s['window']['saved']} / {STAB38_REQUIRED} completed hours recorded" if s is not None else "Step 38 · refresh needed")
+    card(c,"Forward collection",fs,exec40_tone(fs),
+        f"{f['evaluated']} / {f['count']} saved intervals evaluated" if f is not None else "Step 39 · refresh needed")
+    card(d,"Strategy execution",r["execution"],RED,
+        "Paper test flags OFF at observed checks; no strategy ownership" if r["flags_ok"] else "Paper test flags not verified OFF")
+    st.caption(f"Read {history27_display_time(h['started'],True)} – {history27_display_time(h['finished'],True)} · separate non-atomic reads · "
+        "five-minute interactive expiry; not streaming or a continuous guarantee.")
+    if not r["flags_ok"]:st.error("Safety evidence blocked: both paper test flags were not verified OFF at every observed check.")
+    if r["issues"]:st.warning("Evidence needs refresh or review: "+" · ".join(r["issues"]))
+    st.markdown("**Swing forward research · last 90 days**")
+    cols=st.columns(2)
+    for col,q in zip(cols,r["markets"]):
+        status=q["status"];market=q["market"]
+        details=(f"{q['dates']} / {ACCEPT35_DATES} distinct evaluated target dates · "
+            f"{q['assets']} / {ACCEPT35_ASSETS[market]} selected assets" if q["dates"] is not None else "No validated paired evidence")
+        card(col,market,status,exec40_tone(status),details)
+        with col:
+            if q["dates"] is not None:
+                st.progress(min(q["dates"]/ACCEPT35_DATES,1.0))
+                st.caption(f"{q['paired']} / {ACCEPT35_TARGETS} full-coverage paired cohorts · "
+                    f"{q['total']} archived · {q['pending']} pending / partial · {q['incomplete']} incomplete sources excluded")
+                if q["due"]:st.warning(f"{q['due']} completed endpoint(s) awaiting matched evaluation; inspect Steps 32–35.")
+                if q["issues"]:st.warning(f"{q['issues']} cohort evidence issue(s); inspect Steps 32–35.")
+    st.caption("Progress bars show the existing distinct-date collection floor only; reaching it does not establish profitability, "
+        "a statistically validated edge or readiness to trade. Macro BTC effectiveness is reviewed separately.")
+    st.markdown("**Operator follow-up**")
+    follow=[]
+    if r["account"]!="VERIFIED":follow.append("Account / reconciliation: inspect Steps 14, 17, 20–24 and 29.")
+    if r["source"]!="VERIFIED":follow.append("Current source integrity: inspect Step 26.")
+    if r["policy"] in ("BLOCKED","UNAVAILABLE"):follow.append("Candidate policy: inspect Steps 14 and 24. No order eligibility inferred.")
+    if r["legacy"]!="VERIFIED":follow.append(f"Step 35 operational acceptance: {r['legacy']}. The existing 47-hour coverage gate remains unchanged.")
+    if s is None:follow.append("Post-change monitoring: refresh or inspect Step 38.")
+    elif ms=="COLLECTING":
+        follow.append(f"Post-change monitoring: collecting; earliest initial 48-hour completion {history27_display_time(s['first_end'],True)}.")
+    elif ms!="EVIDENCE MET":follow.append("Post-change monitoring: inspect Step 38 and external cron / workflow logs; never backfill missing hours.")
+    if f is None:follow.append("Forward collection: refresh or inspect Step 39.")
+    elif fs!="NO FLAGGED GAPS" or f["awaiting"]:
+        follow.append("Forward collection: inspect Step 39 eligibility, coverage and original Step 13 job logs.")
+    if any(q["status"]=="COLLECTING" for q in r["markets"]):follow.append("Research: continue collecting original targets and matched completed outcomes; pending is not a zero return.")
+    if any(q["status"] in ("BLOCKED","UNAVAILABLE") for q in r["markets"]):follow.append("Paired research: review Steps 31–35 before interpreting comparisons.")
+    if follow:
+        for item in follow:st.caption("• "+item)
+    else:st.info("No flagged follow-up in these bounded reviews. Strategy effectiveness remains unestablished.")
+    with st.expander("Review evidence details · Steps 35, 38 and 39",expanded=False):
+        st.caption(f"Current source integrity: {r['source']} · candidate policy: {r['policy']} (OBSERVED can mean no batch) · "
+            f"unchanged Step 35 overall operational acceptance: {r['legacy']}.")
+        if s is not None:
+            w=s["window"]
+            age=f"{s['age']:.0f} min" if s["age"] is not None else "—"
+            st.caption(f"Step 38: {w['saved']} / {w['elapsed']} elapsed completed hours saved · {w['missing']} missing inside span · "
+                f"{w['outside']} outside known span · {w['context']} verified context · {w['source_blocks']} recorded source blocks · "
+                f"latest post-change capture age {age}. Source blocks are not scheduler gaps.")
+        if f is not None:
+            missing=str(f["missing"]) if f["equity_available"] else f"{f['missing']} (crypto only)"
+            st.caption(f"Step 39: {missing} opened targets without saved signals · {f['awaiting']} eligible awaiting save · "
+                f"{f['overdue']} overdue · {f['early']} early evaluations · assessed {history27_display_time(h['parts']['collection']['started'],True)}.")
+            if not f["equity_available"]:st.warning("Equity calendar coverage unavailable or inconsistent; no equity gaps inferred.")
+        if r["legacy_rows"]:analytics_table(r["legacy_rows"])
+    st.caption("Strategy effectiveness: NOT ESTABLISHED · Actual strategy-owned inventory: NOT IMPLEMENTED. "
+        "Detailed evidence and existing controls remain in the sections below.")
+    st.divider()
+
+
 def show_snapshot(snapshot, credentials=None):
     account = snapshot["account"]
     currency = text(account.get("currency"), "")
@@ -9882,6 +10060,7 @@ def show_snapshot(snapshot, credentials=None):
                "Cash flows or broker snapshot timing may affect it.")
 
     if credentials is not None:
+        show_executive_overview(credentials)
         show_strategy_scanner(credentials)
         show_strategy_backtest(credentials)
         show_adaptive_research(credentials)
@@ -10036,6 +10215,7 @@ def main():
         st.session_state.pop(MON36_STATE, None)
         st.session_state.pop(STAB38_STATE, None)
         st.session_state.pop(FWD39_STATE, None)
+        st.session_state.pop(EXEC40_STATE, None)
         # Refresh consumes a prepared draft; new preview required.
         st.session_state.pop(DRAFT_STATE, None)
         # Never leave an earlier snapshot visible as though it were the latest one.
