@@ -1,4 +1,4 @@
-"""Phase 11 Steps 6–40 — paper trading desk with optional manual paper LIMIT orders.
+"""Phase 11 Steps 6–41 — paper trading desk with optional manual paper LIMIT orders.
 
 GET-only by default; separately gated POST routes to the fixed PAPER origin.
 No live orders, cancellations or automated submissions. Step 16 explicitly saves
@@ -25,6 +25,7 @@ Step 37 changes the external monitor scheduler and same-hour recovery (separate 
 Step 38 reviews bounded post-change stabilization evidence without writes.
 Step 39 diagnoses original forward issuance coverage and evaluation eligibility without writes.
 Step 40 consolidates existing operational and research reads on the executive overview.
+Step 41 rehearses fictional position lifecycle transitions with no network or writes.
 Snapshots are session-local. Keep the app private and use a separate desk passphrase.
 """
 from __future__ import annotations
@@ -294,6 +295,7 @@ def clear_desk():
     st.session_state.pop(STAB38_STATE, None)
     st.session_state.pop(FWD39_STATE, None)
     st.session_state.pop(EXEC40_STATE, None)
+    st.session_state.pop(LIFE41_STATE, None)
 
 
 def fingerprint(access_token):
@@ -10026,6 +10028,253 @@ def show_executive_overview(credentials):
     st.divider()
 
 
+# Phase 11 Step 41 — deterministic, synthetic-only position lifecycle.
+LIFE41_STATE="_alpaca_lifecycle_rehearsal"
+LIFE41_VERSION="STEP41_SYNTHETIC_LIFECYCLE_V1"
+LIFE41_OWNERS={"Macro BTC":"MACRO_BTC","Swing":"SWING"}
+LIFE41_MARKS={"BTC/USD":"45000","ETH/USD":"1600","DIS":"110"}
+LIFE41_BUDGET=Decimal("500")
+
+
+def life41_review(eid,tick,sleeve,asset,source,due,signal,*,context=True,risk=True,selected=True,enabled=True,sources=True,inventory=None):
+    return dict(id=eid,tick=tick,kind="REVIEW",sleeve=sleeve,asset=asset,source=source,due=due,signal=signal,
+        context=context,risk=risk,selected=selected,enabled=enabled,sources=sources,inventory=inventory)
+
+
+def life41_mark(eid,tick,sleeve,asset,review,side,qty,price,*,coin="0",fee="0",context=True,risk=True,source_ok=True,inventory=None):
+    # These are invented receipt inputs, not a draft, quote, order or broker fill.
+    return dict(id=eid,tick=tick,kind="SYNTHETIC_MARK",sleeve=sleeve,asset=asset,review=review,side=side,
+        qty=qty,price=price,fee_coin=coin,fee_usd=fee,context=context,risk=risk,source_ok=source_ok,inventory=inventory)
+
+
+def life41_fixture():
+    """Fixed event script plus independent expected outcome and resulting lot qty."""
+    M="Macro BTC";S="Swing";B="BTC/USD";D="DIS";E="ETH/USD"
+    r=life41_review;f=life41_mark
+    buy=f("F03",3,M,B,"R01","buy","0.01","40000",coin="0.0001",fee="1")
+    return [
+        (r("R01",1,M,B,"macro-c1",3,"ENTRY"),"ENTRY_REVIEW","0"),
+        (r("R02",2,M,B,"macro-c1",3,"ENTRY"),"REVIEW_ALREADY_ACTIVE","0"),
+        (buy,"APPLIED_BUY","0.0099"),
+        (dict(buy),"DUPLICATE_EVENT","0.0099"),
+        ({**buy,"qty":"0.02"},"CONFLICT_EVENT","0.0099"),
+        (r("R04",4,M,B,"macro-c2",5,"ENTRY"),"HOLD_NO_ADD","0.0099"),
+        (f("F05",5,M,B,"R04","buy","0.01","40000"),"NO_ACTIVE_REVIEW","0.0099"),
+        (r("R06",6,M,B,"macro-c3",7,"NEUTRAL"),"HOLD_REVIEW","0.0099"),
+        (r("R07",7,M,B,"macro-c4",8,"EXIT",context=False),"BLOCK_CONTEXT","0.0099"),
+        (r("R08",8,M,B,"macro-c5",9,"EXIT",inventory="MIXED"),"BLOCK_UNASSIGNED","0.0099"),
+        (r("R09",9,M,B,"macro-c6",10,"EXIT",risk=False),"EXIT_REVIEW","0.0099"),
+        (f("F10",10,M,B,"R09","sell","0.004","45000",fee="1",risk=False),"APPLIED_SELL_PARTIAL","0.0059"),
+        (r("R11",11,M,B,"macro-c7",12,"ENTRY"),"HOLD_NO_ADD","0.0059"),
+        (r("R12",12,M,B,"macro-c8",13,"EXIT"),"EXIT_REVIEW","0.0059"),
+        (f("F13",13,M,B,"R12","sell","0.006","46000"),"INSUFFICIENT_OWNED_QTY","0.0059"),
+        (r("R14",14,M,B,"macro-c9",15,"EXIT"),"EXIT_REVIEW","0.0059"),
+        (f("F15",15,M,B,"R14","sell","0.0059","46000",fee="1"),"APPLIED_SELL_FULL","0"),
+        (r("R16",16,M,B,"macro-c10",17,"EXIT"),"WAIT_NO_POSITION","0"),
+        (r("R17",17,S,D,"target-19",19,"ENTRY"),"ENTRY_REVIEW","0"),
+        (r("R18",18,S,D,"target-19",19,"ENTRY"),"REVIEW_ALREADY_ACTIVE","0"),
+        (f("F19",19,S,D,"R17","buy","4","100",fee="1"),"APPLIED_BUY","4"),
+        (f("F20",19,S,D,"R17","buy","4","100",fee="1"),"NO_ACTIVE_REVIEW","4"),
+        (r("R21",20,S,D,"target-21",21,"NEUTRAL"),"HOLD_REVIEW","4"),
+        (r("R22",21,S,D,"target-22",22,"EXIT"),"EXIT_REVIEW","4"),
+        (f("F23",22,S,D,"R22","sell","4","90",context=False),"BLOCK_FILL_CONTEXT","4"),
+        (r("R24",22,S,D,"target-24",24,"EXIT"),"EXIT_REVIEW","4"),
+        (r("R25",23,S,D,"target-24",24,"UNAVAILABLE"),"WAIT_SOURCE","4"),
+        (f("F26",24,S,D,"R24","sell","4","90"),"NO_ACTIVE_REVIEW","4"),
+        (r("R27",25,S,D,"target-26",26,"EXIT"),"EXIT_REVIEW","4"),
+        (f("F28",27,S,D,"R27","sell","4","90"),"MARK_WINDOW_MISSED","4"),
+        (r("R29",28,S,D,"target-29",29,"EXIT"),"EXIT_REVIEW","4"),
+        (f("F30",29,S,D,"R29","buy","4","90"),"WRONG_FILL_SIDE","4"),
+        (r("R31",30,S,D,"target-31",31,"EXIT"),"EXIT_REVIEW","4"),
+        (f("F32",31,S,D,"R31","sell","4","90",fee="1"),"APPLIED_SELL_FULL","0"),
+        (r("R33",32,S,D,"target-33",33,"EXIT"),"WAIT_NO_POSITION","0"),
+        (r("R34",33,S,E,"target-34",34,"ENTRY",risk=False),"BLOCK_ENTRY_RISK","0"),
+        (r("R35",34,S,E,"target-35",35,"ENTRY",selected=False),"WAIT_SLOT_LIMIT","0"),
+        (r("R36",35,S,E,"target-36",36,"ENTRY",sources=False),"BLOCK_ENABLED_SOURCE","0"),
+        (r("R37",36,S,E,"target-37",37,"ENTRY",inventory="UNKNOWN"),"BLOCK_OWNERSHIP_UNKNOWN","0"),
+        (r("R38",38,S,E,"target-38",38,"ENTRY"),"WAIT_TARGET","0"),
+        (r("R39",39,S,B,"target-40",40,"EXIT"),"BLOCK_SCOPE","0"),
+        (r("R40",40,S,E,"target-42",42,"ENTRY"),"ENTRY_REVIEW","0"),
+        (f("F41",42,S,E,"R40","buy","0.4","1500"),"BLOCK_FIXTURE_BUDGET","0"),
+        (r("R42",43,S,E,"target-44",44,"ENTRY"),"ENTRY_REVIEW","0"),
+        (f("F43",44,S,E,"R42","buy","0.2","1500",coin="0.001",fee="0.5"),"APPLIED_BUY","0.199"),
+    ]
+
+
+def life41_replay(events):
+    """Pure bounded replay. Existing review policy plus existing fictional FIFO.
+    No real credentials, time, balances, database, order adapter, or market data.
+    Reviews never apply an accounting event. Each review can match one explicitly
+    supplied synthetic receipt, at its exact fixture tick, after gate rechecks.
+    """
+    if not isinstance(events,list) or len(events)>100:raise ValueError("Invalid synthetic event sequence")
+    ledger=dict(version=OWN23_VERSION,scope=OWN23_SCOPE,
+        starting_cash={"MACRO_BTC":"1000","SWING":"1000"},marks=dict(LIFE41_MARKS),events=[])
+    report=ownership_replay(ledger);pending={};used=set();signatures={};seen={};rows=[];last=0
+    mark_keys={"id","tick","kind","sleeve","asset","review","side","qty","price","fee_coin","fee_usd","context","risk","source_ok","inventory"}
+    review_keys={"id","tick","kind","sleeve","asset","source","due","signal","context","risk","selected","enabled","sources","inventory"}
+
+    def state(rep,key):
+        owner,asset=LIFE41_OWNERS[key[0]],key[1]
+        qty=next((p["qty"] for p in rep["positions"] if p["sleeve"]==owner and p["asset"]==asset),Decimal(0))
+        cash=next(p["cash"] for p in rep["sleeves"] if p["sleeve"]==owner)
+        return qty,cash
+
+    for e in events:
+        if (not isinstance(e,dict) or e.get("kind") not in ("REVIEW","SYNTHETIC_MARK") or
+            set(e)!=(review_keys if e["kind"]=="REVIEW" else mark_keys) or
+            not isinstance(e.get("id"),str) or not re.fullmatch(r"[RF][0-9]{2,3}",e["id"]) or
+            type(e.get("tick")) is not int or not 1<=e["tick"]<=1000 or
+            e.get("sleeve") not in LIFE41_OWNERS or e.get("asset") not in LIFE41_MARKS or
+            e.get("inventory") not in (None,"MIXED","UNASSIGNED","UNKNOWN") or
+            not all(type(e[k]) is bool for k in (("context","risk","selected","enabled","sources") if e["kind"]=="REVIEW" else ("context","risk","source_ok")))):
+            raise ValueError("Invalid synthetic lifecycle event")
+        is_review=e["kind"]=="REVIEW"
+        if is_review:
+            if (not e["id"].startswith("R") or not isinstance(e["source"],str) or
+                not re.fullmatch(r"[a-z0-9-]{1,40}",e["source"]) or type(e["due"]) is not int or
+                not 1<=e["due"]<=1000 or e["signal"] not in DEC24_SIGNALS):
+                raise ValueError("Invalid synthetic review")
+        else:
+            if (not e["id"].startswith("F") or not isinstance(e["review"],str) or
+                not re.fullmatch(r"R[0-9]{2,3}",e["review"]) or e["side"] not in ("buy","sell")):
+                raise ValueError("Invalid synthetic mark identity")
+            q,p,coin,usd=(Decimal(fill_audit_num(e[k],k in ("qty","price"))) for k in ("qty","price","fee_coin","fee_usd"))
+            if min(coin,usd)<0:raise ValueError("Invalid synthetic fee")
+            with localcontext() as ctx:
+                ctx.prec=60
+                all_in=q*p+usd
+        key=e["sleeve"],e["asset"];qty,cash=state(report,key)
+        before=report;tick=e["tick"];eid=e["id"];source="—";ref="—";basis=net="—"
+        inventory=e["inventory"] or ("OWNED" if qty>0 else "FLAT")
+        allowed=(key==("Macro BTC","BTC/USD") or key[0]=="Swing" and key[1] in CONTROL_SWING)
+        if eid in seen:
+            code="DUPLICATE_EVENT" if e==seen[eid] else "CONFLICT_EVENT"
+        elif tick<last:
+            seen[eid]=dict(e);code="OUT_OF_ORDER_EVENT"
+        else:
+            last=tick;seen[eid]=dict(e)
+            if is_review:
+                source=e["source"];ref=eid
+                # Swing dedup uses the exact original synthetic target tick, NOT
+                # the arbitrary source label. Macro uses its fictional candle ID.
+                evidence=(*key,e["due"] if key[0]=="Swing" else e["source"])
+                signal=e["signal"]
+                effective="STALE_TARGET" if key[0]=="Swing" and tick>=e["due"] and signal!="UNAVAILABLE" else signal
+                code,_=strategy_decision_review(*key,effective,inventory,e["context"],e["risk"],e["selected"],e["enabled"],e["sources"])
+                if key[0]=="Macro BTC" and tick>=e["due"] and code in ("ENTRY_REVIEW","EXIT_REVIEW"):
+                    code="WAIT_SIM_WINDOW"
+                old=pending.get(key)
+                signature=(e["due"],signal)
+                conflict=False
+                if signal in ("ENTRY","EXIT","NEUTRAL"):
+                    if evidence in signatures and signatures[evidence]!=signature:conflict=True
+                    else:signatures[evidence]=signature
+                if conflict:
+                    pending.pop(key,None);code="EVIDENCE_CONFLICT"
+                elif code in ("ENTRY_REVIEW","EXIT_REVIEW"):
+                    if evidence in used:
+                        pending.pop(key,None);code="EVIDENCE_ALREADY_USED"
+                    elif old is not None and old["evidence"]==evidence and old["decision"]==code:
+                        code="REVIEW_ALREADY_ACTIVE"
+                    else:pending[key]=dict(ref=eid,evidence=evidence,due=e["due"],source=source,decision=code)
+                else:pending.pop(key,None)
+            else:
+                ref=e["review"];active=pending.get(key)
+                if not allowed:code="BLOCK_SCOPE"
+                elif active is None or active["ref"]!=ref:code="NO_ACTIVE_REVIEW"
+                else:
+                    source=active["source"];expected="buy" if active["decision"]=="ENTRY_REVIEW" else "sell"
+                    # Early mismatched attempts cannot preempt a valid original
+                    # review. At the scheduled tick (or later) consume that review.
+                    if tick>=active["due"]:pending.pop(key,None)
+                    if tick<active["due"]:code="MARK_NOT_DUE"
+                    elif tick>active["due"]:code="MARK_WINDOW_MISSED"
+                    elif e["side"]!=expected:code="WRONG_FILL_SIDE"
+                    elif active["evidence"] in used:code="EVIDENCE_ALREADY_USED"
+                    elif not e["context"]:code="BLOCK_FILL_CONTEXT"
+                    elif not e["source_ok"]:code="BLOCK_FILL_SOURCE"
+                    elif e["inventory"] is not None or (expected=="buy" and qty!=0) or (expected=="sell" and qty<=0):
+                        code="BLOCK_FILL_INVENTORY"
+                    elif expected=="buy" and not e["risk"]:code="BLOCK_FILL_ENTRY_RISK"
+                    elif expected=="buy" and all_in>LIFE41_BUDGET:code="BLOCK_FIXTURE_BUDGET"
+                    else:
+                        payload={k:e[k] for k in ("asset","side","qty","price","fee_coin","fee_usd")}
+                        payload.update(id=f"SIM-{len(ledger['events'])+1:03d}",sleeve=LIFE41_OWNERS[key[0]])
+                        trial={**ledger,"events":[*ledger["events"],payload]}
+                        candidate=ownership_replay(trial);receipt=candidate["decisions"][-1];code=receipt["Decision"]
+                        if code in ("APPLIED_BUY","APPLIED_SELL"):
+                            ledger=trial;report=candidate;used.add(active["evidence"])
+                            basis=receipt["FIFO basis"];net=receipt["Net realized"]
+                            if code=="APPLIED_SELL":code="APPLIED_SELL_FULL" if state(report,key)[0]==0 else "APPLIED_SELL_PARTIAL"
+        after,after_cash=state(report,key)
+        applied=code in ("APPLIED_BUY","APPLIED_SELL_FULL","APPLIED_SELL_PARTIAL")
+        if not applied and (report is not before or qty!=after or cash!=after_cash):raise ValueError("Non-applied lifecycle event changed ledger")
+        if applied and (is_review or after<0 or after_cash<0):raise ValueError("Invalid lifecycle accounting")
+        rows.append(dict(Event=eid,Tick=tick,Sleeve=key[0],Asset=key[1],Kind=e["kind"],
+            Signal=e["signal"] if is_review else e["side"].upper(),Source=source,Review=ref,
+            Before=dec_text(qty),Decision=code,After=dec_text(after),
+            Cash=dec_money(after_cash),Basis=basis,Realized=net,Applied=applied))
+    # Step23 independently enforces cash + carrying basis == starting + realized.
+    return dict(version=LIFE41_VERSION,rows=rows,ledger=report,applied=len(ledger["events"]),
+        active=sum(v["due"]>=last for v in pending.values()))
+
+
+def life41_run():
+    script=life41_fixture()
+    result=life41_replay([e for e,_,_ in script])
+    if len(result["rows"])!=len(script):raise ValueError("Incomplete synthetic event trace")
+    for row,(_,expected,qty) in zip(result["rows"],script):
+        row.update(Expected=expected,Expected_qty=qty,Test="PASS" if row["Decision"]==expected and row["After"]==qty else "FAIL")
+    result["passed"]=sum(x["Test"]=="PASS" for x in result["rows"])
+    return result
+
+
+def show_strategy_lifecycle_rehearsal(credentials):
+    with st.expander("Step 41 · Strategy position lifecycle (SYNTHETIC ONLY)",expanded=False):
+        st.caption("Deterministic invented event sequence. Step 24 review decisions plus Step 23 synthetic FIFO accounting; no market data, actual positions, broker requests, database writes or scheduler changes.")
+        if not journal_access(credentials):
+            st.session_state.pop(LIFE41_STATE,None);return
+        binding=account_binding(credentials)
+        if st.button("Run synthetic position lifecycle (no orders)",use_container_width=True,key="life41_run"):
+            st.session_state.pop(LIFE41_STATE,None)
+            # Store only the local run marker; recalculate the fixed sequence on interaction.
+            st.session_state[LIFE41_STATE]=binding
+        if st.session_state.get(LIFE41_STATE)!=binding:
+            st.session_state.pop(LIFE41_STATE,None);st.info("Run the rehearsal to inspect entry, hold, partial and full exit, blocked and duplicate events.");return
+        try:r=life41_run()
+        except Exception:
+            st.session_state.pop(LIFE41_STATE,None);st.error("Synthetic lifecycle invariant failed. No orders or writes attempted.");return
+        n=len(r["rows"]);rep=r["ledger"];sleeves=rep["sleeves"]
+        a,b,c,d=st.columns(4)
+        card(a,"Synthetic event checks",f"{r['passed']} / {n}",GREEN if r["passed"]==n else RED,"Expected decision AND post-event quantity")
+        card(b,"Applied fictional receipts",str(r["applied"]),BLUE,"Reviews and blocked events never alter cash or lots")
+        card(c,"Open fictional positions",str(len(rep["positions"])),PURPLE,"Only isolated fixture inventory")
+        card(d,"Strategy execution","DISABLED",RED,"No actual ownership, orders or broker fills")
+        if r["passed"]==n:st.success("Synthetic event sequence matches every expected decision and owned quantity.")
+        else:st.error("One or more expected transitions failed. Inspect the event trace.")
+        st.caption("Two independent fictional $1,000 cash sleeves; $500 maximum all-in entry per receipt. The fixture uses logical ticks, made-up source identities, prices and fees. The supplied synthetic mark is accepted only at its exact fixture tick after a matching review and gate checks. One applied receipt per evidence identity; no automatic retry, no actual execution timing implied.")
+        st.markdown("**Lifecycle event trace**")
+        filt=st.selectbox("Inspect sleeve / asset",["All events","Macro BTC · BTC/USD","Swing · DIS","Swing · ETH/USD","Swing · BTC/USD (scope block)"],key="life41_filter")
+        keys={"Macro BTC · BTC/USD":("Macro BTC","BTC/USD"),"Swing · DIS":("Swing","DIS"),
+            "Swing · ETH/USD":("Swing","ETH/USD"),"Swing · BTC/USD (scope block)":("Swing","BTC/USD")}
+        rows=r["rows"] if filt=="All events" else [x for x in r["rows"] if (x["Sleeve"],x["Asset"])==keys[filt]]
+        analytics_table([{"Tick":x["Tick"],"Event":x["Event"],"Sleeve":x["Sleeve"],"Asset":x["Asset"],"Signal / mark":x["Signal"],
+            "Review ref":x["Review"],"Before qty":x["Before"],"Actual decision":x["Decision"],"After qty":x["After"],
+            "Expected decision":x["Expected"],"Expected qty":x["Expected_qty"],"Test":x["Test"],
+            "Fictional sleeve cash":x["Cash"],"FIFO basis":x["Basis"],"Realized P/L":x["Realized"],"Source":x["Source"]} for x in rows])
+        st.markdown("**Ending fictional sleeve accounting**")
+        analytics_table([{"Sleeve":OWN23_LABEL[x["sleeve"]],"Starting cash":dec_money(x["starting"]),"Cash":dec_money(x["cash"]),
+            "Remaining basis":dec_money(x["basis"]),"Fixture marked value":dec_money(x["value"]),"Modeled realized P/L":dec_money(x["realized"]),
+            "Modeled unrealized P/L":dec_money(x["unrealized"]),"Fictional equity":dec_money(x["equity"])} for x in sleeves])
+        st.markdown("**Remaining synthetic lots**")
+        if rep["positions"]:
+            analytics_table([{"Sleeve":OWN23_LABEL[x["sleeve"]],"Asset":x["asset"],"Owned qty":dec_text(x["qty"]),
+                "FIFO basis":dec_money(x["basis"]),"Invented mark":dec_money(x["mark"]),"Marked value":dec_money(x["value"])} for x in rep["positions"]])
+        else:st.info("The fixture ends flat.")
+        st.warning("This is a software rehearsal, not a historical backtest, actual portfolio simulation or live strategy. Invented gate states test the review engine; they do not establish Step 14 approval. A partial fictional exit requires a fresh review and distinct source to sell the remainder. Synthetic receipts and holdings cannot enter the actual decision, account or order paths.")
+
+
 def show_snapshot(snapshot, credentials=None):
     account = snapshot["account"]
     currency = text(account.get("currency"), "")
@@ -10090,6 +10339,7 @@ def show_snapshot(snapshot, credentials=None):
         show_monitor_diagnostics(credentials)
         show_monitor_stabilization(credentials)
         show_forward_collection_health(credentials)
+        show_strategy_lifecycle_rehearsal(credentials)
         show_portfolio_analytics(credentials)
         show_order_preview(credentials)
         show_order_status_lookup(credentials)
@@ -10216,6 +10466,7 @@ def main():
         st.session_state.pop(STAB38_STATE, None)
         st.session_state.pop(FWD39_STATE, None)
         st.session_state.pop(EXEC40_STATE, None)
+        st.session_state.pop(LIFE41_STATE, None)
         # Refresh consumes a prepared draft; new preview required.
         st.session_state.pop(DRAFT_STATE, None)
         # Never leave an earlier snapshot visible as though it were the latest one.
