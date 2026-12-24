@@ -1,4 +1,4 @@
-"""Phase 11 Steps 6–41 — paper trading desk with optional manual paper LIMIT orders.
+"""Phase 11 Steps 6–42 — paper trading desk with optional manual paper LIMIT orders.
 
 GET-only by default; separately gated POST routes to the fixed PAPER origin.
 No live orders, cancellations or automated submissions. Step 16 explicitly saves
@@ -26,6 +26,7 @@ Step 38 reviews bounded post-change stabilization evidence without writes.
 Step 39 diagnoses original forward issuance coverage and evaluation eligibility without writes.
 Step 40 consolidates existing operational and research reads on the executive overview.
 Step 41 rehearses fictional position lifecycle transitions with no network or writes.
+Step 42 replays bounded immutable Swing signals and aligned endpoint marks in isolated virtual portfolios.
 Snapshots are session-local. Keep the app private and use a separate desk passphrase.
 """
 from __future__ import annotations
@@ -296,6 +297,7 @@ def clear_desk():
     st.session_state.pop(FWD39_STATE, None)
     st.session_state.pop(EXEC40_STATE, None)
     st.session_state.pop(LIFE41_STATE, None)
+    st.session_state.pop(REPLAY42_STATE, None)
 
 
 def fingerprint(access_token):
@@ -10275,6 +10277,267 @@ def show_strategy_lifecycle_rehearsal(credentials):
         st.warning("This is a software rehearsal, not a historical backtest, actual portfolio simulation or live strategy. Invented gate states test the review engine; they do not establish Step 14 approval. A partial fictional exit requires a fresh review and distinct source to sell the remainder. Synthetic receipts and holdings cannot enter the actual decision, account or order paths.")
 
 
+# Phase 11 Step 42 — isolated, bounded retrospective replay of Step 13 evidence.
+REPLAY42_STATE="_alpaca_recorded_lifecycle_replay"
+REPLAY42_MODEL="SWING_CONSENSUS_CONTIGUOUS_V1"
+REPLAY42_START=Decimal("1500")
+REPLAY42_BUDGET=Decimal("500")
+REPLAY42_ASSETS={
+    "US equities / ETFs":tuple(a for a in CONTROL_SWING if "/" not in a),
+    "Crypto":tuple(a for a in CONTROL_SWING if "/" in a),
+}
+
+
+def replay42_signal(item):
+    return "ENTRY" if item["v1"]==item["v2"]=="BUY" else "EXIT" if item["v1"]==item["v2"]=="SELL" else "NEUTRAL"
+
+
+def replay42_interval(group,items,assets):
+    """Validate a complete same-market interval before admitting price evidence.
+    Selection never considers a price or return. Entire interval must be usable;
+    a missing asset cannot quietly disappear from the candidate universe.
+    """
+    present=[items[a] for a in assets if a in items];n=len(assets)
+    evaluated=sum(x["status"]=="EVALUATED" and x["evaluation"] is not None for x in present)
+    base=dict(saved=len(present),evaluated=evaluated,expected=n)
+    def result(state,why):return {**base,"status":state,"reason":why}
+    if len(present)!=n:return result("MISSING SIGNAL","At least one expected Swing asset has no original saved signal at this target.")
+    if (any(x["target"]!=group["open"] or x["calendar_mismatch"] for x in present) or
+        len({(x["end"],x["complete"]) for x in present})!=1):
+        return result("EVIDENCE ISSUE","Original target, calendar or endpoint identity is inconsistent.")
+    if any(x["issued"]+timedelta(seconds=30)>=x["target"] for x in present):
+        return result("LATE SIGNAL","At least one original signal lacks the existing 30-second pre-target review margin.")
+    if any(x["status"]=="EVALUATED BEFORE POLICY ELIGIBILITY" for x in present):
+        return result("EVIDENCE ISSUE","At least one evaluation was saved before the Step 13 writer eligibility boundary.")
+    if evaluated!=n:
+        states={x["status"] for x in present if x["status"]!="EVALUATED"}
+        if "OVERDUE REVIEW" in states:return result("OVERDUE EVALUATION","At least one original evaluation is overdue under Step 39 diagnostics.")
+        if "AWAITING EVALUATION" in states:return result("AWAITING EVALUATION","At least one eligible evaluation has not been saved.")
+        return result("PENDING ENDPOINT","At least one endpoint has not completed or is not yet writer-eligible.")
+    return result("ELIGIBLE","Every expected asset has timely original evidence and an exact evaluated endpoint.")
+
+
+def replay42_market(report,market):
+    """Replay only the first uninterrupted evidence prefix in the visible window.
+
+    This is a research proxy, not recorded account-specific Step25 decisions.
+    Initial cash is reset on every bounded replay. Neither missing signals nor
+    missing prices can become cash returns, forced liquidations or gap bridges.
+    """
+    if market not in REPLAY42_ASSETS:raise ValueError("Unknown replay market")
+    assets=REPLAY42_ASSETS[market]
+    items=[x for x in report["items"] if x["market"]==market and x["asset"] in assets]
+    dates={}
+    for x in items:
+        d=dates.setdefault(x["target_day"],{})
+        if x["asset"] in d:raise ValueError("Duplicate market replay evidence")
+        d[x["asset"]]=x
+    groups=sorted((g for g in report["groups"] if g["market"]==market and g["opened"]),key=lambda g:g["open"])
+    if len({g["open"] for g in groups})!=len(groups):raise ValueError("Duplicate market target")
+    earliest=min(dates,default=None)
+    groups=[g for g in groups if earliest is not None and g["day"]>=earliest]
+    info=next(q for q in report["markets"] if q["market"]==market)
+    common=dict(market=market,expected=len(assets),starting=REPLAY42_START,earliest=earliest,
+        calendar=info["calendar"],rows=[],events=[],points=[],positions=[],intervals=0,buys=0,sells=0,
+        cash=None,equity=None,realized=None,unrealized=None,fees_drag=None,return_pct=None,drawdown=None,
+        first=None,last=None,stop=None,reason=None)
+    if market=="US equities / ETFs" and info["calendar"]!="VERIFIED":
+        return {**common,"status":"UNAVAILABLE","reason":"Actual equity calendar unavailable or inconsistent; no session replay."}
+    if not groups:
+        return {**common,"status":"COLLECTING","reason":"No opened original Swing target in the bounded evidence window."}
+    with localcontext() as ctx:
+        ctx.prec=60
+        cash=REPLAY42_START;positions={};realized=Decimal(0);drag=Decimal(0);peak=REPLAY42_START;dd=Decimal(0)
+        points=[];rows=[];events=[];previous_end=None;previous_prices=None;stop=None;stop_state=None;stop_reason=None;buys=sells=0
+        for g in groups:
+            target=g["open"];by=dates.get(g["day"],{});q=replay42_interval(g,by,assets)
+            row=dict(target=target,end=None,saved=q["saved"],evaluated=q["evaluated"],expected=q["expected"],
+                evidence=q["status"],status=None,reason=None,buys=None,sells=None,equity=None,cash=None)
+            if stop is not None:
+                row.update(status="AFTER STOP",reason="Not replayed after the first unavailable or inconsistent interval.")
+                rows.append(row);continue
+            if q["status"]!="ELIGIBLE":
+                stop=target;stop_state=q["status"];stop_reason=q["reason"]
+                row.update(status="STOPPED",reason=stop_reason);rows.append(row);continue
+            end=by[assets[0]]["end"];row["end"]=end
+            starts={a:by[a]["evaluation"]["start"] for a in assets}
+            ends={a:by[a]["evaluation"]["end"] for a in assets}
+            # Exact shared boundary identity is required even for currently
+            # unheld assets. Retrospective provider-adjustment revisions cannot
+            # silently create a jump in portfolio value or candidate coverage.
+            if previous_end is not None and (target!=previous_end or starts!=previous_prices):
+                stop=target;stop_state="BOUNDARY MISMATCH"
+                stop_reason="Adjacent original intervals do not share the exact same saved boundary opens; no prices spliced."
+                row.update(status="STOPPED",reason=stop_reason);rows.append(row);continue
+            if not points:points.append(dict(stamp=target,equity=REPLAY42_START,cash=REPLAY42_START,drawdown=Decimal(0)))
+            # Establish decisions from pre-open virtual inventory, cash and
+            # immutable signals only. Price maps above are checked for evidence
+            # completeness, NEVER used to rank, choose or fund a candidate.
+            initial_owned=set(positions);cash_before=cash
+            signals={a:replay42_signal(by[a]) for a in assets}
+            candidates=sorted((a for a in assets if a not in initial_owned and signals[a]=="ENTRY"),
+                key=lambda a:(-by[a]["score"],a))[:3]
+            selected=set(candidates)
+            batch_ok=cash_before>=REPLAY42_BUDGET*len(candidates)
+            decisions={a:strategy_decision_review("Swing",a,signals[a],"OWNED" if a in initial_owned else "FLAT",
+                True,batch_ok,a in selected,True,True)[0] for a in assets}
+            # Exits are full synthetic lot exits only. Entry batch is determined
+            # from pre-open cash and cannot borrow same-target sale proceeds.
+            ordering=[a for a in assets if decisions[a]=="EXIT_REVIEW"]+candidates
+            ordering+= [a for a in assets if a not in ordering]
+            row_buys=row_sells=0
+            for a in ordering:
+                decision=decisions[a];price=starts[a]
+                fee,slip=(Decimal(".0025"),Decimal(".001")) if "/" in a else (Decimal(".001"),Decimal(".0005"))
+                qty_before=positions[a]["qty"] if a in positions else Decimal(0)
+                size=Decimal(0);net=None;cost=None;pl=None
+                if decision=="EXIT_REVIEW":
+                    lot=positions.pop(a);size=lot["qty"];cost=lot["basis"]
+                    net=size*price*(1-slip)*(1-fee)
+                    cash+=net;pl=net-cost;realized+=pl;drag+=size*price-net
+                    sells+=1;row_sells+=1;applied="VIRTUAL EXIT"
+                elif decision=="ENTRY_REVIEW":
+                    if cash<REPLAY42_BUDGET or a in positions:raise ValueError("Virtual entry invariant failed")
+                    size=REPLAY42_BUDGET/(price*(1+slip)*(1+fee));cost=REPLAY42_BUDGET
+                    cash-=cost;drag+=cost-size*price
+                    positions[a]=dict(asset=a,qty=size,basis=cost,entry=target)
+                    buys+=1;row_buys+=1;applied="VIRTUAL ENTRY"
+                else:applied="NO CHANGE"
+                qty_after=positions[a]["qty"] if a in positions else Decimal(0)
+                if applied=="NO CHANGE" and qty_after!=qty_before:raise ValueError("Unexpected virtual inventory change")
+                events.append(dict(target=target,asset=a,issued=by[a]["issued"],score=by[a]["score"],signal=signals[a],
+                    v1=by[a]["v1"],v2=by[a]["v2"],decision=decision,action=applied,
+                    before=qty_before,after=qty_after,price=price if applied!="NO CHANGE" else None,
+                    qty=size if applied!="NO CHANGE" else None,basis=cost,proceeds=net,realized=pl,cash=cash))
+            # Cash plus cost basis reconciles to initial capital plus realized P/L.
+            basis=sum((lot["basis"] for lot in positions.values()),Decimal(0))
+            tolerance=Decimal("1e-35")*max(Decimal(1),cash,basis,abs(realized))
+            if (cash<0 or any(v["qty"]<=0 or v["basis"]!=REPLAY42_BUDGET for v in positions.values())
+                or abs(cash+basis-REPLAY42_START-realized)>tolerance or drag<0):
+                raise ValueError("Virtual capital conservation failed")
+            value=sum((lot["qty"]*ends[a] for a,lot in positions.items()),Decimal(0));equity=cash+value
+            peak=max(peak,equity);dd=min(dd,(equity/peak-1)*100)
+            points.append(dict(stamp=end,equity=equity,cash=cash,drawdown=dd))
+            row.update(status="REPLAYED",reason="Complete aligned market evidence.",buys=row_buys,sells=row_sells,equity=equity,cash=cash)
+            rows.append(row);previous_end=end;previous_prices=ends
+        common.update(rows=rows,events=events,points=points,stop=stop,reason=stop_reason,
+            intervals=len(points)-1 if points else 0,buys=buys,sells=sells)
+        if stop is not None:
+            common["status"]="COLLECTING" if stop_state in ("PENDING ENDPOINT","AWAITING EVALUATION") else "BLOCKED"
+        else:common["status"]="REPLAYED"
+        if not points:return common
+        ending=[]
+        for a,v in sorted(positions.items()):
+            mark=previous_prices[a];value=v["qty"]*mark
+            ending.append({**v,"mark":mark,"value":value,"unrealized":value-v["basis"]})
+        unrealized=sum((v["unrealized"] for v in ending),Decimal(0));equity=points[-1]["equity"]
+        if abs(equity-REPLAY42_START-realized-unrealized)>Decimal("1e-35")*max(Decimal(1),equity,abs(realized)):
+            raise ValueError("Virtual marked P/L reconciliation failed")
+        return {**common,"cash":cash,"equity":equity,"positions":ending,"realized":realized,"unrealized":unrealized,
+            "fees_drag":drag,"return_pct":(equity/REPLAY42_START-1)*100,"drawdown":dd,
+            "first":points[0]["stamp"],"last":points[-1]["stamp"]}
+
+
+def replay42_load(credentials):
+    # Reuse Step39's existing account-bound evaluation-first GETs and calendar
+    # validation. No Step25 history, actual holdings, broker orders, or writes.
+    h=fwd39_load(credentials)
+    if (h.get("binding")!=account_binding(credentials) or not isinstance(h.get("ref"),str)
+        or not JOURNAL_REF.fullmatch(h["ref"]) or not journal_access(credentials)):
+        raise ValueError("Account scope or desk access changed")
+    result={market:replay42_market(h["report"],market) for market in REPLAY42_ASSETS}
+    if not risk_snapshot_fresh(h["started"],h["finished"],datetime.now(timezone.utc)):
+        raise ValueError("Replay read window expired")
+    return dict(binding=h["binding"],ref=h["ref"],started=h["started"],finished=h["finished"],markets=result)
+
+
+def replay42_chart(q):
+    points=q["points"]
+    fig=go.Figure()
+    fig.add_trace(go.Scatter(x=[x["stamp"] for x in points],y=[float(x["equity"]) for x in points],
+        name="Virtual marked equity",mode="lines+markers",line=dict(color=BLUE,width=3),
+        hovertemplate="%{x}<br>Equity $%{y:,.2f}<extra></extra>"))
+    fig.add_trace(go.Scatter(x=[x["stamp"] for x in points],y=[float(x["cash"]) for x in points],
+        name="Virtual cash",mode="lines+markers",line=dict(color=GREEN,width=2,dash="dot"),
+        hovertemplate="%{x}<br>Cash $%{y:,.2f}<extra></extra>"))
+    fig.update_layout(height=320,margin=dict(l=8,r=8,t=35,b=35),legend=dict(orientation="h",y=1.13),
+        yaxis=dict(title="Fictional USD"),xaxis=dict(title="Original UTC open / endpoint"),hovermode="x unified")
+    return fig
+
+
+def show_recorded_lifecycle_replay(credentials):
+    with st.expander("Step 42 · Swing recorded-evidence position replay (RESEARCH ONLY)",expanded=False):
+        st.caption("Retrospective replay of original Step 13 issued signals and saved evaluated open-to-open marks. No new data downloads beyond the existing Step 39 calendar/ledger read, no broker order, actual holdings, database writes or scheduling.")
+        if st.button("Load / replay recorded evidence",use_container_width=True,key="replay42_load"):
+            st.session_state.pop(REPLAY42_STATE,None)
+            try:
+                with st.spinner("Validating original research intervals and replaying isolated virtual positions…"):
+                    st.session_state[REPLAY42_STATE]=replay42_load(credentials)
+            except Exception:st.error("Recorded replay unavailable or evidence inconsistent. Check Step 39; no writes attempted.")
+        h=st.session_state.get(REPLAY42_STATE);now=datetime.now(timezone.utc)
+        if (not isinstance(h,dict) or h.get("binding")!=account_binding(credentials) or not journal_access(credentials)
+            or not risk_snapshot_fresh(h.get("started"),h.get("finished"),now)):
+            st.session_state.pop(REPLAY42_STATE,None);st.info("Load a fresh replay. No background requests.");return
+        st.caption(f"Evidence read {history27_display_time(h['started'],True)} – {history27_display_time(h['finished'],True)}. Bounded Step 39 14-target-date window; "
+            "independent flat starts at each market's earliest returned Swing target, not a persistent virtual account. Five-minute interactive expiry.")
+        cols=st.columns(2)
+        for col,(market,q) in zip(cols,h["markets"].items()):
+            tone=GREEN if q["status"]=="REPLAYED" else RED if q["status"]=="BLOCKED" else AMBER if q["status"]=="COLLECTING" else GRAY
+            card(col,market+" replay",q["status"],tone,
+                f"{q['intervals']} contiguous intervals · {q['buys']} entries / {q['sells']} exits" if q["intervals"] else "No completed contiguous replay interval")
+        market=st.selectbox("Inspect virtual market",list(REPLAY42_ASSETS),key="replay42_market")
+        q=h["markets"][market]
+        a,b,c,d=st.columns(4)
+        card(a,"Marked virtual equity",dec_money(q["equity"]),BLUE if q["equity"] is not None else GRAY,"At last replayed endpoint only")
+        ret=q["return_pct"]
+        card(b,"Modeled return",f"{ret:+.2f}%" if ret is not None else "—",GREEN if ret is not None and ret>0 else RED if ret is not None and ret<0 else GRAY,"Net modeled fees and adverse slippage")
+        card(c,"Virtual receipts",f"{q['buys']} / {q['sells']}" if q["intervals"] else "—",PURPLE,"Entries / full exits")
+        card(d,"Endpoint drawdown",f"{q['drawdown']:+.2f}%" if q["drawdown"] is not None else "—",RED if q["drawdown"] is not None and q["drawdown"]<0 else GRAY,"Initial cash and completed endpoint marks only")
+        if q["stop"] is not None:
+            st.warning(f"Replay stops at {history27_display_time(q['stop'],True)}: {q['reason']} Later targets are not replayed; no missing mark or return inferred.")
+        elif q["reason"]:st.info(q["reason"])
+        if not q["intervals"]:st.info("No virtual performance is calculated until the first complete aligned interval is available.")
+        else:
+            st.caption(f"Replayed {history27_display_time(q['first'],True)} to {history27_display_time(q['last'],True)}. "
+                "Only these endpoint marks are represented; no extrapolation to the present.")
+            if not q["buys"] and not q["sells"]:st.info("Complete interval evidence, but no virtual entries or exits under this rule. Flat cash is not evidence of strategy effectiveness.")
+            st.plotly_chart(replay42_chart(q),use_container_width=True,key="replay42_curve")
+            a,b,c,d=st.columns(4)
+            card(a,"Ending cash",dec_money(q["cash"]),BLUE,"Fictional USD")
+            card(b,"Modeled realized P/L",dec_money(q["realized"]),amount_color(q["realized"]),"Completed virtual exits")
+            card(c,"Modeled unrealized P/L",dec_money(q["unrealized"]),amount_color(q["unrealized"]),"Open lots at last endpoint")
+            card(d,"Modeled cost drag",dec_money(q["fees_drag"]),GRAY,"Fees and adverse slippage already included")
+            st.markdown("**Open virtual lots · last replayed endpoint**")
+            if q["positions"]:
+                analytics_table([{"Asset":x["asset"],"Entry target (LA)":history27_display_time(x["entry"],True),"Virtual qty":x["qty"],
+                    "All-in basis":dec_money(x["basis"]),"Research mark":x["mark"],"Marked value":dec_money(x["value"]),
+                    "Modeled unrealized":dec_money(x["unrealized"])} for x in q["positions"]])
+            else:st.info("Virtual portfolio is flat at the last replayed endpoint.")
+        st.markdown("**Original target coverage and replay**")
+        if q["rows"]:
+            analytics_table([{"Original target (LA)":history27_display_time(x["target"],True),
+                "Sources":f"{x['saved']} / {x['expected']}","Evaluated":f"{x['evaluated']} / {x['expected']}",
+                "Evidence":x["evidence"],"Replay":x["status"],"Entries":x["buys"],"Exits":x["sells"],
+                "Endpoint (LA)":history27_display_time(x["end"],True),"Marked equity":dec_money(x["equity"]),"Reason":x["reason"]} for x in q["rows"]])
+        else:st.info("No opened replay target in the selected market.")
+        if q["events"]:
+            with st.expander("Inspect exact historical virtual decisions",expanded=False):
+                filt=st.selectbox("Decision filter",["All decisions","Virtual entries / exits"],key="replay42_filter")
+                rows=[x for x in q["events"] if filt=="All decisions" or x["action"]!="NO CHANGE"]
+                if not rows:st.info("No decisions match this filter.")
+                else:analytics_table([{"Target (LA)":history27_display_time(x["target"],True),"Asset":x["asset"],
+                    "Issued (UTC)":history27_display_time(x["issued"]),"V1 score":x["score"],"V1 / V2":x["v1"]+" / "+x["v2"],
+                    "Decision":x["decision"],"Action":x["action"],"Before qty":x["before"],"After qty":x["after"],
+                    "Research open":x["price"],"All-in / released basis":dec_money(x["basis"]),"Virtual exit proceeds":dec_money(x["proceeds"]),
+                    "Modeled realized":dec_money(x["realized"]),"Cash after":dec_money(x["cash"])} for x in rows])
+        st.caption("Fixed retrospective policy per market: $1,500 initial virtual cash; $500 all-in per entry; no adding to held assets; up to three new candidates per original target ranked by V1 score then symbol. "
+            "BUY/BUY enters if the entire selected batch is affordable from pre-open cash; SELL/SELL exits the entire virtual lot; disagreement holds. "
+            "No same-target sale proceeds fund new entries. Steps 13/30 fee + adverse slippage per side: equity 10 + 5 bp; crypto 25 + 10 bp. No intrabar marks or forced terminal liquidation.")
+        st.warning("This is a bounded hypothetical replay of saved research signals, NOT the actual account-specific Step 25/31 selected entry history, Step 14 risk acceptance, realized trading performance or execution authorization. "
+            "BTC Macro is excluded. Markets use separate fictional capital; do not pool their returns. Prices are saved research proxies, not quotes/fills; equity-adjusted opens can differ across adjacent saved evaluations. "
+            "No gap bridging, reissued targets or assumed zero outcomes. The flat starting boundary moves with the bounded evidence window; results are not continuous all-time virtual performance.")
+
+
 def show_snapshot(snapshot, credentials=None):
     account = snapshot["account"]
     currency = text(account.get("currency"), "")
@@ -10340,6 +10603,7 @@ def show_snapshot(snapshot, credentials=None):
         show_monitor_stabilization(credentials)
         show_forward_collection_health(credentials)
         show_strategy_lifecycle_rehearsal(credentials)
+        show_recorded_lifecycle_replay(credentials)
         show_portfolio_analytics(credentials)
         show_order_preview(credentials)
         show_order_status_lookup(credentials)
@@ -10467,6 +10731,7 @@ def main():
         st.session_state.pop(FWD39_STATE, None)
         st.session_state.pop(EXEC40_STATE, None)
         st.session_state.pop(LIFE41_STATE, None)
+        st.session_state.pop(REPLAY42_STATE, None)
         # Refresh consumes a prepared draft; new preview required.
         st.session_state.pop(DRAFT_STATE, None)
         # Never leave an earlier snapshot visible as though it were the latest one.
