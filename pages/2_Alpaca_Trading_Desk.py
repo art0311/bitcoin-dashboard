@@ -1,4 +1,4 @@
-"""Phase 11 Steps 6–29 — paper trading desk with optional manual paper LIMIT orders.
+"""Phase 11 Steps 6–30 — paper trading desk with optional manual paper LIMIT orders.
 
 GET-only by default; separately gated POST routes to the fixed PAPER origin.
 No live orders, cancellations or automated submissions. Step 16 explicitly saves
@@ -14,6 +14,7 @@ Step 26 diagnoses research source coverage; no broker or database writes.
 Step 27 explores existing shadow history; no new writes or execution routes.
 Step 28 matches retained entry evidence to immutable outcomes; read-only.
 Step 29 summarizes verified readiness evidence without execution authority.
+Step 30 replays first-saved same-target Swing cohorts with fictional costs; read-only.
 Snapshots are session-local. Keep the app private and use a separate desk passphrase.
 """
 from __future__ import annotations
@@ -273,6 +274,7 @@ def clear_desk():
     st.session_state.pop(SOURCE26_STATE, None)
     st.session_state.pop(OUTCOME28_STATE, None)
     st.session_state.pop(READY29_STATE, None)
+    st.session_state.pop(BATCH30_STATE, None)
 
 
 def fingerprint(access_token):
@@ -8027,6 +8029,228 @@ def show_strategy_readiness(credentials):
         st.warning("Research readiness is not investment or execution readiness. No amount of passing checks here enables submissions, ownership assignment or sells. Strategy effectiveness and a future paper execution validation plan remain separate.")
 
 
+# Step 30: descriptive first-recorded same-target cohort replay. No
+# continuous portfolio, position sizing, broker execution, persistence or jobs.
+BATCH30_STATE="_alpaca_shadow_batch_outcomes"
+BATCH30_BUDGET=Decimal("500")
+BATCH30_MODEL="FIRST_SAVED_TARGET_COHORT_V1"
+
+
+def batch30_member_mark(item):
+    """Fixed fictional budget; identical Step 13 fee/slippage assumptions,
+    with an additional hypothetical exit at the same next-open research mark.
+    This exit is NOT a recorded strategy SELL signal or a real fill.
+    """
+    if item["status"]!="EVALUATED" or item["evaluation"] is None:return None
+    ev=item["evaluation"]
+    fee,slip=(Decimal(".0025"),Decimal(".001")) if "/" in item["asset"] else (Decimal(".001"),Decimal(".0005"))
+    with localcontext() as ctx:
+        ctx.prec=60
+        ratio=ev["end"]/ev["start"]
+        gross=BATCH30_BUDGET*ratio
+        entry_mark=gross/((1+slip)*(1+fee))
+        exit_cash=entry_mark*(1-slip)*(1-fee)
+        return dict(gross_pl=gross-BATCH30_BUDGET,net_pl=exit_cash-BATCH30_BUDGET,
+            cost_drag=gross-exit_cash,raw_pct=(ratio-1)*100,
+            net_pct=(exit_cash/BATCH30_BUDGET-1)*100)
+
+
+def batch30_report(raw,observations,evaluations,now):
+    """Apply a fixed retrospective research definition to immutable evidence.
+
+    One cohort per exact Swing target open. Select its earliest retained
+    saved ENTRY_REVIEW slot BEFORE consulting returns, and only the assets
+    sharing that target in that slot. Later-only assets are not substituted
+    or added. Within-slot cross-target candidates and BTC are separate.
+    Block if the potential original issuance window crosses the retention
+    boundary or if the first cohort's membership/endpoint cannot be verified.
+    """
+    audit=outcome28_report(raw,observations,evaluations,now)
+    targets,_=outcome28_forward_rows(observations,evaluations,now)
+    h=audit["history"]
+    floor=h["asof"].replace(minute=0,second=0,microsecond=0)-timedelta(hours=335)
+    by_target={};unknown=[]
+    for q in h["entries"]:
+        if q["asset"]=="BTC/USD":continue
+        if q["target"] is None:unknown.append(q);continue
+        by_target.setdefault(q["target"],[]).append(q)
+    by_key={(x["asset"],x["target"]):x for x in audit["rows"]}
+    cohorts=[]
+    for target,records in sorted(by_target.items(),reverse=True):
+        slot=min(x["slot"] for x in records)
+        first=sorted((x for x in records if x["slot"]==slot),key=lambda x:x["asset"])
+        names=tuple(x["asset"] for x in first)
+        if not 1<=len(names)<=3 or len(set(names))!=len(names):
+            raise ValueError("Invalid first-recorded cohort")
+        observed=first[0]["observed"]
+        items=[by_key[(asset,target)] for asset in names]
+        later=tuple(sorted({x["asset"] for x in records}-set(names)))
+        source_candidates=[v for (asset,t),v in targets.items() if t==target and asset!="BTC/USD"]
+        possible_start=min((x["issued"] for x in source_candidates),default=None)
+        selected_sources=[x["source"] for x in items if x["source"] is not None]
+        endpoints={(v["end"],v["complete"]) for v in selected_sources}
+        valid_members=all(x["status"] in ("EVALUATED","PENDING ENDPOINT","AWAITING EVALUATION") for x in items)
+        compatible=(len(selected_sources)==len(items) and len(endpoints)==1)
+        # A missing-target review must not silently vanish from the first
+        # group. If its slot could precede or be that group's first slot after
+        # issuance, its target cannot be ruled out.
+        unknown_possible=any(q["slot"]<=slot and (possible_start is None or q["observed"]>=possible_start)
+            and q["observed"]<target for q in unknown)
+        edge=possible_start is not None and possible_start<floor
+        budget=BATCH30_BUDGET*len(items)
+        evaluated=sum(x["status"]=="EVALUATED" for x in items)
+        end,complete=next(iter(endpoints)) if compatible else (None,None)
+        status="";reason=""
+        if not valid_members:
+            status="EVIDENCE ISSUES";reason="At least one first-slot member lacks an exact verified Step 28 match."
+        elif not compatible:
+            status="EVIDENCE ISSUES";reason="Selected members do not share one verified next-open and endpoint completion schedule."
+        elif unknown_possible:
+            status="EVIDENCE ISSUES";reason="An unidentified Swing target could affect first-slot selection or membership."
+        elif edge:
+            status="RETENTION BOUNDARY";reason="Potential original issuance predates the retained hour cutoff; the first saved group may have aged out."
+        elif evaluated==len(items):
+            status="EVALUATED";reason="Every selected member has a saved exact open-to-open evaluation."
+        elif evaluated:
+            status="PARTIAL EVALUATION";reason="Only some selected members have saved results; no batch return."
+        elif now<complete:
+            status="PENDING ENDPOINT";reason="Endpoint bar has not completed; no return inferred."
+        else:
+            status="AWAITING EVALUATION";reason="Endpoint completed, but a saved evaluation is still missing."
+        admissible=status not in ("EVIDENCE ISSUES","RETENTION BOUNDARY")
+        members=[dict(item=x,mark=batch30_member_mark(x) if admissible else None) for x in items]
+        gross=net=drag=raw_pct=net_pct=end_cash=None
+        if status=="EVALUATED":
+            with localcontext() as ctx:
+                ctx.prec=60
+                gross=sum((x["mark"]["gross_pl"] for x in members),Decimal(0))
+                net=sum((x["mark"]["net_pl"] for x in members),Decimal(0))
+                drag=gross-net
+                raw_pct=gross/budget*100
+                net_pct=net/budget*100
+                end_cash=budget+net
+        cohorts.append(dict(target=target,slot=slot,observed=observed,members=members,names=names,
+            later=later,end=end,complete=complete,status=status,reason=reason,budget=budget,evaluated=evaluated,
+            reviews=len(records),selected_repeats=sum(x["reviews"]-1 for x in items),
+            gross_pl=gross,net_pl=net,cost_drag=drag,raw_pct=raw_pct,net_pct=net_pct,end_cash=end_cash))
+    done=[x for x in cohorts if x["status"]=="EVALUATED"]
+    returns=sorted(x["net_pct"] for x in done)
+    median=None
+    if returns:
+        i=len(returns)//2
+        with localcontext() as ctx:
+            ctx.prec=60
+            median=returns[i] if len(returns)%2 else (returns[i-1]+returns[i])/2
+    blocked=sum(x["status"] in ("EVIDENCE ISSUES","RETENTION BOUNDARY") for x in cohorts)
+    return dict(cohorts=cohorts,history=h,retention_floor=floor,evaluated=len(done),
+        pending=len(cohorts)-len(done)-blocked,blocked=blocked,unknown=len(unknown),
+        macro_reviews=audit["macro_reviews"],selected=sum(len(x["names"]) for x in cohorts),
+        later_excluded=sum(len(x["later"]) for x in cohorts),
+        positive=sum(x["net_pl"]>0 for x in done),negative=sum(x["net_pl"]<0 for x in done),
+        flat=sum(x["net_pl"]==0 for x in done),median=median)
+
+
+def batch30_load(credentials):
+    """Exact same read-only sources as Step 28; no new record or request to trade."""
+    if not journal_access(credentials):raise ValueError("Desk access expired")
+    started=datetime.now(timezone.utc)
+    ref=read_paper("journal_identity",*credentials)
+    if not isinstance(ref,str) or not JOURNAL_REF.fullmatch(ref):raise ValueError("Invalid paper identity")
+    db=Outcome28ReadDB()
+    history=db.history(ref)
+    outcome28_validate_history(history,datetime.now(timezone.utc))
+    obs,ev=db.forward(started.date()-timedelta(days=16))
+    if read_paper("journal_identity",*credentials)!=ref or not journal_access(credentials):
+        raise ValueError("Paper account or access changed")
+    finished=datetime.now(timezone.utc)
+    if not risk_snapshot_fresh(started,finished,finished):raise ValueError("Read window expired")
+    report=batch30_report(history,obs,ev,finished)
+    return dict(binding=account_binding(credentials),started=started,finished=finished,report=report)
+
+
+def batch30_signed_money(value):
+    if value is None:return None
+    return ("+" if value>0 else "-" if value<0 else "")+f"${abs(value):,.2f}"
+
+
+def show_strategy_batch_outcomes(credentials):
+    with st.expander("Step 30 · Forward Swing cohort replay (RESEARCH ONLY)",expanded=False):
+        st.caption("One same-target cohort per original open: only Swing ENTRY_REVIEW assets in the earliest retained saved slot for that target. Fixed fictional $500 per selected asset, next-open hypothetical close, no holdings, execution, database changes or new jobs.")
+        if st.button("Load / evaluate recorded Swing cohorts",use_container_width=True,key="batch30_load"):
+            st.session_state.pop(BATCH30_STATE,None)
+            try:
+                with st.spinner("Matching first-saved Swing groups to exact forward evidence…"):
+                    st.session_state[BATCH30_STATE]=batch30_load(credentials)
+            except Exception:
+                st.error("Cohort evidence unavailable or invalid. Check Steps 13 and 28 and desk access. No writes attempted.")
+        h=st.session_state.get(BATCH30_STATE);now=datetime.now(timezone.utc)
+        if (not isinstance(h,dict) or h.get("binding")!=account_binding(credentials) or not journal_access(credentials)
+            or not risk_snapshot_fresh(h.get("started"),h.get("finished"),now)):
+            st.session_state.pop(BATCH30_STATE,None);st.info("Load fresh recorded evidence. No automatic reads.");return
+        r=h["report"];hist=r["history"]
+        a,b,c,d=st.columns(4)
+        card(a,"Distinct target cohorts",str(len(r["cohorts"])),BLUE,"First same-target recorded slot only")
+        card(b,"Fully evaluated",str(r["evaluated"]),GREEN if r["evaluated"] else GRAY,"All first-slot members matched")
+        card(c,"Pending / partial",str(r["pending"]),AMBER if r["pending"] else GRAY,"No complete return inferred")
+        card(d,"Evidence / retention issues",str(r["blocked"]),RED if r["blocked"] else GRAY,"Excluded from cohort results")
+        st.caption(f"Read {history27_display_time(h['finished'],True)} · {hist['slots']} retained slots · {len(hist['entries'])} hourly entry reviews · "
+            f"{r['selected']} first-slot member targets · {r['later_excluded']} later-only member targets excluded. "
+            f"Existing retention cutoff {history27_display_time(r['retention_floor'],True)}. The first saved cohort is not proof of the first possible opportunity.")
+        if r["macro_reviews"]:st.info(f"{r['macro_reviews']} Macro BTC reviews excluded: no comparable Swing target.")
+        if r["unknown"]:st.warning(f"{r['unknown']} Swing reviews have an unidentified original target. They are never assigned to a cohort and may block ambiguous first-slot membership.")
+        if not r["cohorts"]:
+            st.info("No identifiable same-target Swing group in retained evidence. No results inferred.");return
+        if r["evaluated"]:
+            x,y,z=st.columns(3)
+            card(x,"Positive / negative / flat",f"{r['positive']} / {r['negative']} / {r['flat']}",BLUE,"Fully evaluated cohorts; after round-trip costs")
+            card(y,"Median modeled net return",outcome28_pct(r["median"]),GREEN if r["median"]>0 else RED if r["median"]<0 else GRAY,
+                "On fictional allocated cohort dollars only")
+            card(z,"Complete cohort sample",str(r["evaluated"]),GRAY,"Descriptive; not independent trades")
+        else:st.info("No fully evaluated cohort yet. Pending or blocked cohorts never count as zero returns.")
+        st.markdown("**First-saved same-target cohorts**")
+        filter_value=st.selectbox("Cohort filter",["All","Evaluated","Pending / partial","Evidence / retention issues"],key="batch30_filter")
+        cohort_rows=[x for x in r["cohorts"] if filter_value=="All" or
+            (filter_value=="Evaluated" and x["status"]=="EVALUATED") or
+            (filter_value=="Pending / partial" and x["status"] in ("PENDING ENDPOINT","AWAITING EVALUATION","PARTIAL EVALUATION")) or
+            (filter_value=="Evidence / retention issues" and x["status"] in ("EVIDENCE ISSUES","RETENTION BOUNDARY"))]
+        if not cohort_rows:st.info("No cohorts in this filter.")
+        else:
+            analytics_table([{"Original target (LA)":history27_display_time(x["target"],True),
+                "First saved review (LA)":history27_display_time(x["observed"],True),"Members":", ".join(x["names"]),
+                "Later-only excluded":", ".join(x["later"]) or "—","Fictional budget":dec_money(x["budget"]),
+                "Evaluated members":f"{x['evaluated']} / {len(x['names'])}","Same-target hourly reviews":x["reviews"],
+                "Status":x["status"],"Endpoint completes (LA)":history27_display_time(x["complete"],True),
+                "Frictionless return":outcome28_pct(x["raw_pct"]),"Round-trip net return":outcome28_pct(x["net_pct"]),
+                "Modeled net P/L":batch30_signed_money(x["net_pl"])} for x in cohort_rows])
+            selected=st.selectbox("Inspect first-saved cohort",[(x["target"],x["slot"]) for x in cohort_rows],
+                format_func=lambda k:history27_display_time(k[0],True),key="batch30_inspect")
+            x=next(v for v in cohort_rows if (v["target"],v["slot"])==selected)
+            st.caption(f"{x['reason']} First saved review {history27_display_time(x['observed'],True)}; "
+                f"{x['selected_repeats']} subsequent reviews of selected members did not increase budget. "
+                f"Next research open {history27_display_time(x['end'],True)}.")
+            p,q,s,t=st.columns(4)
+            card(p,"Hypothetical allocated budget",dec_money(x["budget"]),BLUE,"$500 per first-slot Swing member")
+            card(q,"Frictionless P/L",batch30_signed_money(x["gross_pl"]) or "—",amount_color(x["gross_pl"]),"Same member prices, no fees/slippage")
+            card(s,"Round-trip P/L",batch30_signed_money(x["net_pl"]) or "—",amount_color(x["net_pl"]),"Entry and hypothetical next-open exit costs")
+            card(t,"Modeled cost drag",dec_money(x["cost_drag"]),AMBER if x["cost_drag"] is not None else GRAY,"Frictionless less modeled net proceeds")
+            analytics_table([{"Asset":v["item"]["asset"],"Original target UTC":history27_display_time(v["item"]["target"]),
+                "Step 28 evidence":v["item"]["status"],"Fictional budget":dec_money(BATCH30_BUDGET),
+                "Start research open":v["item"]["evaluation"]["start"] if v["item"]["evaluation"] else None,
+                "Next research open":v["item"]["evaluation"]["end"] if v["item"]["evaluation"] else None,
+                "Saved evaluation UTC":history27_display_time(v["item"]["evaluation"]["stamp"]) if v["item"]["evaluation"] else "—",
+                "Frictionless return":outcome28_pct(v["mark"]["raw_pct"]) if v["mark"] else None,
+                "Round-trip net return":outcome28_pct(v["mark"]["net_pct"]) if v["mark"] else None,
+                "Modeled net P/L":batch30_signed_money(v["mark"]["net_pl"]) if v["mark"] else None} for v in x["members"]])
+            if x["status"]=="PARTIAL EVALUATION":st.info("Member results shown only where independently evaluated; no partial cohort total.")
+            if x["status"]=="EVALUATED":st.caption(f"Modeled total proceeds after fictional next-open close: {dec_money(x['end_cash'])}. Not cash or proceeds in the paper account.")
+        st.caption("Modeled per-side fees / adverse slippage: equities 0.10% / 0.05%; crypto 0.25% / 0.10%, as in Step 13. "
+            "Step 30 charges both entry and forced hypothetical next-open exit; Step 28 measures the entry-cost-adjusted mark only. "
+            "Provider-adjusted research opens are not executable prices; no actual quantities, fill eligibility, taxes or live price assumptions.")
+        st.warning("This is a newly defined retrospective descriptive grouping over previously saved prospective signals, not a validated allocation or exit strategy. "
+            "Each cohort has independent fictional starting funds; target intervals can overlap. Do not add proceeds or compound them into a portfolio equity curve. "
+            "Records age out under existing retention. No trading, ownership or exit authority is granted.")
+
+
 def show_snapshot(snapshot, credentials=None):
     account = snapshot["account"]
     currency = text(account.get("currency"), "")
@@ -8081,6 +8305,7 @@ def show_snapshot(snapshot, credentials=None):
         show_strategy_history_explorer(credentials)
         show_strategy_entry_outcomes(credentials)
         show_strategy_readiness(credentials)
+        show_strategy_batch_outcomes(credentials)
         show_portfolio_analytics(credentials)
         show_order_preview(credentials)
         show_order_status_lookup(credentials)
@@ -8197,6 +8422,7 @@ def main():
         st.session_state.pop(SOURCE26_STATE, None)
         st.session_state.pop(OUTCOME28_STATE, None)
         st.session_state.pop(READY29_STATE, None)
+        st.session_state.pop(BATCH30_STATE, None)
         # Refresh consumes a prepared draft; new preview required.
         st.session_state.pop(DRAFT_STATE, None)
         # Never leave an earlier snapshot visible as though it were the latest one.
