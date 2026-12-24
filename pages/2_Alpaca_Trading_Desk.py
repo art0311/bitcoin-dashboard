@@ -1,4 +1,4 @@
-"""Phase 11 Steps 6–28 — paper trading desk with optional manual paper LIMIT orders.
+"""Phase 11 Steps 6–29 — paper trading desk with optional manual paper LIMIT orders.
 
 GET-only by default; separately gated POST routes to the fixed PAPER origin.
 No live orders, cancellations or automated submissions. Step 16 explicitly saves
@@ -13,6 +13,7 @@ Step 25 reads bounded scheduled shadow decision history; no broker writes.
 Step 26 diagnoses research source coverage; no broker or database writes.
 Step 27 explores existing shadow history; no new writes or execution routes.
 Step 28 matches retained entry evidence to immutable outcomes; read-only.
+Step 29 summarizes verified readiness evidence without execution authority.
 Snapshots are session-local. Keep the app private and use a separate desk passphrase.
 """
 from __future__ import annotations
@@ -271,6 +272,7 @@ def clear_desk():
     st.session_state.pop(MON25_STATE, None)
     st.session_state.pop(SOURCE26_STATE, None)
     st.session_state.pop(OUTCOME28_STATE, None)
+    st.session_state.pop(READY29_STATE, None)
 
 
 def fingerprint(access_token):
@@ -7740,6 +7742,291 @@ def show_strategy_entry_outcomes(credentials):
         st.warning("Historical research only. Neither an ENTRY_REVIEW nor a positive outcome grants execution, position ownership or exit authority. No missing outcome is reconstructed.")
 
 
+# Step 29: one explicit, non-authorizing readiness review. Reuses established
+# read-only sources and policy functions; no execution path, new tables or jobs.
+READY29_STATE="_alpaca_readiness_review"
+
+
+def readiness29_load(credentials):
+    """Collect independent evidence in a bounded, same-account read window.
+
+    A failed subsystem remains unavailable; it is not reported as an empty
+    ledger or passed gate. Step 24 owns the account/risk/source checks.
+    """
+    if not journal_access(credentials):raise ValueError("Unlock the desk first")
+    started=datetime.now(timezone.utc)
+    ref=read_paper("journal_identity",*credentials)
+    if not isinstance(ref,str) or not JOURNAL_REF.fullmatch(ref):raise ValueError("Account identity unavailable")
+    decision=monitor=history=observations=evaluations=None
+    monitor_at=None;issues=[]
+    flags_start=fill_audit_flags_off()
+    try:
+        decision=decision24_load(credentials)
+    except Exception:
+        issues.append("Step 24 account / research review unavailable")
+    if decision is not None and (decision.get("ref")!=ref or decision.get("binding")!=account_binding(credentials)):
+        raise ValueError("Paper account identity changed")
+    try:
+        monitor=Monitor25ReadDB().read(ref)
+        monitor_at=datetime.now(timezone.utc)
+        history27_report(monitor,monitor_at,24)
+    except Exception:
+        monitor=monitor_at=None;issues.append("Step 25 / 27 monitoring history unavailable")
+    try:db=Outcome28ReadDB()
+    except Exception:db=None
+    if db is not None:
+        try:
+            history=db.history(ref)
+            outcome28_validate_history(history,datetime.now(timezone.utc))
+        except Exception:
+            history=None;issues.append("Step 28 retained entry evidence unavailable")
+        try:
+            observations,evaluations=db.forward(started.date()-timedelta(days=16))
+            outcome28_forward_rows(observations,evaluations,datetime.now(timezone.utc))
+        except Exception:
+            observations=evaluations=None;issues.append("Step 13 immutable forward evidence unavailable")
+    else:
+        issues.extend(["Step 28 retained entry evidence unavailable","Step 13 immutable forward evidence unavailable"])
+    if read_paper("journal_identity",*credentials)!=ref or not journal_access(credentials):
+        raise ValueError("Account or desk access changed")
+    finished=datetime.now(timezone.utc)
+    if not risk_snapshot_fresh(started,finished,finished):
+        raise ValueError("Review exceeded five-minute read window")
+    flags_end=fill_audit_flags_off()
+    return dict(binding=account_binding(credentials),started=started,finished=finished,
+        flags_off=flags_start is True and flags_end is True,decision=decision,
+        monitor=monitor,monitor_at=monitor_at,history=history,observations=observations,
+        evaluations=evaluations,issues=issues)
+
+
+def readiness29_forward(observations,evaluations,now):
+    """Summarize actual Step 13 ledger coverage, not model performance."""
+    targets,evalmap=outcome28_forward_rows(observations,evaluations,now)
+    rows=[]
+    for asset in STRATEGY_CORE:
+        items=[v for (symbol,_),v in targets.items() if symbol==asset]
+        matched=[v for v in items if (asset,v["target_day"]) in evalmap]
+        pending=[v for v in items if (asset,v["target_day"]) not in evalmap]
+        closed=sum(v["complete"]<=now for v in pending)
+        rows.append({"Asset":asset,"Saved intervals":len(items),"Evaluated":len(matched),
+            "Endpoint pending":len(pending)-closed,"Awaiting saved evaluation":closed,
+            "Latest target UTC":history27_display_time(max((v["target"] for v in items),default=None))})
+    return dict(rows=rows,assets=sum(x["Saved intervals"]>0 for x in rows),total=len(targets),
+        evaluated=len(evalmap),pending=sum(x["Endpoint pending"] for x in rows),
+        awaiting=sum(x["Awaiting saved evaluation"] for x in rows))
+
+
+def readiness29_report(data,now,flags_now):
+    if (not isinstance(data,dict) or type(flags_now) is not bool
+        or type(data.get("flags_off")) is not bool
+        or not risk_snapshot_fresh(data.get("started"),data.get("finished"),now)):
+        raise ValueError("Stale or invalid readiness snapshot")
+    rows=[];next_steps=[];issues=list(data["issues"])
+    def add(area,name,state,detail):
+        rows.append({"Area":area,"Check":name,"Status":state,"Evidence":detail})
+    def check(area,name,ok,detail):
+        if type(ok) is not bool:raise ValueError("Invalid check state")
+        add(area,name,"VERIFIED" if ok else "BLOCKED",detail)
+    flags_ok=data["flags_off"] and flags_now
+    check("Safety","Execution flags explicitly OFF",flags_ok,
+        "Both manual and supervised flags OFF throughout the read and at this interaction." if flags_ok
+        else "At least one flag was not explicitly OFF during the review or is not OFF now.")
+    if not flags_ok:next_steps.append("Keep both manual and supervised paper execution flags explicitly OFF; reload the review.")
+    decision=data.get("decision");base=decision_result=source=None
+    operations="UNAVAILABLE";policy="UNAVAILABLE"
+    if decision is not None:
+        try:
+            if (decision.get("binding")!=data["binding"] or
+                not risk_snapshot_fresh(decision.get("started"),decision.get("finished"),now)):
+                raise ValueError("Account snapshot invalid")
+            candidate=decision24_build(decision,planner_inputs(10,500,500),now,flags_ok)
+            base_candidate=portfolio_risk_review(decision["snapshot"],10,[],now)
+            if (not isinstance(decision["ownership_rows"],list) or
+                any(x.get("Strategy sell-eligible qty")!="0" for x in decision["ownership_rows"])):
+                raise ValueError("Unexpected ownership state")
+            for key in ("exact","rehearsal_saved"):
+                if type(decision[key]) is not bool:raise ValueError("Invalid audit check")
+            if (not isinstance(decision["counts"],dict) or set(decision["counts"])!={"orders","fills","fees"} or
+                any(type(x) is not int or x<0 for x in decision["counts"].values())):
+                raise ValueError("Invalid audit counts")
+            decision_result=candidate;base=base_candidate
+        except Exception:
+            issues.append("Step 24 review could not be revalidated")
+        try:
+            source=source26_report(decision["macro"],decision["swing"],now)
+        except Exception:
+            issues.append("Step 26 source diagnostic could not be revalidated")
+    if decision_result is not None:
+        stopped=all(decision[k]=="STOPPED" for k in ("control_mode","gateway_mode","supervised_mode"))
+        base_ok=bool(base["metrics"] is not None and base["checks"] and all(ok for _,ok,_ in base["checks"]))
+        policy_ok=bool(decision_result["risk"]["metrics"] is not None and decision_result["risk"]["checks"]
+                       and all(ok for _,ok,_ in decision_result["risk"]["checks"]) and not decision_result["plan"]["blocked"])
+        proposal_count=len(decision_result["plan"]["proposals"])
+        check("Safety","Step 17 / 20 / 21 controls stopped",stopped,
+            " / ".join(str(decision[k]) for k in ("control_mode","gateway_mode","supervised_mode"))+" · as read")
+        check("Reconciliation","Step 22 exact saved and current evidence",decision["exact"],
+            f"{decision['counts']['orders']} terminal orders / {decision['counts']['fills']} fills / {decision['counts']['fees']} fees; exact gate also checks unresolved tests and open orders.")
+        check("Reconciliation","Step 23 ownership rehearsal saved",decision["rehearsal_saved"],
+            "Fictional ledger only; never grants actual ownership.")
+        check("Portfolio","Step 14 current account limits",base_ok,
+            "All zero-new-buy policy checks." if base_ok else "One or more current account policy checks blocked or unavailable.")
+        check("Portfolio","Step 24 review context",decision_result["context"],
+            "Existing reconciliation, control, freshness and complete holdings conditions.")
+        policy="BLOCKED" if not policy_ok else "VERIFIED" if proposal_count else "NO BATCH"
+        add("Portfolio","Step 14 hypothetical candidate batch",policy,
+            f"{proposal_count} proposed / {decision_result['entry_count']} entry reviews; fixed Step 25 $500 / $500 and 10% / 10% policy. No broker order.")
+        add("Ownership","Actual strategy-owned sell authority","NOT IMPLEMENTED",
+            "All current inventory remains unassigned; zero strategy sell-eligible quantity.")
+        operations="VERIFIED" if all((flags_ok,stopped,decision["exact"],decision["rehearsal_saved"],
+            base_ok,decision_result["context"])) else "BLOCKED"
+        if not stopped:next_steps.append("Inspect Steps 17, 20 and 21; verify stopped controls and resolve outstanding tests.")
+        if not decision["exact"]:next_steps.append("Reconcile exact saved order, fill, fee and position evidence in Step 22.")
+        if not decision["rehearsal_saved"]:next_steps.append("Verify the saved synthetic ownership rehearsal in Step 23.")
+        if not base_ok or not policy_ok:next_steps.append("Inspect Step 14 policy checks and Step 24 candidate-batch restrictions; do not bypass a block.")
+    else:
+        for area,name in (("Safety","Step 17 / 20 / 21 controls"),("Reconciliation","Step 22 exact saved evidence"),
+                ("Reconciliation","Step 23 rehearsal"),("Portfolio","Step 14 current and hypothetical checks"),("Portfolio","Step 24 review context")):
+            add(area,name,"UNAVAILABLE","Current same-account evidence could not be verified.")
+        add("Ownership","Actual strategy-owned sell authority","NOT IMPLEMENTED","No strategy ownership or sell authorization exists in this version.")
+        next_steps.append("Reload Step 24 and inspect Steps 14, 17, 20–23 if the account review remains unavailable.")
+        if not flags_ok:operations="BLOCKED"
+    if source is not None:
+        check("Research sources","Step 26 completed Macro BTC candle",source["macro_ok"],
+            source["macro_status"]["primary"])
+        check("Research sources","Step 13 immutable Swing ledger",source["ledger_ok"],
+            "Validated original issued records, not current quotes.")
+        if source["ledger_ok"]:
+            coverage="OBSERVED" if source["active"] else "WAITING"
+            add("Research sources","Swing target coverage",coverage,
+                f"{source['active']} / {len(CONTROL_SWING)} future, {source['expired']} passed / too near, {source['missing']} without saved observation.")
+            if source["missing"]:next_steps.append("Check missing Step 13 asset observations; never backdate a missed target.")
+            if not source["active"]:next_steps.append("Wait for a new original forward target; a passed target is not eligible again.")
+        else:add("Research sources","Swing target coverage","UNAVAILABLE","No targets inferred from an invalid or missing ledger.")
+        if not source["source_gate"]:next_steps.append("Check Step 26 source diagnostics; no replacement or stale source is assumed.")
+    else:
+        add("Research sources","Step 26 source checks","UNAVAILABLE","No verified current source diagnostic.")
+    monitor=None;monitor_state="UNAVAILABLE";latest_age=None
+    if data.get("monitor") is not None:
+        try:
+            monitor=history27_report(data["monitor"],data["monitor_at"],24)
+            if monitor["saved"]:
+                latest_age=(now-monitor["saved"][0]["observed"]).total_seconds()/60
+                if latest_age>90:monitor_state="STALE"
+                elif monitor["missing"]:monitor_state="GAPS"
+                elif monitor["outside"] or monitor["covered"]==0:monitor_state="PARTIAL WINDOW"
+                else:monitor_state="RECORDED"
+            else:monitor_state="NO RECORDS"
+        except Exception:
+            monitor=None;issues.append("Step 27 monitoring evidence could not be revalidated")
+    if monitor is not None:
+        add("Monitoring","Last 24 UTC slots (current hour excluded from coverage)",monitor_state,
+            f"{monitor['complete_saved']} / {monitor['covered']} covered completed hours; "
+            f"{monitor['missing']} missing within span; {monitor['outside']} outside returned span; "
+            + (f"latest {max(latest_age,0):.0f} min ago." if latest_age is not None else "no observation available."))
+        add("Monitoring","Saved context / source checks","OBSERVED" if monitor["saved"] else "WAITING",
+            (f"{monitor['verified']} context verified / {len(monitor['saved'])} saved; "
+            f"{monitor['source_pass']} source gate passes / {len(monitor['saved'])} saved (includes current hour if recorded)."))
+        if monitor_state in ("STALE","GAPS","NO RECORDS"):next_steps.append("Inspect Step 25/27 and external cron history for stale or missing saved slots; do not backfill.")
+        elif monitor_state=="PARTIAL WINDOW":next_steps.append("Continue collecting monitoring history; earlier hours outside the returned span are not counted as failures.")
+    else:
+        add("Monitoring","Step 25 / 27 recorded coverage","UNAVAILABLE","No monitoring evidence inferred.")
+        next_steps.append("Check Step 25/27 history read and scheduler; missing evidence is not an empty history.")
+    forward=outcomes=None;outcome_state="UNAVAILABLE"
+    if data.get("observations") is not None and data.get("evaluations") is not None:
+        try:forward=readiness29_forward(data["observations"],data["evaluations"],now)
+        except Exception:issues.append("Step 13 forward evidence could not be revalidated")
+    if forward is not None:
+        add("Forward research","Step 13 saved forward evidence","OBSERVED" if forward["total"] else "WAITING",
+            f"{forward['assets']} / {len(STRATEGY_CORE)} assets, {forward['evaluated']} / {forward['total']} evaluated intervals; "
+            f"{forward['pending']} endpoint pending; {forward['awaiting']} awaiting saved evaluation.")
+        if forward["awaiting"]:next_steps.append("Check Step 13 evaluator: some completed endpoints still have no saved result.")
+    else:
+        add("Forward research","Step 13 saved forward evidence","UNAVAILABLE","Cannot verify forward observations and evaluations.")
+        next_steps.append("Check the Step 13 immutable ledger and evaluator.")
+    if forward is not None and data.get("history") is not None:
+        try:outcomes=outcome28_report(data["history"],data["observations"],data["evaluations"],now)
+        except Exception:issues.append("Step 28 entry outcome evidence could not be revalidated")
+    diversity=None
+    if outcomes is not None:
+        evaluated=[v for v in outcomes["rows"] if v["status"]=="EVALUATED"]
+        diversity=dict(assets=len({x["asset"] for x in evaluated}),days=len({x["source"]["target_day"] for x in evaluated}),
+            net_positive=sum(x["net_mark"]>0 for x in evaluated))
+        n=len(outcomes["rows"]);problems=outcomes["mismatched"]+outcomes["unidentified"]
+        outcome_state="EVIDENCE ISSUES" if problems else "ACCUMULATING" if evaluated else "WAITING"
+        add("Forward research","Step 28 distinct Swing entry outcomes",outcome_state,
+            f"{outcomes['evaluated']} / {n} evaluated; {outcomes['pending']} pending; "
+            f"{outcomes['mismatched']} unmatched targets / {outcomes['unidentified']} unidentified reviews; "
+            f"{diversity['assets']} evaluated assets / {diversity['days']} target dates. Macro excluded.")
+        if problems:next_steps.append("Inspect Step 28 evidence issues; do not substitute a different target or infer a return.")
+        if outcomes["pending"]:next_steps.append("Let outstanding Step 28 original target intervals finish and wait for saved Step 13 evaluations.")
+        if not n:next_steps.append("Collect additional distinct Swing entry evidence; no recorded target is not a loss or a win.")
+    else:
+        add("Forward research","Step 28 distinct Swing entry outcomes","UNAVAILABLE","No outcomes inferred.")
+        next_steps.append("Reload Step 28 and verify its exact immutable evidence matches.")
+    add("Research validation","Prospective strategy effectiveness","NOT ESTABLISHED",
+        "No independently established promotion threshold, portfolio return, live fill evidence, or statistically validated edge. Retained intervals may overlap.")
+    add("Execution","Strategy order submission","DISABLED BY DESIGN","No strategy execution or ownership route added by this scorecard.")
+    next_steps.append("Continue prospective research. Review outcomes across additional distinct assets and target dates before defining a separate paper-only validation plan.")
+    return dict(rows=rows,operations=operations,policy=policy,flags_ok=flags_ok,decision=decision_result,
+        base=base,source=source,monitor=monitor,monitor_state=monitor_state,forward=forward,outcomes=outcomes,
+        outcome_state=outcome_state,diversity=diversity,issues=list(dict.fromkeys(issues)),
+        next_steps=list(dict.fromkeys(next_steps)))
+
+
+def show_strategy_readiness(credentials):
+    with st.expander("Step 29 · Strategy readiness scorecard (REVIEW ONLY)",expanded=False):
+        st.caption("Explicit same-account review of existing Steps 13–28 evidence. No readiness score, trade approval, new signal, ownership assignment, database write or execution route.")
+        if st.button("Load / refresh readiness scorecard",use_container_width=True,key="ready29_load"):
+            st.session_state.pop(READY29_STATE,None)
+            try:
+                with st.spinner("Rechecking account, controls, research and retained evidence…"):
+                    st.session_state[READY29_STATE]=readiness29_load(credentials)
+            except Exception:
+                st.error("Readiness review unavailable or access changed. No data written; no order attempted.")
+        h=st.session_state.get(READY29_STATE);now=datetime.now(timezone.utc)
+        if (not isinstance(h,dict) or h.get("binding")!=account_binding(credentials)
+            or not journal_access(credentials) or not risk_snapshot_fresh(h.get("started"),h.get("finished"),now)):
+            st.session_state.pop(READY29_STATE,None)
+            st.info("Load a fresh review. No background requests.");return
+        try:r=readiness29_report(h,now,fill_audit_flags_off())
+        except Exception:
+            st.session_state.pop(READY29_STATE,None);st.error("Readiness evidence inconsistent; reload. No orders sent.");return
+        a,b,c,d=st.columns(4)
+        card(a,"Operational context",r["operations"],GREEN if r["operations"]=="VERIFIED" else RED,
+            "Account, risk, controls and reconciliation only")
+        card(b,"Monitoring evidence",r["monitor_state"],GREEN if r["monitor_state"]=="RECORDED" else AMBER,
+            "Latest saved shadow coverage, not uptime")
+        out=r["outcomes"]
+        card(c,"Evaluated Swing entries",f"{out['evaluated']} / {len(out['rows'])}" if out is not None else "UNAVAILABLE",BLUE if out and out["evaluated"] else GRAY,
+            r["outcome_state"]+" · distinct original targets")
+        card(d,"Strategy execution","DISABLED",RED,"No strategy order or ownership route")
+        st.caption(f"Read {history27_display_time(h['started'],True)} – {history27_display_time(h['finished'],True)}. "
+            "Separate non-atomic reads, five-minute cache checked on interaction; a cached STOPPED status is not a current broker or database guarantee.")
+        if not r["flags_ok"]:st.error("Safety configuration blocked: both execution flags must explicitly be OFF. This panel cannot change any control.")
+        if r["issues"]:st.warning("Unavailable / invalid evidence: "+" · ".join(r["issues"]))
+        st.markdown("**Readiness checklist**")
+        analytics_table(r["rows"])
+        if out is not None:
+            x,y,z=st.columns(3);v=r["diversity"]
+            card(x,"Distinct evaluated assets",str(v["assets"]),BLUE,"Step 28 evaluated items only")
+            card(y,"Distinct evaluated target dates",str(v["days"]),BLUE,"Original Step 13 target days")
+            card(z,"Positive after entry costs",f"{v['net_positive']} / {out['evaluated']}" if out["evaluated"] else "—",GRAY,
+                "Descriptive marks, not realized P/L or win rate")
+            if out["evaluated"]:
+                st.caption("Raw interval median "+outcome28_pct(out["median"])+". Models include entry costs only; overlapping asset/date observations are not independent trades.")
+            else:st.info("No matched evaluated entry evidence yet. Pending outcomes are not zero returns.")
+        if r["forward"] is not None:
+            with st.expander("Step 13 forward evidence coverage by asset"):
+                st.caption("Existing bounded target-day query (UTC read date minus 16 days through all recorded future targets). Not a portfolio performance summary.")
+                analytics_table(r["forward"]["rows"])
+        if r["base"] is not None:
+            with st.expander("Step 14 current-account policy checks"):
+                analytics_table([{"Check":k,"Result":"PASS" if ok else "BLOCK","Evidence":v} for k,ok,v in r["base"]["checks"]])
+        st.markdown("**What remains to verify**")
+        for task in r["next_steps"]:st.markdown("- "+task)
+        st.warning("Research readiness is not investment or execution readiness. No amount of passing checks here enables submissions, ownership assignment or sells. Strategy effectiveness and a future paper execution validation plan remain separate.")
+
+
 def show_snapshot(snapshot, credentials=None):
     account = snapshot["account"]
     currency = text(account.get("currency"), "")
@@ -7793,6 +8080,7 @@ def show_snapshot(snapshot, credentials=None):
         show_strategy_source_health(credentials)
         show_strategy_history_explorer(credentials)
         show_strategy_entry_outcomes(credentials)
+        show_strategy_readiness(credentials)
         show_portfolio_analytics(credentials)
         show_order_preview(credentials)
         show_order_status_lookup(credentials)
@@ -7908,6 +8196,7 @@ def main():
         st.session_state.pop(MON25_STATE, None)
         st.session_state.pop(SOURCE26_STATE, None)
         st.session_state.pop(OUTCOME28_STATE, None)
+        st.session_state.pop(READY29_STATE, None)
         # Refresh consumes a prepared draft; new preview required.
         st.session_state.pop(DRAFT_STATE, None)
         # Never leave an earlier snapshot visible as though it were the latest one.
