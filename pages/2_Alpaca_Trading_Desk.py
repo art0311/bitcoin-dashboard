@@ -1,4 +1,4 @@
-"""Phase 11 Steps 6–31 — paper trading desk with optional manual paper LIMIT orders.
+"""Phase 11 Steps 6–32 — paper trading desk with optional manual paper LIMIT orders.
 
 GET-only by default; separately gated POST routes to the fixed PAPER origin.
 No live orders, cancellations or automated submissions. Step 16 explicitly saves
@@ -16,6 +16,7 @@ Step 28 matches retained entry evidence to immutable outcomes; read-only.
 Step 29 summarizes verified readiness evidence without execution authority.
 Step 30 replays first-saved same-target Swing cohorts with fictional costs; read-only.
 Step 31 reads compact durable cohort membership and immutable outcomes.
+Step 32 compares archived Swing cohorts with same-target contemporary research peers.
 Snapshots are session-local. Keep the app private and use a separate desk passphrase.
 """
 from __future__ import annotations
@@ -277,6 +278,7 @@ def clear_desk():
     st.session_state.pop(READY29_STATE, None)
     st.session_state.pop(BATCH30_STATE, None)
     st.session_state.pop(ARCHIVE31_STATE, None)
+    st.session_state.pop(BENCH32_STATE, None)
 
 
 def fingerprint(access_token):
@@ -8441,6 +8443,210 @@ def show_strategy_cohort_archive(credentials):
         st.warning("Archived coverage is not scheduler uptime or completeness. Unverified or already-retention-truncated groups are excluded by the sync; missed capture windows cannot be reconstructed. Independent fictional cohorts may overlap; never sum or compound them into portfolio returns. No actual capital allocation, broker SELL, ownership or execution authority.")
 
 
+# Phase 11 Step 32 — read-only benchmark evidence, no persistent copies.
+BENCH32_STATE="_alpaca_cohort_benchmark"
+BENCH32_DAYS=(30,90)
+
+
+def bench32_compare(selected,rows,issues):
+    """Same-dollar benchmark; all included members must have outcomes."""
+    if issues:
+        return dict(status="EVIDENCE ISSUE",count=len(rows),net=None,excess=None)
+    if not rows:
+        return dict(status="NO PEERS",count=0,net=None,excess=None)
+    if selected is None or any(x["mark"] is None for x in rows):
+        return dict(status="PENDING / PARTIAL",count=len(rows),net=None,excess=None)
+    with localcontext() as ctx:
+        ctx.prec=60
+        net=sum((x["mark"]["net_pct"] for x in rows),Decimal(0))/len(rows)
+        return dict(status="EVALUATED",count=len(rows),net=net,excess=selected-net)
+
+
+def bench32_summary(cohorts,key):
+    paired=[x for x in cohorts if x[key]["status"]=="EVALUATED"]
+    values=sorted(x[key]["excess"] for x in paired)
+    median=None
+    if values:
+        i=len(values)//2
+        with localcontext() as ctx:
+            ctx.prec=60
+            median=values[i] if len(values)%2 else (values[i-1]+values[i])/2
+    return dict(count=len(values),median=median,positive=sum(v>0 for v in values),
+        negative=sum(v<0 for v in values),flat=sum(v==0 for v in values),
+        dates=len({x["cohort"]["day"] for x in paired}))
+
+
+def bench32_report(raw,days,now):
+    """Compare immutable archive membership to contemporaneously issued sources.
+
+    Fixed expected class universe, matched original target and endpoint.
+    No look-ahead membership, price substitutions, or silent partial totals.
+    The available-source baseline is not the entire market or proof of eligibility.
+    """
+    if days not in BENCH32_DAYS or not isinstance(raw,dict) or set(raw)!={"archive","peers"}:
+        raise ValueError("Invalid benchmark response")
+    archive=archive31_report(raw["archive"],days,now);asof=archive["asof"]
+    if not isinstance(raw["peers"],list) or len(raw["peers"])!=len(archive["cohorts"]):
+        raise ValueError("Invalid peer coverage")
+    grouped={}
+    for record in raw["peers"]:
+        if not isinstance(record,dict) or set(record)!={"target","sources"} or not isinstance(record["sources"],list):
+            raise ValueError("Invalid peer group")
+        target=planner_timestamp(record["target"])
+        if target in grouped:raise ValueError("Duplicate peer target")
+        grouped[target]=record["sources"]
+    result=[]
+    for c in archive["cohorts"]:
+        if c["target"] not in grouped:raise ValueError("Missing peer target")
+        market="/" in c["names"][0]
+        universe=tuple(sorted(a for a in CONTROL_SWING if ("/" in a)==market))
+        if not set(c["names"]).issubset(universe) or not set(c["later"]).issubset(universe):
+            raise ValueError("Mixed archived asset classes")
+        remaining=set(universe)-set(c["names"]);obs=[];ev=[];seen=set()
+        returned=grouped.pop(c["target"])
+        if len(returned)>len(remaining):raise ValueError("Too many peer sources")
+        for entry in returned:
+            if (not isinstance(entry,dict) or set(entry)!={"asset","source","evaluation"}
+                or entry["asset"] not in remaining or entry["asset"] in seen
+                or not isinstance(entry["source"],dict) or entry["source"].get("symbol")!=entry["asset"]):
+                raise ValueError("Unexpected or duplicate peer source")
+            seen.add(entry["asset"]);obs.append(entry["source"])
+            e=entry["evaluation"]
+            if e is not None:
+                if not isinstance(e,dict) or e.get("symbol")!=entry["asset"]:
+                    raise ValueError("Unmatched peer evaluation")
+                ev.append(e)
+        targets,evalmap=outcome28_forward_rows(obs,ev,asof)
+        if len(targets)!=len(seen) or any(a not in remaining or t!=c["target"] for a,t in targets):
+            raise ValueError("Incorrect peer target identity")
+        rows=[dict(asset=x["item"]["asset"],role="SELECTED",source=x["item"]["source"],
+            availability="AVAILABLE",status=x["item"]["status"],mark=x["mark"]) for x in c["members"]]
+        eligible=[];buy=[];issues=buy_issues=0;late=missing=0
+        for asset in sorted(remaining):
+            src=targets.get((asset,c["target"]))
+            item=dict(asset=asset,role="UNSELECTED",source=src,availability="NO EXACT SOURCE",status="—",mark=None)
+            if src is None:
+                missing+=1
+            else:
+                consensus=src["v1"]==src["v2"]=="BUY"
+                item["role"]="UNSELECTED BUY/BUY" if consensus else "UNSELECTED OTHER"
+                if src["issued"]>c["observed"]:
+                    item["availability"]="LATE ISSUANCE";late+=1
+                elif src["target_day"]!=c["day"] or src["end"]!=c["end"] or src["complete"]!=c["complete"]:
+                    item["availability"]="ENDPOINT MISMATCH";issues+=1;buy_issues+=int(consensus)
+                else:
+                    item["availability"]="AVAILABLE"
+                    evaluation=evalmap.get((asset,c["day"]))
+                    item["status"]="EVALUATED" if evaluation is not None else "PENDING ENDPOINT" if asof<c["complete"] else "AWAITING EVALUATION"
+                    item["mark"]=batch30_member_mark(dict(asset=asset,status=item["status"],evaluation=evaluation))
+                    eligible.append(item)
+                    if consensus:buy.append(item)
+            rows.append(item)
+        selected=c["net_pct"]
+        selected_rows=[x for x in rows if x["role"]=="SELECTED"]
+        broad=bench32_compare(selected,selected_rows+eligible,issues)
+        if not eligible and not issues:
+            broad=dict(status="NO OTHER PEERS",count=len(selected_rows),net=None,excess=None)
+        peer=bench32_compare(selected,buy,buy_issues)
+        result.append(dict(cohort=c,market="Crypto" if market else "US equities / ETFs",expected=len(universe),
+            available=len(selected_rows)+len(eligible),late=late,missing=missing,issues=issues,rows=rows,
+            broad=broad,buy=peer))
+    if grouped:raise ValueError("Unexpected peer targets")
+    return dict(asof=asof,days=days,cohorts=result,evaluated=archive["evaluated"],
+        broad=bench32_summary(result,"broad"),buy=bench32_summary(result,"buy"))
+
+
+class Bench32ReadDB:
+    """Only the fixed read RPC; no broker mutation or order route."""
+    def __init__(self):
+        from strategy_shadow_core import Ledger
+        self.ledger=Ledger(journal_secret("SUPABASE_URL"),journal_secret("STRATEGY_SHADOW_SUPABASE_KEY") or journal_secret("SUPABASE_KEY"))
+    def read(self,ref,days):
+        if not isinstance(ref,str) or not JOURNAL_REF.fullmatch(ref) or days not in BENCH32_DAYS:
+            raise ValueError("Invalid benchmark scope")
+        url=self.ledger.base+"rpc/strategy_cohort_benchmark_read"
+        try:
+            req=Request(url,headers=self.ledger.headers,method="POST",
+                data=json.dumps({"p_account_ref":ref,"p_days":days},allow_nan=False,separators=(",",":")).encode())
+            with build_opener(NoRedirect()).open(req,timeout=15) as response:
+                if response.geturl()!=url:raise ValueError("Unexpected response URL")
+                body=response.read(MAX_RESPONSE_BYTES+1)
+            if len(body)>MAX_RESPONSE_BYTES:raise ValueError("Benchmark reply too large")
+            return json.loads(body)
+        except Exception:raise RuntimeError("Benchmark read unavailable.") from None
+
+
+def bench32_load(credentials,days):
+    if not journal_access(credentials):raise ValueError("Desk access expired")
+    started=datetime.now(timezone.utc)
+    ref=read_paper("journal_identity",*credentials)
+    if not isinstance(ref,str) or not JOURNAL_REF.fullmatch(ref):raise ValueError("Invalid paper account")
+    raw=Bench32ReadDB().read(ref,days)
+    if read_paper("journal_identity",*credentials)!=ref or not journal_access(credentials):
+        raise ValueError("Account or access changed")
+    finished=datetime.now(timezone.utc)
+    if not risk_snapshot_fresh(started,finished,finished):raise ValueError("Benchmark read window expired")
+    report=bench32_report(raw,days,finished)
+    return dict(binding=account_binding(credentials),started=started,finished=finished,days=days,report=report)
+
+
+def bench32_pp(value):
+    return "—" if value is None else f"{value:+.2f} pp"
+
+
+def show_strategy_cohort_benchmark(credentials):
+    with st.expander("Step 32 · Swing cohort benchmark comparison (RESEARCH ONLY)",expanded=False):
+        st.caption("Archived Step 31 selections versus same-target Step 13 sources issued by the first saved review. Equal dollar weights, identical Step 30 hypothetical round-trip costs. No new records, broker orders or strategy changes.")
+        days=st.selectbox("Benchmark target lookback (days)",list(BENCH32_DAYS),index=1,key="bench32_days")
+        if st.button("Load / refresh cohort benchmarks",use_container_width=True,key="bench32_load"):
+            st.session_state.pop(BENCH32_STATE,None)
+            try:
+                with st.spinner("Reading archived cohorts and contemporaneous research evidence…"):
+                    st.session_state[BENCH32_STATE]=bench32_load(credentials,days)
+            except Exception:
+                st.error("Benchmark read unavailable or invalid. Check Step 32 SQL, Step 31 archive and Step 13 evidence. No writes attempted.")
+        h=st.session_state.get(BENCH32_STATE);now=datetime.now(timezone.utc)
+        if (not isinstance(h,dict) or h.get("binding")!=account_binding(credentials) or h.get("days")!=days
+            or not journal_access(credentials) or not risk_snapshot_fresh(h.get("started"),h.get("finished"),now)):
+            st.session_state.pop(BENCH32_STATE,None);st.info("Load a fresh benchmark view. No automatic requests.");return
+        r=h["report"];n=len(r["cohorts"])
+        a,b,c,d=st.columns(4)
+        card(a,"Archived Swing cohorts",str(n),BLUE,f"Original targets within {days} days")
+        card(b,"Selected cohorts evaluated",f"{r['evaluated']} / {n}",GREEN if r["evaluated"] else GRAY,"All selected outcomes saved")
+        card(c,"Available-universe comparisons",str(r["broad"]["count"]),GREEN if r["broad"]["count"] else GRAY,"Paired complete outcomes")
+        card(d,"BUY/BUY peer comparisons",str(r["buy"]["count"]),GREEN if r["buy"]["count"] else GRAY,"Unselected agreement peers")
+        st.caption(f"Read {history27_display_time(r['asof'],True)}. Equity/ETF universe: 9; crypto: 4 (BTC excluded). A baseline includes only exact, timely, same-endpoint source evidence; missing or late sources reduce coverage. The broad available-universe baseline includes selected members plus unselected available sources, irrespective of signal.")
+        if not n:
+            st.info("No archived cohort within this window. Step 31 supplies the frozen membership.");return
+        if not (r["broad"]["count"] or r["buy"]["count"]):
+            st.info("No completed paired comparison yet. Pending outcomes and absent peers are not zero returns.")
+        else:
+            a,b=st.columns(2)
+            for col,k,label in ((a,"broad","Median excess vs available universe"),(b,"buy","Median excess vs BUY/BUY peers")):
+                q=r[k];v=q["median"]
+                card(col,label,bench32_pp(v),GREEN if v is not None and v>0 else RED if v is not None and v<0 else GRAY,
+                    f"{q['count']} paired cohorts / {q['dates']} target dates · above / below / equal: {q['positive']} / {q['negative']} / {q['flat']}")
+        st.markdown("**Same-target comparison**")
+        analytics_table([{"Original target (LA)":history27_display_time(x["cohort"]["target"],True),
+            "Selected":", ".join(x["cohort"]["names"]),"Market":x["market"],
+            "Available / expected":f"{x['available']} / {x['expected']}",
+            "Missing / late / mismatch":f"{x['missing']} / {x['late']} / {x['issues']}",
+            "Selected net return":outcome28_pct(x["cohort"]["net_pct"]),
+            "Available-universe net":outcome28_pct(x["broad"]["net"]),"Excess vs universe":bench32_pp(x["broad"]["excess"]),
+            "Universe status":x["broad"]["status"],"BUY/BUY peers":x["buy"]["count"],
+            "BUY/BUY peers net":outcome28_pct(x["buy"]["net"]),"Excess vs peers":bench32_pp(x["buy"]["excess"]),
+            "Peer status":x["buy"]["status"]} for x in r["cohorts"]])
+        target=st.selectbox("Inspect benchmark target",[x["cohort"]["target"] for x in r["cohorts"]],
+            format_func=lambda t:history27_display_time(t,True),key="bench32_inspect")
+        x=next(v for v in r["cohorts"] if v["cohort"]["target"]==target);c=x["cohort"]
+        st.caption(f"First saved review {history27_display_time(c['observed'],True)} · next research open {history27_display_time(c['end'],True)} · endpoint completes {history27_display_time(c['complete'],True)}. Selected outcome: {c['status']}.")
+        analytics_table([{"Asset":v["asset"],"Role":v["role"],"Source issued (LA)":history27_display_time(v["source"]["issued"],True) if v["source"] else "—",
+            "V1 / V2":f"{v['source']['v1']} / {v['source']['v2']}" if v["source"] else "—",
+            "Evidence":v["availability"],"Outcome":v["status"],
+            "Round-trip net return":outcome28_pct(v["mark"]["net_pct"]) if v["mark"] else "—"} for v in x["rows"]])
+        st.warning("These are descriptive paired research comparisons, not actual portfolio returns. Unselected BUY/BUY sources are signal peers, not verified eligible orders; the available-universe baseline is not a market index. Incomplete coverage limits interpretation. No partial group totals, no compounding across cohorts, no inference of skill or execution authorization.")
+
+
 def show_snapshot(snapshot, credentials=None):
     account = snapshot["account"]
     currency = text(account.get("currency"), "")
@@ -8497,6 +8703,7 @@ def show_snapshot(snapshot, credentials=None):
         show_strategy_readiness(credentials)
         show_strategy_batch_outcomes(credentials)
         show_strategy_cohort_archive(credentials)
+        show_strategy_cohort_benchmark(credentials)
         show_portfolio_analytics(credentials)
         show_order_preview(credentials)
         show_order_status_lookup(credentials)
@@ -8615,6 +8822,7 @@ def main():
         st.session_state.pop(READY29_STATE, None)
         st.session_state.pop(BATCH30_STATE, None)
         st.session_state.pop(ARCHIVE31_STATE, None)
+        st.session_state.pop(BENCH32_STATE, None)
         # Refresh consumes a prepared draft; new preview required.
         st.session_state.pop(DRAFT_STATE, None)
         # Never leave an earlier snapshot visible as though it were the latest one.
