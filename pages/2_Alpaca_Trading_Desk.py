@@ -1,4 +1,4 @@
-"""Phase 11 Steps 6–35 — paper trading desk with optional manual paper LIMIT orders.
+"""Phase 11 Steps 6–36 — paper trading desk with optional manual paper LIMIT orders.
 
 GET-only by default; separately gated POST routes to the fixed PAPER origin.
 No live orders, cancellations or automated submissions. Step 16 explicitly saves
@@ -20,6 +20,7 @@ Step 32 compares archived Swing cohorts with same-target contemporary research p
 Step 33 charts descriptive paired history using complete same-market evidence.
 Step 34 attributes mean paired excess and checks date sensitivity without execution.
 Step 35 reviews explicit operational and forward-evidence collection milestones.
+Step 36 diagnoses retained monitoring gaps and actual slot timing without writes.
 Snapshots are session-local. Keep the app private and use a separate desk passphrase.
 """
 from __future__ import annotations
@@ -285,6 +286,7 @@ def clear_desk():
     st.session_state.pop(PERF33_STATE, None)
     st.session_state.pop(SCORE34_STATE, None)
     st.session_state.pop(ACCEPT35_STATE, None)
+    st.session_state.pop(MON36_STATE, None)
 
 
 def fingerprint(access_token):
@@ -9189,6 +9191,257 @@ def show_forward_acceptance_review(credentials):
         st.warning("Macro BTC strategy effectiveness requires a separate long-horizon review. No amount of passing checks here authorizes entry, exit, paper automation or live execution. No data writes or new orders.")
 
 
+# Phase 11 Step 36 — bounded monitoring diagnostics, not scheduler telemetry.
+MON36_STATE="_alpaca_monitor_diagnostic"
+MON36_HOURS=(48,168,336)
+MON36_GATES={"READ_UNAVAILABLE","Snapshot freshness","Step 22 exact broker evidence","Step 23 rehearsal saved",
+    "Both execution flags OFF","All three prior controls stopped","Complete holdings valuation",
+    "Enabled research sources","Combined hypothetical entry policy"}
+
+
+def mon36_runs(timeline,state):
+    """Contiguous completed UTC slots only; open hour never enters a gap."""
+    runs=[]
+    for x in timeline:
+        if x["completed"] and x["state"]==state:
+            if runs and x["slot"]==runs[-1]["last"]+timedelta(hours=1):
+                runs[-1]["last"]=x["slot"];runs[-1]["hours"]+=1
+            else:runs.append(dict(first=x["slot"],last=x["slot"],hours=1))
+    return runs
+
+
+def mon36_report(raw,hours,now):
+    """Validate the compact read and enumerate observed, missing and unknown slots."""
+    keys={"as_of","hours","retention_floor","retained_count","earliest_slot","latest_observed","rows"}
+    if (hours not in MON36_HOURS or not isinstance(raw,dict) or set(raw)!=keys
+        or type(raw["hours"]) is not int or raw["hours"]!=hours
+        or type(raw["retained_count"]) is not int or not 0<=raw["retained_count"]<=336
+        or not isinstance(raw["rows"],list) or len(raw["rows"])>hours
+        or len(raw["rows"])>raw["retained_count"]):
+        raise ValueError("Invalid diagnostic response")
+    asof=planner_timestamp(raw["as_of"])
+    if not prep_current_time(asof,now,timedelta(minutes=5)):raise ValueError("Stale diagnostic read")
+    current=asof.replace(minute=0,second=0,microsecond=0)
+    floor=current-timedelta(hours=hours-1);retention=current-timedelta(hours=335)
+    if planner_timestamp(raw["retention_floor"])!=retention:raise ValueError("Unexpected retention window")
+    n=raw["retained_count"]
+    earliest=planner_timestamp(raw["earliest_slot"]) if raw["earliest_slot"] is not None else None
+    latest=planner_timestamp(raw["latest_observed"]) if raw["latest_observed"] is not None else None
+    if not n:
+        if earliest is not None or latest is not None or raw["rows"]:raise ValueError("Inconsistent empty history")
+    elif (earliest is None or latest is None or earliest!=earliest.replace(minute=0,second=0,microsecond=0)
+         or not retention<=earliest<=latest<=asof
+         or n>int((latest.replace(minute=0,second=0,microsecond=0)-earliest).total_seconds()/3600)+1):
+        raise ValueError("Invalid retained-span evidence")
+    rows={};last=None
+    rkeys={"slot_utc","observed_utc","policy","context","source_ok","entries","blocked_gates",
+           "asset_count","entry_count","context_block_count"}
+    for x in raw["rows"]:
+        if (not isinstance(x,dict) or set(x)!=rkeys or x["policy"]!=MON25_POLICY
+            or type(x["context"]) is not bool or type(x["source_ok"]) is not bool
+            or type(x["entries"]) is not int or not 0<=x["entries"]<=4
+            or type(x["asset_count"]) is not int or x["asset_count"]!=len(MON25_ASSETS)
+            or type(x["entry_count"]) is not int or x["entry_count"]!=x["entries"]
+            or type(x["context_block_count"]) is not int or not 0<=x["context_block_count"]<=len(MON25_ASSETS)
+            or not isinstance(x["blocked_gates"],list) or not all(isinstance(g,str) and g in MON36_GATES for g in x["blocked_gates"])
+            or len(set(x["blocked_gates"]))!=len(x["blocked_gates"])
+            or (not x["context"] and x["context_block_count"]!=len(MON25_ASSETS))
+            or (x["entries"] and not (x["context"] and x["source_ok"]))):
+            raise ValueError("Invalid compact saved evidence")
+        slot=planner_timestamp(x["slot_utc"]);observed=planner_timestamp(x["observed_utc"])
+        if (slot!=observed.replace(minute=0,second=0,microsecond=0) or not floor<=slot<=current
+            or earliest is None or slot<earliest or latest is None or observed>latest or observed>asof
+            or (last is not None and slot>=last)):
+            raise ValueError("Invalid saved slot chronology")
+        last=slot
+        rows[slot]=dict(slot=slot,observed=observed,context=x["context"],source=x["source_ok"],
+            gates=tuple(x["blocked_gates"]),entries=x["entries"],
+            offset=(observed-slot).total_seconds())
+    if n:
+        if earliest>=floor and (len(rows)!=n or min(rows,default=None)!=earliest):
+            raise ValueError("Incomplete selected history response")
+        if earliest<floor and (len(rows)>=n or n-len(rows)>int((min(floor,latest.replace(minute=0,second=0,microsecond=0)+timedelta(hours=1))-earliest).total_seconds()/3600)):
+            raise ValueError("Invalid retained-count evidence")
+        # The newest retained record must be returned if it is in this window.
+        latest_slot=latest.replace(minute=0,second=0,microsecond=0)
+        if latest_slot>=floor and (not rows or max(rows)!=latest_slot or rows[latest_slot]["observed"]!=latest):
+            raise ValueError("Latest saved observation not returned")
+        if latest_slot<floor and rows:raise ValueError("Inconsistent selected history")
+    timeline=[];daily={}
+    for i in range(hours):
+        slot=floor+timedelta(hours=i);complete=slot<current;r=rows.get(slot)
+        if r is not None:
+            state="RECORDED"
+            recorded="CONTEXT BLOCK" if not r["context"] else "SOURCE BLOCK" if not r["source"] else "OTHER GATE BLOCK" if r["gates"] else "CHECKS RECORDED"
+        else:
+            state="CURRENT HOUR OPEN" if not complete else "OUTSIDE RETAINED SPAN" if earliest is None or slot<earliest else "MISSING RECORD"
+            recorded=None
+        row=dict(slot=slot,completed=complete,state=state,recorded=recorded,evidence=r)
+        timeline.append(row)
+        if complete:
+            d=daily.setdefault(slot.date(),dict(day=slot.date(),completed=0,saved=0,missing=0,outside=0,context_blocks=0,source_blocks=0,other_blocks=0))
+            d["completed"]+=1
+            if r:
+                d["saved"]+=1;d["context_blocks"]+=int(not r["context"])
+                d["source_blocks"]+=int(not r["source"]);d["other_blocks"]+=int(recorded=="OTHER GATE BLOCK")
+            elif state=="MISSING RECORD":d["missing"]+=1
+            else:d["outside"]+=1
+    completed=[v for v in timeline if v["completed"]]
+    saved=[x for x in completed if x["evidence"] is not None]
+    missing=sum(x["state"]=="MISSING RECORD" for x in completed)
+    outside=sum(x["state"]=="OUTSIDE RETAINED SPAN" for x in completed)
+    if len(saved)+missing+outside!=hours-1:raise ValueError("Incomplete coverage accounting")
+    gaps=mon36_runs(timeline,"MISSING RECORD")
+    recent=[v for v in completed if v["slot"]>=current-timedelta(hours=47)]
+    recent_saved=sum(v["state"]=="RECORDED" for v in recent)
+    recent_missing=sum(v["state"]=="MISSING RECORD" for v in recent)
+    recent_outside=sum(v["state"]=="OUTSIDE RETAINED SPAN" for v in recent)
+    age=(asof-latest).total_seconds()/60 if latest is not None else None
+    status="BLOCKED" if recent_missing or (age is not None and age>ACCEPT35_LATEST_MIN) else "WAITING" if recent_saved<47 or age is None else "VERIFIED"
+    offsets=[v["evidence"]["offset"] for v in saved]
+    return dict(asof=asof,hours=hours,floor=floor,current=current,retention=retention,earliest=earliest,latest=latest,
+        retained=n,completed=len(completed),saved=len(saved),missing=missing,outside=outside,
+        context_blocks=sum(not v["evidence"]["context"] for v in saved),
+        source_blocks=sum(not v["evidence"]["source"] for v in saved),
+        other_blocks=sum(v["recorded"]=="OTHER GATE BLOCK" for v in saved),
+        coverage_state=status,recent_saved=recent_saved,recent_missing=recent_missing,recent_outside=recent_outside,
+        age=age,gaps=gaps,longest=max((g["hours"] for g in gaps),default=0),
+        early=sum(v<15*60 for v in offsets),late=sum(v>=53*60 for v in offsets),
+        minimum_offset=min(offsets) if offsets else None,maximum_offset=max(offsets) if offsets else None,
+        daily=list(daily.values()),timeline=timeline)
+
+
+class Mon36ReadDB:
+    """Compact fixed read RPC only. No mutation methods or schedule access."""
+    def __init__(self):
+        from strategy_shadow_core import Ledger
+        self.ledger=Ledger(journal_secret("SUPABASE_URL"),journal_secret("STRATEGY_SHADOW_SUPABASE_KEY") or journal_secret("SUPABASE_KEY"))
+    def read(self,ref,hours):
+        if not isinstance(ref,str) or not JOURNAL_REF.fullmatch(ref) or hours not in MON36_HOURS:
+            raise ValueError("Invalid diagnostic scope")
+        url=self.ledger.base+"rpc/strategy_monitor_diagnostic_read"
+        try:
+            req=Request(url,headers=self.ledger.headers,method="POST",
+                data=json.dumps({"p_account_ref":ref,"p_hours":hours},allow_nan=False,separators=(",",":")).encode())
+            with build_opener(NoRedirect()).open(req,timeout=15) as response:
+                if response.geturl()!=url:raise ValueError("Unexpected response URL")
+                body=response.read(MAX_RESPONSE_BYTES+1)
+            if len(body)>MAX_RESPONSE_BYTES:raise ValueError("Diagnostic reply too large")
+            return json.loads(body)
+        except Exception:raise RuntimeError("Monitoring diagnostic read unavailable.") from None
+
+
+def mon36_load(credentials,hours):
+    if not journal_access(credentials):raise ValueError("Desk access expired")
+    started=datetime.now(timezone.utc)
+    ref=read_paper("journal_identity",*credentials)
+    if not isinstance(ref,str) or not JOURNAL_REF.fullmatch(ref):raise ValueError("Invalid paper account")
+    raw=Mon36ReadDB().read(ref,hours)
+    if read_paper("journal_identity",*credentials)!=ref or not journal_access(credentials):
+        raise ValueError("Account or access changed")
+    finished=datetime.now(timezone.utc)
+    if not risk_snapshot_fresh(started,finished,finished):raise ValueError("Diagnostic read window expired")
+    return dict(binding=account_binding(credentials),started=started,finished=finished,hours=hours,
+        report=mon36_report(raw,hours,finished))
+
+
+def mon36_offset(value):
+    if value is None:return "—"
+    seconds=int(value)
+    return f"{seconds//60:02d}:{seconds%60:02d}"
+
+
+def mon36_chart(r):
+    fig=go.Figure()
+    d=r["daily"];labels=[str(x["day"]) for x in d]
+    for key,label,color in (("saved","Recorded",GREEN),("missing","Missing inside span",RED),("outside","Outside retained span",GRAY)):
+        fig.add_trace(go.Bar(x=labels,y=[x[key] for x in d],name=label,marker_color=color,
+            hovertemplate="%{x}: %{y} completed UTC hours<extra></extra>"))
+    fig.update_layout(height=280,barmode="stack",margin=dict(l=8,r=8,t=28,b=45),
+        xaxis=dict(type="category",title="UTC date"),yaxis=dict(title="Completed hourly slots",dtick=6),
+        legend=dict(orientation="h",y=1.15),hovermode="x unified")
+    return fig
+
+
+def show_monitor_diagnostics(credentials):
+    with st.expander("Step 36 · Monitoring reliability & exact gap diagnostics (READ ONLY)",expanded=False):
+        st.caption("Compact account-scoped read of the existing 14-day rolling history. Distinguishes saved observations, missing slots inside their retained span, and hours before any retained evidence. No backfill, job changes, broker mutations or new stored records.")
+        hours=st.selectbox("Monitoring window (UTC hourly slots, current included)",list(MON36_HOURS),
+            format_func=lambda v:{48:"48 hours",168:"7 days",336:"14 days"}[v],key="mon36_hours")
+        if st.button("Load / refresh monitoring diagnostics",use_container_width=True,key="mon36_load"):
+            st.session_state.pop(MON36_STATE,None)
+            try:
+                with st.spinner("Reading bounded retained monitoring evidence…"):
+                    st.session_state[MON36_STATE]=mon36_load(credentials,hours)
+            except Exception:st.error("Monitoring diagnostics unavailable or invalid. Check Step 36 SQL and Step 25 history. No writes attempted.")
+        h=st.session_state.get(MON36_STATE);now=datetime.now(timezone.utc)
+        if (not isinstance(h,dict) or h.get("binding")!=account_binding(credentials) or h.get("hours")!=hours
+            or not journal_access(credentials) or not risk_snapshot_fresh(h.get("started"),h.get("finished"),now)):
+            st.session_state.pop(MON36_STATE,None);st.info("Load a fresh diagnostic view. No automatic requests.");return
+        r=h["report"]
+        a,b,c,d=st.columns(4)
+        card(a,"Recent monitoring coverage",r["coverage_state"],GREEN if r["coverage_state"]=="VERIFIED" else RED if r["coverage_state"]=="BLOCKED" else AMBER,
+            f"{r['recent_saved']} / 47 completed UTC slots · Step 35 coverage only")
+        card(b,"Recorded completed slots",f"{r['saved']} / {r['completed']}",GREEN if r["saved"]==r["completed"] else BLUE,
+            f"{hours}-hour selected window, current excluded")
+        card(c,"Missing inside retained span",str(r["missing"]),RED if r["missing"] else GRAY,
+            f"{len(r['gaps'])} contiguous gap(s) · longest {r['longest']} h")
+        card(d,"Outside retained span",str(r["outside"]),AMBER if r["outside"] else GRAY,"No evidence of job start or earlier records")
+        age=f"{r['age']:.0f} min" if r["age"] is not None else "unavailable"
+        st.caption(f"Server read {history27_display_time(r['asof'],True)} · earliest eligible retained slot {history27_display_time(r['earliest'],True)} · "
+            f"last saved observation {history27_display_time(r['latest'],True)} (age as of read: {age}) · "
+            f"retention floor {history27_display_time(r['retention'],True)}. {r['retained']} rows retained within the current 14-day bound.")
+        st.markdown("**Saved and missing hourly observations · UTC dates**")
+        st.plotly_chart(mon36_chart(r),use_container_width=True,key="mon36_coverage_chart")
+        st.caption("Boundary UTC dates may have fewer than 24 hours. Current UTC hour is excluded from all bars and gap totals. Context and source blocks remain recorded observations, not gaps.")
+        a,b,c=st.columns(3)
+        card(a,"Recorded context blocks",str(r["context_blocks"]),AMBER if r["context_blocks"] else GRAY,"Completed saved slots only")
+        card(b,"Recorded source blocks",str(r["source_blocks"]),AMBER if r["source_blocks"] else GRAY,"May overlap context blocks")
+        card(c,"Other recorded gate blocks",str(r["other_blocks"]),AMBER if r["other_blocks"] else GRAY,"Context and sources verified")
+        st.markdown("**Exact missing-record runs (inside the retained span)**")
+        if not r["gaps"]:
+            st.info("No missing completed slots inside the retained span in this window. Hours before the first retained evidence remain unknown.")
+        else:
+            analytics_table([{"First missing slot (LA)":history27_display_time(g["first"],True),
+                "Last missing slot (LA)":history27_display_time(g["last"],True),"Missing hours":g["hours"],
+                "UTC start (inclusive)":history27_display_time(g["first"]),
+                "UTC end (exclusive)":history27_display_time(g["last"]+timedelta(hours=1))} for g in reversed(r["gaps"])])
+            one=st.selectbox("Inspect missing UTC interval",list(reversed(r["gaps"])),
+                format_func=lambda g:f"{history27_display_time(g['first'])} · {g['hours']} hour(s)",key="mon36_gap")
+            st.caption(f"Compare the workflow records around {history27_display_time(one['first']-timedelta(hours=1))} "
+                f"through {history27_display_time(one['last']+timedelta(hours=2))}. Check actual run start, dry-run/save mode, "
+                "observed UTC and the Shadow history receipt. A missing snapshot does not identify the cause.")
+        st.markdown("**Capture timing within the actual UTC slot**")
+        st.caption(f"{r['early']} completed saved observation(s) before minute 15; {r['late']} at/after minute 53; "
+            f"recorded offset range {mon36_offset(r['minimum_offset'])}–{mon36_offset(r['maximum_offset'])} (mm:ss). "
+            "These are bucket offsets, not measured queue delays. The original Step 25 project workflow used minute :53; "
+            "verify the current MAIN schedule. A queued or long-running save can cross the hour; same-slot saves may be deduplicated. "
+            "Manual runs and configuration changes can also affect timing.")
+        st.markdown("**Daily diagnostic totals**")
+        analytics_table([{"UTC date":str(x["day"]),"Completed hours":x["completed"],"Saved":x["saved"],
+            "Missing inside span":x["missing"],"Outside span":x["outside"],
+            "Context blocks (saved)":x["context_blocks"],"Source blocks (saved)":x["source_blocks"],
+            "Other blocks (saved)":x["other_blocks"]} for x in reversed(r["daily"])])
+        with st.expander("Inspect exact hourly slots (newest first)",expanded=False):
+            filt=st.selectbox("Show hourly rows",["All slots","Missing inside span","Recorded with gate blocks","Outside retained span"],key="mon36_filter")
+            vals=[]
+            for x in reversed(r["timeline"]):
+                e=x["evidence"]
+                if filt=="Missing inside span" and x["state"]!="MISSING RECORD":continue
+                if filt=="Outside retained span" and x["state"]!="OUTSIDE RETAINED SPAN":continue
+                if filt=="Recorded with gate blocks" and (not e or x["recorded"]=="CHECKS RECORDED"):continue
+                vals.append({"Slot UTC":history27_display_time(x["slot"]),"Slot (LA)":history27_display_time(x["slot"],True),
+                    "Hour":"Completed" if x["completed"] else "Open","Record":x["state"],"Recorded check":x["recorded"],
+                    "Observed UTC":history27_display_time(e["observed"]) if e else "—",
+                    "Within slot (mm:ss)":mon36_offset(e["offset"]) if e else "—",
+                    "Context":("VERIFIED" if e["context"] else "BLOCKED") if e else "—",
+                    "Source":("PASS" if e["source"] else "BLOCKED") if e else "—",
+                    "Entry reviews":e["entries"] if e else None,"Blocked gates":" / ".join(e["gates"]) if e else "—"})
+            if vals:analytics_table(vals)
+            else:st.info("No slots match this filter.")
+        st.warning("This is evidence coverage, not GitHub Actions or cron uptime, trigger attribution, or proof of successful order execution. Missing slots are never backfilled. Check scheduler/job logs separately before changing the schedule. No orders, strategy ownership or execution authority.")
+
+
 def show_snapshot(snapshot, credentials=None):
     account = snapshot["account"]
     currency = text(account.get("currency"), "")
@@ -9249,6 +9502,7 @@ def show_snapshot(snapshot, credentials=None):
         show_strategy_performance_history(credentials)
         show_strategy_attribution_scorecard(credentials)
         show_forward_acceptance_review(credentials)
+        show_monitor_diagnostics(credentials)
         show_portfolio_analytics(credentials)
         show_order_preview(credentials)
         show_order_status_lookup(credentials)
@@ -9371,6 +9625,7 @@ def main():
         st.session_state.pop(PERF33_STATE, None)
         st.session_state.pop(SCORE34_STATE, None)
         st.session_state.pop(ACCEPT35_STATE, None)
+        st.session_state.pop(MON36_STATE, None)
         # Refresh consumes a prepared draft; new preview required.
         st.session_state.pop(DRAFT_STATE, None)
         # Never leave an earlier snapshot visible as though it were the latest one.
