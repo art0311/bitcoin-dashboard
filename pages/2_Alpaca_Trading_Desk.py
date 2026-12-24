@@ -1,4 +1,4 @@
-"""Phase 11 Steps 6–38 — paper trading desk with optional manual paper LIMIT orders.
+"""Phase 11 Steps 6–39 — paper trading desk with optional manual paper LIMIT orders.
 
 GET-only by default; separately gated POST routes to the fixed PAPER origin.
 No live orders, cancellations or automated submissions. Step 16 explicitly saves
@@ -23,6 +23,7 @@ Step 35 reviews explicit operational and forward-evidence collection milestones.
 Step 36 diagnoses retained monitoring gaps and actual slot timing without writes.
 Step 37 changes the external monitor scheduler and same-hour recovery (separate runner/workflow).
 Step 38 reviews bounded post-change stabilization evidence without writes.
+Step 39 diagnoses original forward issuance coverage and evaluation eligibility without writes.
 Snapshots are session-local. Keep the app private and use a separate desk passphrase.
 """
 from __future__ import annotations
@@ -290,6 +291,7 @@ def clear_desk():
     st.session_state.pop(ACCEPT35_STATE, None)
     st.session_state.pop(MON36_STATE, None)
     st.session_state.pop(STAB38_STATE, None)
+    st.session_state.pop(FWD39_STATE, None)
 
 
 def fingerprint(access_token):
@@ -9611,6 +9613,241 @@ def show_monitor_stabilization(credentials):
 
 
 
+# Phase 11 Step 39 — forward ledger issuance and evaluation integrity.
+FWD39_STATE="_alpaca_forward_collection_health"
+FWD39_DAYS=14
+FWD39_READ_DAYS=16
+FWD39_REVIEW_HOURS=24
+
+
+def fwd39_calendar(calendar,when):
+    """Step 13's actual session dates, opens and closes; never infer weekdays."""
+    if not isinstance(calendar,dict) or not 202<=len(calendar)<=565:
+        raise ValueError("Calendar unavailable or incomplete")
+    today=when.astimezone(STRATEGY_ET).date()
+    days=sorted(calendar)
+    if (any(type(d) is not date or d.weekday()>=5 or not today-timedelta(days=550)<=d<=today+timedelta(days=14) for d in days)
+        or sum(d<today for d in days)<200 or sum(d>=today for d in days)<2
+        or any((b-a).days>8 for a,b in zip(days,days[1:])) or (today-days[0]).days<540):
+        raise ValueError("Calendar coverage unavailable")
+    for d in days:
+        v=calendar[d]
+        if (not isinstance(v,tuple) or len(v)!=2 or not all(isinstance(x,datetime) and x.tzinfo is not None for x in v)
+            or not v[0]<v[1] or any(x.astimezone(STRATEGY_ET).date()!=d for x in v)):
+            raise ValueError("Invalid calendar session")
+    return days
+
+
+def fwd39_eligible(item):
+    """Match Step 13's evaluation() guard; equity waits until next ET date."""
+    complete=item["complete"]
+    if "/" in item["asset"]:return complete
+    next_date=complete.astimezone(STRATEGY_ET).date()+timedelta(days=1)
+    return max(complete,datetime.combine(next_date,datetime.min.time(),STRATEGY_ET).astimezone(timezone.utc))
+
+
+def fwd39_report(observations,evaluations,calendar,since,cutoff,finished):
+    """Read-only bounded evidence. Absences are classified at read start.
+
+    Evaluation GET precedes observation GET. Positive saved records may have
+    arrived during the read; no inferred missing/due deadline can move during it.
+    A market's earliest returned target is only an evidence boundary, not proof
+    of scheduler deployment or eligibility of any particular source candle.
+    """
+    if (not risk_snapshot_fresh(cutoff,finished,finished) or since!=cutoff.date()-timedelta(days=FWD39_READ_DAYS)
+        or cutoff.date()!=finished.date() or cutoff.astimezone(STRATEGY_ET).date()!=finished.astimezone(STRATEGY_ET).date()):
+        raise ValueError("Invalid forward read window")
+    targets,evalmap=outcome28_forward_rows(observations,evaluations,finished)
+    if any(v["target_day"]<since for v in targets.values()):raise ValueError("Unbounded forward read")
+    cutoff=cutoff.astimezone(timezone.utc)
+    utc_day=cutoff.date();et_day=cutoff.astimezone(STRATEGY_ET).date()
+    markets=(("Crypto",tuple(a for a in STRATEGY_CORE if "/" in a),utc_day),
+             ("US equities / ETFs",tuple(a for a in STRATEGY_CORE if "/" not in a),et_day))
+    days=None
+    if calendar is not None:
+        try:days=fwd39_calendar(calendar,cutoff)
+        except (ValueError,TypeError,KeyError,OverflowError):calendar=None
+    # Reconcile immutable equity session identities against the current calendar.
+    # A revised/unavailable calendar cannot silently turn evidence into gaps.
+    mismatched=set()
+    if days is not None:
+        indices={d:i for i,d in enumerate(days)}
+        for v in targets.values():
+            if "/" in v["asset"]:continue
+            d=v["target_day"];i=indices.get(d)
+            if (i is None or i==0 or i+1>=len(days) or days[i-1]!=v["origin"]
+                or calendar[d][0]!=v["target"] or calendar[days[i+1]]!=(v["end"],v["complete"])):
+                mismatched.add((v["asset"],v["target_day"]))
+    totals=[];groups=[];items=[];asset_rows=[]
+    for market,assets,today in markets:
+        first=today-timedelta(days=FWD39_DAYS-1)
+        src=[v for v in targets.values() if v["asset"] in assets]
+        lookup={(v["asset"],v["target_day"]):v for v in src}
+        earliest=min((v["target_day"] for v in src),default=None)
+        trusted=market=="Crypto" or (days is not None and not mismatched)
+        dates=[]
+        if market=="Crypto":
+            # Completed and next UTC open; issuance is confined to target minus one day.
+            dates=[first+timedelta(days=k) for k in range(FWD39_DAYS+1)]
+        elif trusted:
+            ins=[d for d in days if d>=first and calendar[d][0]<=cutoff]
+            next_open=next((d for d in days if calendar[d][0]>cutoff),None)
+            if next_open is None:raise ValueError("No future calendar session")
+            dates=ins+[next_open]
+        for d in dates:
+            if market=="Crypto":
+                op=datetime.combine(d,datetime.min.time(),timezone.utc)
+                begin=op-timedelta(days=1)
+            else:
+                i=indices[d]
+                if i==0:raise ValueError("Prior equity session missing")
+                op=calendar[d][0]
+                begin=datetime.combine(days[i-1]+timedelta(days=1),datetime.min.time(),STRATEGY_ET).astimezone(timezone.utc)
+            states={}
+            for asset in assets:
+                if (asset,d) in lookup:state="RECORDED"
+                elif op<=cutoff:
+                    state="NO SAVED SIGNAL" if earliest is not None and d>=earliest else "OUTSIDE KNOWN SPAN"
+                elif cutoff<begin:state="NOT YET ELIGIBLE"
+                else:state="ISSUANCE WINDOW OPEN"
+                states[asset]=state
+            counts={s:sum(v==s for v in states.values()) for s in ("RECORDED","NO SAVED SIGNAL","OUTSIDE KNOWN SPAN","NOT YET ELIGIBLE","ISSUANCE WINDOW OPEN")}
+            groups.append(dict(market=market,day=d,open=op,begin=begin,states=states,counts=counts,
+                opened=op<=cutoff,expected=len(assets)))
+        for v in src:
+            if v["target_day"]<first:continue
+            k=(v["asset"],v["target_day"]);ev=evalmap.get(k);eligible=fwd39_eligible(v)
+            if ev is not None:
+                state="EVALUATED" if ev["stamp"]>=eligible else "EVALUATED BEFORE POLICY ELIGIBILITY"
+            elif cutoff<v["complete"]:state="ENDPOINT PENDING"
+            elif cutoff<eligible:state="WAIT POLICY ELIGIBILITY"
+            elif cutoff-eligible>=timedelta(hours=FWD39_REVIEW_HOURS):state="OVERDUE REVIEW"
+            else:state="AWAITING EVALUATION"
+            items.append(dict(**v,market=market,evaluation=ev,eligible=eligible,status=state,
+                calendar_mismatch=k in mismatched,wait_hours=(cutoff-eligible).total_seconds()/3600 if ev is None and cutoff>=eligible else None,
+                lag_hours=(ev["stamp"]-eligible).total_seconds()/3600 if ev is not None else None))
+        rows=[x for x in items if x["market"]==market]
+        g=[x for x in groups if x["market"]==market and x["opened"]]
+        expected=sum(x["expected"]-x["counts"]["OUTSIDE KNOWN SPAN"] for x in g) if trusted else None
+        saved=sum(x["counts"]["RECORDED"] for x in g) if trusted else None
+        absent=sum(x["counts"]["NO SAVED SIGNAL"] for x in g) if trusted else None
+        unknown=sum(x["counts"]["OUTSIDE KNOWN SPAN"] for x in g) if trusted else None
+        if trusted and expected!=saved+absent:raise ValueError("Issuance coverage mismatch")
+        calendar_status="NOT REQUIRED" if market=="Crypto" else "VERIFIED" if trusted else "MISMATCH" if mismatched else "UNAVAILABLE"
+        totals.append(dict(market=market,earliest=earliest,calendar=calendar_status,saved=saved,expected=expected,
+            missing=absent,unknown=unknown,intervals=len(rows),evaluated=sum(x["evaluation"] is not None for x in rows),
+            pending=sum(x["status"]=="ENDPOINT PENDING" for x in rows),policy_wait=sum(x["status"]=="WAIT POLICY ELIGIBILITY" for x in rows),
+            awaiting=sum(x["status"]=="AWAITING EVALUATION" for x in rows),overdue=sum(x["status"]=="OVERDUE REVIEW" for x in rows),
+            early=sum(x["status"]=="EVALUATED BEFORE POLICY ELIGIBILITY" for x in rows),
+            mismatches=sum(a in assets for a,d in mismatched)))
+        for asset in assets:
+            ar=[x for x in rows if x["asset"]==asset]
+            asset_rows.append(dict(asset=asset,market=market,last=max((x["target"] for x in ar),default=None),
+                count=len(ar),evaluated=sum(x["evaluation"] is not None for x in ar),
+                pending=sum(x["status"]=="ENDPOINT PENDING" for x in ar),
+                policy_wait=sum(x["status"]=="WAIT POLICY ELIGIBILITY" for x in ar),
+                awaiting=sum(x["status"]=="AWAITING EVALUATION" for x in ar),
+                overdue=sum(x["status"]=="OVERDUE REVIEW" for x in ar),
+                missing=sum(x["states"][asset]=="NO SAVED SIGNAL" for x in g) if trusted else None))
+    if sum(q["intervals"] for q in totals)!=len(items):raise ValueError("Interval coverage mismatch")
+    for q in totals:
+        if q["intervals"]!=q["evaluated"]+q["pending"]+q["policy_wait"]+q["awaiting"]+q["overdue"]:
+            raise ValueError("Outcome status accounting mismatch")
+    if any(q["early"] or q["calendar"]=="MISMATCH" for q in totals):status="EVIDENCE ISSUE"
+    elif any(q["missing"] or q["overdue"] for q in totals):status="REVIEW NEEDED"
+    elif any(q["calendar"]=="UNAVAILABLE" or q["expected"]==0 for q in totals):status="INCOMPLETE"
+    else:status="NO FLAGGED GAPS"
+    return dict(status=status,markets=totals,groups=groups,items=items,assets=asset_rows,
+        missing=sum(q["missing"] or 0 for q in totals),overdue=sum(q["overdue"] for q in totals),
+        awaiting=sum(q["awaiting"] for q in totals),early=sum(q["early"] for q in totals),
+        unknown=sum(q["unknown"] or 0 for q in totals),equity_available=totals[1]["calendar"]=="VERIFIED",
+        count=len(items),evaluated=sum(q["evaluated"] for q in totals))
+
+
+def fwd39_load(credentials):
+    if not journal_access(credentials):raise ValueError("Desk access expired")
+    started=datetime.now(timezone.utc)
+    ref=read_paper("journal_identity",*credentials)
+    if not isinstance(ref,str) or not JOURNAL_REF.fullmatch(ref):raise ValueError("Invalid account identity")
+    db=Outcome28ReadDB()
+    since=started.date()-timedelta(days=FWD39_READ_DAYS)
+    obs,ev=db.forward(since)  # existing evaluation-first immutable GET reads
+    try:calendar=db.shadow.calendar_get(*credentials,started)
+    except Exception:calendar=None
+    if read_paper("journal_identity",*credentials)!=ref or not journal_access(credentials):
+        raise ValueError("Account or access changed")
+    finished=datetime.now(timezone.utc)
+    r=fwd39_report(obs,ev,calendar,since,started,finished)
+    return dict(binding=account_binding(credentials),started=started,finished=finished,report=r)
+
+
+def show_forward_collection_health(credentials):
+    with st.expander("Step 39 · Forward research collection health (READ ONLY)",expanded=False):
+        st.caption("Step 13's immutable issuance and evaluations, actual paper market calendar, 14 target-date lookback plus next open. "
+            "No market-data download, reconstruction, job triggers, backdated signals, orders or database writes.")
+        if st.button("Load / refresh forward collection health",use_container_width=True,key="fwd39_load"):
+            st.session_state.pop(FWD39_STATE,None)
+            try:
+                with st.spinner("Reading immutable forward ledger and paper market calendar…"):
+                    st.session_state[FWD39_STATE]=fwd39_load(credentials)
+            except Exception:st.error("Forward evidence unavailable or invalid. Check existing Step 13 ledger access; reload. No writes attempted.")
+        h=st.session_state.get(FWD39_STATE);now=datetime.now(timezone.utc)
+        if (not isinstance(h,dict) or h.get("binding")!=account_binding(credentials) or
+            not journal_access(credentials) or not risk_snapshot_fresh(h.get("started"),h.get("finished"),now)):
+            st.session_state.pop(FWD39_STATE,None);st.info("Load a fresh collection review. No background requests.");return
+        r=h["report"];a,b,c,d=st.columns(4)
+        card(a,"Collection diagnostics",r["status"],GREEN if r["status"]=="NO FLAGGED GAPS" else RED if r["status"]=="EVIDENCE ISSUE" else AMBER,
+            "Bounded original research evidence only")
+        card(b,"Opened targets without saved signal",str(r["missing"]) if r["equity_available"] else f"{r['missing']} (crypto only)",
+            RED if r["missing"] else GRAY,"After first returned market evidence")
+        card(c,"Eligible evaluations awaiting save",str(r["awaiting"]),AMBER if r["awaiting"] else GRAY,"Eligible, less than 24h")
+        card(d,"Overdue evaluation review",str(r["overdue"]),RED if r["overdue"] else GRAY,"At least 24h since policy eligibility")
+        st.caption(f"Read {history27_display_time(h['started'],True)} – {history27_display_time(h['finished'],True)}. "
+            "Evaluation read precedes observation read; missing and due deadlines assessed at read start, not continuous monitoring. "
+            "24h is a diagnostic review threshold, not a verified scheduler deadline. Older targets are not inspected here.")
+        if not r["equity_available"]:st.warning("Equity session coverage unavailable or inconsistent with immutable evidence. No equity missing-signal counts inferred; original saved evaluation timing remains visible.")
+        st.markdown("**Issuance and evaluation coverage by market**")
+        analytics_table([{"Market":q["market"],"Calendar":q["calendar"],"Earliest returned target":str(q["earliest"]) if q["earliest"] else "—",
+            "Opened saved / reviewable":f"{q['saved']} / {q['expected']}" if q["expected"] is not None else "—",
+            "No saved signal":q["missing"],"Outside known span":q["unknown"],"Saved intervals":q["intervals"],"Evaluated":q["evaluated"],
+            "Endpoint pending":q["pending"],"Wait policy eligibility":q["policy_wait"],"Awaiting":q["awaiting"],"Overdue":q["overdue"],
+            "Early evaluation":q["early"],"Calendar mismatches (read)":q["mismatches"]} for q in r["markets"]])
+        st.markdown("**Original target-date signal coverage**")
+        st.caption("Crypto expects regular UTC target days, US equities/ETFs only returned scheduled trading sessions. "
+            "Before the first returned market target, missing evidence remains unknown. An absent record after an open never retroactively becomes a signal.")
+        rows=sorted(r["groups"],key=lambda x:(x["open"],x["market"]),reverse=True)
+        analytics_table([{"Market":g["market"],"Target date":str(g["day"]),"Original open (LA)":history27_display_time(g["open"],True),
+            "Issuance opens (LA)":history27_display_time(g["begin"],True),"Saved":f"{g['counts']['RECORDED']} / {g['expected']}",
+            "No saved signal":g["counts"]["NO SAVED SIGNAL"],"Unknown":g["counts"]["OUTSIDE KNOWN SPAN"],
+            "Issuance window open":g["counts"]["ISSUANCE WINDOW OPEN"],"Not yet eligible":g["counts"]["NOT YET ELIGIBLE"]} for g in rows])
+        if rows:
+            with st.expander("Inspect asset coverage for an exact target",expanded=False):
+                g=st.selectbox("Original target",rows,format_func=lambda x:f"{x['market']} · {x['day']}",key="fwd39_target")
+                analytics_table([{"Asset":a,"Issuance evidence":s} for a,s in g["states"].items()])
+        st.markdown("**Evaluation follow-up**")
+        st.caption("Crypto: eligible at endpoint UTC close. Equities/ETFs: after endpoint bar completion AND the next Eastern calendar date. "
+            "A completed bar on the same Eastern date is not yet eligible under Step 13's writer policy.")
+        rows=sorted(r["items"],key=lambda x:(x["eligible"],x["asset"]),reverse=True)
+        filt=st.selectbox("Evaluation evidence",["Needs review (awaiting / overdue / mismatch)","All pending outcomes","All saved intervals"],key="fwd39_filter")
+        if filt=="Needs review (awaiting / overdue / mismatch)":
+            rows=[x for x in rows if x["status"] in ("AWAITING EVALUATION","OVERDUE REVIEW","EVALUATED BEFORE POLICY ELIGIBILITY") or x["calendar_mismatch"]]
+        elif filt=="All pending outcomes":rows=[x for x in rows if x["evaluation"] is None]
+        if not rows:st.info("No saved intervals match this filter. This does not establish strategy performance or complete history.")
+        else:analytics_table([{"Asset":x["asset"],"Target":str(x["target_day"]),"Endpoint completes (LA)":history27_display_time(x["complete"],True),
+            "Eligible (LA)":history27_display_time(x["eligible"],True),"Outcome":x["status"],
+            "Evaluation saved (LA)":history27_display_time(x["evaluation"]["stamp"],True) if x["evaluation"] else "—",
+            "Pending eligible hours":f"{x['wait_hours']:.1f}" if x["wait_hours"] is not None else "—",
+            "Evaluation lag (hours)":f"{x['lag_hours']:.1f}" if x["lag_hours"] is not None else "—",
+            "Calendar mismatch":"Yes" if x["calendar_mismatch"] else "—"} for x in rows])
+        with st.expander("Per-asset collection totals",expanded=False):
+            analytics_table([{"Asset":x["asset"],"Latest saved target (LA)":history27_display_time(x["last"],True),
+                "Saved intervals":x["count"],"Evaluated":x["evaluated"],"Endpoint pending":x["pending"],"Policy wait":x["policy_wait"],
+                "Awaiting":x["awaiting"],"Overdue":x["overdue"],"No saved signal":x["missing"]} for x in r["assets"]])
+        st.warning("An absent or overdue record does not diagnose a specific cron failure, provider outage or market-data availability. "
+            "Review Step 13 job logs and source evidence separately. No missing return is assumed zero, no target rewritten, no strategy or order authorization.")
+
+
+
 def show_snapshot(snapshot, credentials=None):
     account = snapshot["account"]
     currency = text(account.get("currency"), "")
@@ -9673,6 +9910,7 @@ def show_snapshot(snapshot, credentials=None):
         show_forward_acceptance_review(credentials)
         show_monitor_diagnostics(credentials)
         show_monitor_stabilization(credentials)
+        show_forward_collection_health(credentials)
         show_portfolio_analytics(credentials)
         show_order_preview(credentials)
         show_order_status_lookup(credentials)
@@ -9797,6 +10035,7 @@ def main():
         st.session_state.pop(ACCEPT35_STATE, None)
         st.session_state.pop(MON36_STATE, None)
         st.session_state.pop(STAB38_STATE, None)
+        st.session_state.pop(FWD39_STATE, None)
         # Refresh consumes a prepared draft; new preview required.
         st.session_state.pop(DRAFT_STATE, None)
         # Never leave an earlier snapshot visible as though it were the latest one.
