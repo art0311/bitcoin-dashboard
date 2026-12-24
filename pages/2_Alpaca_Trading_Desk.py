@@ -1,4 +1,4 @@
-"""Phase 11 Steps 6–30 — paper trading desk with optional manual paper LIMIT orders.
+"""Phase 11 Steps 6–31 — paper trading desk with optional manual paper LIMIT orders.
 
 GET-only by default; separately gated POST routes to the fixed PAPER origin.
 No live orders, cancellations or automated submissions. Step 16 explicitly saves
@@ -15,6 +15,7 @@ Step 27 explores existing shadow history; no new writes or execution routes.
 Step 28 matches retained entry evidence to immutable outcomes; read-only.
 Step 29 summarizes verified readiness evidence without execution authority.
 Step 30 replays first-saved same-target Swing cohorts with fictional costs; read-only.
+Step 31 reads compact durable cohort membership and immutable outcomes.
 Snapshots are session-local. Keep the app private and use a separate desk passphrase.
 """
 from __future__ import annotations
@@ -275,6 +276,7 @@ def clear_desk():
     st.session_state.pop(OUTCOME28_STATE, None)
     st.session_state.pop(READY29_STATE, None)
     st.session_state.pop(BATCH30_STATE, None)
+    st.session_state.pop(ARCHIVE31_STATE, None)
 
 
 def fingerprint(access_token):
@@ -8251,6 +8253,194 @@ def show_strategy_batch_outcomes(credentials):
             "Records age out under existing retention. No trading, ownership or exit authority is granted.")
 
 
+# Step 31: compact durable first-saved membership, with exact joins to the
+# immutable Step 13 ledger. The UI only reads; the headless save job writes.
+ARCHIVE31_STATE="_alpaca_cohort_archive"
+ARCHIVE31_DAYS=(30,90,365)
+
+
+def archive31_report(raw,days,now):
+    """Validate the bounded same-account RPC reply and derive fictional marks.
+
+    Market prices are not stored again in the cohort archive. All marks use
+    the permanent immutable Step 13 observation/evaluation identity.
+    """
+    if (days not in ARCHIVE31_DAYS or not isinstance(raw,dict)
+        or set(raw)!={"as_of","days","total_archived","cohorts"} or type(raw["days"]) is not int
+        or raw["days"]!=days or type(raw["total_archived"]) is not int or raw["total_archived"]<0
+        or not isinstance(raw["cohorts"],list) or len(raw["cohorts"])>1100
+        or len(raw["cohorts"])>raw["total_archived"]):
+        raise ValueError("Invalid archive scope or result")
+    asof=planner_timestamp(raw["as_of"])
+    if not prep_current_time(asof,now,timedelta(minutes=5)):raise ValueError("Stale archive read")
+    floor=asof-timedelta(days=days);last=None;cohorts=[]
+    keys={"model","target","target_day","end_open","end_close","first_slot","first_observed",
+          "archived_at","symbols","later","reviews","selected_repeats","members"}
+    allowed=set(CONTROL_SWING)
+    for v in raw["cohorts"]:
+        if not isinstance(v,dict) or set(v)!=keys or v["model"]!=BATCH30_MODEL:
+            raise ValueError("Invalid archived cohort")
+        target=planner_timestamp(v["target"]);end=planner_timestamp(v["end_open"])
+        complete=planner_timestamp(v["end_close"]);slot=planner_timestamp(v["first_slot"])
+        observed=planner_timestamp(v["first_observed"]);archived=planner_timestamp(v["archived_at"])
+        day=date.fromisoformat(v["target_day"])
+        if (not floor<=target<=archived<=asof or not observed+timedelta(seconds=30)<target<end<complete
+            or slot!=observed.replace(minute=0,second=0,microsecond=0) or (last is not None and target>=last)):
+            raise ValueError("Invalid archive chronology or ordering")
+        last=target
+        symbols=v["symbols"];later=v["later"];members=v["members"];reviews=v["reviews"];repeats=v["selected_repeats"]
+        if (not isinstance(symbols,list) or not 1<=len(symbols)<=3 or not isinstance(later,list)
+            or len(later)>len(allowed) or not isinstance(members,list) or len(members)!=len(symbols)
+            or not all(isinstance(x,str) and x in allowed for x in symbols+later)
+            or len(set(symbols+later))!=len(symbols)+len(later)
+            or type(reviews) is not int or not 1<=reviews<=1008 or type(repeats) is not int or repeats<0
+            or reviews<len(symbols)+repeats+len(later)):
+            raise ValueError("Invalid archive membership or counts")
+        obs=[];ev=[];seen=set()
+        for member in members:
+            if (not isinstance(member,dict) or set(member)!={"asset","source","evaluation"}
+                or member["asset"] not in symbols or member["asset"] in seen
+                or not isinstance(member["source"],dict) or member["source"].get("symbol")!=member["asset"]):
+                raise ValueError("Unmatched archived source")
+            seen.add(member["asset"]);obs.append(member["source"])
+            e=member["evaluation"]
+            if e is not None:
+                if not isinstance(e,dict) or e.get("symbol")!=member["asset"]:raise ValueError("Unmatched archived outcome")
+                ev.append(e)
+        targets,evalmap=outcome28_forward_rows(obs,ev,asof)
+        if len(targets)!=len(symbols):raise ValueError("Archive source count changed")
+        items=[]
+        for asset in sorted(symbols):
+            src=targets.get((asset,target))
+            if (src is None or src["target_day"]!=day or src["end"]!=end or src["complete"]!=complete
+                or src["v1"]!="BUY" or src["v2"]!="BUY" or not src["issued"]<=observed):
+                raise ValueError("Archived membership no longer matches exact immutable evidence")
+            evaluation=evalmap.get((asset,day))
+            status="EVALUATED" if evaluation is not None else "PENDING ENDPOINT" if asof<complete else "AWAITING EVALUATION"
+            item=dict(asset=asset,source=src,evaluation=evaluation,status=status)
+            items.append(dict(item=item,mark=batch30_member_mark(item)))
+        n_done=sum(x["mark"] is not None for x in items)
+        status=("EVALUATED" if n_done==len(items) else "PARTIAL EVALUATION" if n_done
+                else "PENDING ENDPOINT" if asof<complete else "AWAITING EVALUATION")
+        budget=BATCH30_BUDGET*len(items)
+        gross=net=drag=net_pct=raw_pct=None
+        if status=="EVALUATED":
+            with localcontext() as ctx:
+                ctx.prec=60
+                gross=sum((x["mark"]["gross_pl"] for x in items),Decimal(0))
+                net=sum((x["mark"]["net_pl"] for x in items),Decimal(0))
+                drag=gross-net;raw_pct=gross/budget*100;net_pct=net/budget*100
+        cohorts.append(dict(target=target,day=day,end=end,complete=complete,slot=slot,observed=observed,
+            archived=archived,names=tuple(sorted(symbols)),later=tuple(sorted(later)),reviews=reviews,
+            repeats=repeats,members=items,evaluated=n_done,status=status,budget=budget,
+            gross_pl=gross,net_pl=net,cost_drag=drag,raw_pct=raw_pct,net_pct=net_pct))
+    done=[x for x in cohorts if x["status"]=="EVALUATED"]
+    returns=sorted(x["net_pct"] for x in done);median=None
+    if returns:
+        i=len(returns)//2
+        with localcontext() as ctx:
+            ctx.prec=60
+            median=returns[i] if len(returns)%2 else (returns[i-1]+returns[i])/2
+    return dict(asof=asof,days=days,total=raw["total_archived"],cohorts=cohorts,
+        evaluated=len(done),pending=len(cohorts)-len(done),median=median,
+        positive=sum(x["net_pl"]>0 for x in done),negative=sum(x["net_pl"]<0 for x in done),
+        flat=sum(x["net_pl"]==0 for x in done),evaluated_assets=len({a for x in done for a in x["names"]}),
+        evaluated_dates=len({x["day"] for x in done}))
+
+
+class Archive31ReadDB:
+    """Read-only archive RPC; no write method or broker order route."""
+    def __init__(self):
+        from strategy_shadow_core import Ledger
+        self.ledger=Ledger(journal_secret("SUPABASE_URL"),journal_secret("STRATEGY_SHADOW_SUPABASE_KEY") or journal_secret("SUPABASE_KEY"))
+    def read(self,ref,days):
+        if not isinstance(ref,str) or not JOURNAL_REF.fullmatch(ref) or days not in ARCHIVE31_DAYS:
+            raise ValueError("Invalid archive scope")
+        url=self.ledger.base+"rpc/strategy_cohort_archive_read"
+        try:
+            req=Request(url,headers=self.ledger.headers,method="POST",
+                data=json.dumps({"p_account_ref":ref,"p_days":days},allow_nan=False,separators=(",",":")).encode())
+            with build_opener(NoRedirect()).open(req,timeout=15) as response:
+                if response.geturl()!=url:raise ValueError("Unexpected response URL")
+                body=response.read(MAX_RESPONSE_BYTES+1)
+            if len(body)>MAX_RESPONSE_BYTES:raise ValueError("Archive reply too large")
+            return json.loads(body)
+        except Exception:raise RuntimeError("Archive read unavailable.") from None
+
+
+def archive31_load(credentials,days):
+    if not journal_access(credentials):raise ValueError("Desk access expired")
+    started=datetime.now(timezone.utc)
+    ref=read_paper("journal_identity",*credentials)
+    if not isinstance(ref,str) or not JOURNAL_REF.fullmatch(ref):raise ValueError("Invalid paper account")
+    raw=Archive31ReadDB().read(ref,days)
+    if read_paper("journal_identity",*credentials)!=ref or not journal_access(credentials):
+        raise ValueError("Account or access changed")
+    finished=datetime.now(timezone.utc)
+    if not risk_snapshot_fresh(started,finished,finished):raise ValueError("Archive read window expired")
+    report=archive31_report(raw,days,finished)
+    return dict(binding=account_binding(credentials),started=started,finished=finished,days=days,report=report)
+
+
+def show_strategy_cohort_archive(credentials):
+    with st.expander("Step 31 · Durable Swing cohort archive (READ ONLY)",expanded=False):
+        st.caption("Compact append-only membership from the existing Step 25 save job after the original target has opened. Sources and outcomes join exact immutable Step 13 records; no duplicated prices, account funds, orders, or ownership. The archive is a retrospective grouping of previously saved prospective evidence, not a pre-registered live allocation.")
+        days=st.selectbox("Archive target lookback (days)",list(ARCHIVE31_DAYS),index=1,key="archive31_days")
+        if st.button("Load / refresh durable cohort archive",use_container_width=True,key="archive31_load"):
+            st.session_state.pop(ARCHIVE31_STATE,None)
+            try:
+                with st.spinner("Reading archived membership and exact saved outcomes…"):
+                    st.session_state[ARCHIVE31_STATE]=archive31_load(credentials,days)
+            except Exception:
+                st.error("Archive read unavailable or invalid. Check Step 31 SQL, Step 13 and account access. No writes attempted.")
+        h=st.session_state.get(ARCHIVE31_STATE);now=datetime.now(timezone.utc)
+        if (not isinstance(h,dict) or h.get("binding")!=account_binding(credentials) or h.get("days")!=days
+            or not journal_access(credentials) or not risk_snapshot_fresh(h.get("started"),h.get("finished"),now)):
+            st.session_state.pop(ARCHIVE31_STATE,None);st.info("Load a fresh archive view. No automatic requests.");return
+        r=h["report"]
+        a,b,c,d=st.columns(4)
+        card(a,"Archived cohorts (all time)",str(r["total"]),BLUE,"Immutable same-target membership")
+        card(b,"Cohorts in selected window",str(len(r["cohorts"])),BLUE,f"Original targets within {days} days")
+        card(c,"Fully evaluated",str(r["evaluated"]),GREEN if r["evaluated"] else GRAY,"All member outcomes joined")
+        card(d,"Pending / partial",str(r["pending"]),AMBER if r["pending"] else GRAY,"No partial group total")
+        st.caption(f"Archive read {history27_display_time(r['asof'],True)}. Account scoped. No cohort can be archived before its original target opens; capture time is actual server time, not backdated. Saved records remain available beyond the 14-day hourly monitor history.")
+        if not r["cohorts"]:
+            st.info("No archived cohort in this window. The existing hourly monitor must complete a save-mode run with Step 31 archive sync installed; no missing group or return inferred.")
+            return
+        if r["evaluated"]:
+            p,q,s=st.columns(3)
+            card(p,"Positive / negative / flat",f"{r['positive']} / {r['negative']} / {r['flat']}",BLUE,"Completed fictional cohort marks")
+            card(q,"Median round-trip net return",outcome28_pct(r["median"]),GREEN if r["median"]>0 else RED if r["median"]<0 else GRAY,"Only fully evaluated cohorts")
+            card(s,"Evaluated assets / target dates",f"{r['evaluated_assets']} / {r['evaluated_dates']}",GRAY,"Descriptive sample coverage")
+        else:st.info("No fully evaluated archived cohort yet. Pending is not a zero return.")
+        st.markdown("**Archived first-saved membership and outcomes**")
+        analytics_table([{"Original target (LA)":history27_display_time(x["target"],True),
+            "Members":", ".join(x["names"]),"First saved review (LA)":history27_display_time(x["observed"],True),
+            "Archive captured (LA)":history27_display_time(x["archived"],True),
+            "Later-only excluded":", ".join(x["later"]) or "—","Fictional budget":dec_money(x["budget"]),
+            "Status":x["status"],"Evaluated members":f"{x['evaluated']} / {len(x['names'])}",
+            "Gross return":outcome28_pct(x["raw_pct"]),"Round-trip net return":outcome28_pct(x["net_pct"]),
+            "Modeled net P/L":batch30_signed_money(x["net_pl"])} for x in r["cohorts"]])
+        target=st.selectbox("Inspect archived target", [x["target"] for x in r["cohorts"]],
+            format_func=lambda t:history27_display_time(t,True),key="archive31_inspect")
+        x=next(v for v in r["cohorts"] if v["target"]==target)
+        st.caption(f"{x['reviews']} same-target hourly reviews included {x['repeats']} subsequent reviews of first-slot members; no increase in modeled budget. Endpoint completes {history27_display_time(x['complete'],True)}.")
+        p,q,s=st.columns(3)
+        card(p,"Frictionless P/L",batch30_signed_money(x["gross_pl"]) or "—",amount_color(x["gross_pl"]),"Fixed $500 per member")
+        card(q,"Round-trip P/L",batch30_signed_money(x["net_pl"]) or "—",amount_color(x["net_pl"]),"Step 30 hypothetical entry and exit costs")
+        card(s,"Modeled cost drag",dec_money(x["cost_drag"]),AMBER if x["cost_drag"] is not None else GRAY,"No actual fills")
+        analytics_table([{"Asset":v["item"]["asset"],"Evidence status":v["item"]["status"],
+            "Original signal issued (UTC)":history27_display_time(v["item"]["source"]["issued"]),
+            "Target open":v["item"]["evaluation"]["start"] if v["item"]["evaluation"] else None,
+            "Next research open":v["item"]["evaluation"]["end"] if v["item"]["evaluation"] else None,
+            "Evaluation saved (UTC)":history27_display_time(v["item"]["evaluation"]["stamp"]) if v["item"]["evaluation"] else "—",
+            "Gross return":outcome28_pct(v["mark"]["raw_pct"]) if v["mark"] else None,
+            "Round-trip net return":outcome28_pct(v["mark"]["net_pct"]) if v["mark"] else None,
+            "Modeled net P/L":batch30_signed_money(v["mark"]["net_pl"]) if v["mark"] else None} for v in x["members"]])
+        if x["status"]=="PARTIAL EVALUATION":st.info("Only independently evaluated member marks shown; no cohort total until all evaluations exist.")
+        st.warning("Archived coverage is not scheduler uptime or completeness. Unverified or already-retention-truncated groups are excluded by the sync; missed capture windows cannot be reconstructed. Independent fictional cohorts may overlap; never sum or compound them into portfolio returns. No actual capital allocation, broker SELL, ownership or execution authority.")
+
+
 def show_snapshot(snapshot, credentials=None):
     account = snapshot["account"]
     currency = text(account.get("currency"), "")
@@ -8306,6 +8496,7 @@ def show_snapshot(snapshot, credentials=None):
         show_strategy_entry_outcomes(credentials)
         show_strategy_readiness(credentials)
         show_strategy_batch_outcomes(credentials)
+        show_strategy_cohort_archive(credentials)
         show_portfolio_analytics(credentials)
         show_order_preview(credentials)
         show_order_status_lookup(credentials)
@@ -8423,6 +8614,7 @@ def main():
         st.session_state.pop(OUTCOME28_STATE, None)
         st.session_state.pop(READY29_STATE, None)
         st.session_state.pop(BATCH30_STATE, None)
+        st.session_state.pop(ARCHIVE31_STATE, None)
         # Refresh consumes a prepared draft; new preview required.
         st.session_state.pop(DRAFT_STATE, None)
         # Never leave an earlier snapshot visible as though it were the latest one.
