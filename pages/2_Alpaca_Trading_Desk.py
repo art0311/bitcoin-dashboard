@@ -1,4 +1,4 @@
-"""Phase 11 Steps 6–46 — paper trading desk with optional manual paper LIMIT orders.
+"""Phase 11 Steps 6–47 — paper trading desk with optional manual paper LIMIT orders.
 
 GET-only by default; separately gated POST routes to the fixed PAPER origin.
 No live orders, cancellations or automated submissions. Step 16 explicitly saves
@@ -31,6 +31,7 @@ Step 43 explicitly saves confirmed virtual source checkpoints and reconstructs d
 Step 44 allows the separately enabled scheduled monitor to advance existing virtual anchors only.
 Step 45 independently reconciles saved virtual evidence and arithmetic without writes.
 Step 46 compares audited continuous virtual history to aligned passive and cash baselines.
+Step 47 diagnoses durable checkpoint progression without writes or scheduler attribution.
 Snapshots are session-local. Except for explicit virtual checkpoint writes, the Step 43 review is read-only. Keep the app private and use a separate desk passphrase.
 """
 from __future__ import annotations
@@ -305,6 +306,7 @@ def clear_desk():
     st.session_state.pop(DURABLE43_STATE, None)
     st.session_state.pop(AUDIT45_STATE, None)
     st.session_state.pop(COMP46_STATE, None)
+    st.session_state.pop(HEALTH47_STATE, None)
 
 
 def fingerprint(access_token):
@@ -11297,6 +11299,238 @@ def show_virtual_portfolio_comparison(credentials):
         st.warning("Each series starts with fictional $1,500 at the same original target. Passive uses fixed equal-dollar allocations over all Swing assets in that market, fractional units, entry fee/slippage only, no rebalancing, no dividends/interest modeled separately, and no liquidation at the end. Cash has no return. No BTC Macro or combined market return. Saved research prices are not broker fills; comparisons are descriptive, not investable benchmarks or statistical validation.")
 
 
+# Phase 11 Step 47 — durable virtual checkpoint progression diagnostics.
+HEALTH47_STATE="_alpaca_virtual_checkpoint_health"
+HEALTH47_CAPTURE_REVIEW=timedelta(hours=2)
+
+
+def health47_hours(delta):
+    return round(delta.total_seconds()/3600,2)
+
+
+def health47_archive_summary(archive):
+    """Audit the saved chain before interpreting its exact next cursor."""
+    market=archive["market"];audit=audit45_reconcile(archive);count=archive["count"]
+    latest=audit["rows"][-1] if count else None
+    return dict(market=market,count=count,anchor=archive["anchor"],cursor=archive["cursor"],
+        audit=audit["status"],remaining=DURABLE43_LIMIT-count,
+        last_capture=latest["captured"] if latest else None,
+        last_eval=latest["latest_eval"] if latest else None,
+        last_lag=health47_hours(latest["captured"]-latest["latest_eval"]) if latest else None,
+        ready=None,ready_since=None,ready_age=None,source_count=None,evaluated=None,
+        expected=len(REPLAY42_ASSETS[market]),next_complete=None,policy_eligible=None,
+        members=[],after_ready=None,after_reason=None)
+
+
+def health47_market(archive,current,read_asof,summary=None):
+    """Diagnose only the exact next durable cursor and its eligible prefix.
+
+    Source states are Step39's own read-cutoff classifications. The oldest
+    unsaved complete target's latest evaluation save stamp starts a *review*
+    age, not a measured scheduler queue delay or proved execution deadline.
+    """
+    market=archive["market"];assets=REPLAY42_ASSETS[market]
+    q=health47_archive_summary(archive) if summary is None else summary
+    def status(code,reason,**extra):return {**q,**extra,"status":code,"reason":reason}
+    if archive["anchor"] is None:
+        return status("ANCHOR REQUIRED","Step 44 may advance existing manually initialized anchors only.")
+    if archive["count"]>=DURABLE43_LIMIT:
+        return status("CAPACITY REVIEW","The existing durable archive capacity is reached; no new checkpoints can be appended.")
+    if current is None:
+        return status("SOURCE UNAVAILABLE","Saved history retained; current Step 39 evidence could not be verified.")
+    meta=next(x for x in current["markets"] if x["market"]==market)
+    if market!="Crypto" and meta["calendar"]!="VERIFIED":
+        return status("BLOCKED","Current market calendar evidence is not verified.")
+    cursor=archive["cursor"]
+    groups=[x for x in current["groups"] if x["market"]==market and x["open"]==cursor]
+    if len(groups)!=1:
+        return status("BLOCKED","Exact next original target is outside or absent from the bounded source window. No restart or gap skipping.")
+    group=groups[0];opened=group["opened"]
+    # Step39 Crypto contains BTC Macro plus four Swing assets. Match the
+    # exact Step43 universe for ALL diagnostic and proposal coverage/timing.
+    # A separate BTC evaluation is neither a missing Swing member nor a
+    # contributor to the Swing checkpoint readiness timestamp.
+    market_items=[x for x in current["items"] if x["market"]==market and x["asset"] in assets]
+    items=[x for x in market_items if x["target"]==cursor]
+    by={x["asset"]:x for x in items}
+    if len(by)!=len(items) or not set(by)<=set(assets):
+        raise ValueError("Duplicate or unexpected next-target evidence")
+    # Report the exact asset evidence only for the cursor; do not infer any
+    # missing signal where Step39 has not established an opened known target.
+    members=[]
+    for asset in assets:
+        x=by.get(asset)
+        if x is None:
+            members.append(dict(asset=asset,state=group["states"][asset],issued=None,complete=None,eligible=None,stamp=None))
+            continue
+        e=x["evaluation"]
+        state=x["status"]
+        if x["issued"]+timedelta(seconds=30)>=cursor:state="LATE SIGNAL"
+        elif x["calendar_mismatch"]:state="CALENDAR MISMATCH"
+        members.append(dict(asset=asset,state=state,issued=x["issued"],complete=x["complete"],
+            eligible=x["eligible"],stamp=e["stamp"] if e is not None else None))
+    q={**q,"source_count":len(by),"evaluated":sum(x["status"]=="EVALUATED" and x["evaluation"] is not None for x in by.values()),
+        "members":members}
+    if len(by)==len(assets) and len({x["complete"] for x in by.values()})==1:
+        q["next_complete"]=next(iter(by.values()))["complete"]
+    if len(by)==len(assets) and len({x["eligible"] for x in by.values()})==1:
+        q["policy_eligible"]=next(iter(by.values()))["eligible"]
+    if not opened:
+        return status("WAIT TARGET","Exact next original target has not opened.",ready=0)
+
+    # Use the authoritative Step43 preview rules, including exact all-asset
+    # boundary opens, calendar, whole batch, immutable prefix and capacity.
+    p=durable43_prepare(archive,current);targets=p["targets"]
+    if p["can_save"] and targets:
+        if targets[0]!=cursor:raise ValueError("Checkpoint proposal changed exact cursor")
+        stamps=[]
+        for target in targets:
+            rows=[x for x in market_items if x["target"]==target]
+            if (len(rows)!=len(assets) or {x["asset"] for x in rows}!=set(assets)
+                or any(x["status"]!="EVALUATED" or x["evaluation"] is None for x in rows)):
+                raise ValueError("Proposed checkpoint lacks full evaluation evidence")
+            stamp=max(x["evaluation"]["stamp"] for x in rows)
+            if stamp>read_asof:raise ValueError("Proposed evaluation after source read")
+            stamps.append(stamp)
+        # A batch has a start-to-end contiguous ordering, but evaluation
+        # arrival times can differ. Review age is the exact NEXT target only.
+        ready_since=stamps[0];age=read_asof-ready_since
+        stopped=next((x for x in p["preview"]["rows"] if x["status"]=="STOPPED"),None)
+        return status("CAPTURE REVIEW DUE" if age>=HEALTH47_CAPTURE_REVIEW else "READY TO CAPTURE",
+            "An exact contiguous prefix is eligible but was not yet in the verified durable archive. Check Step 44 workflow receipts if it persists.",
+            ready=len(targets),ready_since=ready_since,ready_age=health47_hours(age),
+            after_ready=stopped["target"] if stopped else None,after_reason=stopped["reason"] if stopped else None)
+    if targets:raise ValueError("Unconfirmable proposal targets")
+    q["ready"]=0
+    if p["status"]=="BLOCKED":
+        if "capacity review" in (p["reason"] or "").lower():
+            return status("CAPACITY REVIEW",p["reason"])
+        if any(x["state"]=="OVERDUE REVIEW" for x in members):
+            # Do not hide a stronger source/price block under the overdue label.
+            if len(by)==len(assets) and all(x["state"] in ("EVALUATED","AWAITING EVALUATION","OVERDUE REVIEW",
+                    "ENDPOINT PENDING","WAIT POLICY ELIGIBILITY") for x in members) and "overdue" in (p["reason"] or "").lower():
+                return status("EVALUATION REVIEW DUE",p["reason"])
+        return status("BLOCKED",p["reason"] or "Exact contiguous replay cannot advance.")
+    if p["status"]=="UNAVAILABLE":
+        return status("SOURCE UNAVAILABLE",p["reason"] or "Source unavailable.")
+    states={x["state"] for x in members}
+    if "OVERDUE REVIEW" in states:return status("EVALUATION REVIEW DUE","At least one exact evaluation is overdue under Step39's 24-hour diagnostic threshold.")
+    if "AWAITING EVALUATION" in states:return status("AWAITING EVALUATION","Completed eligible research evaluation has not been saved; not a checkpoint scheduler failure.")
+    if "WAIT POLICY ELIGIBILITY" in states:return status("WAIT WRITER POLICY","The endpoint has completed but the Step13 writer eligibility boundary has not arrived.")
+    if "ENDPOINT PENDING" in states:return status("WAIT ENDPOINT","At least one exact research endpoint bar is not yet complete.")
+    if p["status"]=="WAITING":return status("WAIT TARGET",p["reason"] or "Next exact target not yet open.")
+    return status("BLOCKED","Next target did not produce an eligible contiguous checkpoint; inspect exact source evidence.")
+
+
+def health47_load(credentials,db=None):
+    """Restore/audit both markets, THEN read Step39 once, THEN verify heads.
+
+    The extra first-page header read detects concurrent appends across the
+    non-atomic evidence read. If it changes, suppress pending/due claims and
+    request refresh; never try to capture or automatically retry a write.
+    """
+    if not journal_access(credentials):raise ValueError("Desk access expired")
+    started=datetime.now(timezone.utc);binding=account_binding(credentials)
+    ref=read_paper("journal_identity",*credentials)
+    if not isinstance(ref,str) or not JOURNAL_REF.fullmatch(ref):raise ValueError("Unknown paper account")
+    db=db if db is not None else Audit45ReadDB();archives={};reports={}
+    for market in REPLAY42_ASSETS:
+        if read_paper("journal_identity",*credentials)!=ref or not journal_access(credentials):
+            raise ValueError("Checkpoint health account or access changed")
+        try:archive=durable43_restore(db,ref,market)
+        except Exception:
+            reports[market]=dict(market=market,status="ARCHIVE UNAVAILABLE",reason="Step43 durable history could not be verified.",count=None)
+            continue
+        try:
+            summary=health47_archive_summary(archive)
+        except Exception:
+            reports[market]=dict(market=market,status="AUDIT BLOCKED",reason="Step45 accounting did not reconcile saved history.",count=archive["count"])
+            continue
+        archives[market]=(archive,summary)
+    source=None
+    try:source=fwd39_load(credentials)
+    except Exception:pass
+    if source is not None:
+        if (source["ref"]!=ref or source["binding"]!=binding or
+            not risk_snapshot_fresh(source["started"],source["finished"],datetime.now(timezone.utc))):
+            raise ValueError("Current checkpoint source scope or read changed")
+        current=source["report"];asof=source["finished"]
+    else:current=None;asof=datetime.now(timezone.utc)
+    for market,(archive,summary) in archives.items():
+        try:
+            # No second reconstruction, just validate header/count and anchor
+            # against the saved state already audited before the source read.
+            head=durable43_page(db.read_page(ref,market,0),ref,market,0,datetime.now(timezone.utc))
+            if (head["count"],head["anchor"],head["saved"],head["earliest"])!=(archive["count"],archive["anchor"],archive["anchor_saved"],archive["earliest"]):
+                reports[market]=dict(market=market,status="REFRESH REQUIRED",reason="Archive changed during the non-atomic read; no capture age inferred.",count=None)
+                continue
+        except Exception:
+            reports[market]=dict(market=market,status="ARCHIVE UNAVAILABLE",reason="Archive header recheck could not be verified.",count=None)
+            continue
+        try:reports[market]=health47_market(archive,current,asof,summary)
+        except Exception:
+            reports[market]={**summary,"status":"BLOCKED","reason":"Exact next-target evidence or checkpoint proposal inconsistent."}
+    if read_paper("journal_identity",*credentials)!=ref or not journal_access(credentials) or account_binding(credentials)!=binding:
+        raise ValueError("Checkpoint health account or access changed")
+    finished=datetime.now(timezone.utc)
+    if not risk_snapshot_fresh(started,finished,finished):raise ValueError("Checkpoint health review expired")
+    return dict(binding=binding,ref=ref,started=started,finished=finished,source_asof=asof if source is not None else None,
+        markets=[reports[market] for market in REPLAY42_ASSETS])
+
+
+def show_virtual_checkpoint_health(credentials):
+    with st.expander("Step 47 · Durable checkpoint collection health (READ ONLY)",expanded=False):
+        st.caption("Diagnoses the next exact original target for each manually anchored virtual portfolio, after a Step45 audit of saved history. Uses Step39 source states and Step43 admission rules; no job launch, checkpoint write or broker mutation.")
+        if st.button("Load / refresh checkpoint collection health",key="health47_load",use_container_width=True):
+            st.session_state.pop(HEALTH47_STATE,None)
+            try:
+                with st.spinner("Auditing saved history and checking the exact next checkpoint evidence…"):
+                    st.session_state[HEALTH47_STATE]=health47_load(credentials)
+            except Exception:st.error("Checkpoint health unavailable. Refresh authorized access and retry; no writes attempted.")
+        h=st.session_state.get(HEALTH47_STATE)
+        if (not isinstance(h,dict) or h.get("binding")!=account_binding(credentials) or not journal_access(credentials)
+            or not risk_snapshot_fresh(h.get("started"),h.get("finished"),datetime.now(timezone.utc))):
+            st.session_state.pop(HEALTH47_STATE,None);st.info("Load the checkpoint health review. No background requests.");return
+        markets=h["markets"];cols=st.columns(3)
+        for i,q in enumerate(markets):
+            status=q["status"]
+            tone=BLUE if status=="READY TO CAPTURE" else RED if status in ("CAPTURE REVIEW DUE","BLOCKED","AUDIT BLOCKED",
+                "ARCHIVE UNAVAILABLE","SOURCE UNAVAILABLE","CAPACITY REVIEW","EVALUATION REVIEW DUE") else AMBER
+            detail=f"{q['count']} saved · {q['ready']} eligible unsaved intervals" if q.get("ready") is not None else q["reason"]
+            card(cols[i],q["market"]+" collection",status,tone,detail)
+        card(cols[2],"Strategy execution","DISABLED",RED,"Research-only; no strategy order route")
+        stamp=lambda v:history27_display_time(v,True)
+        st.caption(f"Read {stamp(h['started'])} – {stamp(h['finished'])}; source read finished {stamp(h['source_asof'])}. "
+            "Separate non-atomic reads, archive header rechecked; five-minute expiry. Later changes are not observed until refresh.")
+        analytics_table([{"Market":q["market"],"Saved audit":q.get("audit"),"Saved intervals":q.get("count"),
+            "Next original target (LA)":stamp(q.get("cursor")),"Eligible unsaved prefix":q.get("ready"),
+            "Remaining capacity":q.get("remaining"),"Collection":q["status"],"Detail":q["reason"]} for q in markets])
+        market=st.selectbox("Inspect exact next checkpoint",list(REPLAY42_ASSETS),key="health47_market")
+        q=next(x for x in markets if x["market"]==market)
+        st.markdown("**Progression and review timing**")
+        analytics_table([{"Evidence / diagnostic":"Next original target", "Value":stamp(q.get("cursor"))},
+            {"Evidence / diagnostic":"Endpoint bar completes", "Value":stamp(q.get("next_complete"))},
+            {"Evidence / diagnostic":"Step 13 writer eligible", "Value":stamp(q.get("policy_eligible"))},
+            {"Evidence / diagnostic":"Next target all evaluations saved (only if append eligible)", "Value":stamp(q.get("ready_since"))},
+            {"Evidence / diagnostic":"Eligible unsaved next-target age (hours)", "Value":q.get("ready_age")},
+            {"Evidence / diagnostic":"Last saved checkpoint capture", "Value":stamp(q.get("last_capture"))},
+            {"Evidence / diagnostic":"Last saved checkpoint latest evaluation", "Value":stamp(q.get("last_eval"))},
+            {"Evidence / diagnostic":"Latest evaluation-to-checkpoint elapsed hours", "Value":q.get("last_lag")}])
+        if q.get("members"):
+            st.markdown("**Exact next-target evidence**")
+            st.caption(f"{q['source_count']} / {q['expected']} original sources · {q['evaluated']} / {q['expected']} eligible saved evaluations.")
+            analytics_table([{"Asset":x["asset"],"Source / evaluation state":x["state"],"Original issue (LA)":stamp(x["issued"]),
+                "Endpoint completes (LA)":stamp(x["complete"]),"Writer eligible (LA)":stamp(x["eligible"]),
+                "Evaluation saved (LA)":stamp(x["stamp"])} for x in q["members"]])
+        if q.get("after_ready"):
+            st.info(f"After the eligible contiguous prefix, replay stops at {stamp(q['after_ready'])}: {q['after_reason']}")
+        if q["status"]=="CAPTURE REVIEW DUE":
+            st.warning("Review Step 44 GitHub Actions receipts and the external cron history; this is not proof of a failed job.")
+        elif q["status"]=="EVALUATION REVIEW DUE":
+            st.warning("Review the existing Step 13 writer / Step 39 collection diagnostics before treating this as a checkpoint issue.")
+        st.warning("The two-hour eligible checkpoint review threshold is an operator diagnostic, not a scheduler SLA; Step39 separately applies its 24-hour eligible-evaluation review threshold. The latest evaluation save time is not a measured queue delay or proof of when a scheduler could see it. Checkpoint identity and capture time cannot distinguish manual from automated writes. No historical observations inferred or backfilled; no execution authority.")
+
+
 def show_snapshot(snapshot, credentials=None):
     account = snapshot["account"]
     currency = text(account.get("currency"), "")
@@ -11366,6 +11600,7 @@ def show_snapshot(snapshot, credentials=None):
         show_durable_virtual_portfolio(credentials)
         show_virtual_accounting_audit(credentials)
         show_virtual_portfolio_comparison(credentials)
+        show_virtual_checkpoint_health(credentials)
         show_portfolio_analytics(credentials)
         show_order_preview(credentials)
         show_order_status_lookup(credentials)
@@ -11497,6 +11732,7 @@ def main():
         st.session_state.pop(DURABLE43_STATE, None)
         st.session_state.pop(AUDIT45_STATE, None)
         st.session_state.pop(COMP46_STATE, None)
+        st.session_state.pop(HEALTH47_STATE, None)
         # Refresh consumes a prepared draft; new preview required.
         st.session_state.pop(DRAFT_STATE, None)
         # Never leave an earlier snapshot visible as though it were the latest one.
