@@ -1,4 +1,4 @@
-"""Phase 11 Steps 6–36 — paper trading desk with optional manual paper LIMIT orders.
+"""Phase 11 Steps 6–38 — paper trading desk with optional manual paper LIMIT orders.
 
 GET-only by default; separately gated POST routes to the fixed PAPER origin.
 No live orders, cancellations or automated submissions. Step 16 explicitly saves
@@ -21,6 +21,8 @@ Step 33 charts descriptive paired history using complete same-market evidence.
 Step 34 attributes mean paired excess and checks date sensitivity without execution.
 Step 35 reviews explicit operational and forward-evidence collection milestones.
 Step 36 diagnoses retained monitoring gaps and actual slot timing without writes.
+Step 37 changes the external monitor scheduler and same-hour recovery (separate runner/workflow).
+Step 38 reviews bounded post-change stabilization evidence without writes.
 Snapshots are session-local. Keep the app private and use a separate desk passphrase.
 """
 from __future__ import annotations
@@ -287,6 +289,7 @@ def clear_desk():
     st.session_state.pop(SCORE34_STATE, None)
     st.session_state.pop(ACCEPT35_STATE, None)
     st.session_state.pop(MON36_STATE, None)
+    st.session_state.pop(STAB38_STATE, None)
 
 
 def fingerprint(access_token):
@@ -9442,6 +9445,172 @@ def show_monitor_diagnostics(credentials):
         st.warning("This is evidence coverage, not GitHub Actions or cron uptime, trigger attribution, or proof of successful order execution. Missing slots are never backfilled. Check scheduler/job logs separately before changing the schedule. No orders, strategy ownership or execution authority.")
 
 
+# Phase 11 Step 38 — post-Step-37 recorded-evidence stabilization.
+STAB38_STATE="_alpaca_monitor_stabilization"
+STAB38_START=datetime(2026,12,24,23,0,tzinfo=timezone.utc)
+STAB38_REQUIRED=48
+STAB38_READ_HOURS=168
+
+
+def stab38_counts(rows):
+    """Count complete rows only, preserving unknown evidence and gate blocks."""
+    if any(not x["completed"] for x in rows):raise ValueError("Open hour in completed window")
+    saved=[x["evidence"] for x in rows if x["state"]=="RECORDED"]
+    missing=sum(x["state"]=="MISSING RECORD" for x in rows)
+    outside=sum(x["state"]=="OUTSIDE RETAINED SPAN" for x in rows)
+    if len(saved)+missing+outside!=len(rows):raise ValueError("Invalid stabilization coverage")
+    return dict(elapsed=len(rows),saved=len(saved),missing=missing,outside=outside,
+        context=sum(e["context"] is True for e in saved),
+        source_blocks=sum(e["source"] is False for e in saved),
+        other_blocks=sum(x["recorded"]=="OTHER GATE BLOCK" for x in rows),
+        early=sum(e["offset"]<13*60 for e in saved),
+        primary_window=sum(13*60<=e["offset"]<37*60 for e in saved),
+        fallback_window=sum(e["offset"]>=37*60 for e in saved))
+
+
+def stab38_load(credentials):
+    """Existing Step 36 bounded read; flags checked at both observed boundaries."""
+    flags_start=fill_audit_flags_off()
+    h=mon36_load(credentials,STAB38_READ_HOURS)
+    flags_end=fill_audit_flags_off()
+    if not journal_access(credentials):raise ValueError("Desk access expired")
+    return {**h,"flags_off":flags_start is True and flags_end is True}
+
+
+def stab38_report(h,now,flags_now):
+    """A rolling 48 *completed* post-cutover UTC-hour review.
+
+    The boundary is a chosen review start, not provider-verified deployment time.
+    Coverage never implies trigger identity, uptime, source availability, returns,
+    or permission to trade. Use only the validated Step 36 timeline.
+    """
+    if (not isinstance(h,dict) or h.get("hours")!=STAB38_READ_HOURS
+        or type(h.get("flags_off")) is not bool or type(flags_now) is not bool
+        or not risk_snapshot_fresh(h.get("started"),h.get("finished"),now)):
+        raise ValueError("Invalid or expired stabilization read")
+    r=h["report"]
+    if (r["hours"]!=STAB38_READ_HOURS or not prep_current_time(r["asof"],now,timedelta(minutes=5))
+        or r["current"]!=now.astimezone(timezone.utc).replace(minute=0,second=0,microsecond=0)):
+        raise ValueError("Reload after UTC hour rollover")
+    hour=r["current"];floor=hour-timedelta(hours=STAB38_READ_HOURS-1);timeline=r["timeline"]
+    if (r["floor"]!=floor or len(timeline)!=STAB38_READ_HOURS or
+        any(x["slot"]!=floor+timedelta(hours=i) or x["completed"]!=(i<STAB38_READ_HOURS-1)
+            for i,x in enumerate(timeline))):
+        raise ValueError("Invalid stabilization timeline")
+    # No credit for pre-change observations or the current, unfinished hour.
+    elapsed=max(0,int((hour-STAB38_START).total_seconds()//3600))
+    start=max(STAB38_START,hour-timedelta(hours=STAB38_REQUIRED))
+    complete=[x for x in timeline if x["completed"] and x["slot"]>=STAB38_START]
+    select=[x for x in complete if x["slot"]>=start]
+    q=stab38_counts(select);retained=stab38_counts(complete)
+    if q["elapsed"]!=min(elapsed,STAB38_REQUIRED):raise ValueError("Incomplete stabilization window")
+    # Capture recency includes a real current-hour record, but not a pre-change record.
+    post=[x["evidence"] for x in timeline if x["slot"]>=STAB38_START and x["state"]=="RECORDED"]
+    latest=post[-1]["observed"] if post else None
+    age=max(0.0,(now-latest).total_seconds()/60) if latest is not None else None
+    stale=age is not None and age>ACCEPT35_LATEST_MIN
+    missing_recent=q["missing"]>0
+    unknown_recent=q["outside"]>0
+    coverage=("BLOCKED" if missing_recent or stale else "INCOMPLETE" if unknown_recent else
+              "VERIFIED" if q["saved"]==STAB38_REQUIRED and age is not None else "COLLECTING")
+    context_blocks=q["saved"]-q["context"]
+    context=("BLOCKED" if context_blocks else "VERIFIED" if q["context"]==STAB38_REQUIRED else "COLLECTING")
+    flags=h["flags_off"] and flags_now
+    status=("BLOCKED" if not flags or coverage=="BLOCKED" or context=="BLOCKED" else
+            "INCOMPLETE" if coverage=="INCOMPLETE" else
+            "EVIDENCE MET" if coverage=="VERIFIED" and context=="VERIFIED" else "COLLECTING")
+    streak=0
+    for x in reversed(complete):
+        if x["state"]!="RECORDED":break
+        streak+=1
+    current=timeline[-1]
+    first_end=STAB38_START+timedelta(hours=STAB38_REQUIRED)
+    initial=None
+    if floor<=STAB38_START:
+        first=[x for x in complete if x["slot"]<first_end]
+        initial=stab38_counts(first)
+        if initial["elapsed"]!=min(elapsed,STAB38_REQUIRED):raise ValueError("Incomplete initial window")
+    return dict(status=status,coverage=coverage,context=context,flags=flags,window=q,
+        retained=retained,elapsed=elapsed,start=start,end=hour,asof=r["asof"],
+        latest=latest,age=age,stale=stale,streak=streak,initial=initial,first_end=first_end,
+        current_saved=current["slot"]>=STAB38_START and current["state"]=="RECORDED",
+        exceptions=[x for x in select if x["state"]!="RECORDED" or x["recorded"]!="CHECKS RECORDED"],
+        retention_unknown=max(0,elapsed-len(complete)))
+
+
+def show_monitor_stabilization(credentials):
+    with st.expander("Step 38 · Post-change monitoring stabilization (REVIEW ONLY)",expanded=False):
+        st.caption("Engineering evidence review for the Step 37 scheduling change, based only on existing recorded hourly observations. "
+            "Primary :13 / fallback :37 are intended trigger times, not measured scheduler events. No new records or trading routes.")
+        if st.button("Load / refresh stabilization evidence",use_container_width=True,key="stab38_load"):
+            st.session_state.pop(STAB38_STATE,None)
+            try:
+                with st.spinner("Reading bounded post-change monitoring evidence…"):
+                    st.session_state[STAB38_STATE]=stab38_load(credentials)
+            except Exception:st.error("Stabilization evidence unavailable or account access changed. No writes attempted.")
+        h=st.session_state.get(STAB38_STATE);now=datetime.now(timezone.utc)
+        if (not isinstance(h,dict) or h.get("binding")!=account_binding(credentials)
+            or not journal_access(credentials) or not risk_snapshot_fresh(h.get("started"),h.get("finished"),now)):
+            st.session_state.pop(STAB38_STATE,None);st.info("Load a fresh review. No background requests.");return
+        try:r=stab38_report(h,now,fill_audit_flags_off())
+        except Exception:
+            st.session_state.pop(STAB38_STATE,None)
+            st.error("Evidence expired or inconsistent (including an hour rollover). Reload to verify.");return
+        q=r["window"];a,b,c,d=st.columns(4)
+        color=lambda status:GREEN if status in ("VERIFIED","EVIDENCE MET") else RED if status=="BLOCKED" else AMBER
+        card(a,"Post-change evidence",r["status"],color(r["status"]),"48 completed hours + verified context + OFF flags")
+        card(b,"Recorded review hours",f"{q['saved']} / {STAB38_REQUIRED}",color(r["coverage"]),
+            f"{q['elapsed']} completed hours eligible in rolling review")
+        card(c,"Consecutive saved hours",str(r["streak"]),GREEN if r["streak"]>=STAB38_REQUIRED else BLUE,
+            "Latest completed post-change run · bounded 7-day read")
+        age=f"{r['age']:.1f} min" if r["age"] is not None else "—"
+        card(d,"Latest post-change capture age",age,RED if r["stale"] else GREEN if r["age"] is not None else GRAY,
+            "Recency limit 90 minutes · current-hour capture eligible for age only")
+        st.caption(f"Review start: {history27_display_time(STAB38_START,True)} ({history27_display_time(STAB38_START)}). "
+            "First full hour after Step 37 setup; chosen boundary, not verified scheduler start. Earlier manual tests never count. "
+            f"First 48-hour window can complete at {history27_display_time(r['first_end'],True)}.")
+        st.caption(f"Server read {history27_display_time(r['asof'],True)}. Current hour is excluded from completed-hour counts. "
+            f"Current post-change hour saved: {'yes' if r['current_saved'] else 'not evidenced'}. "
+            f"{r['elapsed']} hours elapsed since review start; older hours outside the bounded read: {r['retention_unknown']}.")
+        if q["elapsed"]:
+            st.markdown("**Rolling review window · latest eligible completed hours**")
+            st.caption(f"{history27_display_time(r['start'],True)} to {history27_display_time(r['end'],True)} (end exclusive).")
+        else:st.info("Waiting for the first full post-change hour to complete. Earlier evidence is excluded.")
+        analytics_table([
+            {"Check":"Recorded coverage","Status":r["coverage"],"Evidence":f"{q['saved']} / {q['elapsed']} elapsed; {q['missing']} missing inside span; {q['outside']} outside known span"},
+            {"Check":"Recorded account / safety context","Status":r["context"],"Evidence":f"{q['context']} / {q['saved']} saved completed hours verified"},
+            {"Check":"Paper execution flags at observed checks","Status":"VERIFIED" if r["flags"] else "BLOCKED","Evidence":"Both explicitly OFF at read boundaries and interaction" if r["flags"] else "Both flags not confirmed OFF"},
+            {"Check":"Recorded research source gates","Status":"OBSERVED","Evidence":f"{q['source_blocks']} / {q['saved']} saved hours blocked; not scheduler gaps"},
+            {"Check":"Other recorded gate blocks","Status":"OBSERVED","Evidence":f"{q['other_blocks']} saved hours with other gate blocks; no execution authority"},
+        ])
+        first=r["initial"];ret=r["retained"]
+        st.markdown("**Initial versus continuing evidence**")
+        analytics_table([
+            {"Window":"First 48 hours after change","Completed":first["elapsed"] if first else None,
+             "Saved":first["saved"] if first else None,"Missing":first["missing"] if first else None,
+             "Outside known span":first["outside"] if first else None,
+             "Note":"Initial window no longer fully readable" if first is None else "Fixed initial window; does not slide"},
+            {"Window":"Post-change hours within 7-day read","Completed":ret["elapsed"],"Saved":ret["saved"],"Missing":ret["missing"],
+             "Outside known span":ret["outside"],"Note":"Bounded history; not all-time coverage"},
+        ])
+        st.markdown("**Saved capture timing · rolling review**")
+        a,b,c=st.columns(3)
+        card(a,"Before :13",str(q["early"]),GRAY,"Could include manual runs")
+        card(b,":13 to before :37",str(q["primary_window"]),BLUE,"Observed offset, not primary proof")
+        card(c,":37 or later",str(q["fallback_window"]),AMBER,"Observed offset, not backup proof")
+        if r["exceptions"]:
+            with st.expander("Review missing, unknown or blocked hours",expanded=False):
+                analytics_table([{"Slot (LA)":history27_display_time(x["slot"],True),
+                    "Slot UTC":history27_display_time(x["slot"]),"Record":x["state"],
+                    "Recorded check":x["recorded"] or "—",
+                    "Within slot":mon36_offset(x["evidence"]["offset"]) if x["evidence"] else "—",
+                    "Blocked gates":" / ".join(x["evidence"]["gates"]) if x["evidence"] else "—"} for x in reversed(r["exceptions"])])
+        st.warning("Passing means 48 recent completed post-change hours recorded with verified context and fresh evidence at the observed review checks only. "
+            "It does not prove primary/backup trigger attribution, scheduler uptime, strategy profitability, forward sample sufficiency, ownership or execution permission. "
+            "No backfill, database writes, orders, or changes to Step 35 acceptance criteria.")
+
+
+
 def show_snapshot(snapshot, credentials=None):
     account = snapshot["account"]
     currency = text(account.get("currency"), "")
@@ -9503,6 +9672,7 @@ def show_snapshot(snapshot, credentials=None):
         show_strategy_attribution_scorecard(credentials)
         show_forward_acceptance_review(credentials)
         show_monitor_diagnostics(credentials)
+        show_monitor_stabilization(credentials)
         show_portfolio_analytics(credentials)
         show_order_preview(credentials)
         show_order_status_lookup(credentials)
@@ -9626,6 +9796,7 @@ def main():
         st.session_state.pop(SCORE34_STATE, None)
         st.session_state.pop(ACCEPT35_STATE, None)
         st.session_state.pop(MON36_STATE, None)
+        st.session_state.pop(STAB38_STATE, None)
         # Refresh consumes a prepared draft; new preview required.
         st.session_state.pop(DRAFT_STATE, None)
         # Never leave an earlier snapshot visible as though it were the latest one.
