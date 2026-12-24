@@ -1,4 +1,4 @@
-"""Phase 11 Steps 6–45 — paper trading desk with optional manual paper LIMIT orders.
+"""Phase 11 Steps 6–46 — paper trading desk with optional manual paper LIMIT orders.
 
 GET-only by default; separately gated POST routes to the fixed PAPER origin.
 No live orders, cancellations or automated submissions. Step 16 explicitly saves
@@ -30,6 +30,7 @@ Step 42 replays bounded immutable Swing signals and aligned endpoint marks in is
 Step 43 explicitly saves confirmed virtual source checkpoints and reconstructs durable fictional portfolios.
 Step 44 allows the separately enabled scheduled monitor to advance existing virtual anchors only.
 Step 45 independently reconciles saved virtual evidence and arithmetic without writes.
+Step 46 compares audited continuous virtual history to aligned passive and cash baselines.
 Snapshots are session-local. Except for explicit virtual checkpoint writes, the Step 43 review is read-only. Keep the app private and use a separate desk passphrase.
 """
 from __future__ import annotations
@@ -303,6 +304,7 @@ def clear_desk():
     st.session_state.pop(REPLAY42_STATE, None)
     st.session_state.pop(DURABLE43_STATE, None)
     st.session_state.pop(AUDIT45_STATE, None)
+    st.session_state.pop(COMP46_STATE, None)
 
 
 def fingerprint(access_token):
@@ -11116,6 +11118,185 @@ def show_virtual_accounting_audit(credentials):
         st.warning("Reconciliation is an arithmetic and saved-source consistency check of the Step 42 model, not evidence of actual fills, independently verified market prices, statistical edge or execution readiness. Capture time alone does not identify an automated versus manual write.")
 
 
+# Phase 11 Step 46 — audited continuous virtual performance comparison.
+COMP46_STATE="_alpaca_durable_virtual_comparison"
+
+
+def compare46_market(archive):
+    """Compare the exact durable, audited path to fixed same-market benchmarks.
+
+    Passive takes fractional equal-dollar lots at the FIRST original saved
+    target, incurs the same entry-side costs, then never rebalances or sells.
+    Cash remains unchanged. No prediction or later price influences allocation.
+    All three are marked at identical saved endpoints, not at current quotes.
+    """
+    market=archive["market"];assets=REPLAY42_ASSETS[market]
+    audit=audit45_reconcile(archive)
+    count=audit["count"]
+    if audit["status"]!="RECONCILED":
+        return dict(market=market,status=audit["status"],reason=audit["reason"],count=count,
+            entries=None,exits=None,points=[],holdings=[])
+    r=archive["result"];items=archive["report"]["items"];checkpoints=archive["checkpoints"]
+    # Audit and comparison must consume the SAME complete reconstructed history,
+    # not a previously cached audit from another time/account.
+    if (count<1 or audit["checked"]!=count or len(audit["rows"])!=count
+        or len(checkpoints)!=count or len(r["points"])!=count+1 or len(items)!=count*len(assets)):
+        raise ValueError("Aligned comparison lacks audited saved evidence")
+    by={(x["target"],x["asset"]):x for x in items}
+    if len(by)!=len(items):raise ValueError("Duplicate comparison source")
+    with localcontext() as ctx:
+        ctx.prec=60
+        initial=Decimal("1500");zero=Decimal(0);one=Decimal(1);hundred=Decimal(100)
+        budget=initial/len(assets)
+        fee,slip=(Decimal(".0025"),Decimal(".001")) if market=="Crypto" else (Decimal(".001"),Decimal(".0005"))
+        anchor=archive["anchor"];first=checkpoints[0]["target"]
+        if anchor!=first:raise ValueError("Comparison anchor mismatch")
+        # Fractional equal dollar allocations over the entire fixed Swing
+        # universe. A rational budget may repeat (9 equity assets); keep high
+        # precision rather than cent-rounding or silently excluding a member.
+        prices={a:by[(first,a)]["evaluation"]["start"] for a in assets}
+        if any(not isinstance(p,Decimal) or not p.is_finite() or p<=zero for p in prices.values()):
+            raise ValueError("Invalid passive start price")
+        quantities={a:budget/(prices[a]*(one+slip)*(one+fee)) for a in assets}
+        raw=sum((quantities[a]*prices[a] for a in assets),zero)
+        passive_cost=initial-raw  # entry-only total adverse slippage + commission
+        if passive_cost<zero or not audit45_match(raw*(one+slip)*(one+fee),initial):
+            raise ValueError("Passive starting capital does not reconcile")
+        points=[dict(stamp=anchor,strategy=initial,passive=initial,cash=initial,strategy_ret=zero,
+            passive_ret=zero,gap=zero,strategy_dd=zero,passive_dd=zero)]
+        strat_peak=passive_peak=initial;strat_worst=passive_worst=zero;last=anchor;last_prices=prices
+        for i,cp in enumerate(checkpoints):
+            target,end=cp["target"],cp["end"]
+            ap=audit["rows"][i];rp=r["points"][i+1]
+            if (target!=last or ap["target"]!=target or ap["end"]!=end or rp["stamp"]!=end
+                or not audit45_match(ap["equity"],rp["equity"])):
+                raise ValueError("Comparison endpoints not aligned")
+            starts={a:by[(target,a)]["evaluation"]["start"] for a in assets}
+            if starts!=last_prices:raise ValueError("Comparison price boundary mismatch")
+            end_prices={a:by[(target,a)]["evaluation"]["end"] for a in assets}
+            if any(not p.is_finite() or p<=zero for p in end_prices.values()):
+                raise ValueError("Invalid passive endpoint price")
+            passive=sum((quantities[a]*end_prices[a] for a in assets),zero)
+            strategy=ap["equity"]  # independently reconciled value
+            if strategy<=zero or passive<=zero:raise ValueError("Invalid comparison endpoint equity")
+            strat_peak=max(strat_peak,strategy);passive_peak=max(passive_peak,passive)
+            strat_worst=min(strat_worst,(strategy/strat_peak-one)*hundred)
+            passive_worst=min(passive_worst,(passive/passive_peak-one)*hundred)
+            # Signed percentage-point gap uses common fixed initial capital,
+            # not the ratio of strategy return to a possibly zero baseline.
+            sr=(strategy/initial-one)*hundred;pr=(passive/initial-one)*hundred
+            points.append(dict(stamp=end,strategy=strategy,passive=passive,cash=initial,
+                strategy_ret=sr,passive_ret=pr,gap=sr-pr,strategy_dd=strat_worst,passive_dd=passive_worst))
+            last=end;last_prices=end_prices
+        if last!=audit["last"] or not audit45_match(strat_worst,audit["drawdown"]):
+            raise ValueError("Comparison end or drawdown differs from audit")
+        holdings=[dict(asset=a,budget=budget,start=prices[a],mark=last_prices[a],qty=quantities[a],
+            value=quantities[a]*last_prices[a]) for a in assets]
+        if not audit45_match(sum((x["value"] for x in holdings),zero),points[-1]["passive"]):
+            raise ValueError("Passive ending holdings do not reconcile")
+        return dict(market=market,status="ALIGNED",reason="All saved intervals audited; identical mark endpoints.",
+            count=count,entries=audit["entries"],exits=audit["exits"],anchor=anchor,last=last,
+            latest_capture=audit["latest_capture"],points=points,holdings=holdings,passive_cost=passive_cost,
+            strategy_cost=audit["drag"],strategy_open_value=audit["market_value"])
+
+
+def compare46_load(credentials,db=None):
+    """Market-isolated on-demand read, using the restricted Step45 RPC adapter."""
+    if not journal_access(credentials):raise ValueError("Desk access expired")
+    started=datetime.now(timezone.utc);binding=account_binding(credentials)
+    ref=read_paper("journal_identity",*credentials)
+    if not isinstance(ref,str) or not JOURNAL_REF.fullmatch(ref):raise ValueError("Unknown paper account")
+    db=db if db is not None else Audit45ReadDB();markets=[]
+    for market in REPLAY42_ASSETS:
+        if read_paper("journal_identity",*credentials)!=ref or not journal_access(credentials):
+            raise ValueError("Comparison account or access changed")
+        try:archive=durable43_restore(db,ref,market)
+        except Exception:
+            markets.append(dict(market=market,status="BLOCKED",reason="Durable evidence unavailable or invalid.",count=None))
+            continue
+        try:
+            markets.append(compare46_market(archive))
+        except Audit45Mismatch as exc:
+            markets.append(dict(market=market,status="BLOCKED",reason="Accounting audit discrepancy: "+exc.code,count=archive["count"]))
+        except Exception:
+            markets.append(dict(market=market,status="BLOCKED",reason="Saved alignment or calculation could not be verified.",count=archive["count"]))
+    if read_paper("journal_identity",*credentials)!=ref or not journal_access(credentials) or account_binding(credentials)!=binding:
+        raise ValueError("Comparison account or access changed")
+    finished=datetime.now(timezone.utc)
+    if not risk_snapshot_fresh(started,finished,finished):raise ValueError("Comparison review expired")
+    return dict(binding=binding,ref=ref,started=started,finished=finished,markets=markets)
+
+
+def compare46_chart(q):
+    points=q["points"];fig=go.Figure()
+    for key,label,color,dash in (("strategy","Audited virtual strategy",BLUE,"solid"),
+                                  ("passive","Equal-weight passive hold",PURPLE,"solid"),
+                                  ("cash","Untouched cash",GRAY,"dot")):
+        fig.add_trace(go.Scatter(x=[x["stamp"] for x in points],y=[float(x[key]) for x in points],
+            name=label,mode="lines+markers" if key!="cash" else "lines",
+            line=dict(color=color,width=3 if key=="strategy" else 2,dash=dash),
+            hovertemplate="%{x}<br>Fictional equity $%{y:,.2f}<extra></extra>"))
+    fig.update_layout(height=340,margin=dict(l=8,r=8,t=35,b=35),legend=dict(orientation="h",y=1.13),
+        yaxis=dict(title="Fictional USD"),xaxis=dict(title="Common original UTC open / endpoint"),hovermode="x unified")
+    return fig
+
+
+def show_virtual_portfolio_comparison(credentials):
+    with st.expander("Step 46 · Audited virtual portfolio comparison (READ ONLY)",expanded=False):
+        st.caption("Continuous Step 43 virtual history versus equal-weight passive hold and untouched cash. All comparisons require a fresh Step 45 accounting reconciliation and identical saved Step 13 endpoints.")
+        if st.button("Load / refresh audited comparisons",key="comp46_load",use_container_width=True):
+            st.session_state.pop(COMP46_STATE,None)
+            try:
+                with st.spinner("Revalidating both durable ledgers and building aligned fictional benchmarks…"):
+                    st.session_state[COMP46_STATE]=compare46_load(credentials)
+            except Exception:st.error("Virtual comparison unavailable. Refresh authorized access and retry; no writes attempted.")
+        h=st.session_state.get(COMP46_STATE)
+        if (not isinstance(h,dict) or h.get("binding")!=account_binding(credentials) or not journal_access(credentials)
+            or not risk_snapshot_fresh(h.get("started"),h.get("finished"),datetime.now(timezone.utc))):
+            st.session_state.pop(COMP46_STATE,None);st.info("Load aligned saved comparisons. No background requests.");return
+        markets=h["markets"];cols=st.columns(3)
+        for i,q in enumerate(markets):
+            status=q["status"];detail=f"{q['count']} audited intervals · {q['entries']} entries / {q['exits']} exits" if status=="ALIGNED" else q["reason"]
+            card(cols[i],q["market"]+" comparison",status,GREEN if status=="ALIGNED" else RED if status=="BLOCKED" else AMBER,detail)
+        card(cols[2],"Strategy execution","DISABLED",RED,"Research-only; no order or ownership route")
+        st.caption(f"Read {history27_display_time(h['started'],True)} – {history27_display_time(h['finished'],True)}. Separate non-atomic market reads; five-minute expiry. Markets remain separate.")
+        market=st.selectbox("Inspect aligned virtual market",list(REPLAY42_ASSETS),key="comp46_market")
+        q=next(x for x in markets if x["market"]==market)
+        if q["status"]!="ALIGNED":
+            if q["status"]=="BLOCKED":st.error(q["reason"]+" No partial performance comparison.")
+            else:st.info("No completed audited interval. No strategy or benchmark return inferred.")
+            return
+        p=q["points"][-1]
+        a,b,c,d=st.columns(4)
+        card(a,"Audited strategy equity",dec_money(p["strategy"]),BLUE,f"{p['strategy_ret']:+.2f}% from anchor")
+        card(b,"Passive hold equity",dec_money(p["passive"]),PURPLE,f"{p['passive_ret']:+.2f}% from anchor")
+        card(c,"Untouched cash",dec_money(p["cash"]),GRAY,"0.00% · no interest modeled")
+        card(d,"Strategy minus passive",f"{p['gap']:+.2f} pp",GRAY,"Cumulative difference · descriptive only")
+        st.caption(f"Common original start {history27_display_time(q['anchor'],True)} · last saved endpoint {history27_display_time(q['last'],True)} · "
+            f"last checkpoint capture {history27_display_time(q['latest_capture'],True)}.")
+        if q["entries"]==0:
+            st.info("Virtual strategy has not made an entry. Any difference versus the passive benchmark describes cash versus market exposure, not demonstrated strategy effectiveness.")
+        st.plotly_chart(compare46_chart(q),use_container_width=True,key="comp46_curve")
+        a,b,c=st.columns(3)
+        card(a,"Strategy endpoint drawdown",f"{p['strategy_dd']:+.2f}%",GRAY,"Worst saved endpoint since anchor")
+        card(b,"Passive endpoint drawdown",f"{p['passive_dd']:+.2f}%",GRAY,"Same saved endpoints")
+        card(c,"Strategy minus cash",f"{p['strategy_ret']:+.2f} pp",GRAY,"Common fictional starting capital")
+        st.caption(f"Modeled strategy cost drag {dec_money(q['strategy_cost'])} · passive initial entry cost {dec_money(q['passive_cost'])}. "
+            "Both already reflected in their own equity; no forced terminal sale or unrealized exit cost.")
+        st.markdown("**Aligned endpoint history · latest 60 of all audited intervals**")
+        analytics_table([{"Endpoint (LA)":history27_display_time(x["stamp"],True),
+            "Strategy equity":dec_money(x["strategy"]),"Passive equity":dec_money(x["passive"]),"Cash":dec_money(x["cash"]),
+            "Strategy return (%)":f"{x['strategy_ret']:+.2f}","Passive return (%)":f"{x['passive_ret']:+.2f}",
+            "Difference (pp)":f"{x['gap']:+.2f}","Strategy worst drawdown (%)":f"{x['strategy_dd']:+.2f}",
+            "Passive worst drawdown (%)":f"{x['passive_dd']:+.2f}"}
+            for x in q["points"][1:][-60:][::-1]])
+        with st.expander("Inspect fixed passive benchmark membership",expanded=False):
+            analytics_table([{"Asset":x["asset"],"Initial fictional allocation":dec_money(x["budget"]),
+                "First research open":x["start"],"Fractional virtual units":x["qty"],"Last saved mark":x["mark"],
+                "Ending marked value":dec_money(x["value"])} for x in q["holdings"]])
+        st.warning("Each series starts with fictional $1,500 at the same original target. Passive uses fixed equal-dollar allocations over all Swing assets in that market, fractional units, entry fee/slippage only, no rebalancing, no dividends/interest modeled separately, and no liquidation at the end. Cash has no return. No BTC Macro or combined market return. Saved research prices are not broker fills; comparisons are descriptive, not investable benchmarks or statistical validation.")
+
+
 def show_snapshot(snapshot, credentials=None):
     account = snapshot["account"]
     currency = text(account.get("currency"), "")
@@ -11184,6 +11365,7 @@ def show_snapshot(snapshot, credentials=None):
         show_recorded_lifecycle_replay(credentials)
         show_durable_virtual_portfolio(credentials)
         show_virtual_accounting_audit(credentials)
+        show_virtual_portfolio_comparison(credentials)
         show_portfolio_analytics(credentials)
         show_order_preview(credentials)
         show_order_status_lookup(credentials)
@@ -11314,6 +11496,7 @@ def main():
         st.session_state.pop(REPLAY42_STATE, None)
         st.session_state.pop(DURABLE43_STATE, None)
         st.session_state.pop(AUDIT45_STATE, None)
+        st.session_state.pop(COMP46_STATE, None)
         # Refresh consumes a prepared draft; new preview required.
         st.session_state.pop(DRAFT_STATE, None)
         # Never leave an earlier snapshot visible as though it were the latest one.
