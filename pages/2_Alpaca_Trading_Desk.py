@@ -1,4 +1,4 @@
-"""Phase 11 Steps 6–33 — paper trading desk with optional manual paper LIMIT orders.
+"""Phase 11 Steps 6–34 — paper trading desk with optional manual paper LIMIT orders.
 
 GET-only by default; separately gated POST routes to the fixed PAPER origin.
 No live orders, cancellations or automated submissions. Step 16 explicitly saves
@@ -18,6 +18,7 @@ Step 30 replays first-saved same-target Swing cohorts with fictional costs; read
 Step 31 reads compact durable cohort membership and immutable outcomes.
 Step 32 compares archived Swing cohorts with same-target contemporary research peers.
 Step 33 charts descriptive paired history using complete same-market evidence.
+Step 34 attributes mean paired excess and checks date sensitivity without execution.
 Snapshots are session-local. Keep the app private and use a separate desk passphrase.
 """
 from __future__ import annotations
@@ -281,6 +282,7 @@ def clear_desk():
     st.session_state.pop(ARCHIVE31_STATE, None)
     st.session_state.pop(BENCH32_STATE, None)
     st.session_state.pop(PERF33_STATE, None)
+    st.session_state.pop(SCORE34_STATE, None)
 
 
 def fingerprint(access_token):
@@ -8816,6 +8818,161 @@ def show_strategy_performance_history(credentials):
         st.warning("Independent modeled cohorts may overlap or share assets and market conditions. Equal-weight averages and above-benchmark counts are descriptive, not investment performance, statistical validation or execution authority. No portfolio compounding, real allocation, or future signal modification.")
 
 
+# Phase 11 Step 34 — selection attribution and date-sensitivity scorecard.
+SCORE34_STATE="_alpaca_swing_attribution_scorecard"
+SCORE34_TOL=Decimal("1e-28")
+
+
+def score34_report(benchmark_report,market,benchmark):
+    """Explain the same full-coverage paired excess from Step 33.
+
+    For a selected member: (member net return - cohort benchmark net return)
+    / number of selected members / number of complete paired cohorts. Sum
+    over appearances to attribute the mean paired excess by asset. Nonselected
+    assets earn no weight, not a hypothetical zero return. No reallocation.
+    """
+    history=perf33_report(benchmark_report,market,benchmark)
+    targets={x["cohort"]["target"]:x for x in benchmark_report["cohorts"] if x["market"]==market}
+    paired=history["paired"];by_asset={};by_day={}
+    with localcontext() as ctx:
+        ctx.prec=60
+        for row in history["rows"]:
+            source=targets[row["target"]]
+            c=source["cohort"];names=row["names"];n=len(names)
+            if not 1<=n<=3 or len(set(names))!=n:raise ValueError("Invalid selection attribution")
+            for asset in names:
+                if asset not in by_asset:
+                    by_asset[asset]=dict(asset=asset,archived=0,paired=0,returns=[],excesses=[],weight=Decimal(0),contribution=Decimal(0))
+                by_asset[asset]["archived"]+=1
+            if row["status"]!="EVALUATED":continue
+            # Step 32 already validated identities, immutable marks and timing.
+            selected={v["asset"]:v for v in source["rows"] if v["role"]=="SELECTED"}
+            if len(selected)!=n or set(selected)!=set(names):
+                raise ValueError("Unmatched member marks")
+            baseline=row["baseline"];per_target=[]
+            for asset in names:
+                v=selected[asset];mark=v.get("mark")
+                if (v["availability"]!="AVAILABLE" or v["status"]!="EVALUATED" or not isinstance(mark,dict)
+                    or not isinstance(mark.get("net_pct"),Decimal) or not mark["net_pct"].is_finite()):
+                    raise ValueError("Invalid selected member outcome")
+                ret=mark["net_pct"];excess=ret-baseline;term=excess/n
+                a=by_asset[asset];a["paired"]+=1
+                a["returns"].append(ret);a["excesses"].append(excess)
+                a["weight"]+=Decimal(1)/n;a["contribution"]+=term
+                per_target.append(term)
+            if abs(sum(per_target,Decimal(0))-row["excess"])>SCORE34_TOL:
+                raise ValueError("Attribution does not reconcile to paired excess")
+            by_day.setdefault(row["day"],[]).append(row["excess"])
+        assets=[]
+        for asset,a in sorted(by_asset.items()):
+            # Weight share is defined across the paired research sample only.
+            # Missing selected outcomes do not become zero-return observations.
+            assets.append(dict(asset=asset,archived=a["archived"],paired=a["paired"],
+                mean_return=perf33_mean(a["returns"]),mean_excess=perf33_mean(a["excesses"]),
+                weight_share=a["weight"]/paired*100 if paired else None,
+                contribution=a["contribution"]/paired if a["paired"] else None))
+        attributed=sum((a["contribution"] for a in assets if a["contribution"] is not None),Decimal(0)) if paired else None
+        if paired and (abs(attributed-history["mean"])>SCORE34_TOL or
+            abs(sum((a["weight_share"] for a in assets),Decimal(0))-100)>SCORE34_TOL):
+            raise ValueError("Attribution total does not reconcile")
+        # Leave every target date out once (all cohorts on that date). This
+        # measures descriptive dependence on single dates, never significance.
+        sensitivity=[]
+        if len(by_day)>=2:
+            for day,values in sorted(by_day.items()):
+                remaining=[v for d,marks in by_day.items() if d!=day for v in marks]
+                mean=perf33_mean(remaining)
+                sensitivity.append(dict(day=day,removed=len(values),remaining=len(remaining),
+                    mean=mean,change=mean-history["mean"]))
+        values=[v["mean"] for v in sensitivity]
+        active=[a for a in assets if a["paired"]]
+        largest=max((a["weight_share"] for a in active),default=None)
+        return dict(history=history,assets=assets,archived_assets=len(assets),paired_assets=len(active),
+            archived_slots=sum(a["archived"] for a in assets),paired_slots=sum(a["paired"] for a in assets),
+            attributed=attributed,largest_share=largest,dates=len(by_day),sensitivity=sensitivity,
+            sensitivity_low=min(values) if values else None,sensitivity_high=max(values) if values else None)
+
+
+def score34_contribution_chart(report):
+    assets=[a for a in report["assets"] if a["contribution"] is not None]
+    fig=go.Figure()
+    fig.add_trace(go.Bar(y=[a["asset"] for a in assets],x=[float(a["contribution"]) for a in assets],
+        orientation="h",marker_color=[GREEN if perf33_direction(a["contribution"])=="ABOVE" else
+        RED if perf33_direction(a["contribution"])=="BELOW" else GRAY for a in assets],
+        hovertemplate="%{y}: %{x:+.3f} pp<extra></extra>"))
+    fig.update_layout(height=max(250,34*len(assets)+100),margin=dict(l=8,r=8,t=12,b=45),
+        xaxis=dict(title="Contribution to mean paired excess (pp)",zeroline=True),
+        yaxis=dict(type="category",autorange="reversed"),showlegend=False)
+    return fig
+
+
+def show_strategy_attribution_scorecard(credentials):
+    with st.expander("Step 34 · Swing selection attribution & sensitivity (RESEARCH ONLY)",expanded=False):
+        st.caption("Explains Step 33's mean excess by selected asset and tests how much the observed average changes when one original target date is omitted. Complete same-market paired targets only. No new data storage, signal changes, orders or execution authority.")
+        days=st.selectbox("Attribution lookback (days)",list(BENCH32_DAYS),index=1,key="score34_days")
+        if st.button("Load / refresh selection scorecard",use_container_width=True,key="score34_load"):
+            st.session_state.pop(SCORE34_STATE,None)
+            try:
+                with st.spinner("Reading existing matched cohort research evidence…"):
+                    st.session_state[SCORE34_STATE]=bench32_load(credentials,days)
+            except Exception:
+                st.error("Selection evidence unavailable or invalid. Check Step 32 benchmark access. No writes attempted.")
+        h=st.session_state.get(SCORE34_STATE);now=datetime.now(timezone.utc)
+        if (not isinstance(h,dict) or h.get("binding")!=account_binding(credentials) or h.get("days")!=days
+            or not journal_access(credentials) or not risk_snapshot_fresh(h.get("started"),h.get("finished"),now)):
+            st.session_state.pop(SCORE34_STATE,None);st.info("Load a fresh scorecard. No automatic requests.");return
+        a,b=st.columns(2)
+        with a:market=st.selectbox("Attribution asset class",list(PERF33_MARKETS),key="score34_market")
+        with b:benchmark=st.selectbox("Attribution benchmark",list(PERF33_BENCHMARKS),key="score34_benchmark")
+        try:r=score34_report(h["report"],market,benchmark)
+        except (ValueError,KeyError,TypeError,DecimalException):
+            st.error("Attribution could not reconcile to comparative performance evidence. Reload to verify.");return
+        p=r["history"];q=p["counts"]
+        a,b,c,d=st.columns(4)
+        card(a,"Archived selection targets",str(p["total"]),BLUE,f"{r['archived_assets']} distinct selected assets")
+        card(b,"Full source coverage",f"{p['full']} / {p['total']}",GREEN if p["total"] and p["full"]==p["total"] else AMBER if p["total"] else GRAY,
+            "Complete same-market original source set")
+        card(c,"Paired targets evaluated",f"{p['paired']} / {p['total']}",GREEN if p["paired"] else GRAY,
+            f"{r['paired_assets']} selected assets · {r['dates']} target dates")
+        card(d,"Mean paired excess",bench32_pp(p["mean"]),amount_color(p["mean"]),"Reconciles to Step 33")
+        st.caption(f"Read {history27_display_time(p['asof'],True)} · {days}-day target window · {market} · {benchmark}.")
+        if not p["total"]:
+            st.info("No archived selections in this market and window.");return
+        st.caption(f"Pending / partial: {q['PENDING / PARTIAL']} · no comparison peers: {q['NO PEERS']+q['NO OTHER PEERS']} · incomplete sources: {q['INCOMPLETE SOURCE COVERAGE']} · evidence issues: {q['EVIDENCE ISSUE']}. All excluded from attribution.")
+        if p["paired"]:
+            a,b,c=st.columns(3)
+            card(a,"Selected appearances (paired)",str(r["paired_slots"]),BLUE,f"{r['archived_slots']} archived appearances; repeats not counted")
+            card(b,"Largest asset weight share",f"{r['largest_share']:.2f}%",PURPLE,
+                "Share of equal-weight paired research cohorts")
+            card(c,"Reconciled attributed excess",bench32_pp(r["attributed"]),amount_color(r["attributed"]),
+                "Sum of selected asset contributions")
+            st.markdown("**Asset contribution to comparative performance**")
+            st.plotly_chart(score34_contribution_chart(r),use_container_width=True,key="score34_contribution")
+            st.caption("Each paired target has equal weight; each selected member has equal weight within its target. An asset's contribution is its member-minus-target-benchmark excess × those weights. Contributions reconcile before display rounding; they are not individual asset returns or actual P/L.")
+        else:
+            st.info("No completed full-coverage paired comparison yet. Archived selection frequencies are known; attribution and date sensitivity remain unavailable.")
+        st.markdown("**Selected asset evidence**")
+        analytics_table([{"Asset":a["asset"],"Archived targets selected":a["archived"],
+            "Paired targets selected":a["paired"],
+            "Paired research weight share":f"{a['weight_share']:.2f}%" if a["weight_share"] is not None else "—",
+            "Mean net when paired / selected":outcome28_pct(a["mean_return"]),
+            "Mean excess when paired / selected":bench32_pp(a["mean_excess"]),
+            "Contribution to overall mean excess":bench32_pp(a["contribution"])} for a in r["assets"]])
+        st.markdown("**Single-target-date sensitivity**")
+        if not r["sensitivity"]:
+            st.info("At least two distinct completed paired target dates are required to omit one date and retain another. No sensitivity range inferred.")
+        else:
+            a,b,c=st.columns(3)
+            card(a,"Full-sample mean excess",bench32_pp(p["mean"]),amount_color(p["mean"]),f"{p['paired']} paired targets / {r['dates']} target dates")
+            card(b,"Lowest leave-one-date mean",bench32_pp(r["sensitivity_low"]),amount_color(r["sensitivity_low"]),"One target date omitted")
+            card(c,"Highest leave-one-date mean",bench32_pp(r["sensitivity_high"]),amount_color(r["sensitivity_high"]),"One target date omitted")
+            analytics_table([{"Omitted original target date":str(x["day"]),"Excluded paired targets":x["removed"],
+                "Remaining paired targets":x["remaining"],"Mean excess without date":bench32_pp(x["mean"]),
+                "Change vs full sample":bench32_pp(x["change"])} for x in r["sensitivity"]])
+            st.caption("The range is a descriptive leave-one-date-out sensitivity check, not a confidence interval or out-of-sample test. All paired targets on the omitted date are removed together.")
+        st.warning("The sample can be small, correlated or overlap in time. Attribution is conditional on original frozen selections and matched outcomes; weight shares are research weights, not allocations. No asset ranking for future trades, strategy optimization, ownership, or actual execution.")
+
+
 def show_snapshot(snapshot, credentials=None):
     account = snapshot["account"]
     currency = text(account.get("currency"), "")
@@ -8874,6 +9031,7 @@ def show_snapshot(snapshot, credentials=None):
         show_strategy_cohort_archive(credentials)
         show_strategy_cohort_benchmark(credentials)
         show_strategy_performance_history(credentials)
+        show_strategy_attribution_scorecard(credentials)
         show_portfolio_analytics(credentials)
         show_order_preview(credentials)
         show_order_status_lookup(credentials)
@@ -8994,6 +9152,7 @@ def main():
         st.session_state.pop(ARCHIVE31_STATE, None)
         st.session_state.pop(BENCH32_STATE, None)
         st.session_state.pop(PERF33_STATE, None)
+        st.session_state.pop(SCORE34_STATE, None)
         # Refresh consumes a prepared draft; new preview required.
         st.session_state.pop(DRAFT_STATE, None)
         # Never leave an earlier snapshot visible as though it were the latest one.
