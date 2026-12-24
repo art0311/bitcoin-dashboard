@@ -1,4 +1,4 @@
-"""Phase 11 Steps 6–27 — paper trading desk with optional manual paper LIMIT orders.
+"""Phase 11 Steps 6–28 — paper trading desk with optional manual paper LIMIT orders.
 
 GET-only by default; separately gated POST routes to the fixed PAPER origin.
 No live orders, cancellations or automated submissions. Step 16 explicitly saves
@@ -12,6 +12,7 @@ Step 22 captures verified, immutable terminal orders, fills and fees; no ownersh
 Step 25 reads bounded scheduled shadow decision history; no broker writes.
 Step 26 diagnoses research source coverage; no broker or database writes.
 Step 27 explores existing shadow history; no new writes or execution routes.
+Step 28 matches retained entry evidence to immutable outcomes; read-only.
 Snapshots are session-local. Keep the app private and use a separate desk passphrase.
 """
 from __future__ import annotations
@@ -269,6 +270,7 @@ def clear_desk():
     st.session_state.pop(DEC24_TEST_STATE, None)
     st.session_state.pop(MON25_STATE, None)
     st.session_state.pop(SOURCE26_STATE, None)
+    st.session_state.pop(OUTCOME28_STATE, None)
 
 
 def fingerprint(access_token):
@@ -7478,6 +7480,266 @@ def show_strategy_history_explorer(credentials):
         st.warning("Historical research evidence only. No saved observation can authorize a current entry, exit, ownership change or broker submission. Gaps are never backfilled.")
 
 
+# Step 28: join saved ENTRY_REVIEW evidence to immutable Step 13 outcomes.
+# Read-only, bounded by existing 14-day monitor retention. No simulated
+# portfolio, no live quotes, strategy ownership or execution.
+OUTCOME28_STATE="_alpaca_shadow_entry_outcomes"
+
+
+def outcome28_validate_history(raw,now):
+    if not isinstance(raw,dict) or set(raw)!={"as_of","slot_count","first_slot","last_slot","entry_count","entries"}:
+        raise ValueError("Malformed entry evidence")
+    asof=planner_timestamp(raw["as_of"])
+    if not prep_current_time(asof,now,timedelta(minutes=5)):raise ValueError("History read timestamp invalid")
+    hour=asof.replace(minute=0,second=0,microsecond=0)
+    floor=hour-timedelta(hours=335)
+    n=raw["slot_count"];count=raw["entry_count"];rows=raw["entries"]
+    if (type(n) is not int or not 0<=n<=336 or type(count) is not int or not 0<=count<=4*n
+        or not isinstance(rows,list) or len(rows)!=count):raise ValueError("Invalid bounded evidence counts")
+    if n:
+        first=planner_timestamp(raw["first_slot"]);last=planner_timestamp(raw["last_slot"])
+        if (not floor<=first<=last<=hour or first!=first.replace(minute=0,second=0,microsecond=0)
+            or last!=last.replace(minute=0,second=0,microsecond=0)
+            or n>int((last-first).total_seconds()//3600)+1
+            or (n==1)!=(first==last)):
+            raise ValueError("Invalid history bounds")
+    else:
+        if raw["first_slot"] is not None or raw["last_slot"] is not None:raise ValueError("Empty history bounds")
+        first=last=None
+    seen=set();by_slot={};validated=[]
+    for row in rows:
+        if (not isinstance(row,dict) or set(row)!={"slot_utc","observed_utc","policy","context","source_ok","asset","signal","inventory","decision","origin","target"}
+            or row["policy"]!=MON25_POLICY or row["context"] is not True or row["source_ok"] is not True
+            or row["asset"] not in MON25_ASSETS or row["signal"]!="ENTRY" or row["inventory"]!="FLAT"
+            or row["decision"]!="ENTRY_REVIEW"):
+            raise ValueError("Invalid recorded entry evidence")
+        slot=planner_timestamp(row["slot_utc"]);obs=planner_timestamp(row["observed_utc"]);asset=row["asset"]
+        if (not first<=slot<=last or slot!=obs.replace(minute=0,second=0,microsecond=0)
+            or obs>asof+timedelta(seconds=30) or (slot,asset) in seen):
+            raise ValueError("Duplicate or invalid historical entry")
+        seen.add((slot,asset))
+        same=by_slot.setdefault(slot,{"observed":obs,"count":0,"swing":0})
+        same["count"]+=1;same["swing"]+=int(asset!="BTC/USD")
+        if same["observed"]!=obs or same["count"]>4 or same["swing"]>3:
+            raise ValueError("Invalid entry slot")
+        origin=row["origin"];target=row["target"]
+        if origin is not None:
+            if not isinstance(origin,str) or not re.fullmatch(r"\d{4}-\d{2}-\d{2}",origin):raise ValueError("Invalid origin")
+            origin=date.fromisoformat(origin)
+        if target is not None:
+            if not isinstance(target,str) or not re.fullmatch(r"\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}",target):raise ValueError("Invalid original target")
+            target=datetime.fromisoformat(target).replace(tzinfo=timezone.utc)
+        validated.append({"asset":asset,"origin":origin,"target":target,"observed":obs,"slot":slot})
+    if len(by_slot)>n:raise ValueError("Entry slots exceed saved history")
+    return dict(asof=asof,slots=n,first=first,last=last,entries=validated)
+
+
+def outcome28_forward_rows(observations,evaluations,now):
+    """Validate entire bounded source read, including endpoint chronology."""
+    planner_latest_observations(observations,now)
+    if not isinstance(evaluations,list) or len(evaluations)>300:raise ValueError("Invalid evaluation coverage")
+    obsmap={};targets={};origins=set()
+    for row in observations:
+        asset=row["symbol"];origin=date.fromisoformat(row["origin_day"]);target_day=date.fromisoformat(row["target_day"])
+        end_day=date.fromisoformat(row["end_day"])
+        issued=planner_timestamp(row["issued_at"]);observed=planner_timestamp(row["observed_at"])
+        target=planner_timestamp(row["target_open_at"]);end=planner_timestamp(row["end_open_at"])
+        complete=planner_timestamp(row["end_close_at"])
+        close=research_metric_number(row["origin_close"])
+        if (not origin<target_day<end_day or not observed<=issued<target<end<complete or
+            close is None or not Decimal("1e-12")<=close<=Decimal("1e12") or (asset,origin) in origins):
+            raise ValueError("Invalid forward interval")
+        if "/" in asset:
+            if end_day!=target_day+timedelta(days=1) or end!=target+timedelta(days=1) or complete!=end+timedelta(days=1):
+                raise ValueError("Invalid crypto endpoint")
+        else:
+            if (end_day.weekday()>=5 or (end_day-target_day).days>7
+                or end.astimezone(STRATEGY_ET).date()!=end_day or complete.astimezone(STRATEGY_ET).date()!=end_day):
+                raise ValueError("Invalid equity endpoint")
+        k=(asset,target_day);origins.add((asset,origin))
+        v=dict(asset=asset,origin=origin,issued=issued,target_day=target_day,target=target,end=end,complete=complete,
+            score=row["v1_score"],v1=row["v1_action"],v2=row["v2_action"],regime=row["v2_regime"])
+        if (asset,target) in targets:raise ValueError("Duplicate original target")
+        obsmap[k]=v;targets[(asset,target)]=v
+    evalmap={}
+    for row in evaluations:
+        if not isinstance(row,dict) or row.get("experiment")!=PLANNER_EXPERIMENT or row.get("symbol") not in STRATEGY_CORE:
+            raise ValueError("Unexpected evaluation evidence")
+        k=(row["symbol"],date.fromisoformat(row["target_day"]))
+        stamp=planner_timestamp(row["evaluated_at"])
+        start=research_metric_number(row["start_open"]);end=research_metric_number(row["end_open"])
+        if (k not in obsmap or k in evalmap or not obsmap[k]["complete"]<=stamp<=now or start is None or end is None
+            or not Decimal("1e-12")<=start<=Decimal("1e12") or not Decimal("1e-12")<=end<=Decimal("1e12")):
+            raise ValueError("Unmatched or invalid immutable evaluation")
+        evalmap[k]=dict(start=start,end=end,stamp=stamp)
+    return targets,evalmap
+
+
+def outcome28_report(raw,observations,evaluations,now):
+    h=outcome28_validate_history(raw,now)
+    targets,evalmap=outcome28_forward_rows(observations,evaluations,now)
+    groups={};unidentified=0;macro_reviews=0;macro_days=set()
+    for row in h["entries"]:
+        if row["asset"]=="BTC/USD":
+            macro_reviews+=1
+            if row["origin"] is not None:macro_days.add(row["origin"])
+            continue
+        if row["target"] is None:
+            unidentified+=1;continue
+        groups.setdefault((row["asset"],row["target"]),[]).append(row)
+    result=[]
+    for (asset,target),reviews in sorted(groups.items(),key=lambda kv:(kv[0][1],kv[0][0]),reverse=True):
+        first=min(x["observed"] for x in reviews);last=max(x["observed"] for x in reviews)
+        source=targets.get((asset,target))
+        item=dict(asset=asset,target=target,first=first,last=last,reviews=len(reviews),source=source,
+            evaluation=None,raw_return=None,net_mark=None,direction=None)
+        if source is None:
+            item["status"]="NO EXACT SOURCE"
+        elif (any(x["origin"]!=source["origin"] or not source["issued"]<=x["observed"]
+                  or x["observed"]+timedelta(seconds=30)>=target for x in reviews)
+              or source["v1"]!="BUY" or source["v2"]!="BUY"):
+            item["status"]="EVIDENCE MISMATCH"
+        else:
+            ev=evalmap.get((asset,source["target_day"]))
+            if ev is None:
+                item["status"]="PENDING ENDPOINT" if now<source["complete"] else "AWAITING EVALUATION"
+            else:
+                ratio=ev["end"]/ev["start"]
+                fee,slip=(Decimal(".0025"),Decimal(".001")) if "/" in asset else (Decimal(".001"),Decimal(".0005"))
+                item.update(status="EVALUATED",evaluation=ev,raw_return=(ratio-1)*100,
+                    net_mark=(ratio/((1+fee)*(1+slip))-1)*100,
+                    direction="UP" if ratio>1 else "DOWN" if ratio<1 else "FLAT")
+        result.append(item)
+    eligible=[x for x in result if x["status"]=="EVALUATED"]
+    raw_returns=sorted(x["raw_return"] for x in eligible)
+    median=None
+    if raw_returns:
+        i=len(raw_returns)//2
+        median=raw_returns[i] if len(raw_returns)%2 else (raw_returns[i-1]+raw_returns[i])/2
+    return dict(history=h,rows=result,macro_reviews=macro_reviews,macro_days=len(macro_days),
+        unidentified=unidentified,evaluated=len(eligible),pending=sum(x["status"] in ("PENDING ENDPOINT","AWAITING EVALUATION") for x in result),
+        mismatched=sum(x["status"] in ("NO EXACT SOURCE","EVIDENCE MISMATCH") for x in result),
+        up=sum(x["direction"]=="UP" for x in eligible),down=sum(x["direction"]=="DOWN" for x in eligible),
+        flat=sum(x["direction"]=="FLAT" for x in eligible),median=median)
+
+
+class Outcome28ReadDB:
+    """One read-only RPC and existing Step 13 ledger GET methods."""
+    def __init__(self):
+        import strategy_shadow_core as shadow
+        if shadow.EXPERIMENT!=PLANNER_EXPERIMENT or tuple(shadow.SYMBOLS)!=STRATEGY_CORE:
+            raise ValueError("Forward strategy identity mismatch")
+        self.shadow=shadow
+        self.ledger=shadow.Ledger(journal_secret("SUPABASE_URL"),journal_secret("STRATEGY_SHADOW_SUPABASE_KEY") or journal_secret("SUPABASE_KEY"))
+    def history(self,ref):
+        if not isinstance(ref,str) or not JOURNAL_REF.fullmatch(ref):raise ValueError("Invalid account")
+        url=self.ledger.base+"rpc/strategy_monitor_entry_evidence_read"
+        try:
+            req=Request(url,headers=self.ledger.headers,method="POST",data=json.dumps({"p_account_ref":ref}).encode())
+            with build_opener(NoRedirect()).open(req,timeout=15) as response:
+                if response.geturl()!=url:raise ValueError("Unexpected database URL")
+                body=response.read(MAX_RESPONSE_BYTES+1)
+            if len(body)>MAX_RESPONSE_BYTES:raise ValueError("Oversized history response")
+            return json.loads(body)
+        except Exception:raise RuntimeError("Entry evidence read unavailable.") from None
+    def forward(self,since):
+        # Evaluation read first, so concurrent append cannot orphan an evaluation.
+        ev=self.ledger.read(self.shadow.EVAL,since)
+        obs=self.ledger.read(self.shadow.OBS,since)
+        return obs,ev
+
+
+def outcome28_load(credentials):
+    if not journal_access(credentials):raise ValueError("Desk access expired")
+    started=datetime.now(timezone.utc)
+    ref=read_paper("journal_identity",*credentials)
+    db=Outcome28ReadDB()
+    history=db.history(ref)
+    # Prevalidate before reading forward data. Extra two calendar days cover
+    # timezone conversion and the entire 14-day observed-slot window.
+    outcome28_validate_history(history,datetime.now(timezone.utc))
+    obs,ev=db.forward(started.date()-timedelta(days=16))
+    if read_paper("journal_identity",*credentials)!=ref or not journal_access(credentials):
+        raise ValueError("Account or access changed")
+    finished=datetime.now(timezone.utc)
+    if not risk_snapshot_fresh(started,finished,finished):raise ValueError("Read window expired")
+    r=outcome28_report(history,obs,ev,finished)
+    return dict(binding=account_binding(credentials),started=started,finished=finished,report=r)
+
+
+def outcome28_pct(value):
+    return None if value is None else f"{value:+.2f}%"
+
+
+def show_strategy_entry_outcomes(credentials):
+    with st.expander("Step 28 · Forward entry outcome audit (READ ONLY)",expanded=False):
+        st.caption("Links distinct historical Swing ENTRY_REVIEW targets to their exact immutable Step 13 observations and evaluated open-to-next-open intervals. Uses the existing 14-day Step 25 retention; no new storage, signal issuance, broker orders, or portfolio simulation.")
+        if st.button("Load / match recorded entry outcomes",use_container_width=True,key="outcome28_load"):
+            st.session_state.pop(OUTCOME28_STATE,None)
+            try:
+                with st.spinner("Reading retained entry evidence and immutable forward evaluations…"):
+                    st.session_state[OUTCOME28_STATE]=outcome28_load(credentials)
+            except Exception:
+                st.error("Entry outcome audit could not be verified. Check the Step 28 read RPC, Step 13 ledger and account access. No writes attempted.")
+        h=st.session_state.get(OUTCOME28_STATE);now=datetime.now(timezone.utc)
+        if (not isinstance(h,dict) or h.get("binding")!=account_binding(credentials) or not journal_access(credentials)
+            or not risk_snapshot_fresh(h.get("started"),h.get("finished"),now)):
+            st.session_state.pop(OUTCOME28_STATE,None)
+            st.info("Load fresh saved evidence. No automatic requests.");return
+        r=h["report"];hist=r["history"]
+        a,b,c,d=st.columns(4)
+        card(a,"Distinct Swing entry targets",str(len(r["rows"])),BLUE,"One asset + original target")
+        card(b,"Evaluated targets",str(r["evaluated"]),GREEN if r["evaluated"] else GRAY,"Exact Step 13 match")
+        card(c,"Awaiting outcome",str(r["pending"]),AMBER if r["pending"] else GRAY,"Endpoint pending or not saved")
+        card(d,"Evidence issues",str(r["mismatched"]+r["unidentified"]),RED if r["mismatched"]+r["unidentified"] else GRAY,"Unmatched targets / unidentified reviews")
+        st.caption(f"Read {history27_display_time(h['finished'])} · {hist['slots']} retained hourly snapshots · {len(hist['entries'])} hourly entry reviews. "
+            f"History window {history27_display_time(hist['first'])} to {history27_display_time(hist['last'])}. Old records age out under the existing Step 25 retention.")
+        if r["macro_reviews"]:
+            st.info(f"Excluded {r['macro_reviews']} Macro entry review(s) across {r['macro_days']} identifiable candle day(s). Macro BTC has no comparable Step 13 Swing target.")
+        if r["unidentified"]:st.warning(f"{r['unidentified']} Swing entry review(s) had no original target, so cannot be grouped or evaluated.")
+        if not r["rows"]:
+            st.info("No identifiable Swing entry target in retained history. No results inferred.");return
+        if r["evaluated"]:
+            x,y,z=st.columns(3)
+            card(x,"Up / down / flat",f"{r['up']} / {r['down']} / {r['flat']}",BLUE,"Distinct evaluated BUY-agreement targets")
+            card(y,"Median raw interval",outcome28_pct(r["median"]),GREEN if r["median"]>=0 else RED,"Not a portfolio return")
+            card(z,"Evaluation sample",str(r["evaluated"]),GRAY,"Correlated, short-horizon observations")
+            st.caption("Directional results are descriptive only. The sample is selected by recorded entry reviews, may overlap across assets, is not an independent win rate, and does not establish strategy profitability.")
+        else:st.info("No matched evaluated outcome yet. Pending rows are not wins, losses or zero returns.")
+        st.markdown("**Distinct Swing entry targets and outcomes**")
+        status_options=["All","Evaluated","Pending","Evidence issues"]
+        chosen=st.selectbox("Outcome filter",status_options,key="outcome28_filter")
+        rows=[v for v in r["rows"] if chosen=="All" or (chosen=="Evaluated" and v["status"]=="EVALUATED") or
+            (chosen=="Pending" and v["status"] in ("PENDING ENDPOINT","AWAITING EVALUATION")) or
+            (chosen=="Evidence issues" and v["status"] in ("NO EXACT SOURCE","EVIDENCE MISMATCH"))]
+        if rows:
+            analytics_table([{"Asset":v["asset"],"Target Los Angeles":history27_display_time(v["target"],True),
+                "Target UTC":history27_display_time(v["target"]),"Hourly reviews":v["reviews"],
+                "First review (LA)":history27_display_time(v["first"],True),"Last review (LA)":history27_display_time(v["last"],True),
+                "V1 / V2":f"{v['source']['v1']} / {v['source']['v2']}" if v["source"] else None,
+                "Evaluation status":v["status"],"Endpoint completes (LA)":history27_display_time(v["source"]["complete"],True) if v["source"] else None,
+                "Raw open-to-open %":outcome28_pct(v["raw_return"]),"After modeled entry costs %":outcome28_pct(v["net_mark"]),"Direction":v["direction"]} for v in rows])
+            keys=[(v["asset"],v["target"]) for v in rows]
+            selected=st.selectbox("Inspect exact target evidence",keys,
+                format_func=lambda k:f"{k[0]} · {history27_display_time(k[1],True)}",key="outcome28_inspect")
+            v=next(x for x in rows if (x["asset"],x["target"])==selected)
+            src=v["source"];ev=v["evaluation"]
+            if src is not None:
+                analytics_table([{"Evidence":"Signal origin","Value":src["origin"].isoformat()},
+                    {"Evidence":"Original signal issued (UTC)","Value":history27_display_time(src["issued"])},
+                    {"Evidence":"Original target open (UTC)","Value":history27_display_time(src["target"])},
+                    {"Evidence":"Next scheduled open (UTC)","Value":history27_display_time(src["end"])},
+                    {"Evidence":"Endpoint bar completes (UTC)","Value":history27_display_time(src["complete"])},
+                    {"Evidence":"V1 score / V2 regime","Value":f"{src['score']} / {src['regime']}"},
+                    {"Evidence":"Saved evaluated UTC","Value":history27_display_time(ev["stamp"]) if ev else "—"},
+                    {"Evidence":"Target research open (USD)","Value":str(ev["start"]) if ev else "—"},
+                    {"Evidence":"Next research open (USD)","Value":str(ev["end"]) if ev else "—"}])
+            else:st.info("No exact matching Step 13 source for this target.")
+        else:st.info("No targets in this filter.")
+        st.caption("An evaluated return compares the original target open to the next scheduled session open. Equity opens are provider-adjusted research proxies. The cost-adjusted mark uses Step 13 entry fee/slippage only, not a sell or realized P/L. No actual fill, price quote, quantity or account return is inferred.")
+        st.warning("Historical research only. Neither an ENTRY_REVIEW nor a positive outcome grants execution, position ownership or exit authority. No missing outcome is reconstructed.")
+
+
 def show_snapshot(snapshot, credentials=None):
     account = snapshot["account"]
     currency = text(account.get("currency"), "")
@@ -7530,6 +7792,7 @@ def show_snapshot(snapshot, credentials=None):
         show_strategy_monitor(credentials)
         show_strategy_source_health(credentials)
         show_strategy_history_explorer(credentials)
+        show_strategy_entry_outcomes(credentials)
         show_portfolio_analytics(credentials)
         show_order_preview(credentials)
         show_order_status_lookup(credentials)
@@ -7644,6 +7907,7 @@ def main():
         st.session_state.pop(DEC24_TEST_STATE, None)
         st.session_state.pop(MON25_STATE, None)
         st.session_state.pop(SOURCE26_STATE, None)
+        st.session_state.pop(OUTCOME28_STATE, None)
         # Refresh consumes a prepared draft; new preview required.
         st.session_state.pop(DRAFT_STATE, None)
         # Never leave an earlier snapshot visible as though it were the latest one.
