@@ -1,4 +1,4 @@
-"""Phase 11 Steps 6–34 — paper trading desk with optional manual paper LIMIT orders.
+"""Phase 11 Steps 6–35 — paper trading desk with optional manual paper LIMIT orders.
 
 GET-only by default; separately gated POST routes to the fixed PAPER origin.
 No live orders, cancellations or automated submissions. Step 16 explicitly saves
@@ -19,6 +19,7 @@ Step 31 reads compact durable cohort membership and immutable outcomes.
 Step 32 compares archived Swing cohorts with same-target contemporary research peers.
 Step 33 charts descriptive paired history using complete same-market evidence.
 Step 34 attributes mean paired excess and checks date sensitivity without execution.
+Step 35 reviews explicit operational and forward-evidence collection milestones.
 Snapshots are session-local. Keep the app private and use a separate desk passphrase.
 """
 from __future__ import annotations
@@ -283,6 +284,7 @@ def clear_desk():
     st.session_state.pop(BENCH32_STATE, None)
     st.session_state.pop(PERF33_STATE, None)
     st.session_state.pop(SCORE34_STATE, None)
+    st.session_state.pop(ACCEPT35_STATE, None)
 
 
 def fingerprint(access_token):
@@ -8973,6 +8975,220 @@ def show_strategy_attribution_scorecard(credentials):
         st.warning("The sample can be small, correlated or overlap in time. Attribution is conditional on original frozen selections and matched outcomes; weight shares are research weights, not allocations. No asset ranking for future trades, strategy optimization, ownership, or actual execution.")
 
 
+# Phase 11 Step 35 — explicit operational and forward-evidence acceptance review.
+ACCEPT35_STATE="_alpaca_forward_acceptance_review"
+ACCEPT35_DAYS=90
+ACCEPT35_TARGETS=20
+ACCEPT35_DATES=20
+ACCEPT35_ASSETS={"US equities / ETFs":3,"Crypto":2}
+ACCEPT35_HOURS=48
+ACCEPT35_COMPLETED=ACCEPT35_HOURS-1
+ACCEPT35_LATEST_MIN=90
+
+
+def accept35_monitor(raw,read_at,now):
+    """Existing 48-slot read; do not count the open hour or infer uptime."""
+    h=history27_report(raw,read_at,ACCEPT35_HOURS)
+    completed=[x for x in h["saved"] if x["slot"]<h["current"]]
+    age=(now-h["saved"][0]["observed"]).total_seconds()/60 if h["saved"] else None
+    if age is not None and age<0:raise ValueError("Future saved observation")
+    context=sum(x["payload"]["context"] for x in completed)
+    sources=sum(x["payload"]["source_ok"] for x in completed)
+    if len(completed)!=h["complete_saved"]:raise ValueError("Inconsistent completed coverage")
+    if h["missing"] or (age is not None and age>ACCEPT35_LATEST_MIN):
+        coverage="BLOCKED"
+    elif len(completed)!=ACCEPT35_COMPLETED or age is None:
+        coverage="WAITING"
+    else:coverage="VERIFIED"
+    context_state="WAITING" if context<len(completed) or len(completed)<ACCEPT35_COMPLETED else "VERIFIED"
+    return dict(coverage=coverage,context_state=context_state,completed=len(completed),missing=h["missing"],
+        outside=h["outside"],age=age,verified=context,source_pass=sources)
+
+
+def accept35_operational(ready,raw,now,flags_ok):
+    """Explicit, non-authorizing policy for readiness evidence, separate from returns."""
+    rows=[]
+    def add(name,state,detail):
+        rows.append({"Check":name,"Status":state,"Evidence":detail})
+    add("Both paper execution flags explicitly OFF","VERIFIED" if flags_ok else "BLOCKED",
+        "Checked at outer and available Step 29 read boundaries and this interaction; no control mutation.")
+    if ready is None or raw is None:
+        add("Current operational context","UNAVAILABLE","Step 29 account, reconciliation and controls could not be verified.")
+        add("Current source, monitoring and forward ledger evidence","UNAVAILABLE","No source coverage or saved outcomes inferred.")
+        return dict(status="BLOCKED" if not flags_ok else "UNAVAILABLE",rows=rows,monitor=None)
+    ops=ready["operations"]
+    if ops not in ("VERIFIED","BLOCKED","UNAVAILABLE"):raise ValueError("Invalid operational state")
+    add("Step 29 current account / controls / reconciliation",ops,
+        "Current Step 14, 17, 20–24 operational and safety context, never actual strategy ownership.")
+    policy=ready["policy"]
+    if policy not in ("VERIFIED","NO BATCH","BLOCKED","UNAVAILABLE"):raise ValueError("Invalid batch state")
+    add("Step 14 candidate-batch policy","OBSERVED" if policy=="NO BATCH" else policy,
+        "NO BATCH: no current candidates; no order size or new-buy eligibility proved." if policy=="NO BATCH" else
+        "Existing hypothetical batch policy only; not authorization.")
+    src=ready["source"]
+    if src is None:
+        add("Current Macro and Swing source integrity","UNAVAILABLE","Step 26 source diagnostic unavailable.")
+    else:
+        state="BLOCKED" if not src["source_gate"] else "WAITING" if src["missing"] else "VERIFIED"
+        add("Current Macro and Swing source integrity",state,
+            f"Macro {'verified' if src['macro_ok'] else 'blocked'}; Swing ledger {'valid' if src['ledger_ok'] else 'blocked'}; "
+            f"{src['active']} future / {src['expired']} passed or too near / {src['missing']} missing. Passed targets are never reused.")
+    monitor=None
+    if raw.get("monitor") is not None and raw.get("monitor_at") is not None:
+        try:monitor=accept35_monitor(raw["monitor"],raw["monitor_at"],now)
+        except (ValueError,KeyError,TypeError,OverflowError):pass
+    if monitor is None:
+        add("Latest 47 completed hourly slots","UNAVAILABLE","Existing 48-slot history could not be validated.")
+        add("Completed-slot context checks","UNAVAILABLE","No recorded context results inferred.")
+    else:
+        age=f"{monitor['age']:.0f} min" if monitor["age"] is not None else "unavailable"
+        add("Latest 47 completed hourly slots",monitor["coverage"],
+            f"{monitor['completed']} / {ACCEPT35_COMPLETED} saved; {monitor['missing']} missing inside returned span; "
+            f"{monitor['outside']} outside span; latest {age} ago (maximum {ACCEPT35_LATEST_MIN} minutes).")
+        add("Completed-slot context checks",monitor["context_state"],
+            f"{monitor['verified']} / {monitor['completed']} recorded completed slots verified; context blocks remain fail-closed.")
+        add("Completed-slot source gate observations","OBSERVED",
+            f"{monitor['source_pass']} / {monitor['completed']} recorded completed slots passed the source gate. "
+            "Source waits/blocks are not scheduler gaps; current source integrity is checked separately.")
+    f=ready["forward"]
+    if f is None:
+        add("Step 13 saved forward ledger","UNAVAILABLE","Original observations and evaluations could not be verified.")
+    else:
+        state="WAITING" if f["assets"]!=len(STRATEGY_CORE) or f["awaiting"] else "VERIFIED"
+        add("Step 13 saved forward ledger",state,
+            f"{f['assets']} / {len(STRATEGY_CORE)} assets represented in the existing bounded source read; "
+            f"{f['evaluated']} / {f['total']} evaluated; {f['pending']} endpoint pending; "
+            f"{f['awaiting']} completed endpoints awaiting saving. Pending is not a failed return.")
+    o=ready["outcomes"]
+    if o is None:
+        add("Step 28 retained target identity","UNAVAILABLE","Distinct original target evidence could not be verified.")
+    else:
+        issues=o["mismatched"]+o["unidentified"]
+        add("Step 28 retained target identity","BLOCKED" if issues else "VERIFIED",
+            f"{len(o['rows'])} distinct retained Swing targets; {issues} unmatched or unidentified reviews. "
+            "No records is not positive strategy evidence.")
+    if ready["issues"]:
+        add("Read integrity","UNAVAILABLE","One or more Step 29 sources failed revalidation: "+" · ".join(ready["issues"]))
+    states={x["Status"] for x in rows}
+    status=next((x for x in ("BLOCKED","UNAVAILABLE","WAITING") if x in states),"VERIFIED")
+    return dict(status=status,rows=rows,monitor=monitor)
+
+
+def accept35_market(report,market):
+    """Fixed illustrative collection milestone, not a trading or statistical threshold."""
+    if market not in ACCEPT35_ASSETS:raise ValueError("Unknown market")
+    if report is None:
+        return dict(market=market,status="UNAVAILABLE",total=None,paired=None,dates=None,assets=None,
+            full=None,pending=None,due=None,incomplete=None,issues=None,mean=None,median=None,peer=None)
+    p=perf33_report(report,market,"Available universe")
+    peer=perf33_report(report,market,"Unselected BUY/BUY peers")
+    q=p["counts"]
+    due=sum(x["status"]=="PENDING / PARTIAL" and x["complete"]<=p["asof"] for x in p["rows"])
+    floor=(p["paired"]>=ACCEPT35_TARGETS and p["dates"]>=ACCEPT35_DATES and p["assets"]>=ACCEPT35_ASSETS[market])
+    if q["EVIDENCE ISSUE"]:status="BLOCKED"
+    elif not floor or due:status="COLLECTING"
+    else:status="SAMPLE FLOOR MET"
+    return dict(market=market,status=status,total=p["total"],paired=p["paired"],dates=p["dates"],assets=p["assets"],
+        full=p["full"],pending=q["PENDING / PARTIAL"],due=due,incomplete=q["INCOMPLETE SOURCE COVERAGE"],
+        issues=q["EVIDENCE ISSUE"],mean=p["mean"],median=p["median"],peer=peer["paired"])
+
+
+def accept35_load(credentials):
+    """Explicit bounded, same-account reads of existing Step 29 and Step 32 evidence."""
+    if not journal_access(credentials):raise ValueError("Unlock desk first")
+    started=datetime.now(timezone.utc);flags_start=fill_audit_flags_off()
+    ref=read_paper("journal_identity",*credentials)
+    if not isinstance(ref,str) or not JOURNAL_REF.fullmatch(ref):raise ValueError("Invalid paper identity")
+    ready=benchmark=None;issues=[]
+    try:ready=readiness29_load(credentials)
+    except Exception:issues.append("Step 29 operational evidence unavailable")
+    if ready is not None:
+        if (ready.get("binding")!=account_binding(credentials) or
+            (ready.get("decision") is not None and ready["decision"].get("ref")!=ref)):
+            raise ValueError("Account identity changed")
+    try:
+        raw=Bench32ReadDB().read(ref,ACCEPT35_DAYS)
+        benchmark=bench32_report(raw,ACCEPT35_DAYS,datetime.now(timezone.utc))
+    except Exception:issues.append("Step 32 archived benchmark evidence unavailable")
+    if read_paper("journal_identity",*credentials)!=ref or not journal_access(credentials):
+        raise ValueError("Account or access changed")
+    finished=datetime.now(timezone.utc);flags_end=fill_audit_flags_off()
+    if not risk_snapshot_fresh(started,finished,finished):raise ValueError("Acceptance review expired")
+    return dict(binding=account_binding(credentials),started=started,finished=finished,
+        flags_off=flags_start is True and flags_end is True,ready=ready,benchmark=benchmark,issues=issues)
+
+
+def accept35_report(data,now,flags_now):
+    if (not isinstance(data,dict) or type(flags_now) is not bool or type(data.get("flags_off")) is not bool
+        or not risk_snapshot_fresh(data.get("started"),data.get("finished"),now)):
+        raise ValueError("Invalid acceptance read")
+    ready=data.get("ready");b=data.get("benchmark");issues=list(data["issues"])
+    flags_ok=data["flags_off"] and flags_now and (ready is None or ready.get("flags_off") is True)
+    r=None
+    if ready is not None:
+        if ready.get("binding")!=data["binding"]:raise ValueError("Account scope changed")
+        try:r=readiness29_report(ready,now,flags_ok)
+        except Exception:issues.append("Step 29 evidence could not be revalidated")
+    if b is not None and (b.get("days")!=ACCEPT35_DAYS or not prep_current_time(b.get("asof"),now,timedelta(minutes=5))):
+        b=None;issues.append("Step 32 evidence expired or invalid")
+    ops=accept35_operational(r,ready,now,flags_ok)
+    markets=[]
+    for market in PERF33_MARKETS:
+        try:markets.append(accept35_market(b,market))
+        except (ValueError,TypeError,KeyError,DecimalException):
+            markets.append(accept35_market(None,market));issues.append(f"{market} paired evidence could not be revalidated")
+    return dict(operations=ops,markets=markets,flags_ok=flags_ok,issues=list(dict.fromkeys(issues)),
+        strategy_effectiveness="NOT ESTABLISHED",execution="DISABLED")
+
+
+def show_forward_acceptance_review(credentials):
+    with st.expander("Step 35 · Operational & forward-evidence acceptance (REVIEW ONLY)",expanded=False):
+        st.caption("Consolidates existing Step 29 operational checks and Step 33 full-source paired evidence. Fixed initial research collection milestones are engineering review criteria only; no effectiveness threshold, ownership, order permission or trading route.")
+        if st.button("Load / refresh acceptance review",use_container_width=True,key="accept35_load"):
+            st.session_state.pop(ACCEPT35_STATE,None)
+            try:
+                with st.spinner("Reading current account, monitoring and archived forward evidence…"):
+                    st.session_state[ACCEPT35_STATE]=accept35_load(credentials)
+            except Exception:st.error("Acceptance review unavailable or account access changed. No writes attempted.")
+        h=st.session_state.get(ACCEPT35_STATE);now=datetime.now(timezone.utc)
+        if (not isinstance(h,dict) or h.get("binding")!=account_binding(credentials) or
+            not journal_access(credentials) or not risk_snapshot_fresh(h.get("started"),h.get("finished"),now)):
+            st.session_state.pop(ACCEPT35_STATE,None);st.info("Load a fresh acceptance review. No background requests.");return
+        try:r=accept35_report(h,now,fill_audit_flags_off())
+        except Exception:
+            st.session_state.pop(ACCEPT35_STATE,None);st.error("Acceptance evidence inconsistent. Reload before reviewing.");return
+        a,b,c,d=st.columns(4)
+        ops=r["operations"]["status"]
+        card(a,"Operational evidence",ops,GREEN if ops=="VERIFIED" else RED if ops=="BLOCKED" else AMBER,
+            "Current operational checks and recent recorded coverage")
+        for col,q in zip((b,c),r["markets"]):
+            state=q["status"]
+            card(col,q["market"]+" research",state,GREEN if state=="SAMPLE FLOOR MET" else RED if state=="BLOCKED" else AMBER,
+                f"{q['dates']} / {ACCEPT35_DATES} distinct evaluated target dates" if q["dates"] is not None else "No validated evidence")
+        card(d,"Strategy execution","DISABLED",RED,"No strategy order or ownership route")
+        st.caption(f"Read {history27_display_time(h['started'],True)} – {history27_display_time(h['finished'],True)}. "
+            "Separate non-atomic reads; five-minute interactive expiry. Current checks are not continuous guarantees.")
+        if not r["flags_ok"]:st.error("Safety review blocked: execution flags were not explicitly OFF at all observed checks and this interaction.")
+        if r["issues"]:st.warning("Unavailable / invalid evidence: "+" · ".join(r["issues"]))
+        st.markdown("**Operational evidence checklist**")
+        analytics_table(r["operations"]["rows"])
+        st.markdown("**Forward research collection milestones · last 90 days**")
+        st.caption(f"Initial sample floor per market: {ACCEPT35_TARGETS} complete full-coverage paired cohorts, "
+            f"{ACCEPT35_DATES} distinct original target dates and {ACCEPT35_ASSETS[PERF33_MARKETS[0]]} equity/ETF or "
+            f"{ACCEPT35_ASSETS[PERF33_MARKETS[1]]} crypto selected assets. BTC Macro and BUY/BUY peer comparisons are not pooled into this floor.")
+        analytics_table([{"Market":q["market"],"Collection status":q["status"],"Archived targets":q["total"],
+            "Full source coverage":f"{q['full']} / {q['total']}" if q["total"] is not None else "—",
+            "Paired cohorts":f"{q['paired']} / {ACCEPT35_TARGETS}" if q["paired"] is not None else "—",
+            "Distinct target dates":f"{q['dates']} / {ACCEPT35_DATES}" if q["dates"] is not None else "—",
+            "Distinct evaluated selected assets":f"{q['assets']} / {ACCEPT35_ASSETS[q['market']]}" if q["assets"] is not None else "—",
+            "Pending / partial":q["pending"],"Completed endpoints awaiting evaluation":q["due"],
+            "Incomplete sources (excluded)":q["incomplete"],"Evidence issues":q["issues"],
+            "Mean excess (descriptive)":bench32_pp(q["mean"]),"Median excess (descriptive)":bench32_pp(q["median"]),
+            "Complete BUY/BUY peer comparisons (supplementary)":q["peer"]} for q in r["markets"]])
+        st.info("Reaching a sample floor only means enough observations for a separate research review. It does not establish profitability, a statistically valid edge, real fill quality, actual ownership or sell authorization. Negative and positive outcomes count toward the same evidence floor.")
+        st.warning("Macro BTC strategy effectiveness requires a separate long-horizon review. No amount of passing checks here authorizes entry, exit, paper automation or live execution. No data writes or new orders.")
+
+
 def show_snapshot(snapshot, credentials=None):
     account = snapshot["account"]
     currency = text(account.get("currency"), "")
@@ -9032,6 +9248,7 @@ def show_snapshot(snapshot, credentials=None):
         show_strategy_cohort_benchmark(credentials)
         show_strategy_performance_history(credentials)
         show_strategy_attribution_scorecard(credentials)
+        show_forward_acceptance_review(credentials)
         show_portfolio_analytics(credentials)
         show_order_preview(credentials)
         show_order_status_lookup(credentials)
@@ -9153,6 +9370,7 @@ def main():
         st.session_state.pop(BENCH32_STATE, None)
         st.session_state.pop(PERF33_STATE, None)
         st.session_state.pop(SCORE34_STATE, None)
+        st.session_state.pop(ACCEPT35_STATE, None)
         # Refresh consumes a prepared draft; new preview required.
         st.session_state.pop(DRAFT_STATE, None)
         # Never leave an earlier snapshot visible as though it were the latest one.
