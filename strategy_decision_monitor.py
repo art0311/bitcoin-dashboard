@@ -1,4 +1,4 @@
-"""Step 37 same-hour capture recovery; preserves Step 25 monitor and Step 31 archive. No broker submission."""
+"""Step 44: same-hour shadow capture, cohort archive and optional virtual checkpoint advancement. No broker submission."""
 from __future__ import annotations
 import argparse
 import importlib.util
@@ -18,7 +18,7 @@ def load_desk():
     return desk
 
 def record(desk,ref,observed,payload):
-    """Only this separate job writes shadow observations. No other write RPC."""
+    """Write only the deduplicated Step 25 shadow observation via this RPC."""
     from strategy_shadow_core import Ledger
     from urllib.request import Request,build_opener
     cfg=Ledger(desk.journal_secret("SUPABASE_URL"),desk.journal_secret("STRATEGY_SHADOW_SUPABASE_KEY") or desk.journal_secret("SUPABASE_KEY"))
@@ -63,7 +63,116 @@ def archive_cohorts(desk,ref):
     except Exception:raise RuntimeError("Archive sync not confirmed; retry only through the next normal save run.") from None
 
 
-def run(desk,mode,recorder=record,archiver=None,*,expected_ref=None):
+VIRTUAL44_SWITCH="STRATEGY_VIRTUAL_REPLAY_CAPTURE"
+
+
+def virtual44_sync(desk,ref,creds,*,write,db=None):
+    """Advance only existing manually anchored fictional ledgers.
+
+    The job has a restricted read identity, never a dashboard authorization.
+    Each market is independent; an uncertain append is never retried in this
+    invocation. The existing Step 43 SQL performs the atomic count/target guard.
+    Return an alertable status separately from the already confirmed monitor.
+    """
+    if type(write) is not bool:raise ValueError("Invalid virtual checkpoint mode")
+    if write and os.environ.get(VIRTUAL44_SWITCH)!="1":
+        print("Virtual checkpoints: DISABLED (explicit repository opt-in not set).")
+        return 0
+    print("Virtual checkpoint mode:", "AUTO_CAPTURE_ENABLED" if write else "PREVIEW_ONLY (read only)")
+
+    def guard(require_enabled=False):
+        if (not desk.monitor25_read_access(creds) or desk.fill_audit_flags_off() is not True
+            or not isinstance(ref,str) or not desk.JOURNAL_REF.fullmatch(ref)
+            or (require_enabled and os.environ.get(VIRTUAL44_SWITCH)!="1")
+            or desk.read_paper("journal_identity",*creds)!=ref
+            or not desk.monitor25_read_access(creds) or desk.fill_audit_flags_off() is not True
+            or (require_enabled and os.environ.get(VIRTUAL44_SWITCH)!="1")):
+            raise ValueError("Virtual job access or account changed")
+
+    def fresh(market):
+        guard(write)
+        h=desk.durable43_load(creds,market,db,monitor=True)
+        if (h["ref"]!=ref or h["binding"]!=desk.account_binding(creds) or h["market"]!=market
+            or h["flags_off"] is not True
+            or not desk.risk_snapshot_fresh(h["started"],h["finished"],datetime.now(timezone.utc))):
+            raise ValueError("Invalid or expired virtual review")
+        return h
+
+    def emit(market,code,**details):
+        print("Virtual checkpoints:",json.dumps(dict(market=market,code=code,**details),sort_keys=True))
+
+    failed=False
+    for market in desk.REPLAY42_ASSETS:
+        try:
+            guard(write)
+            if db is None:db=desk.Durable43DB()
+            h=fresh(market);a=h["archive"];p=h["proposal"]
+            count=a["count"];n=len(p["targets"])
+            if a["anchor"] is None:
+                emit(market,"MANUAL_ANCHOR_REQUIRED",saved_intervals=count,proposed_intervals=n)
+                failed=True
+                continue
+            if p["status"] in ("BLOCKED","UNAVAILABLE"):
+                emit(market,"BLOCKED",saved_intervals=count,reason=p["reason"])
+                failed=True
+                continue
+            if not p["can_save"]:
+                emit(market,"COLLECTING" if p["status"] in ("COLLECTING","WAITING") else "UP_TO_DATE",
+                    saved_intervals=count,proposed_intervals=0)
+                continue
+            if not n or p["anchor"]!=a["anchor"] or p["count"]!=count:
+                raise ValueError("Invalid anchored proposal")
+            if not write:
+                emit(market,"PREVIEW_ONLY",saved_intervals=count,proposed_intervals=n,
+                    first_target_utc=p["targets"][0].isoformat(),last_target_utc=p["targets"][-1].isoformat())
+                continue
+            # Re-read source and history before any write; never auto-expand an
+            # earlier proposal if new evidence arrives or another save wins.
+            check=fresh(market)
+            if desk.durable43_contains(check,p):
+                emit(market,"ALREADY_RECORDED",saved_intervals=check["archive"]["count"],inserted=0)
+                continue
+            if (desk.durable43_signature(h)!=desk.durable43_signature(check)
+                or not check["proposal"]["can_save"] or check["archive"]["anchor"]!=a["anchor"]):
+                emit(market,"CHANGED_PREVIEW",saved_intervals=check["archive"]["count"])
+                failed=True
+                continue
+            guard(True)
+            if not desk.risk_snapshot_fresh(check["started"],check["finished"],datetime.now(timezone.utc)):
+                raise ValueError("Virtual write review expired")
+            receipt=db.append(ref,market,p["anchor"],count,p["targets"])
+            if receipt["code"] not in ("RECORDED","ALREADY_RECORDED"):
+                emit(market,"APPEND_BLOCKED",saved_intervals=count,receipt=receipt["code"])
+                failed=True
+                continue
+            # Confirm the append from a fresh exact archive read/replay; do not
+            # treat transport success or a JSON receipt alone as saved evidence.
+            guard(True)
+            verified=desk.durable43_restore(db,ref,market)
+            guard(True)
+            if (not desk.durable43_contains({"archive":verified},p)
+                or verified["count"]<receipt["count"]
+                or verified["checkpoints"][:count]!=a["checkpoints"]
+                or verified["anchor_saved"]!=a["anchor_saved"]):
+                raise ValueError("Unconfirmed virtual append readback")
+            emit(market,receipt["code"],saved_intervals=verified["count"],inserted=receipt["inserted"],
+                last_saved_endpoint_utc=verified["cursor"].isoformat())
+        except Exception:
+            emit(market,"UNCONFIRMED",detail="Check Step 43 source/archive and job access; no in-process retry.")
+            failed=True
+    return 1 if failed else 0
+
+
+def virtual44_after(desk,ref,creds,mode,virtual_sync):
+    if virtual_sync is None:return 0
+    try:
+        return virtual_sync(desk,ref,creds,write=mode!="dry_run")
+    except Exception:
+        print("Virtual checkpoint collection unconfirmed; existing shadow history retained. No automatic retry.")
+        return 1
+
+
+def run(desk,mode,recorder=record,archiver=None,*,expected_ref=None,virtual_sync=None):
     if mode not in ("dry_run","save"):raise ValueError("Invalid monitor mode")
     creds=tuple(os.environ.get(k,"").strip() for k in desk.CREDENTIALS[:2])
     if not desk.monitor25_read_access(creds):
@@ -112,10 +221,13 @@ def run(desk,mode,recorder=record,archiver=None,*,expected_ref=None):
                 failed=True
     else:
         print("DRY RUN: no database record written.")
+    # Separate research result: an already committed shadow record is never
+    # rolled back or recreated on checkpoint failure.
+    virtual_result=virtual44_after(desk,ref,creds,mode,virtual_sync)
     print("No broker orders submitted; no strategy ownership or execution authority.")
-    return 1 if failed else 0
+    return 1 if failed or virtual_result else 0
 
-def ensure_current(desk,recorder=record,archiver=None,*,reader=None):
+def ensure_current(desk,recorder=record,archiver=None,*,reader=None,virtual_sync=None):
     """Check the exact actual UTC hour, never the nominal scheduled hour.
 
     The first saved observation wins, even when blocked. A separate invocation
@@ -160,15 +272,19 @@ def ensure_current(desk,recorder=record,archiver=None,*,reader=None):
             except Exception:
                 print("Cohort archive sync unconfirmed; existing shadow history retained. No automatic retry.")
                 print("No broker orders submitted; no strategy ownership or execution authority.")
+                # Independent virtual evidence can still be checked after the
+                # confirmed shadow receipt; preserve the original nonzero exit.
+                virtual44_after(desk,ref,creds,"save",virtual_sync)
                 return 1
+        virtual_result=virtual44_after(desk,ref,creds,"save",virtual_sync)
         print("No broker orders submitted; no strategy ownership or execution authority.")
-        return 0
+        return virtual_result
 
     print(json.dumps({"mode":"ensure_current","checked_utc":checked.isoformat(),
         "slot_utc":current.isoformat(),"capture":"ATTEMPT_FRESH_CURRENT"},indent=2))
     # Recheck identity inside the original save; its observation time comes from
     # the actual evaluation, including when the hour changes during job startup.
-    return run(desk,"save",recorder,archiver,expected_ref=ref)
+    return run(desk,"save",recorder,archiver,expected_ref=ref,virtual_sync=virtual_sync)
 
 
 def main():
@@ -177,8 +293,8 @@ def main():
     args=p.parse_args()
     try:
         desk=load_desk()
-        if args.mode=="ensure_current":return ensure_current(desk,archiver=archive_cohorts)
-        return run(desk,args.mode,archiver=archive_cohorts)
+        if args.mode=="ensure_current":return ensure_current(desk,archiver=archive_cohorts,virtual_sync=virtual44_sync)
+        return run(desk,args.mode,archiver=archive_cohorts,virtual_sync=virtual44_sync)
     except Exception:
         print("Shadow job failed safely. Check paper credentials, source code and database setup; no broker orders submitted.")
         return 1
