@@ -1,4 +1,4 @@
-"""Phase 11 Steps 6–43 — paper trading desk with optional manual paper LIMIT orders.
+"""Phase 11 Steps 6–44 — paper trading desk with optional manual paper LIMIT orders.
 
 GET-only by default; separately gated POST routes to the fixed PAPER origin.
 No live orders, cancellations or automated submissions. Step 16 explicitly saves
@@ -28,6 +28,7 @@ Step 40 consolidates existing operational and research reads on the executive ov
 Step 41 rehearses fictional position lifecycle transitions with no network or writes.
 Step 42 replays bounded immutable Swing signals and aligned endpoint marks in isolated virtual portfolios.
 Step 43 explicitly saves confirmed virtual source checkpoints and reconstructs durable fictional portfolios.
+Step 44 allows the separately enabled scheduled monitor to advance existing virtual anchors only.
 Snapshots are session-local. Except for explicit virtual checkpoint writes, the Step 43 review is read-only. Keep the app private and use a separate desk passphrase.
 """
 from __future__ import annotations
@@ -9772,8 +9773,10 @@ def fwd39_report(observations,evaluations,calendar,since,cutoff,finished):
         count=len(items),evaluated=sum(q["evaluated"] for q in totals))
 
 
-def fwd39_load(credentials):
-    if not journal_access(credentials):raise ValueError("Desk access expired")
+def fwd39_load(credentials,*,monitor=False):
+    # Separate non-interactive READ capability; never grants interactive authorization.
+    access=monitor25_read_access if monitor is True else journal_access
+    if not access(credentials):raise ValueError("Desk access expired")
     started=datetime.now(timezone.utc)
     ref=read_paper("journal_identity",*credentials)
     if not isinstance(ref,str) or not JOURNAL_REF.fullmatch(ref):raise ValueError("Invalid account identity")
@@ -9782,7 +9785,7 @@ def fwd39_load(credentials):
     obs,ev=db.forward(since)  # existing evaluation-first immutable GET reads
     try:calendar=db.shadow.calendar_get(*credentials,started)
     except Exception:calendar=None
-    if read_paper("journal_identity",*credentials)!=ref or not journal_access(credentials):
+    if read_paper("journal_identity",*credentials)!=ref or not access(credentials):
         raise ValueError("Account or access changed")
     finished=datetime.now(timezone.utc)
     r=fwd39_report(obs,ev,calendar,since,started,finished)
@@ -10701,19 +10704,21 @@ def durable43_prepare(archive,current):
         reason=reason,preview=replay,can_save=can_save)
 
 
-def durable43_load(credentials,market,db=None):
-    if market not in REPLAY42_ASSETS or not journal_access(credentials):raise ValueError("Desk unavailable")
+def durable43_load(credentials,market,db=None,*,monitor=False):
+    # Only the read path is shared with the restricted scheduled job.
+    access=monitor25_read_access if monitor is True else journal_access
+    if market not in REPLAY42_ASSETS or not access(credentials):raise ValueError("Desk unavailable")
     started=datetime.now(timezone.utc);flags=fill_audit_flags_off()
     ref=read_paper("journal_identity",*credentials);binding=account_binding(credentials)
     if not isinstance(ref,str) or not JOURNAL_REF.fullmatch(ref):raise ValueError("Invalid paper account")
     db=db if db is not None else Durable43DB()
     archive=durable43_restore(db,ref,market)
-    try:source=fwd39_load(credentials)
+    try:source=fwd39_load(credentials,monitor=True) if monitor is True else fwd39_load(credentials)
     except Exception:source=None
     if source is not None and (source.get("ref")!=ref or source.get("binding")!=binding):
         raise ValueError("Current source account scope changed")
     proposal=durable43_prepare(archive,source["report"] if source is not None else None)
-    if read_paper("journal_identity",*credentials)!=ref or not journal_access(credentials):raise ValueError("Desk account changed")
+    if read_paper("journal_identity",*credentials)!=ref or not access(credentials):raise ValueError("Desk account changed")
     finished=datetime.now(timezone.utc)
     if not risk_snapshot_fresh(started,finished,finished):raise ValueError("Virtual review expired")
     return dict(binding=binding,ref=ref,market=market,started=started,finished=finished,
@@ -10758,6 +10763,7 @@ def durable43_save(preview,credentials,confirmed,db=None):
 def show_durable_virtual_portfolio(credentials):
     with st.expander("Step 43 · Durable Swing virtual portfolio (RESEARCH ONLY)",expanded=False):
         st.caption("Account-scoped append-only original interval identities. Saved virtual cash, lots, receipt history and returns are deterministically reconstructed from the immutable Step 13 sources using Step 42's unchanged policy. No broker orders or actual holdings.")
+        st.caption("Step 44 · The separately enabled scheduled monitor can append eligible intervals for an existing manually saved anchor. Check GitHub Actions for actual run receipts; loading here does not trigger the job.")
         market=st.selectbox("Durable virtual market",list(REPLAY42_ASSETS),key="durable43_market")
         if st.button("Load durable portfolio / preview next checkpoints",use_container_width=True,key="durable43_load"):
             st.session_state.pop(DURABLE43_STATE,None)
@@ -10823,9 +10829,9 @@ def show_durable_virtual_portfolio(credentials):
                 analytics_table([{"Original target (LA)":history27_display_time(x["target"],True),"Endpoint (LA)":history27_display_time(x["end"],True),
                     "Checkpoint captured (LA)":history27_display_time(x["captured"],True)} for x in a["checkpoints"][-60:][::-1]])
         else:st.info("No saved completed interval yet. No virtual return, positions or balance performance inferred.")
-        st.warning("Virtual-only manual capture. One permanent anchor per market is the earliest opened original Swing source available in Step 13; no flat restart if an interval is missing. "
-            "The database stores only immutable identities, not real lots, broker prices or duplicated P/L. Equity calendar validation is required at app admission; saved history is reconstructed from exact joined sources. "
-            "Step 42 pricing, fixed cash/entry rules and separate market portfolios remain unchanged. No automatic advancement, actual strategy selection, order or ownership authority.")
+        st.warning("Virtual-only capture (manual confirmation or separately enabled scheduled monitor). One permanent manually initialized anchor per market is the earliest opened original Swing source available in Step 13; no flat restart if an interval is missing. "
+            "The database stores only immutable identities, not real lots, broker prices or duplicated P/L. Equity calendar validation is required before every new checkpoint proposal; saved history is reconstructed from exact joined sources. "
+            "Step 42 pricing, fixed cash/entry rules and separate market portfolios remain unchanged. Scheduled advancement is research-only; no actual strategy selection, order or ownership authority.")
 
 
 def show_snapshot(snapshot, credentials=None):
