@@ -1,4 +1,4 @@
-"""Phase 11 Steps 6–32 — paper trading desk with optional manual paper LIMIT orders.
+"""Phase 11 Steps 6–33 — paper trading desk with optional manual paper LIMIT orders.
 
 GET-only by default; separately gated POST routes to the fixed PAPER origin.
 No live orders, cancellations or automated submissions. Step 16 explicitly saves
@@ -17,6 +17,7 @@ Step 29 summarizes verified readiness evidence without execution authority.
 Step 30 replays first-saved same-target Swing cohorts with fictional costs; read-only.
 Step 31 reads compact durable cohort membership and immutable outcomes.
 Step 32 compares archived Swing cohorts with same-target contemporary research peers.
+Step 33 charts descriptive paired history using complete same-market evidence.
 Snapshots are session-local. Keep the app private and use a separate desk passphrase.
 """
 from __future__ import annotations
@@ -279,6 +280,7 @@ def clear_desk():
     st.session_state.pop(BATCH30_STATE, None)
     st.session_state.pop(ARCHIVE31_STATE, None)
     st.session_state.pop(BENCH32_STATE, None)
+    st.session_state.pop(PERF33_STATE, None)
 
 
 def fingerprint(access_token):
@@ -8647,6 +8649,173 @@ def show_strategy_cohort_benchmark(credentials):
         st.warning("These are descriptive paired research comparisons, not actual portfolio returns. Unselected BUY/BUY sources are signal peers, not verified eligible orders; the available-universe baseline is not a market index. Incomplete coverage limits interpretation. No partial group totals, no compounding across cohorts, no inference of skill or execution authorization.")
 
 
+# Phase 11 Step 33 — descriptive paired performance history from Step 32.
+PERF33_STATE="_alpaca_swing_performance_history"
+PERF33_MARKETS=("US equities / ETFs","Crypto")
+PERF33_BENCHMARKS={"Available universe":"broad","Unselected BUY/BUY peers":"buy"}
+
+
+def perf33_mean(values):
+    if not values:return None
+    with localcontext() as ctx:
+        ctx.prec=60
+        return sum(values,Decimal(0))/len(values)
+
+
+def perf33_median(values):
+    if not values:return None
+    v=sorted(values);i=len(v)//2
+    return v[i] if len(v)%2 else perf33_mean(v[i-1:i+1])
+
+
+def perf33_direction(value):
+    # Match the two-decimal displayed excess, including negligible rounding noise.
+    with localcontext() as ctx:
+        ctx.prec=60
+        v=value.quantize(Decimal(".01"))
+    return "ABOVE" if v>0 else "BELOW" if v<0 else "EQUAL"
+
+
+def perf33_report(benchmark_report,market,benchmark):
+    """Strict same-market, full-source-coverage paired study, read-only.
+
+    Reuses validated Step 32 marks without regenerating recommendations or
+    substituting prices. Equal weight per target cohort, not per asset or
+    per hourly review. Running arithmetic mean is descriptive, never equity.
+    """
+    if market not in PERF33_MARKETS or benchmark not in PERF33_BENCHMARKS:
+        raise ValueError("Invalid history filter")
+    key=PERF33_BENCHMARKS[benchmark]
+    cohorts=sorted((x for x in benchmark_report["cohorts"] if x["market"]==market),
+        key=lambda x:x["cohort"]["target"])
+    rows=[];paired=[];excesses=[];seen=set()
+    for x in cohorts:
+        c=x["cohort"];b=x[key];target=c["target"]
+        if target in seen:raise ValueError("Duplicate history target")
+        seen.add(target)
+        full=(x["available"]==x["expected"] and not (x["missing"] or x["late"] or x["issues"]))
+        # Even a Step 32 available-source comparison is not admitted to this
+        # series unless the complete fixed same-market source universe matched.
+        status="EVIDENCE ISSUE" if x["issues"] else "INCOMPLETE SOURCE COVERAGE" if not full else b["status"]
+        row=dict(target=target,day=c["day"],end=c["end"],complete=c["complete"],names=c["names"],
+            available=x["available"],expected=x["expected"],full=full,
+            missing=x["missing"],late=x["late"],issues=x["issues"],count=b["count"],status=status,
+            selected_status=c["status"],selected=None,baseline=None,excess=None,running=None,direction=None)
+        if status=="EVALUATED":
+            s,v,e=c["net_pct"],b["net"],b["excess"]
+            if (c["status"]!="EVALUATED" or b["count"]<=0 or
+                any(not isinstance(k,Decimal) or not k.is_finite() for k in (s,v,e))):
+                raise ValueError("Incomplete paired history")
+            with localcontext() as ctx:
+                ctx.prec=60
+                if s-v!=e:raise ValueError("Inconsistent paired excess")
+            excesses.append(e)
+            row.update(selected=s,baseline=v,excess=e,running=perf33_mean(excesses),direction=perf33_direction(e))
+            paired.append(row)
+        rows.append(row)
+    counts={k:sum(x["status"]==k for x in rows) for k in
+        ("EVALUATED","PENDING / PARTIAL","NO OTHER PEERS","NO PEERS","INCOMPLETE SOURCE COVERAGE","EVIDENCE ISSUE")}
+    if sum(counts.values())!=len(rows):raise ValueError("Unrecognized history status")
+    directions={k:sum(x["direction"]==k for x in paired) for k in ("ABOVE","BELOW","EQUAL")}
+    return dict(market=market,benchmark=benchmark,asof=benchmark_report["asof"],days=benchmark_report["days"],
+        rows=rows,total=len(rows),full=sum(x["full"] for x in rows),paired=len(paired),counts=counts,
+        directions=directions,dates=len({x["day"] for x in paired}),assets=len({a for x in paired for a in x["names"]}),
+        selected_mean=perf33_mean([x["selected"] for x in paired]),
+        baseline_mean=perf33_mean([x["baseline"] for x in paired]),mean=perf33_mean(excesses),
+        median=perf33_median(excesses),low=min(excesses) if excesses else None,high=max(excesses) if excesses else None)
+
+
+def perf33_charts(report):
+    """Only complete paired returns appear; excluded targets remain gaps."""
+    rows=report["rows"]
+    labels=[history27_display_time(x["target"],True) for x in rows]
+    def series(key):
+        return [float(x[key]) if x[key] is not None else None for x in rows]
+    returns=go.Figure()
+    returns.add_trace(go.Bar(x=labels,y=series("selected"),name="Selected cohort",marker_color=BLUE,
+        hovertemplate="%{x}<br>Selected: %{y:+.2f}%<extra></extra>"))
+    returns.add_trace(go.Bar(x=labels,y=series("baseline"),name=report["benchmark"],marker_color=GRAY,
+        hovertemplate="%{x}<br>Benchmark: %{y:+.2f}%<extra></extra>"))
+    returns.update_layout(height=315,barmode="group",margin=dict(l=8,r=8,t=35,b=60),
+        xaxis=dict(type="category",title="Original target (Los Angeles)",nticks=8),
+        yaxis=dict(title="Modeled round-trip net return (%)",zeroline=True),
+        legend=dict(orientation="h",y=1.13),hovermode="x unified")
+    excess=go.Figure()
+    excess.add_trace(go.Bar(x=labels,y=series("excess"),name="Excess per cohort",
+        marker_color=[GREEN if x["direction"]=="ABOVE" else RED if x["direction"]=="BELOW" else GRAY for x in rows],
+        hovertemplate="%{x}<br>Excess: %{y:+.2f} pp<extra></extra>"))
+    excess.add_trace(go.Scatter(x=labels,y=series("running"),name="Running arithmetic mean",mode="lines+markers",
+        connectgaps=False,line=dict(color=PURPLE,width=2.5),marker=dict(size=6),
+        hovertemplate="%{x}<br>Mean excess: %{y:+.2f} pp<extra></extra>"))
+    excess.update_layout(height=315,margin=dict(l=8,r=8,t=35,b=60),
+        xaxis=dict(type="category",title="Original target (Los Angeles)",nticks=8),
+        yaxis=dict(title="Selected minus benchmark (pp)",zeroline=True),
+        legend=dict(orientation="h",y=1.13),hovermode="x unified")
+    return returns,excess
+
+
+def show_strategy_performance_history(credentials):
+    with st.expander("Step 33 · Swing comparative performance history (RESEARCH ONLY)",expanded=False):
+        st.caption("One equal-weight observation per archived target, compared only within its own market and on fully matched source coverage. Reuses Step 32's exact round-trip marks; no new records, strategy changes or broker orders.")
+        days=st.selectbox("Performance lookback (days)",list(BENCH32_DAYS),index=1,key="perf33_days")
+        if st.button("Load / refresh comparative performance",use_container_width=True,key="perf33_load"):
+            st.session_state.pop(PERF33_STATE,None)
+            try:
+                with st.spinner("Reading existing Step 32 paired research evidence…"):
+                    st.session_state[PERF33_STATE]=bench32_load(credentials,days)
+            except Exception:
+                st.error("Performance evidence unavailable or invalid. Check Step 32 benchmark access. No writes attempted.")
+        h=st.session_state.get(PERF33_STATE);now=datetime.now(timezone.utc)
+        if (not isinstance(h,dict) or h.get("binding")!=account_binding(credentials) or h.get("days")!=days
+            or not journal_access(credentials) or not risk_snapshot_fresh(h.get("started"),h.get("finished"),now)):
+            st.session_state.pop(PERF33_STATE,None)
+            st.info("Load a fresh performance view. No automatic requests.");return
+        a,b=st.columns(2)
+        # Use top-level widgets within columns, matching other desk panels.
+        with a:market=st.selectbox("Asset class",list(PERF33_MARKETS),key="perf33_market")
+        with b:benchmark=st.selectbox("Comparison benchmark",list(PERF33_BENCHMARKS),key="perf33_benchmark")
+        try:r=perf33_report(h["report"],market,benchmark)
+        except (ValueError,KeyError,TypeError,DecimalException):
+            st.error("Comparative performance evidence is inconsistent. Reload to verify.");return
+        a,b,c,d=st.columns(4)
+        card(a,"Archived targets",str(r["total"]),BLUE,market)
+        card(b,"Full source coverage",f"{r['full']} / {r['total']}",GREEN if r["total"] and r["full"]==r["total"] else AMBER if r["total"] else GRAY,
+            "All expected same-market sources timely and matched")
+        card(c,"Completed paired comparisons",str(r["paired"]),GREEN if r["paired"] else GRAY,f"{r['dates']} target dates · {r['assets']} selected assets")
+        above=r["directions"]["ABOVE"]
+        card(d,"Above benchmark",f"{above} / {r['paired']}" if r["paired"] else "—",GREEN if above else GRAY,
+            f"Above / below / equal: {above} / {r['directions']['BELOW']} / {r['directions']['EQUAL']}" if r["paired"] else "No paired results yet")
+        st.caption(f"Read {history27_display_time(r['asof'],True)} · {days}-day original-target window · expected source set: {'9 equities/ETFs' if market==PERF33_MARKETS[0] else '4 crypto assets (BTC excluded)'}. Incomplete coverage is excluded even if a partial-universe Step 32 comparison is available. No mixing asset classes.")
+        if not r["total"]:
+            st.info("No archived targets for this asset class in the selected window.");return
+        q=r["counts"]
+        st.caption(f"Paired: {r['paired']} · pending / partial: {q['PENDING / PARTIAL']} · no comparison peers: {q['NO PEERS']+q['NO OTHER PEERS']} · incomplete sources: {q['INCOMPLETE SOURCE COVERAGE']} · evidence issues: {q['EVIDENCE ISSUE']}.")
+        if r["paired"]:
+            a,b,c,d=st.columns(4)
+            card(a,"Mean selected net return",outcome28_pct(r["selected_mean"]),amount_color(r["selected_mean"]),"Complete paired targets only")
+            card(b,"Mean benchmark net return",outcome28_pct(r["baseline_mean"]),GRAY,"Same targets and modeled costs")
+            card(c,"Mean excess",bench32_pp(r["mean"]),amount_color(r["mean"]),"Arithmetic mean, not compounded")
+            card(d,"Median excess",bench32_pp(r["median"]),amount_color(r["median"]),
+                f"Range: {bench32_pp(r['low'])} to {bench32_pp(r['high'])}")
+            st.markdown("**Selected vs benchmark · matched cohort returns**")
+            returns,excess=perf33_charts(r)
+            st.plotly_chart(returns,use_container_width=True,key="perf33_returns")
+            st.markdown("**Relative performance · excess return per target**")
+            st.plotly_chart(excess,use_container_width=True,key="perf33_excess")
+            st.caption("The running line is the arithmetic mean of completed paired excesses within the displayed window, not cumulative portfolio P/L. Gaps indicate excluded or pending targets. Above / below / equal uses excess rounded to 0.01 percentage points.")
+        else:
+            st.info("No completed full-coverage paired comparison yet. Pending and missing comparisons are not zero returns; charts appear when matched outcomes are saved.")
+        st.markdown("**Target performance history · chronological**")
+        analytics_table([{"Target (LA)":history27_display_time(x["target"],True),
+            "Selected":", ".join(x["names"]),"Sources":f"{x['available']} / {x['expected']}",
+            "Missing / late / mismatch":f"{x['missing']} / {x['late']} / {x['issues']}",
+            "Benchmark members":x["count"],"Selected outcome":x["selected_status"],"Comparison":x["status"],
+            "Selected net":outcome28_pct(x["selected"]),"Benchmark net":outcome28_pct(x["baseline"]),
+            "Excess":bench32_pp(x["excess"]),"Running mean excess":bench32_pp(x["running"]),
+            "Endpoint completes (LA)":history27_display_time(x["complete"],True)} for x in r["rows"]])
+        st.warning("Independent modeled cohorts may overlap or share assets and market conditions. Equal-weight averages and above-benchmark counts are descriptive, not investment performance, statistical validation or execution authority. No portfolio compounding, real allocation, or future signal modification.")
+
+
 def show_snapshot(snapshot, credentials=None):
     account = snapshot["account"]
     currency = text(account.get("currency"), "")
@@ -8704,6 +8873,7 @@ def show_snapshot(snapshot, credentials=None):
         show_strategy_batch_outcomes(credentials)
         show_strategy_cohort_archive(credentials)
         show_strategy_cohort_benchmark(credentials)
+        show_strategy_performance_history(credentials)
         show_portfolio_analytics(credentials)
         show_order_preview(credentials)
         show_order_status_lookup(credentials)
@@ -8823,6 +8993,7 @@ def main():
         st.session_state.pop(BATCH30_STATE, None)
         st.session_state.pop(ARCHIVE31_STATE, None)
         st.session_state.pop(BENCH32_STATE, None)
+        st.session_state.pop(PERF33_STATE, None)
         # Refresh consumes a prepared draft; new preview required.
         st.session_state.pop(DRAFT_STATE, None)
         # Never leave an earlier snapshot visible as though it were the latest one.
