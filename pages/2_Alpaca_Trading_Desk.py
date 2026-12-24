@@ -1,4 +1,4 @@
-"""Phase 11 Steps 6–42 — paper trading desk with optional manual paper LIMIT orders.
+"""Phase 11 Steps 6–43 — paper trading desk with optional manual paper LIMIT orders.
 
 GET-only by default; separately gated POST routes to the fixed PAPER origin.
 No live orders, cancellations or automated submissions. Step 16 explicitly saves
@@ -27,7 +27,8 @@ Step 39 diagnoses original forward issuance coverage and evaluation eligibility 
 Step 40 consolidates existing operational and research reads on the executive overview.
 Step 41 rehearses fictional position lifecycle transitions with no network or writes.
 Step 42 replays bounded immutable Swing signals and aligned endpoint marks in isolated virtual portfolios.
-Snapshots are session-local. Keep the app private and use a separate desk passphrase.
+Step 43 explicitly saves confirmed virtual source checkpoints and reconstructs durable fictional portfolios.
+Snapshots are session-local. Except for explicit virtual checkpoint writes, the Step 43 review is read-only. Keep the app private and use a separate desk passphrase.
 """
 from __future__ import annotations
 
@@ -298,6 +299,7 @@ def clear_desk():
     st.session_state.pop(EXEC40_STATE, None)
     st.session_state.pop(LIFE41_STATE, None)
     st.session_state.pop(REPLAY42_STATE, None)
+    st.session_state.pop(DURABLE43_STATE, None)
 
 
 def fingerprint(access_token):
@@ -10538,6 +10540,294 @@ def show_recorded_lifecycle_replay(credentials):
             "No gap bridging, reissued targets or assumed zero outcomes. The flat starting boundary moves with the bounded evidence window; results are not continuous all-time virtual performance.")
 
 
+# Phase 11 Step 43 — durable source checkpoints, reconstructed virtual positions.
+DURABLE43_STATE="_alpaca_durable_virtual_replay"
+DURABLE43_PAGE=20
+DURABLE43_LIMIT=730
+
+
+class Durable43DB:
+    """Fixed service-role RPCs; no broker order adapter, payload or price writes."""
+    def __init__(self):
+        from strategy_shadow_core import Ledger
+        self.ledger=Ledger(journal_secret("SUPABASE_URL"),journal_secret("STRATEGY_SHADOW_SUPABASE_KEY") or journal_secret("SUPABASE_KEY"))
+    def _rpc(self,name,body):
+        if name not in ("strategy_virtual_replay_read","strategy_virtual_replay_append"):
+            raise ValueError("Unknown virtual replay RPC")
+        try:
+            url=self.ledger.base+"rpc/"+name
+            req=Request(url,headers=self.ledger.headers,method="POST",data=json.dumps(body,allow_nan=False,separators=(",",":")).encode())
+            with build_opener(NoRedirect()).open(req,timeout=15) as response:
+                if response.geturl()!=url:raise ValueError("Unexpected virtual replay response URL")
+                data=response.read(MAX_RESPONSE_BYTES+1)
+            if len(data)>MAX_RESPONSE_BYTES:raise ValueError("Virtual replay response too large")
+            raw=json.loads(data)
+            if not isinstance(raw,dict):raise ValueError("Invalid virtual replay response")
+            return raw
+        except Exception:raise RuntimeError("Virtual replay RPC result unavailable or unconfirmed. Reload; never assume a save.") from None
+    def read_page(self,ref,market,offset):
+        if (not isinstance(ref,str) or not JOURNAL_REF.fullmatch(ref) or market not in REPLAY42_ASSETS
+            or type(offset) is not int or not 0<=offset<=DURABLE43_LIMIT or offset%DURABLE43_PAGE):
+            raise ValueError("Invalid virtual replay read scope")
+        return self._rpc("strategy_virtual_replay_read",dict(p_account_ref=ref,p_market=market,p_offset=offset))
+    def append(self,ref,market,anchor,count,targets):
+        if (not isinstance(ref,str) or not JOURNAL_REF.fullmatch(ref) or market not in REPLAY42_ASSETS
+            or not isinstance(anchor,datetime) or anchor.tzinfo is None or type(count) is not int or not 0<=count<=DURABLE43_LIMIT
+            or not isinstance(targets,tuple) or len(targets)>FWD39_DAYS or count+len(targets)>DURABLE43_LIMIT
+            or any(not isinstance(t,datetime) or t.tzinfo is None for t in targets)
+            or tuple(sorted(set(targets)))!=targets):
+            raise ValueError("Invalid virtual checkpoint proposal")
+        r=self._rpc("strategy_virtual_replay_append",dict(p_account_ref=ref,p_market=market,p_anchor=anchor.isoformat(),
+            p_expected_count=count,p_targets=[t.isoformat() for t in targets]))
+        if (set(r)!={"code","inserted","count"} or r["code"] not in ("RECORDED","ALREADY_RECORDED","STALE_PREVIEW","ANCHOR_MISMATCH","CAPACITY_REVIEW")
+            or type(r["inserted"]) is not int or type(r["count"]) is not int or not 0<=r["count"]<=DURABLE43_LIMIT
+            or r["inserted"]!=(len(targets) if r["code"]=="RECORDED" else 0)
+            or (r["code"]=="RECORDED" and r["count"]!=count+len(targets))):
+            raise ValueError("Unconfirmed virtual checkpoint receipt")
+        return r
+
+
+def durable43_page(raw,ref,market,offset,now):
+    fields={"account_ref","model","market","as_of","earliest","anchor","anchor_captured_at","count","offset","intervals"}
+    if (not isinstance(raw,dict) or set(raw)!=fields or raw["account_ref"]!=ref or raw["model"]!=REPLAY42_MODEL
+        or raw["market"]!=market or type(raw["offset"]) is not int or raw["offset"]!=offset
+        or type(raw["count"]) is not int or not 0<=raw["count"]<=DURABLE43_LIMIT or offset>raw["count"]):
+        raise ValueError("Unexpected virtual checkpoint scope or count")
+    asof=planner_timestamp(raw["as_of"])
+    if not prep_current_time(asof,now,timedelta(minutes=5)):raise ValueError("Invalid virtual checkpoint read time")
+    earliest=planner_timestamp(raw["earliest"]) if raw["earliest"] is not None else None
+    anchor=planner_timestamp(raw["anchor"]) if raw["anchor"] is not None else None
+    saved=planner_timestamp(raw["anchor_captured_at"]) if raw["anchor_captured_at"] is not None else None
+    if (earliest is not None and earliest>asof or (anchor is None)!=(saved is None)
+        or anchor is None and raw["count"]!=0
+        or anchor is not None and (anchor!=earliest or not anchor<=saved<=asof)):
+        raise ValueError("Virtual starting anchor inconsistent")
+    rows=raw["intervals"]
+    if not isinstance(rows,list) or len(rows)!=min(DURABLE43_PAGE,raw["count"]-offset):
+        raise ValueError("Incomplete virtual archive page")
+    return dict(asof=asof,earliest=earliest,anchor=anchor,saved=saved,count=raw["count"],rows=rows)
+
+
+def durable43_restore(db,ref,market):
+    """Read all checkpoint IDs in bounded pages; reconstruct from exact Step13 joins.
+    No reset, floating mark, partial page or newer snapshot can substitute history.
+    """
+    first=durable43_page(db.read_page(ref,market,0),ref,market,0,datetime.now(timezone.utc))
+    pages=[first]
+    for offset in range(DURABLE43_PAGE,first["count"],DURABLE43_PAGE):
+        page=durable43_page(db.read_page(ref,market,offset),ref,market,offset,datetime.now(timezone.utc))
+        if any(page[k]!=first[k] for k in ("earliest","anchor","saved","count")):
+            raise ValueError("Virtual archive changed during paged read; reload")
+        pages.append(page)
+    assets=REPLAY42_ASSETS[market];items=[];groups=[];checkpoints=[];cursor=first["anchor"]
+    for page in pages:
+        for row in page["rows"]:
+            if not isinstance(row,dict) or set(row)!={"target_day","target","end","complete","captured_at","members"}:
+                raise ValueError("Malformed virtual checkpoint")
+            day=date.fromisoformat(row["target_day"])
+            target,end,complete,captured=(planner_timestamp(row[k]) for k in ("target","end","complete","captured_at"))
+            if (target!=cursor or first["saved"] is None or not target<end<complete<=captured<=page["asof"]
+                or captured<first["saved"] or (checkpoints and captured<checkpoints[-1]["captured"])):
+                raise ValueError("Non-contiguous or invalid virtual archive")
+            members=row["members"]
+            if (not isinstance(members,list) or len(members)!=len(assets)
+                or any(not isinstance(x,dict) or set(x)!={"asset","source","evaluation"} for x in members)
+                or {x["asset"] for x in members}!=set(assets)):
+                raise ValueError("Incomplete virtual market evidence")
+            obs=[];ev=[]
+            for x in members:
+                if (not isinstance(x["source"],dict) or not isinstance(x["evaluation"],dict)
+                    or x["source"].get("symbol")!=x["asset"] or x["evaluation"].get("symbol")!=x["asset"]):
+                    raise ValueError("Unmatched virtual source evidence")
+                obs.append(x["source"]);ev.append(x["evaluation"])
+            src,marks=outcome28_forward_rows(obs,ev,captured)
+            for a in assets:
+                v=src.get((a,target));e=marks.get((a,day))
+                if (v is None or e is None or v["target_day"]!=day or v["end"]!=end or v["complete"]!=complete
+                    or v["issued"]+timedelta(seconds=30)>=target or e["stamp"]<fwd39_eligible(v)):
+                    raise ValueError("Virtual checkpoint lacks exact timely evaluated source")
+                items.append(dict(**v,market=market,evaluation=e,status="EVALUATED",calendar_mismatch=False))
+            groups.append(dict(market=market,day=day,open=target,opened=True))
+            checkpoints.append(dict(target=target,end=end,complete=complete,captured=captured))
+            cursor=end
+    if len(checkpoints)!=first["count"]:raise ValueError("Virtual archive size mismatch")
+    # Prior equity sessions were admitted by Step39's verified calendar at
+    # capture; restoration joins exact immutable timestamps and does not
+    # substitute a current calendar for old saved evidence.
+    report=dict(items=items,groups=groups,markets=[dict(market=market,calendar="VERIFIED" if market!="Crypto" else "NOT REQUIRED")])
+    result=replay42_market(report,market)
+    if result["intervals"]!=first["count"] or (checkpoints and result["last"]!=cursor):
+        raise ValueError("Archived virtual replay or price boundary failed revalidation")
+    return dict(market=market,earliest=first["earliest"],anchor=first["anchor"],anchor_saved=first["saved"],
+        count=first["count"],cursor=cursor,checkpoints=checkpoints,report=report,result=result)
+
+
+def durable43_prepare(archive,current):
+    """Only exact next original target may extend the anchored prefix."""
+    market=archive["market"];anchor=archive["anchor"] or archive["earliest"];cursor=archive["cursor"] or anchor
+    q=dict(anchor=anchor,count=archive["count"],targets=(),status="WAITING",reason=None,preview=archive["result"],can_save=False)
+    if anchor is None:
+        return {**q,"reason":"No original opened Swing target has been saved yet."}
+    if current is None:
+        return {**q,"status":"UNAVAILABLE","reason":"Current Step 39 evidence unavailable. Durable history retained; no advance."}
+    info=next(x for x in current["markets"] if x["market"]==market)
+    if market!="Crypto" and info["calendar"]!="VERIFIED":
+        return {**q,"status":"BLOCKED","reason":"Current equity calendar is not verified. No new checkpoint."}
+    universe=set(REPLAY42_ASSETS[market])
+    groups=sorted((g for g in current["groups"] if g["market"]==market and g["open"]>=cursor),key=lambda x:x["open"])
+    if not groups or groups[0]["open"]!=cursor:
+        return {**q,"status":"BLOCKED","reason":"Exact next original target is outside or absent from the bounded Step 39 window. No reset or skipped target."}
+    if not groups[0]["opened"]:
+        return {**q,"reason":"Exact next original target has not opened."}
+    groups=[g for g in groups if g["opened"]]
+    arrivals=[x for x in current["items"] if x["market"]==market and x["asset"] in universe and x["target"]>=cursor]
+    if archive["count"]==0 and not any(x["target"]==anchor for x in arrivals):
+        return {**q,"status":"BLOCKED","reason":"Original anchor source not present in the bounded read. No later flat restart."}
+    report=dict(items=[*archive["report"]["items"],*arrivals],groups=[*archive["report"]["groups"],*groups],
+        markets=archive["report"]["markets"])
+    replay=replay42_market(report,market)
+    n=archive["count"];old=archive["result"]
+    if (replay["intervals"]<n or replay["points"][:len(old["points"])]!=old["points"]
+        or replay["events"][:len(old["events"])]!=old["events"]):
+        raise ValueError("Virtual preview changed archived prefix")
+    targets=tuple(x["target"] for x in replay["rows"] if x["status"]=="REPLAYED" and x["target"]>=cursor)
+    if len(targets)!=replay["intervals"]-n or len(targets)>FWD39_DAYS:
+        raise ValueError("Inconsistent virtual append proposal")
+    if n+len(targets)>DURABLE43_LIMIT:
+        return {**q,"status":"BLOCKED","reason":"Durable replay capacity review required. No records removed or reset."}
+    can_save=archive["anchor"] is None or bool(targets)
+    reason=replay["reason"] or ("Complete source interval(s) available." if targets else "No additional complete interval.")
+    return dict(anchor=anchor,count=n,targets=targets,status="READY TO SAVE" if can_save else replay["status"],
+        reason=reason,preview=replay,can_save=can_save)
+
+
+def durable43_load(credentials,market,db=None):
+    if market not in REPLAY42_ASSETS or not journal_access(credentials):raise ValueError("Desk unavailable")
+    started=datetime.now(timezone.utc);flags=fill_audit_flags_off()
+    ref=read_paper("journal_identity",*credentials);binding=account_binding(credentials)
+    if not isinstance(ref,str) or not JOURNAL_REF.fullmatch(ref):raise ValueError("Invalid paper account")
+    db=db if db is not None else Durable43DB()
+    archive=durable43_restore(db,ref,market)
+    try:source=fwd39_load(credentials)
+    except Exception:source=None
+    if source is not None and (source.get("ref")!=ref or source.get("binding")!=binding):
+        raise ValueError("Current source account scope changed")
+    proposal=durable43_prepare(archive,source["report"] if source is not None else None)
+    if read_paper("journal_identity",*credentials)!=ref or not journal_access(credentials):raise ValueError("Desk account changed")
+    finished=datetime.now(timezone.utc)
+    if not risk_snapshot_fresh(started,finished,finished):raise ValueError("Virtual review expired")
+    return dict(binding=binding,ref=ref,market=market,started=started,finished=finished,
+        flags_off=flags is True and fill_audit_flags_off() is True,archive=archive,proposal=proposal)
+
+
+def durable43_signature(h):
+    p=h["proposal"]
+    return h["ref"],h["market"],p["anchor"],p["count"],p["targets"]
+
+
+def durable43_contains(h,proposal):
+    a=h["archive"]
+    return a["anchor"]==proposal["anchor"] and set(proposal["targets"])<={x["target"] for x in a["checkpoints"]}
+
+
+def durable43_save(preview,credentials,confirmed,db=None):
+    if (confirmed is not True or not isinstance(preview,dict) or not journal_access(credentials)
+        or preview.get("binding")!=account_binding(credentials) or preview.get("flags_off") is not True
+        or fill_audit_flags_off() is not True or not preview["proposal"]["can_save"]
+        or not risk_snapshot_fresh(preview.get("started"),preview.get("finished"),datetime.now(timezone.utc))):
+        raise ValueError("Fresh confirmed virtual checkpoint review required")
+    db=db if db is not None else Durable43DB();p=preview["proposal"]
+    fresh=durable43_load(credentials,preview["market"],db)
+    if fresh["ref"]!=preview["ref"] or fresh["flags_off"] is not True:raise ValueError("Virtual checkpoint account or safety flags changed")
+    if durable43_contains(fresh,p):
+        return {**fresh,"save_code":"ALREADY_RECORDED"}
+    if (durable43_signature(fresh)!=durable43_signature(preview) or not fresh["proposal"]["can_save"]
+        or not journal_access(credentials) or fill_audit_flags_off() is not True):
+        raise ValueError("Checkpoint proposal changed. Refresh and confirm again.")
+    receipt=db.append(fresh["ref"],fresh["market"],p["anchor"],p["count"],p["targets"])
+    if receipt["code"] not in ("RECORDED","ALREADY_RECORDED"):
+        raise ValueError("Checkpoint append blocked: "+receipt["code"]+". Reload before another review.")
+    # Never trust a success receipt alone. Read and replay the durable chain.
+    verified=durable43_load(credentials,preview["market"],db)
+    if (verified["ref"]!=preview["ref"] or not durable43_contains(verified,p)
+        or verified["archive"]["count"]<receipt["count"]):
+        raise ValueError("Virtual checkpoint receipt unconfirmed. Reload; no automatic retry.")
+    return {**verified,"save_code":receipt["code"]}
+
+
+def show_durable_virtual_portfolio(credentials):
+    with st.expander("Step 43 · Durable Swing virtual portfolio (RESEARCH ONLY)",expanded=False):
+        st.caption("Account-scoped append-only original interval identities. Saved virtual cash, lots, receipt history and returns are deterministically reconstructed from the immutable Step 13 sources using Step 42's unchanged policy. No broker orders or actual holdings.")
+        market=st.selectbox("Durable virtual market",list(REPLAY42_ASSETS),key="durable43_market")
+        if st.button("Load durable portfolio / preview next checkpoints",use_container_width=True,key="durable43_load"):
+            st.session_state.pop(DURABLE43_STATE,None)
+            try:
+                with st.spinner("Reconstructing saved virtual history and validating exact next source intervals…"):
+                    st.session_state[DURABLE43_STATE]=durable43_load(credentials,market)
+            except Exception:st.error("Durable replay unavailable or inconsistent. Check the Step 43 migration and source evidence. No write attempted.")
+        h=st.session_state.get(DURABLE43_STATE);now=datetime.now(timezone.utc)
+        if (not isinstance(h,dict) or h.get("binding")!=account_binding(credentials) or h.get("market")!=market
+            or not journal_access(credentials) or not risk_snapshot_fresh(h.get("started"),h.get("finished"),now)):
+            st.session_state.pop(DURABLE43_STATE,None);st.info("Load this market. No automatic requests, writes or resets.");return
+        a=h["archive"];p=h["proposal"];r=a["result"]
+        if h.get("save_code"):st.success("Checkpoint history recorded and reverified." if h["save_code"]=="RECORDED" else "Exact checkpoint history already recorded and reverified; no duplicate.")
+        c1,c2,c3,c4=st.columns(4)
+        card(c1,"Starting anchor","SAVED" if a["anchor"] else "NOT SAVED",GREEN if a["anchor"] else GRAY,
+            history27_display_time(a["anchor"] or a["earliest"],True))
+        card(c2,"Durable intervals",str(a["count"]),BLUE,"Immutable checkpoint identities")
+        card(c3,"Marked virtual equity",dec_money(r["equity"]),BLUE if r["equity"] is not None else GRAY,"Saved endpoint only; not live equity")
+        card(c4,"Strategy execution","DISABLED",RED,"No actual ownership or order route")
+        st.caption(f"Read {history27_display_time(h['started'],True)} – {history27_display_time(h['finished'],True)}. "
+            f"Maximum {DURABLE43_LIMIT} checkpoint intervals per market in this version; no deletion/rollover. Five-minute interactive expiry.")
+        st.markdown("**Next checkpoint preview (not yet saved)**")
+        tone=GREEN if p["can_save"] else RED if p["status"]=="BLOCKED" else AMBER
+        card(st,"Checkpoint proposal",p["status"],tone,
+            f"{len(p['targets'])} additional contiguous interval(s)" + (" · new fixed starting anchor" if a["anchor"] is None and p["can_save"] else ""))
+        if p["reason"]:st.caption(p["reason"])
+        if p["targets"]:
+            st.caption(f"Proposed original targets: {history27_display_time(p['targets'][0],True)} through {history27_display_time(p['targets'][-1],True)}. "
+                f"Preview equity {dec_money(p['preview']['equity'])} is not saved equity.")
+        flags=h["flags_off"] and fill_audit_flags_off()
+        if not flags:st.warning("Both paper execution flags must be explicitly OFF at review and confirmation before saving virtual checkpoints.")
+        if p["can_save"] and flags:
+            confirm=st.checkbox("Confirm saving only these fictional replay checkpoint identities",key="durable43_confirm_"+h["started"].isoformat())
+            if st.button("Save confirmed virtual checkpoints",disabled=not confirm,use_container_width=True,key="durable43_save"):
+                try:
+                    with st.spinner("Rechecking the exact proposal, appending virtual checkpoints and verifying durable history…"):
+                        st.session_state[DURABLE43_STATE]=durable43_save(h,credentials,confirm)
+                except Exception:
+                    st.session_state.pop(DURABLE43_STATE,None);st.error("Checkpoint save blocked or unconfirmed. Load again to verify the durable state; no automatic retry.");return
+                st.rerun()
+        if a["count"]:
+            st.markdown("**Durable virtual account · saved endpoints**")
+            st.caption(f"Original flat start {history27_display_time(a['anchor'],True)} · last saved endpoint {history27_display_time(r['last'],True)}.")
+            st.plotly_chart(replay42_chart(r),use_container_width=True,key="durable43_curve")
+            b1,b2,b3,b4=st.columns(4)
+            card(b1,"Ending virtual cash",dec_money(r["cash"]),BLUE,"Saved endpoint")
+            card(b2,"Modeled realized P/L",dec_money(r["realized"]),amount_color(r["realized"]),"Virtual exits")
+            card(b3,"Modeled unrealized P/L",dec_money(r["unrealized"]),amount_color(r["unrealized"]),"Virtual open lots")
+            card(b4,"Modeled cost drag",dec_money(r["fees_drag"]),GRAY,"Already reflected in virtual equity")
+            st.caption(f"Modeled return {r['return_pct']:+.2f}% · endpoint drawdown {r['drawdown']:+.2f}% · {r['buys']} virtual entries / {r['sells']} full exits.")
+            if r["positions"]:
+                analytics_table([{"Asset":x["asset"],"Original entry (LA)":history27_display_time(x["entry"],True),
+                    "Virtual qty":x["qty"],"Basis":dec_money(x["basis"]),"Last saved mark":x["mark"],"Marked value":dec_money(x["value"])} for x in r["positions"]])
+            else:st.info("Durable virtual portfolio is flat at the saved endpoint.")
+            st.markdown("**Durable virtual transaction history (latest 60)**")
+            receipts=[x for x in r["events"] if x["action"]!="NO CHANGE"]
+            if receipts:analytics_table([{"Original target (LA)":history27_display_time(x["target"],True),"Asset":x["asset"],
+                "Virtual receipt":x["action"],"Research open":x["price"],"Virtual qty":x["qty"],
+                "Basis":dec_money(x["basis"]),"Proceeds":dec_money(x["proceeds"]),"Modeled realized":dec_money(x["realized"]),
+                "Cash after":dec_money(x["cash"])} for x in receipts[-60:][::-1]])
+            else:st.info("No virtual receipts in saved intervals.")
+            with st.expander("Saved interval identities (latest 60)",expanded=False):
+                analytics_table([{"Original target (LA)":history27_display_time(x["target"],True),"Endpoint (LA)":history27_display_time(x["end"],True),
+                    "Checkpoint captured (LA)":history27_display_time(x["captured"],True)} for x in a["checkpoints"][-60:][::-1]])
+        else:st.info("No saved completed interval yet. No virtual return, positions or balance performance inferred.")
+        st.warning("Virtual-only manual capture. One permanent anchor per market is the earliest opened original Swing source available in Step 13; no flat restart if an interval is missing. "
+            "The database stores only immutable identities, not real lots, broker prices or duplicated P/L. Equity calendar validation is required at app admission; saved history is reconstructed from exact joined sources. "
+            "Step 42 pricing, fixed cash/entry rules and separate market portfolios remain unchanged. No automatic advancement, actual strategy selection, order or ownership authority.")
+
+
 def show_snapshot(snapshot, credentials=None):
     account = snapshot["account"]
     currency = text(account.get("currency"), "")
@@ -10604,6 +10894,7 @@ def show_snapshot(snapshot, credentials=None):
         show_forward_collection_health(credentials)
         show_strategy_lifecycle_rehearsal(credentials)
         show_recorded_lifecycle_replay(credentials)
+        show_durable_virtual_portfolio(credentials)
         show_portfolio_analytics(credentials)
         show_order_preview(credentials)
         show_order_status_lookup(credentials)
@@ -10732,6 +11023,7 @@ def main():
         st.session_state.pop(EXEC40_STATE, None)
         st.session_state.pop(LIFE41_STATE, None)
         st.session_state.pop(REPLAY42_STATE, None)
+        st.session_state.pop(DURABLE43_STATE, None)
         # Refresh consumes a prepared draft; new preview required.
         st.session_state.pop(DRAFT_STATE, None)
         # Never leave an earlier snapshot visible as though it were the latest one.
