@@ -1,4 +1,4 @@
-"""Phase 11 Steps 6–26 — paper trading desk with optional manual paper LIMIT orders.
+"""Phase 11 Steps 6–27 — paper trading desk with optional manual paper LIMIT orders.
 
 GET-only by default; separately gated POST routes to the fixed PAPER origin.
 No live orders, cancellations or automated submissions. Step 16 explicitly saves
@@ -11,6 +11,7 @@ Step 21 tests one separately authorized supervised PAPER limit IOC order.
 Step 22 captures verified, immutable terminal orders, fills and fees; no ownership assignment.
 Step 25 reads bounded scheduled shadow decision history; no broker writes.
 Step 26 diagnoses research source coverage; no broker or database writes.
+Step 27 explores existing shadow history; no new writes or execution routes.
 Snapshots are session-local. Keep the app private and use a separate desk passphrase.
 """
 from __future__ import annotations
@@ -7322,6 +7323,161 @@ def show_strategy_source_health(credentials):
         st.warning("Diagnostics only. No trade or strategy execution is authorized.")
 
 
+# Step 27: retrospective evidence explorer over the existing Step 25 read RPC.
+# No scheduler, new storage, signal recomputation, ownership or order transport.
+HISTORY27_ZONE=ZoneInfo("America/Los_Angeles")
+
+
+def history27_report(rows, read_at, hours):
+    """Summarize saved observations without inventing missing snapshots.
+
+    Window includes the UTC hour in progress; coverage denominator includes
+    only completed hours at or after the earliest returned slot. Entry counts
+    are historical observations, never independent trades or execution rights.
+    """
+    if not isinstance(read_at,datetime) or read_at.tzinfo is None or hours not in (24,48):
+        raise ValueError("Invalid history window")
+    if not isinstance(rows,list) or len(rows)>48:raise ValueError("Invalid history")
+    current=read_at.astimezone(timezone.utc).replace(minute=0,second=0,microsecond=0)
+    by_slot={};last=None
+    for row in rows:
+        if not isinstance(row,dict) or set(row)!={"slot_utc","observed_utc","payload"}:
+            raise ValueError("Malformed history")
+        slot=planner_timestamp(row["slot_utc"]);obs=planner_timestamp(row["observed_utc"])
+        if (slot!=obs.replace(minute=0,second=0,microsecond=0) or slot>current
+            or obs>read_at+timedelta(seconds=30) or (last is not None and slot>=last)):
+            raise ValueError("Invalid observation sequence")
+        monitor25_validate(row["payload"])
+        by_slot[slot]=(obs,row["payload"])
+        last=slot
+    earliest=min(by_slot,default=None)
+    timeline=[];saved=[];groups={};unknown_entries=0
+    covered=complete_saved=missing=outside=entries=verified=source_pass=0
+    for i in range(hours):
+        slot=current-timedelta(hours=i)
+        item=by_slot.get(slot)
+        completed=i>0
+        if completed:
+            if earliest is not None and slot>=earliest:
+                covered+=1
+                if item:complete_saved+=1
+                else:missing+=1
+            else:outside+=1
+        if item:
+            obs,p=item
+            candidates=[r for r in p["decisions"] if r["decision"]=="ENTRY_REVIEW"]
+            names=", ".join(r["asset"] for r in candidates)
+            saved.append({"slot":slot,"observed":obs,"payload":p,"candidates":names})
+            entries+=p["entries"];verified+=int(p["context"]);source_pass+=int(p["source_ok"])
+            timeline.append({"slot":slot,"observed":obs,"state":"SAVED","payload":p,"candidates":names})
+            for r in candidates:
+                # Swing observations are immutable by asset + original target.
+                # Macro does not have a forward target; use the candle origin.
+                basis="Macro candle" if r["asset"]=="BTC/USD" else "Original target UTC"
+                evidence=r["origin"] if r["asset"]=="BTC/USD" else r["target"]
+                if evidence is None:
+                    unknown_entries+=1;continue
+                key=(r["asset"],basis,evidence)
+                g=groups.setdefault(key,{"Asset":r["asset"],"Evidence type":basis,"Evidence":evidence,
+                    "Reviewed snapshots":0,"first":obs,"last":obs})
+                g["Reviewed snapshots"]+=1
+                g["first"]=min(g["first"],obs);g["last"]=max(g["last"],obs)
+        else:
+            state="CURRENT HOUR OPEN" if not completed else (
+                "NO SAVED RECORD" if earliest is not None and slot>=earliest else "OUTSIDE RETURNED HISTORY")
+            timeline.append({"slot":slot,"observed":None,"state":state,"payload":None,"candidates":None})
+    distinct=sorted(groups.values(),key=lambda r:(r["last"],r["Asset"]),reverse=True)
+    return dict(timeline=timeline,saved=saved,covered=covered,complete_saved=complete_saved,
+        missing=missing,outside=outside,entries=entries,verified=verified,source_pass=source_pass,
+        distinct=distinct,unknown_entries=unknown_entries,earliest=earliest,current=current)
+
+
+def history27_display_time(value,local=False):
+    if value is None:return "—"
+    return value.astimezone(HISTORY27_ZONE if local else timezone.utc).strftime("%Y-%m-%d %H:%M:%S %Z")
+
+
+def history27_load(credentials):
+    """Exactly the existing Step 25 account-scoped read; share its session cache."""
+    if not journal_access(credentials):raise ValueError("Desk access expired")
+    ref=read_paper("journal_identity",*credentials)
+    rows=Monitor25ReadDB().read(ref)
+    if read_paper("journal_identity",*credentials)!=ref or not journal_access(credentials):
+        raise ValueError("Account or access changed")
+    return {"binding":account_binding(credentials),"rows":rows,"read_at":datetime.now(timezone.utc)}
+
+
+def show_strategy_history_explorer(credentials):
+    with st.expander("Step 27 · Shadow decision history explorer (READ ONLY)",expanded=False):
+        st.caption("Inspect exact saved hourly decisions and coverage. Reuses the Step 25 read-only evidence (up to 48 saved snapshots); no model reruns, new database records, scheduler changes or orders.")
+        if st.button("Load / refresh saved decision evidence",use_container_width=True,key="history27_read"):
+            st.session_state.pop(MON25_STATE,None)
+            try:st.session_state[MON25_STATE]=history27_load(credentials)
+            except Exception:st.error("Saved evidence unavailable. Verify desk access and the Step 25 reader.")
+        h=st.session_state.get(MON25_STATE);now=datetime.now(timezone.utc)
+        if (not isinstance(h,dict) or h.get("binding")!=account_binding(credentials)
+            or not journal_access(credentials) or not prep_current_time(h.get("read_at"),now,timedelta(minutes=5))):
+            st.info("Load saved evidence here or in Step 25. No automatic requests.");return
+        if not h["rows"]:
+            st.info("No saved observations returned. No coverage or decisions inferred.");return
+        hours=st.selectbox("UTC-hour window (includes current hour)",[24,48],key="history27_hours")
+        try:r=history27_report(h["rows"],h["read_at"],hours)
+        except Exception:
+            st.error("Saved evidence inconsistent. Reload; no historical decisions inferred.");return
+        a,b,c,d=st.columns(4)
+        card(a,"Completed hours recorded",f"{r['complete_saved']} / {r['covered']}",GREEN if r["covered"] and not r["missing"] else AMBER,"Within returned history span")
+        card(b,"Missing completed slots",str(r["missing"]),AMBER if r["missing"] else GRAY,"No saved record; cause unknown")
+        card(c,"Hourly entry reviews",str(r["entries"]),BLUE,"Repeated historical reviews")
+        card(d,"Distinct entry evidence",str(len(r["distinct"])),PURPLE,"Asset + original target or Macro candle")
+        st.caption(f"Evidence read {history27_display_time(h['read_at'])} ({history27_display_time(h['read_at'],True)}). "
+                   f"{r['outside']} completed hour(s) before earliest returned history excluded from coverage. The current hour is not counted as missing. "
+                   "A recorded blocked observation still counts as recorded. Coverage is not scheduler uptime or strategy performance.")
+        if r["unknown_entries"]:
+            st.warning(f"{r['unknown_entries']} entry review(s) have no source identity in saved evidence; excluded from the distinct count.")
+        if r["saved"]:
+            st.caption(f"Recorded snapshots in selected window: {len(r['saved'])} · context verified: {r['verified']} · source gate PASS: {r['source_pass']}. Counts include a saved current-hour observation when present.")
+            st.markdown("**Inspect exact historical observation**")
+            only=st.checkbox("Only observations with entry reviews",key="history27_only_entries")
+            options=[x for x in r["saved"] if not only or x["payload"]["entries"]]
+            if options:
+                lookup={x["slot"].isoformat():x for x in options}
+                def label(key):
+                    x=lookup[key]
+                    return f"{history27_display_time(x['observed'],True)} · {x['payload']['entries']} entry review(s)"
+                selected=st.selectbox("Saved observation (Los Angeles time)",list(lookup),format_func=label,key="history27_selected")
+                x=lookup[selected];p=x["payload"]
+                st.caption(f"Observed {history27_display_time(x['observed'])} · context {'VERIFIED' if p['context'] else 'BLOCKED'} · source gate {'PASS' if p['source_ok'] else 'BLOCKED'} · {p['policy']}")
+                if p["blocked_gates"]:st.warning("Recorded blocks: "+" · ".join(p["blocked_gates"]))
+                if x["candidates"]:st.success("Historical ENTRY_REVIEW: "+x["candidates"]+" · not actionable now.")
+                else:st.info("No entry reviews in this saved observation.")
+                analytics_table([{"Asset":q["asset"],"Signal":q["signal"],"Inventory":q["inventory"],"Decision":q["decision"],
+                    "Source origin":q["origin"],"Original target UTC":q["target"]} for q in p["decisions"]])
+            else:st.info("No entry-review snapshots in this window.")
+        st.markdown("**Hourly observation coverage & recorded candidates**")
+        analytics_table([{"Slot UTC":history27_display_time(x["slot"]),"Slot Los Angeles":history27_display_time(x["slot"],True),
+            "Observed UTC":history27_display_time(x["observed"]),"Record":x["state"],
+            "Context":("VERIFIED" if x["payload"]["context"] else "BLOCKED") if x["payload"] else None,
+            "Source gate":("PASS" if x["payload"]["source_ok"] else "BLOCKED") if x["payload"] else None,
+            "Entry reviews":x["payload"]["entries"] if x["payload"] else None,
+            "Recorded entry assets":x["candidates"] or None} for x in r["timeline"]])
+        st.markdown("**Distinct recorded entry evidence**")
+        if r["distinct"]:
+            analytics_table([{**{k:v for k,v in g.items() if k not in ("first","last")},
+                "First seen UTC":history27_display_time(g["first"]),"Last seen UTC":history27_display_time(g["last"])} for g in r["distinct"]])
+        else:st.info("No identifiable entry-review evidence in the selected window.")
+        st.caption("Multiple hourly reviews of the same target or Macro candle count once in this grouped table. No consolidation into trades, returns or probabilities.")
+        st.markdown("**Asset decision timeline**")
+        asset=st.selectbox("Inspect asset",list(MON25_ASSETS),key="history27_asset")
+        asset_rows=[]
+        for x in r["timeline"]:
+            q=next((q for q in x["payload"]["decisions"] if q["asset"]==asset),None) if x["payload"] else None
+            asset_rows.append({"Slot UTC":history27_display_time(x["slot"]),"Observed UTC":history27_display_time(x["observed"]),
+                "Record":x["state"],"Signal":q["signal"] if q else None,"Inventory":q["inventory"] if q else None,
+                "Decision":q["decision"] if q else None,"Origin":q["origin"] if q else None,"Original target UTC":q["target"] if q else None})
+        analytics_table(asset_rows)
+        st.warning("Historical research evidence only. No saved observation can authorize a current entry, exit, ownership change or broker submission. Gaps are never backfilled.")
+
+
 def show_snapshot(snapshot, credentials=None):
     account = snapshot["account"]
     currency = text(account.get("currency"), "")
@@ -7373,6 +7529,7 @@ def show_snapshot(snapshot, credentials=None):
         show_strategy_decision_engine(credentials)
         show_strategy_monitor(credentials)
         show_strategy_source_health(credentials)
+        show_strategy_history_explorer(credentials)
         show_portfolio_analytics(credentials)
         show_order_preview(credentials)
         show_order_status_lookup(credentials)
