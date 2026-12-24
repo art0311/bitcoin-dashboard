@@ -1,4 +1,4 @@
-"""Phase 11 Steps 6–44 — paper trading desk with optional manual paper LIMIT orders.
+"""Phase 11 Steps 6–45 — paper trading desk with optional manual paper LIMIT orders.
 
 GET-only by default; separately gated POST routes to the fixed PAPER origin.
 No live orders, cancellations or automated submissions. Step 16 explicitly saves
@@ -29,6 +29,7 @@ Step 41 rehearses fictional position lifecycle transitions with no network or wr
 Step 42 replays bounded immutable Swing signals and aligned endpoint marks in isolated virtual portfolios.
 Step 43 explicitly saves confirmed virtual source checkpoints and reconstructs durable fictional portfolios.
 Step 44 allows the separately enabled scheduled monitor to advance existing virtual anchors only.
+Step 45 independently reconciles saved virtual evidence and arithmetic without writes.
 Snapshots are session-local. Except for explicit virtual checkpoint writes, the Step 43 review is read-only. Keep the app private and use a separate desk passphrase.
 """
 from __future__ import annotations
@@ -301,6 +302,7 @@ def clear_desk():
     st.session_state.pop(LIFE41_STATE, None)
     st.session_state.pop(REPLAY42_STATE, None)
     st.session_state.pop(DURABLE43_STATE, None)
+    st.session_state.pop(AUDIT45_STATE, None)
 
 
 def fingerprint(access_token):
@@ -10834,6 +10836,286 @@ def show_durable_virtual_portfolio(credentials):
             "Step 42 pricing, fixed cash/entry rules and separate market portfolios remain unchanged. Scheduled advancement is research-only; no actual strategy selection, order or ownership authority.")
 
 
+# Phase 11 Step 45 — independent, read-only durable virtual accounting audit.
+AUDIT45_STATE="_alpaca_durable_virtual_audit"
+
+
+class Audit45ReadDB(Durable43DB):
+    """The Step 45 adapter only admits the existing read RPC, never append."""
+    def _rpc(self,name,body):
+        if name!="strategy_virtual_replay_read":raise ValueError("Audit is read only")
+        return super()._rpc(name,body)
+
+
+class Audit45Mismatch(ValueError):
+    def __init__(self,code,target=None):
+        self.code=code;self.target=target
+        super().__init__(code)
+
+
+def audit45_require(condition,code,target=None):
+    if not condition:raise Audit45Mismatch(code,target)
+
+
+def audit45_match(actual,expected):
+    """Exact discrete fields; compare finite Decimals before display rounding."""
+    if isinstance(expected,Decimal):
+        return (isinstance(actual,Decimal) and actual.is_finite() and expected.is_finite()
+            and abs(actual-expected)<=Decimal("1e-35")*max(Decimal(1),abs(expected)))
+    return type(actual) is type(expected) and actual==expected
+
+
+def audit45_fields(actual,expected,code,target=None):
+    audit45_require(isinstance(actual,dict) and all(k in actual and audit45_match(actual[k],v)
+        for k,v in expected.items()),code,target)
+
+
+def audit45_reconcile(archive):
+    """Independently audit the actual Step 43 result, using its exact Step 13 joins.
+
+    This is a second arithmetic/decision calculation, NOT replay42_market or
+    strategy_decision_review calling itself. No fresh prices, actual holdings,
+    account orders, future evidence or prior unsaved proposals enter the audit.
+    """
+    market=archive["market"];assets=REPLAY42_ASSETS[market]
+    anchor=archive["anchor"];anchor_saved=archive["anchor_saved"];count=archive["count"]
+    checkpoints=archive["checkpoints"];report=archive["report"];r=archive["result"]
+    audit45_require(type(count) is int and 0<=count<=DURABLE43_LIMIT and len(checkpoints)==count
+        and len(report["groups"])==count and len(report["items"])==count*len(assets)
+        and r["market"]==market and r["intervals"]==count and r["starting"]==Decimal(1500)
+        and r["expected"]==len(assets), "ARCHIVE_SHAPE")
+    base=dict(market=market,anchor=anchor,anchor_saved=anchor_saved,count=count,checked=0,
+        decisions=0,entries=0,exits=0,rows=[],latest_capture=None,last=None,
+        cash=None,basis=None,market_value=None,equity=None,realized=None,unrealized=None,
+        fee=None,slippage=None,drag=None,drawdown=None,from_start=None)
+    audit45_require((anchor is None)==(anchor_saved is None) and archive["cursor"]==(checkpoints[-1]["end"] if count else anchor)
+        and (anchor is None or (anchor==archive["earliest"] and anchor<=anchor_saved)), "ANCHOR_IDENTITY")
+    if not count:
+        audit45_require(not r["rows"] and not r["events"] and not r["points"] and not r["positions"]
+            and r["buys"]==r["sells"]==0 and all(r[k] is None for k in
+                ("first","last","cash","equity","realized","unrealized","fees_drag","return_pct","drawdown")),
+            "EMPTY_ARCHIVE_NOT_EMPTY")
+        return {**base,"status":"COLLECTING" if anchor else "ANCHOR REQUIRED",
+            "reason":"No completed durable interval to audit." if anchor else "No manually initialized anchor."}
+
+    audit45_require(anchor is not None and r["status"]=="REPLAYED" and r["stop"] is None
+        and len(r["rows"])==count and len(r["points"])==count+1
+        and len(r["events"])==count*len(assets),"REPLAY_COVERAGE")
+    originals={}
+    for x in report["items"]:
+        key=(x["target"],x["asset"])
+        audit45_require(x["market"]==market and x["asset"] in assets and key not in originals,
+            "SOURCE_IDENTITY",x["target"])
+        originals[key]=x
+
+    with localcontext() as ctx:
+        ctx.prec=60
+        zero=Decimal(0);initial=Decimal(1500);budget=Decimal(500)
+        fee_rate,slip_rate=(Decimal(".0025"),Decimal(".001")) if market=="Crypto" else (Decimal(".001"),Decimal(".0005"))
+        cash=initial;lots={};realized=zero;fee_total=zero;slip_total=zero;peak=initial;max_dd=zero
+        entries=exits=0;cursor=anchor;prev_prices=None;prev_capture=anchor_saved;rows=[]
+        # Exact starting point; the empty archive never gets a fictional mark.
+        audit45_fields(r["points"][0],dict(stamp=anchor,cash=initial,equity=initial,drawdown=zero),"INITIAL_POINT",anchor)
+        for i,cp in enumerate(checkpoints):
+            target,end,complete,captured=(cp[k] for k in ("target","end","complete","captured"))
+            group=report["groups"][i]
+            audit45_require(target==cursor and target<end<complete<=captured and prev_capture<=captured
+                and group["market"]==market and group["open"]==target and group["opened"] is True,
+                "CHECKPOINT_CHAIN",target)
+            by={}
+            for asset in assets:
+                x=originals.get((target,asset))
+                audit45_require(x is not None,"SOURCE_COVERAGE",target)
+                e=x["evaluation"]
+                audit45_require(x["status"]=="EVALUATED" and x["calendar_mismatch"] is False
+                    and x["target_day"]==group["day"] and x["end"]==end and x["complete"]==complete
+                    and x["issued"]+timedelta(seconds=30)<target and isinstance(e,dict)
+                    and fwd39_eligible(x)<=e["stamp"]<=captured and complete<=e["stamp"]
+                    and all(isinstance(e[k],Decimal) and e[k].is_finite() and e[k]>zero for k in ("start","end"))
+                    and x["v1"] in ("BUY","HOLD","SELL") and x["v2"] in ("BUY","HOLD","SELL")
+                    and type(x["score"]) is int,"TIMELY_EXACT_EVIDENCE",target)
+                by[asset]=x
+            starts={asset:by[asset]["evaluation"]["start"] for asset in assets}
+            ends={asset:by[asset]["evaluation"]["end"] for asset in assets}
+            audit45_require(prev_prices is None or starts==prev_prices,"BOUNDARY_PRICES",target)
+            initial_owned=set(lots);pre_cash=cash
+            agreements={asset:"ENTRY" if by[asset]["v1"]==by[asset]["v2"]=="BUY"
+                else "EXIT" if by[asset]["v1"]==by[asset]["v2"]=="SELL" else "NEUTRAL" for asset in assets}
+            candidates=sorted([asset for asset in assets if asset not in initial_owned and agreements[asset]=="ENTRY"],
+                key=lambda asset:(-by[asset]["score"],asset))[:3]
+            batch_funded=pre_cash>=budget*len(candidates)
+            # Independent fixed policy, including prior cash and NO ADD/SHORT.
+            decisions={}
+            for asset,signal in agreements.items():
+                if asset in initial_owned:
+                    decision={"ENTRY":"HOLD_NO_ADD","EXIT":"EXIT_REVIEW","NEUTRAL":"HOLD_REVIEW"}[signal]
+                elif signal=="EXIT":decision="WAIT_NO_POSITION"
+                elif signal=="NEUTRAL":decision="WAIT_NO_SIGNAL"
+                elif asset not in candidates:decision="WAIT_SLOT_LIMIT"
+                elif not batch_funded:decision="BLOCK_ENTRY_RISK"
+                else:decision="ENTRY_REVIEW"
+                decisions[asset]=decision
+            order=[asset for asset in assets if decisions[asset]=="EXIT_REVIEW"]+candidates
+            order += [asset for asset in assets if asset not in order]
+            in_count=out_count=0;interval_fee=interval_slip=zero;period_real=zero
+            for j,asset in enumerate(order):
+                x=by[asset];decision=decisions[asset];p=starts[asset];before=lots.get(asset,{}).get("qty",zero)
+                qty=basis=proceeds=pnl=receipt_price=None;action="NO CHANGE"
+                if decision=="ENTRY_REVIEW":
+                    audit45_require(asset not in lots and cash>=budget,"ENTRY_CASH_OR_LOT",target)
+                    qty=budget/(p*(1+slip_rate)*(1+fee_rate));basis=budget;receipt_price=p
+                    raw_notional=qty*p;slippage=raw_notional*slip_rate
+                    commission=(raw_notional+slippage)*fee_rate
+                    interval_slip+=slippage;interval_fee+=commission
+                    audit45_require(audit45_match(raw_notional+slippage+commission,budget),"ENTRY_COST_DECOMPOSITION",target)
+                    cash-=budget;lots[asset]=dict(asset=asset,qty=qty,basis=basis,entry=target)
+                    entries+=1;in_count+=1;action="VIRTUAL ENTRY"
+                elif decision=="EXIT_REVIEW":
+                    audit45_require(asset in lots,"EXIT_WITHOUT_LOT",target)
+                    lot=lots.pop(asset);qty=lot["qty"];basis=lot["basis"];receipt_price=p
+                    raw_notional=qty*p;slippage=raw_notional*slip_rate
+                    commission=(raw_notional-slippage)*fee_rate
+                    interval_slip+=slippage;interval_fee+=commission
+                    proceeds=raw_notional*(1-slip_rate)*(1-fee_rate);pnl=proceeds-basis
+                    audit45_require(audit45_match(raw_notional-slippage-commission,proceeds),"EXIT_COST_DECOMPOSITION",target)
+                    cash+=proceeds;realized+=pnl;period_real+=pnl
+                    exits+=1;out_count+=1;action="VIRTUAL EXIT"
+                after=lots.get(asset,{}).get("qty",zero)
+                event=r["events"][i*len(assets)+j]
+                audit45_fields(event,dict(target=target,asset=asset,issued=x["issued"],score=x["score"],
+                    signal=agreements[asset],v1=x["v1"],v2=x["v2"],decision=decision,action=action,
+                    before=before,after=after,price=receipt_price,qty=qty,basis=basis,proceeds=proceeds,
+                    realized=pnl,cash=cash),"DECISION_OR_RECEIPT",target)
+                audit45_require(cash>=zero and all(lot["qty"]>zero and lot["basis"]==budget for lot in lots.values()),
+                    "CASH_OR_POSITION_INVARIANT",target)
+
+            fee_total+=interval_fee;slip_total+=interval_slip
+            basis_total=sum((lot["basis"] for lot in lots.values()),zero)
+            marked_value=sum((lot["qty"]*ends[a] for a,lot in lots.items()),zero)
+            unrealized=marked_value-basis_total;equity=cash+marked_value
+            audit45_require(audit45_match(cash+basis_total,initial+realized)
+                and audit45_match(equity,initial+realized+unrealized)
+                and equity>zero,"CAPITAL_OR_MARKED_PNL",target)
+            peak=max(peak,equity);max_dd=min(max_dd,(equity/peak-1)*100)
+            audit45_fields(r["rows"][i],dict(target=target,end=end,saved=len(assets),evaluated=len(assets),
+                expected=len(assets),status="REPLAYED",evidence="ELIGIBLE",buys=in_count,sells=out_count,
+                cash=cash,equity=equity),"INTERVAL_TOTALS",target)
+            audit45_fields(r["points"][i+1],dict(stamp=end,equity=equity,cash=cash,drawdown=max_dd),"ENDPOINT_POINT",target)
+            latest_eval=max(x["evaluation"]["stamp"] for x in by.values())
+            rows.append(dict(target=target,end=end,captured=captured,latest_eval=latest_eval,decisions=len(assets),
+                entries=in_count,exits=out_count,cash=cash,basis=basis_total,marked_value=marked_value,equity=equity,
+                realized=period_real,unrealized=unrealized,fee=interval_fee,slip=interval_slip,drawdown=max_dd))
+            cursor=end;prev_prices=ends;prev_capture=captured
+
+        final_lots=sorted(lots.values(),key=lambda v:v["asset"])
+        audit45_require(len(r["positions"])==len(final_lots),"FINAL_LOT_COUNT",cursor)
+        for actual,lot in zip(r["positions"],final_lots):
+            mark=prev_prices[lot["asset"]];value=lot["qty"]*mark
+            audit45_fields(actual,{**lot,"mark":mark,"value":value,"unrealized":value-lot["basis"]},"FINAL_LOT_MARK",cursor)
+        drag=fee_total+slip_total;ret=(equity/initial-1)*100
+        audit45_fields(r,dict(first=anchor,last=cursor,buys=entries,sells=exits,cash=cash,equity=equity,
+            realized=realized,unrealized=unrealized,fees_drag=drag,return_pct=ret,drawdown=max_dd),
+            "FINAL_ACCOUNT_TOTALS",cursor)
+        return {**base,"status":"RECONCILED","reason":"All captured intervals and event-level accounting match.",
+            "checked":count,"decisions":count*len(assets),"entries":entries,"exits":exits,"rows":rows,
+            "latest_capture":prev_capture,"last":cursor,"cash":cash,"basis":basis_total,"market_value":marked_value,
+            "equity":equity,"realized":realized,"unrealized":unrealized,"fee":fee_total,"slippage":slip_total,
+            "drag":drag,"drawdown":max_dd,"from_start":ret}
+
+
+def audit45_load(credentials,db=None):
+    """Independent bounded read; one failing market does not hide the other."""
+    if not journal_access(credentials):raise ValueError("Desk access expired")
+    started=datetime.now(timezone.utc);binding=account_binding(credentials)
+    ref=read_paper("journal_identity",*credentials)
+    if not isinstance(ref,str) or not JOURNAL_REF.fullmatch(ref):raise ValueError("Unknown paper account")
+    db=db if db is not None else Audit45ReadDB();markets=[]
+    for market in REPLAY42_ASSETS:
+        if read_paper("journal_identity",*credentials)!=ref or not journal_access(credentials):
+            raise ValueError("Audit account or access changed")
+        try:
+            archive=durable43_restore(db,ref,market)
+        except Exception:
+            markets.append(dict(market=market,status="EVIDENCE UNAVAILABLE / INVALID",reason="Step 43 history could not be fully revalidated.",count=None))
+            continue
+        try:
+            markets.append(audit45_reconcile(archive))
+        except Audit45Mismatch as exc:
+            markets.append(dict(market=market,status="DISCREPANCY",reason=exc.code,count=archive["count"],target=exc.target))
+        except Exception:
+            markets.append(dict(market=market,status="DISCREPANCY",reason="AUDIT_STRUCTURE_OR_CALCULATION",count=archive["count"]))
+    if read_paper("journal_identity",*credentials)!=ref or not journal_access(credentials) or account_binding(credentials)!=binding:
+        raise ValueError("Audit account or access changed")
+    finished=datetime.now(timezone.utc)
+    if not risk_snapshot_fresh(started,finished,finished):raise ValueError("Audit review expired")
+    return dict(binding=binding,ref=ref,started=started,finished=finished,markets=markets)
+
+
+def show_virtual_accounting_audit(credentials):
+    with st.expander("Step 45 · Durable virtual accounting audit (READ ONLY)",expanded=False):
+        st.caption("Independent per-event accounting from exact saved Step 13 prices and signals versus the Step 43 reconstructed ledger. Separate markets; no unsaved intervals, job triggers or database writes.")
+        if st.button("Load / refresh virtual accounting audit",key="audit45_load",use_container_width=True):
+            st.session_state.pop(AUDIT45_STATE,None)
+            try:
+                with st.spinner("Revalidating durable history and independently reconciling both market ledgers…"):
+                    st.session_state[AUDIT45_STATE]=audit45_load(credentials)
+            except Exception:st.error("Virtual accounting audit unavailable. Refresh authorized account access and retry; no writes attempted.")
+        h=st.session_state.get(AUDIT45_STATE)
+        if (not isinstance(h,dict) or h.get("binding")!=account_binding(credentials) or not journal_access(credentials)
+            or not risk_snapshot_fresh(h.get("started"),h.get("finished"),datetime.now(timezone.utc))):
+            st.session_state.pop(AUDIT45_STATE,None);st.info("Load the saved portfolio audit. No background requests.");return
+        markets=h["markets"];cols=st.columns(3)
+        for i,q in enumerate(markets):
+            status=q["status"];tone=GREEN if status=="RECONCILED" else AMBER if status in ("COLLECTING","ANCHOR REQUIRED") else RED
+            detail=(f"{q['checked']} / {q['count']} saved intervals · {q['entries']+q['exits']} virtual receipts"
+                if status=="RECONCILED" else q["reason"] if status in ("COLLECTING","ANCHOR REQUIRED") else "Audit not established")
+            card(cols[i],q["market"]+" accounting",status,tone,detail)
+        card(cols[2],"Strategy execution","DISABLED",RED,"Research-only; no order or ownership route")
+        st.caption(f"Read {history27_display_time(h['started'],True)} – {history27_display_time(h['finished'],True)}. Separate non-atomic market reads, five-minute expiry. Audit uses endpoints only and cannot establish scheduler identity, trade execution, or strategy effectiveness.")
+        analytics_table([{"Market":q["market"],"Audit status":q["status"],"Saved intervals":q.get("count"),
+            "Audited decisions":q.get("decisions") if q["status"]=="RECONCILED" else None,
+            "Virtual entries":q.get("entries") if q["status"]=="RECONCILED" else None,
+            "Virtual exits":q.get("exits") if q["status"]=="RECONCILED" else None,
+            "Last saved endpoint (LA)":history27_display_time(q.get("last"),True),
+            "Last checkpoint capture (LA)":history27_display_time(q.get("latest_capture"),True),
+            "Detail":q["reason"]} for q in markets])
+        market=st.selectbox("Inspect audited virtual market",list(REPLAY42_ASSETS),key="audit45_market")
+        q=next(x for x in markets if x["market"]==market)
+        if q["status"]!="RECONCILED":
+            if q["status"] in ("COLLECTING","ANCHOR REQUIRED"):
+                st.info("No completed saved interval yet. No accounting or performance metrics inferred.")
+            else:
+                st.error("Audit blocked: "+q["reason"]+(f" · target {history27_display_time(q['target'],True)}" if q.get("target") else "")+". No partial balances presented as reconciled.")
+            return
+        if q["entries"]+q["exits"]==0:
+            st.info("Saved flat intervals and no-change decisions reconcile. No virtual transaction receipts yet; actual entry/exit accounting has not been exercised by these saved records.")
+        else:
+            st.success("Saved virtual decisions, receipts, position marks, cost decomposition and account totals reconcile.")
+        a,b,c,d=st.columns(4)
+        card(a,"Virtual cash",dec_money(q["cash"]),BLUE,"Last audited endpoint")
+        card(b,"Open lot basis",dec_money(q["basis"]),BLUE,"Fictional all-in cost")
+        card(c,"Open lot marked value",dec_money(q["market_value"]),BLUE,"Saved research marks")
+        card(d,"Reconciled equity",dec_money(q["equity"]),GREEN,"Cash + marked value")
+        a,b,c,d=st.columns(4)
+        card(a,"Realized virtual P/L",dec_money(q["realized"]),amount_color(q["realized"]),"Full hypothetical exits")
+        card(b,"Unrealized virtual P/L",dec_money(q["unrealized"]),amount_color(q["unrealized"]),"Still-open lots")
+        card(c,"Modeled fees",dec_money(q["fee"]),GRAY,"Entry and exit commissions")
+        card(d,"Modeled slippage",dec_money(q["slippage"]),GRAY,"Entry and exit adverse marks")
+        st.caption(f"Cost drag {dec_money(q['drag'])} = modeled fees + modeled slippage (already reflected in equity). "
+            f"Modeled return {q['from_start']:+.2f}% · worst saved-endpoint drawdown {q['drawdown']:+.2f}%.")
+        st.markdown("**Reconciled checkpoint accounting · latest 60 of all audited intervals**")
+        analytics_table([{"Original target (LA)":history27_display_time(x["target"],True),
+            "Research endpoint (LA)":history27_display_time(x["end"],True),
+            "Last evaluation saved (LA)":history27_display_time(x["latest_eval"],True),
+            "Checkpoint captured (LA)":history27_display_time(x["captured"],True),"Decisions":x["decisions"],
+            "Entries":x["entries"],"Exits":x["exits"],"Cash":dec_money(x["cash"]),"Open basis":dec_money(x["basis"]),
+            "Marked value":dec_money(x["marked_value"]),"Equity":dec_money(x["equity"]),
+            "Interval fees":dec_money(x["fee"]),"Interval slippage":dec_money(x["slip"]),
+            "Interval realized P/L":dec_money(x["realized"]),"Endpoint unrealized P/L":dec_money(x["unrealized"])}
+            for x in q["rows"][-60:][::-1]])
+        st.warning("Reconciliation is an arithmetic and saved-source consistency check of the Step 42 model, not evidence of actual fills, independently verified market prices, statistical edge or execution readiness. Capture time alone does not identify an automated versus manual write.")
+
+
 def show_snapshot(snapshot, credentials=None):
     account = snapshot["account"]
     currency = text(account.get("currency"), "")
@@ -10901,6 +11183,7 @@ def show_snapshot(snapshot, credentials=None):
         show_strategy_lifecycle_rehearsal(credentials)
         show_recorded_lifecycle_replay(credentials)
         show_durable_virtual_portfolio(credentials)
+        show_virtual_accounting_audit(credentials)
         show_portfolio_analytics(credentials)
         show_order_preview(credentials)
         show_order_status_lookup(credentials)
@@ -11030,6 +11313,7 @@ def main():
         st.session_state.pop(LIFE41_STATE, None)
         st.session_state.pop(REPLAY42_STATE, None)
         st.session_state.pop(DURABLE43_STATE, None)
+        st.session_state.pop(AUDIT45_STATE, None)
         # Refresh consumes a prepared draft; new preview required.
         st.session_state.pop(DRAFT_STATE, None)
         # Never leave an earlier snapshot visible as though it were the latest one.
