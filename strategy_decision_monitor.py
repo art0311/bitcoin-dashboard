@@ -1,4 +1,4 @@
-"""Step 25 headless read-only paper decision monitor. No broker submission."""
+"""Step 25 shadow monitor + Step 31 compact cohort archive sync. No broker submission."""
 from __future__ import annotations
 import argparse
 import importlib.util
@@ -38,7 +38,32 @@ def record(desk,ref,observed,payload):
         return r["code"]
     except Exception:raise RuntimeError("Shadow record not confirmed; use history read to recover. No retry performed.") from None
 
-def run(desk,mode,recorder=record):
+
+def archive_cohorts(desk,ref):
+    """Only the server-derived archive sync; no caller-supplied values or broker mutation."""
+    from strategy_shadow_core import Ledger
+    from urllib.request import Request,build_opener
+    if not isinstance(ref,str) or not desk.JOURNAL_REF.fullmatch(ref):
+        raise ValueError("Invalid account scope")
+    cfg=Ledger(desk.journal_secret("SUPABASE_URL"),desk.journal_secret("STRATEGY_SHADOW_SUPABASE_KEY") or desk.journal_secret("SUPABASE_KEY"))
+    url=cfg.base+"rpc/strategy_cohort_archive_sync"
+    req=Request(url,headers=cfg.headers,method="POST",
+        data=json.dumps({"p_account_ref":ref},allow_nan=False,separators=(",",":")).encode())
+    try:
+        with build_opener(desk.NoRedirect()).open(req,timeout=30) as response:
+            if response.geturl()!=url:raise ValueError("Unexpected archive URL")
+            raw=response.read(4097)
+        if len(raw)>4096:raise ValueError("Oversized archive receipt")
+        r=json.loads(raw)
+        if (not isinstance(r,dict) or set(r)!={"code","considered","inserted"} or r["code"]!="SYNCED"
+            or type(r["considered"]) is not int or type(r["inserted"]) is not int
+            or not 0<=r["inserted"]<=r["considered"]<=1008):
+            raise ValueError("Archive sync unconfirmed")
+        return r
+    except Exception:raise RuntimeError("Archive sync not confirmed; retry only through the next normal save run.") from None
+
+
+def run(desk,mode,recorder=record,archiver=None):
     if mode not in ("dry_run","save"):raise ValueError("Invalid monitor mode")
     creds=tuple(os.environ.get(k,"").strip() for k in desk.CREDENTIALS[:2])
     if not desk.monitor25_read_access(creds):
@@ -73,6 +98,17 @@ def run(desk,mode,recorder=record):
     if mode=="save":
         status=recorder(desk,ref,observed,payload)
         print("Shadow history:",status)
+        if archiver is not None:
+            try:
+                if desk.read_paper("journal_identity",*creds)!=ref or not desk.monitor25_read_access(creds):
+                    raise ValueError("Paper account or archive job access changed")
+                receipt=archiver(desk,ref)
+                print("Cohort archive:",json.dumps(receipt,sort_keys=True))
+            except Exception:
+                # Step 25 capture is already committed. Missing archive migration
+                # or ambiguous receipt must not roll back/recreate that snapshot.
+                print("Cohort archive sync unconfirmed; Step 25 shadow history was confirmed. Check Step 31 SQL and rerun the normal save job; no automatic retry.")
+                failed=True
     else:
         print("DRY RUN: no database record written.")
     print("No broker orders submitted; no strategy ownership or execution authority.")
@@ -82,7 +118,7 @@ def main():
     p=argparse.ArgumentParser(description=__doc__)
     p.add_argument("--mode",choices=("dry_run","save"),default="dry_run")
     args=p.parse_args()
-    try:return run(load_desk(),args.mode)
+    try:return run(load_desk(),args.mode,archiver=archive_cohorts)
     except Exception:
         print("Shadow job failed safely. Check paper credentials, source code and database setup; no broker orders submitted.")
         return 1
