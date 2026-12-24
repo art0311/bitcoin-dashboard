@@ -3,15 +3,18 @@ on:
   workflow_dispatch:
     inputs:
       mode:
-        description: 'Dry run reads only; save records a single hourly shadow snapshot'
+        description: 'Dry run (read only), explicit save, or ensure current actual UTC hour (scheduled recovery)'
         type: choice
         required: true
         default: dry_run
         options:
           - dry_run
           - save
+          - ensure_current
   schedule:
-    - cron: '53 * * * *'
+    # Primary: external cron-job.org dispatch at :13 UTC.
+    # Native fallback: :37 UTC, with margin before the next hourly boundary.
+    - cron: '37 * * * *'
 permissions:
   contents: read
 concurrency:
@@ -19,16 +22,29 @@ concurrency:
   cancel-in-progress: false
 jobs:
   shadow-monitor:
-    if: github.ref == 'refs/heads/main' && (github.event_name == 'workflow_dispatch' || vars.STRATEGY_MONITOR_CAPTURE == '1')
+    if: >-
+      github.ref == 'refs/heads/main' &&
+      ((github.event_name == 'workflow_dispatch' && inputs.mode != 'ensure_current') ||
+      (vars.STRATEGY_MONITOR_CAPTURE == '1' &&
+      (github.event_name != 'schedule' || vars.STRATEGY_MONITOR_FALLBACK != '0')))
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
+      - name: Report trigger evidence
+        env:
+          EVENT: ${{ github.event_name }}
+          MODE: ${{ inputs.mode }}
+          SCHEDULE: ${{ github.event.schedule }}
+        run: |
+          printf 'Trigger: %s | mode input: %s | cron: %s | run: %s attempt: %s | actual start UTC: %s\n' "$EVENT" "$MODE" "$SCHEDULE" "$GITHUB_RUN_ID" "$GITHUB_RUN_ATTEMPT" "$(date -u +%FT%TZ)"
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
       - uses: actions/setup-python@v5
         with:
           python-version: '3.11'
+          cache: pip
+          cache-dependency-path: requirements.txt
       - name: Install existing dashboard dependencies
         run: python -m pip install -r requirements.txt
       - name: Evaluate read-only shadow decisions
@@ -44,8 +60,13 @@ jobs:
           MODE: ${{ inputs.mode }}
           EVENT: ${{ github.event_name }}
         run: |
-          if [ "$EVENT" = schedule ] || [ "$MODE" = save ]; then
+          if [ "$EVENT" = schedule ] || [ "$MODE" = ensure_current ]; then
+            python strategy_decision_monitor.py --mode ensure_current
+          elif [ "$MODE" = save ]; then
             python strategy_decision_monitor.py --mode save
-          else
+          elif [ "$MODE" = dry_run ]; then
             python strategy_decision_monitor.py --mode dry_run
+          else
+            echo 'Unsupported monitor mode; no capture.'
+            exit 1
           fi
