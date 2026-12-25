@@ -1,4 +1,4 @@
-"""Phase 11 Steps 6–64 — paper trading desk with optional manual paper LIMIT orders.
+"""Phase 11 Steps 6–65 — paper trading desk with optional manual paper LIMIT orders.
 
 GET-only by default; separately gated POST routes to the fixed PAPER origin.
 No live orders, cancellations or automated submissions. Step 16 explicitly saves
@@ -46,6 +46,7 @@ Step 61 permits one explicitly confirmed immutable unassigned paper inventory ba
 Step 62 reconciles opening-to-current unassigned quantities using exact Step61 and Step22 source identity partitions; read-only.
 Step 63 rehearses account, original target, intent identity and current ownership checkpoint isolation using fixed synthetic fixtures only.
 Step 64 records one explicitly confirmed fixed synthetic intent uniqueness suite per account; no actual intent or order.
+Step 65 rehearses append-only synthetic lifecycle transitions, exact revision checks and independent post-commit history readback.
 Snapshots are session-local. Except for explicit virtual checkpoint writes, the Step 43 review is read-only. Keep the app private and use a separate desk passphrase.
 """
 from __future__ import annotations
@@ -317,6 +318,7 @@ def clear_desk():
     st.session_state.pop(EXEC40_STATE, None)
     st.session_state.pop(BASELINE61_STATE, None)
     st.session_state.pop(REGISTRY64_STATE, None)
+    st.session_state.pop(LIFECYCLE65_STATE, None)
     st.session_state.pop(LIFE41_STATE, None)
     st.session_state.pop(REPLAY42_STATE, None)
     st.session_state.pop(DURABLE43_STATE, None)
@@ -11741,6 +11743,237 @@ def show_intent_registry64(credentials):
             "Broker and database observations are non-atomic. The partial unique index covers unresolved fictional markers; the full Step 63 review logic remains a separate synthetic contract.")
 
 
+# Phase 11 Step 65 — fixed durable synthetic lifecycle and independent readback.
+# Read-only on refresh, one explicit bounded capture. No actual order/intent
+# lifecycle, quantity reservation, ownership promotion or submission route.
+LIFECYCLE65_STATE="_alpaca_intent_lifecycle65"
+LIFECYCLE65_VERSION="STEP65_SYNTHETIC_LIFECYCLE_V1"
+LIFECYCLE65_CHECKS=(
+    ("first_append","First fictional lifecycle event","RECORDED"),
+    ("exact_retry","Exact duplicate event","ALREADY_RECORDED"),
+    ("head_read","Read exact current event","CONFIRMED_HEAD"),
+    ("event_collision","Alter evidence under same event ID","EVENT_ID_CONFLICT"),
+    ("evidence_collision","Reuse prior evidence identity","EVIDENCE_ALREADY_USED"),
+    ("unknown_outcome","Record fictional uncertain outcome","RECORDED"),
+    ("stale_revision","Competing append with stale revision","STALE_REVISION"),
+    ("premature_reconciliation","Reconcile without terminal fixture","INVALID_TRANSITION"),
+    ("historical_read","Read previously confirmed historical event","CONFIRMED_HISTORICAL"),
+    ("unknown_head","Read current unknown-outcome event","CONFIRMED_HEAD"),
+    ("missing_event","Probe absent event identity","NOT_RECORDED"),
+    ("terminal_evidence","Append fictional terminal evidence","RECORDED"),
+    ("reconciled_fixture","Append fictional reconciliation","RECORDED"),
+    ("terminal_reopen","Reopen reconciled fixture","INVALID_TRANSITION"),
+    ("reconciled_head","Read reconciled fictional head","CONFIRMED_HEAD"),
+    ("other_intent_open","Open separate fictional intent review","RECORDED"),
+    ("other_intent_unknown","Separate intent remains uncertain","RECORDED"),
+    ("other_unknown_head","Read separate uncertain head","CONFIRMED_HEAD"),
+    ("resolved_parent","Attempt lifecycle on resolved parent marker","NOT_UNRESOLVED_FIXTURE"),
+    ("read_identity_conflict","Probe event with different evidence","IDENTITY_CONFLICT"),
+    ("historical_retry","Repeat earlier append after later revisions","ALREADY_RECORDED"),
+)
+
+
+class Lifecycle65Blocked(ValueError):
+    pass
+
+
+def lifecycle65_expected_checks():
+    return [{"check_id":i,"result":r} for i,_,r in LIFECYCLE65_CHECKS]
+
+
+def lifecycle65_events():
+    """Independent expected append history; all values are invented."""
+    return [dict(intent_id=intent,event_id=f"SIM-E{n:02}",evidence_id=f"SIM-V{n:02}",
+        prior_revision=rev-1,revision=rev,from_state=before,to_state=after)
+        for n,intent,rev,before,after in (
+            (1,"SIM-O03",1,"REGISTERED","REVIEW_OPEN"),
+            (2,"SIM-O03",2,"REVIEW_OPEN","OUTCOME_UNKNOWN"),
+            (3,"SIM-O03",3,"OUTCOME_UNKNOWN","TERMINAL_FIXTURE"),
+            (4,"SIM-O03",4,"TERMINAL_FIXTURE","RECONCILED_FIXTURE"),
+            (5,"SIM-O02",1,"REGISTERED","REVIEW_OPEN"),
+            (6,"SIM-O02",2,"REVIEW_OPEN","OUTCOME_UNKNOWN"))]
+
+
+def lifecycle65_validate(raw,ref):
+    """Verify exact receipt, complete event history and each current head.
+
+    No cached earlier head is admitted if any identity/state/transition is
+    missing, changed or outside the bounded fixed suite.
+    """
+    if (not isinstance(ref,str) or not JOURNAL_REF.fullmatch(ref) or not isinstance(raw,dict)
+        or set(raw)!={"account_ref","server_now","receipt","events"} or raw["account_ref"]!=ref):
+        raise Lifecycle65Blocked("Invalid lifecycle account response")
+    now=utc_stamp(raw["server_now"]);receipt=raw["receipt"];events=raw["events"]
+    if now is None or not isinstance(events,list) or len(events)>6:
+        raise Lifecycle65Blocked("Unexpected lifecycle receipt or event bound")
+    if receipt is None:
+        if events:raise Lifecycle65Blocked("Lifecycle events exist without the immutable suite receipt")
+        return None
+    if (not isinstance(receipt,dict) or set(receipt)!={"version","registry_recorded_at","recorded_at","checks"}
+        or receipt["version"]!=LIFECYCLE65_VERSION or receipt["checks"]!=lifecycle65_expected_checks() or len(events)!=6):
+        raise Lifecycle65Blocked("Saved lifecycle checks or event count differ from fixed expectations")
+    registry=utc_stamp(receipt["registry_recorded_at"]);recorded=utc_stamp(receipt["recorded_at"])
+    if registry is None or recorded is None or not registry<=recorded<=now:raise Lifecycle65Blocked("Invalid lifecycle receipt chronology")
+    rows=[];heads={};last=registry
+    for expected,e in zip(lifecycle65_events(),events):
+        if (not isinstance(e,dict) or set(e)!=set(expected)|{"captured_at"}
+            or type(e["revision"]) is not int or type(e["prior_revision"]) is not int
+            or any(e[k]!=v for k,v in expected.items())):
+            raise Lifecycle65Blocked("Stored lifecycle identities differ from the fixed suite")
+        stamp=utc_stamp(e["captured_at"])
+        if stamp is None or not last<=stamp<=recorded:raise Lifecycle65Blocked("Invalid event capture chronology")
+        last=stamp
+        old=heads.get(e["intent_id"],dict(revision=0,to_state="REGISTERED"))
+        if e["prior_revision"]!=old["revision"] or e["revision"]!=old["revision"]+1 or e["from_state"]!=old["to_state"]:
+            raise Lifecycle65Blocked("Lifecycle chain has a gap or invalid transition")
+        row={**expected,"captured_at":stamp};rows.append(row);heads[e["intent_id"]]=row
+    return dict(version=LIFECYCLE65_VERSION,registry_recorded_at=registry,recorded_at=recorded,
+        checks=lifecycle65_expected_checks(),events=rows,heads=[heads[k] for k in sorted(heads)])
+
+
+class IntentLifecycle65DB:
+    def __init__(self):
+        from strategy_shadow_core import Ledger
+        cfg=Ledger(journal_secret("SUPABASE_URL"),journal_secret("STRATEGY_SHADOW_SUPABASE_KEY") or journal_secret("SUPABASE_KEY"))
+        self.base=cfg.base+"rpc/";self.headers=cfg.headers
+
+    def _rpc(self,name,body):
+        if name not in ("strategy_intent65_read","strategy_intent65_rehearse"):raise ValueError("Unknown lifecycle RPC")
+        try:
+            url=self.base+name
+            req=Request(url,headers=self.headers,method="POST",data=json.dumps(body,allow_nan=False,separators=(",",":")).encode())
+            with build_opener(NoRedirect()).open(req,timeout=15) as response:
+                if response.geturl()!=url:raise ValueError("Unexpected lifecycle RPC URL")
+                raw=response.read(MAX_RESPONSE_BYTES+1)
+            if len(raw)>MAX_RESPONSE_BYTES:raise ValueError("Oversized lifecycle response")
+            value=json.loads(raw)
+            if not isinstance(value,dict):raise ValueError("Invalid lifecycle RPC result")
+            return value
+        except Exception:raise RuntimeError("Lifecycle result unavailable or unconfirmed. Refresh; no broker order sent.") from None
+
+    def read(self,ref):
+        if not isinstance(ref,str) or not JOURNAL_REF.fullmatch(ref):raise Lifecycle65Blocked("Invalid account scope")
+        return lifecycle65_validate(self._rpc("strategy_intent65_read",dict(p_account_ref=ref)),ref)
+
+    def rehearse(self,ref,registry,revisions,finished):
+        now=datetime.now(timezone.utc)
+        if (not isinstance(ref,str) or not JOURNAL_REF.fullmatch(ref) or not baseline61_revisions(revisions)
+            or not isinstance(registry,datetime) or registry.tzinfo is None or not isinstance(finished,datetime)
+            or finished.tzinfo is None or not registry<=finished<=now or now-finished>=timedelta(seconds=120)):
+            raise Lifecycle65Blocked("Lifecycle observation expired or invalid")
+        c,g,s=revisions
+        r=self._rpc("strategy_intent65_rehearse",dict(p_account_ref=ref,p_registry_recorded_at=registry.isoformat(),
+            p_control_revision=c,p_gateway_revision=g,p_supervised_revision=s,p_read_finished=finished.isoformat()))
+        if set(r)!={"code"} or r["code"] not in ("RECORDED","ALREADY_RECORDED","BLOCKED_CONTROLS","REGISTRY_REQUIRED","EXPIRED","INCONSISTENT"):
+            raise RuntimeError("Lifecycle rehearsal response unconfirmed")
+        return r["code"]
+
+
+def lifecycle65_load(credentials,db=None):
+    """Explicit independent read with existing baseline and registry checks."""
+    if not journal_access(credentials):raise Lifecycle65Blocked("Unlock the desk first")
+    h=registry64_load(credentials)
+    if h["binding"]!=account_binding(credentials):raise Lifecycle65Blocked("Account binding changed")
+    db=db if db is not None else IntentLifecycle65DB()
+    saved=db.read(h["ref"]);observed_ref=read_paper("journal_identity",*credentials);finished=datetime.now(timezone.utc)
+    if (observed_ref!=h["ref"] or not journal_access(credentials) or account_binding(credentials)!=h["binding"]
+        or not risk_snapshot_fresh(h["started"],finished,finished)):
+        raise Lifecycle65Blocked("Lifecycle account or review expired")
+    registry=h["saved"]["recorded_at"] if h["saved"] is not None else None
+    if saved is not None and saved["registry_recorded_at"]!=registry:
+        raise Lifecycle65Blocked("Lifecycle receipt does not match the independently verified Step 64 registry")
+    verified=bool(registry is not None and h["fingerprint"] is not None and baseline61_revisions(h["revisions"]) and fill_audit_flags_off())
+    return dict(ref=h["ref"],binding=h["binding"],started=h["started"],finished=finished,
+        context_finished=h["context_finished"],registry=registry,baseline=h["baseline"],saved=saved,
+        ready=verified and saved is None,fingerprint=h["fingerprint"] if verified else None,
+        revisions=h["revisions"] if verified else None)
+
+
+def lifecycle65_confirm(preview,credentials,confirmed,db=None):
+    now=datetime.now(timezone.utc)
+    if (confirmed is not True or not isinstance(preview,dict) or preview.get("ready") is not True
+        or preview.get("saved") is not None or preview.get("binding")!=account_binding(credentials)
+        or not journal_access(credentials) or not fill_audit_flags_off()
+        or not risk_snapshot_fresh(preview.get("started"),preview.get("finished"),now)):
+        raise Lifecycle65Blocked("Load and explicitly confirm a fresh eligible lifecycle review")
+    db=db if db is not None else IntentLifecycle65DB()
+    fresh=lifecycle65_load(credentials,db)
+    if (any(fresh[k]!=preview[k] for k in ("ref","binding","registry","baseline","fingerprint","revisions"))
+        or fresh["fingerprint"] is None or not journal_access(credentials) or not fill_audit_flags_off()):
+        raise Lifecycle65Blocked("Registry, inventory evidence, controls or access changed. Reload; no rehearsal recorded.")
+    if fresh["saved"] is not None:return {**fresh,"ready":False,"capture_code":"ALREADY_RECORDED"}
+    if not fresh["ready"] or not risk_snapshot_fresh(fresh["started"],fresh["finished"],datetime.now(timezone.utc)):
+        raise Lifecycle65Blocked("Lifecycle confirmation expired")
+    code=db.rehearse(fresh["ref"],fresh["registry"],fresh["revisions"],fresh["context_finished"])
+    if code not in ("RECORDED","ALREADY_RECORDED"):
+        raise Lifecycle65Blocked("Database blocked synthetic lifecycle: "+code+". Reload.")
+    # Request acknowledgement is NEVER the independent readback. A lost or
+    # malformed response raises, and the UI requires a manual fresh load.
+    saved=db.read(fresh["ref"])
+    if (saved is None or saved["registry_recorded_at"]!=fresh["registry"]
+        or (code=="RECORDED" and saved["recorded_at"]<fresh["context_finished"])
+        or read_paper("journal_identity",*credentials)!=fresh["ref"] or not journal_access(credentials)
+        or account_binding(credentials)!=fresh["binding"]):
+        raise RuntimeError("Lifecycle readback unconfirmed. Reload; do not assume success or retry blindly.")
+    return {**fresh,"saved":saved,"ready":False,"capture_code":code}
+
+
+def show_intent_lifecycle65(credentials):
+    with st.expander("Step 65 · Durable intent lifecycle and restart recovery (SYNTHETIC ONLY · NO ORDERS)",expanded=True):
+        st.caption("Fixed append-only fictional events on two Step 64 markers. One explicitly confirmed database suite; "
+            "independent full-history readback reconstructs fictional heads. No actual intent or ownership lifecycle.")
+        if st.button("Load / refresh synthetic lifecycle",key="lifecycle65_load",use_container_width=True):
+            st.session_state.pop(LIFECYCLE65_STATE,None)
+            try:
+                with st.spinner("Reading lifecycle, registry and verified baseline context…"):
+                    st.session_state[LIFECYCLE65_STATE]=lifecycle65_load(credentials)
+            except Exception:st.error("Lifecycle review unavailable or inconsistent. Verify Step 65 SQL and Step 64 receipt. No write attempted.")
+        h=st.session_state.get(LIFECYCLE65_STATE);now=datetime.now(timezone.utc)
+        if (not isinstance(h,dict) or h.get("binding")!=account_binding(credentials) or not journal_access(credentials)
+            or not risk_snapshot_fresh(h.get("started"),h.get("finished"),now)):
+            st.session_state.pop(LIFECYCLE65_STATE,None);st.info("Load the lifecycle review. No events are created on refresh.");return
+        saved=h["saved"];ready=h["ready"] and fill_audit_flags_off()
+        a,b,c=st.columns(3)
+        card(a,"Durable synthetic lifecycle","RECORDED" if saved else "READY TO REHEARSE" if ready else "NOT VERIFIED",
+            GREEN if saved or ready else AMBER,"Independent exact history readback" if saved else "Explicit one-time confirmation")
+        card(b,"Lifecycle and recovery checks","21 / 21" if saved else "—",GREEN if saved else GRAY,
+            "6 fictional events · 1 immutable receipt" if saved else "No saved results inferred")
+        card(c,"Actual strategy execution","DISABLED",RED,"No actual intent, quantity or orders")
+        if h.get("capture_code") in ("RECORDED","ALREADY_RECORDED"):
+            st.success("Fixed synthetic lifecycle suite independently read back. No actual action or reservation changed.")
+        st.caption(f"Latest read {history27_display_time(h['started'],True)} – {history27_display_time(h['finished'],True)} · five-minute expiry.")
+        if saved is not None:
+            st.caption(f"Permanent rehearsal receipt recorded {history27_display_time(saved['recorded_at'],True)}. Historical proof only.")
+            st.markdown("**Reconstructed fictional intent heads**")
+            analytics_table([{"Fictional intent":x["intent_id"],"Head revision":x["revision"],"Fixture state":x["to_state"],
+                "Exact head event":x["event_id"],"Step 64 parent marker":"UNRESOLVED","Actual authority":"DISABLED"} for x in saved["heads"]])
+            st.info("The fictional uncertain outcome is deliberately retained. Even the reconciled fictional head does not release the immutable Step 64 parent marker or authorize an actual retry.")
+        analytics_table([{"Database check":name,"Expected":expected,"Saved result":saved["checks"][i]["result"] if saved else "—"}
+            for i,(_,name,expected) in enumerate(LIFECYCLE65_CHECKS)])
+        if saved is not None:
+            st.markdown("**Immutable fictional event history**")
+            analytics_table([{"Intent ID":e["intent_id"],"Event ID":e["event_id"],"Evidence ID":e["evidence_id"],"Prior revision":e["prior_revision"],
+                "Revision":e["revision"],"From":e["from_state"],"To":e["to_state"],"Recorded (LA)":history27_display_time(e["captured_at"],True)}
+                for e in saved["events"]])
+        elif ready:
+            st.warning("Permanent bounded suite. DEV and PROD may share the paper account and database; run it once only.")
+            suffix=hashlib.sha256((h["ref"]+h["finished"].isoformat()+h["fingerprint"]).encode()).hexdigest()
+            yes=st.checkbox("I confirm recording the fixed SYNTHETIC lifecycle rehearsal only.",key="lifecycle65_confirm_"+suffix)
+            if st.button("Record confirmed synthetic lifecycle rehearsal (no orders)",key="lifecycle65_record",use_container_width=True,disabled=not yes):
+                try:
+                    with st.spinner("Rechecking context, appending fixed events and independently reading back…"):
+                        st.session_state[LIFECYCLE65_STATE]=lifecycle65_confirm(h,credentials,yes)
+                except Lifecycle65Blocked as exc:
+                    st.session_state.pop(LIFECYCLE65_STATE,None);st.warning(str(exc));return
+                except Exception:
+                    st.session_state.pop(LIFECYCLE65_STATE,None);st.error("Lifecycle outcome unconfirmed. Reload to independently read it; do not blindly retry.");return
+                else:st.rerun()
+        else:st.info("A verified Step 64 receipt, Step 62 bridge and stopped controls are required for the one-time rehearsal.")
+        st.info("All actual paper holdings remain unassigned. No live reservation release, recovery submission, scheduled capture or order authority.")
+        st.caption("Append/probe checks operate within one database transaction. Independent post-commit readback (including after a desk restart) verifies all six immutable events. "
+            "The unknown outcome is invented, not an observed lost broker response. SQL rechecks stopped controls and the Step 64 receipt; external broker reads remain non-atomic.")
+
+
 # Phase 11 Step 41 — deterministic, synthetic-only position lifecycle.
 LIFE41_STATE="_alpaca_lifecycle_rehearsal"
 LIFE41_VERSION="STEP41_SYNTHETIC_LIFECYCLE_V1"
@@ -14375,6 +14608,7 @@ def show_snapshot(snapshot, credentials=None):
         show_ownership_bridge62(credentials)
         show_intent_isolation63()
         show_intent_registry64(credentials)
+        show_intent_lifecycle65(credentials)
         show_strategy_scanner(credentials)
         show_strategy_backtest(credentials)
         show_adaptive_research(credentials)
@@ -14542,6 +14776,7 @@ def main():
         st.session_state.pop(EXEC40_STATE, None)
         st.session_state.pop(BASELINE61_STATE, None)
         st.session_state.pop(REGISTRY64_STATE, None)
+        st.session_state.pop(LIFECYCLE65_STATE, None)
         st.session_state.pop(LIFE41_STATE, None)
         st.session_state.pop(REPLAY42_STATE, None)
         st.session_state.pop(DURABLE43_STATE, None)
