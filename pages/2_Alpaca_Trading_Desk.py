@@ -16319,6 +16319,411 @@ def show_lifecycle_safety79(credentials):
             "No readiness score or automatic promotion.")
 
 
+# Phase 11 Step 80 — independent fictional strategy-owned fill-lot ledger.
+# No actual account, user input, DB, prices, orders, reservation or scheduler.
+INVENTORY80_VERSION="STEP80_SYNTHETIC_FILL_LOT_LEDGER_V1"
+INVENTORY80_SCOPES=(("Macro BTC","BTC/USD"),("Swing","ETH/USD"),("Swing","DIS"))
+
+
+class Inventory80Blocked(ValueError):
+    pass
+
+
+def inventory80_require(ok,reason):
+    if not ok:raise Inventory80Blocked(reason)
+
+
+def inventory80_intake(fixture):
+    """Exact bounded scope manifest and account-wide evidence identity check.
+    Every scope is explicitly observed; absence of a scope is not flat."""
+    inventory80_require(isinstance(fixture,dict) and set(fixture)=={"version","account","read_id","observed_tick","scopes"}
+        and fixture["version"]==INVENTORY80_VERSION and correlation66_token(fixture["account"],"A")
+        and correlation66_token(fixture["read_id"],"Q") and handoff73_tick(fixture["observed_tick"])
+        and fixture["observed_tick"]>0 and isinstance(fixture["scopes"],list) and len(fixture["scopes"])==len(INVENTORY80_SCOPES),
+        "INVALID_LEDGER_FIXTURE")
+    account=fixture["account"];tick=fixture["observed_tick"];scopes={};identities={};clients={}
+    for part in fixture["scopes"]:
+        inventory80_require(isinstance(part,dict) and set(part)=={"evidence","allocations"} and isinstance(part["evidence"],dict)
+            and isinstance(part["allocations"],list) and len(part["allocations"])<=120,"INVALID_SCOPE_FIXTURE")
+        e=part["evidence"];scope=(e.get("sleeve"),e.get("asset"))
+        inventory80_require(scope in INVENTORY80_SCOPES and scope not in scopes,"SCOPE_MANIFEST_MISMATCH")
+        inventory80_require(e.get("account")==account and type(e.get("observed_tick")) is int and e["observed_tick"]==tick,
+            "ACCOUNT_OR_OBSERVATION_MISMATCH")
+        scopes[scope]=part
+        for kind,seq,prefix,limit in (
+            ("CLAIM",e.get("claims"),None,30),("ORDER",e.get("orders"),"B",30),("FILL",e.get("fills"),"F",60),
+            ("FEE",e.get("fees"),"V",60),("ALLOCATION",part["allocations"],"X",120)):
+            inventory80_require(isinstance(seq,list) and len(seq)<=limit,"INVALID_EVIDENCE_BOUND")
+            for item in seq:
+                inventory80_require(isinstance(item,dict),"INVALID_EVIDENCE_RECORD")
+                token=item.get("id");p=prefix if prefix else "I" if item.get("source")=="STRATEGY" else "M"
+                inventory80_require(correlation66_token(token,p),"INVALID_EVIDENCE_ID")
+                identity=(kind,token)
+                if identity in identities:
+                    old_scope,old=identities[identity]
+                    inventory80_require(old_scope==scope,"CROSS_SCOPE_EVIDENCE_ID")
+                    inventory80_require(recovery60_digest(old)==recovery60_digest(item),"CONFLICTING_EVIDENCE_ID")
+                else:identities[identity]=(scope,item)
+                if kind in ("CLAIM","ORDER"):
+                    cid=item.get("client_id")
+                    inventory80_require(correlation66_token(cid,"C"),"INVALID_CLIENT_ID")
+                    if cid in clients:inventory80_require(clients[cid]==scope,"CROSS_SCOPE_CLIENT_ID")
+                    else:clients[cid]=scope
+    inventory80_require(set(scopes)==set(INVENTORY80_SCOPES),"SCOPE_MANIFEST_MISMATCH")
+    return scopes,identities
+
+
+def inventory80_scope(part):
+    """Replay exact fill lots after the independent Step69 aggregate gate.
+    Every allocation is separately asserted in the fictional fixture. No
+    allocation is inferred from arithmetic, FIFO, time proximity or a label."""
+    e=part["evidence"];account=e["account"];sleeve=e["sleeve"];asset=e["asset"]
+    r=fee69_review(e)
+    inventory80_require(r["quantity"]=="MATCHED" and r["state"] in ("FLAT","UNASSIGNED","OWNED","MIXED"),
+        r["reason"])
+    with localcontext() as ctx:
+        ctx.prec=60;z=Decimal(0)
+        claims={c["order_id"]:c for c in e["claims"]};fills={f["id"]:f for f in e["fills"]};fees={f["id"]:f for f in e["fees"]}
+        by_fill={fid:[] for fid in fills}
+        for fee in fees.values():
+            amount=fee69_signed(fee["signed_qty"])
+            if fee["kind"]=="COIN" and amount!=z:
+                f=fills.get(fee["fill_id"])
+                inventory80_require(f is not None and f["side"]=="buy" and fee["account"]==account and fee["asset"]==asset
+                    and fee["order_id"]==f["order_id"] and fee["tick"]==f["tick"] and amount<z and fee["posted"] is True,
+                    "UNALLOCATED_COIN_OWNERSHIP_UNKNOWN")
+                by_fill[f["id"]].append((fee["id"],-amount))
+        allocated={};pairs=set();by_sell={};duplicates=0
+        for a in part["allocations"]:
+            inventory80_require(set(a)=={"id","account","sleeve","asset","sell_fill_id","buy_fill_id","qty"}
+                and a["account"]==account and a["sleeve"]==sleeve and a["asset"]==asset,"ALLOCATION_SCOPE_MISMATCH")
+            if a["id"] in allocated:
+                inventory80_require(recovery60_digest(allocated[a["id"]])==recovery60_digest(a),"CONFLICTING_ALLOCATION_ID");duplicates+=1;continue
+            sell=fills.get(a["sell_fill_id"]);buy=fills.get(a["buy_fill_id"])
+            inventory80_require(sell is not None and buy is not None and sell["side"]=="sell" and buy["side"]=="buy"
+                and claims[sell["order_id"]]["source"]=="STRATEGY" and claims[buy["order_id"]]["source"]=="STRATEGY",
+                "ALLOCATION_FILL_LINK_INVALID")
+            inventory80_require(buy["tick"]<sell["tick"],"ALLOCATION_CHRONOLOGY_INVALID")
+            key=(sell["id"],buy["id"])
+            inventory80_require(key not in pairs,"DUPLICATE_ALLOCATION_PAIR")
+            correlation66_quantity(a["qty"],True)
+            pairs.add(key);allocated[a["id"]]=a;by_sell.setdefault(sell["id"],[]).append(a)
+        lots={};consumptions=[];unassigned=correlation66_quantity(e["baseline"])
+        for f in sorted(fills.values(),key=lambda f:f["tick"]):
+            c=claims[f["order_id"]];q=correlation66_quantity(f["qty"],True)
+            coin=sum((v for _,v in by_fill[f["id"]]),z)
+            owned=sum((x["remaining"] for x in lots.values()),z)
+            if c["source"]=="MANUAL":
+                if f["side"]=="buy":unassigned+=q-coin
+                else:
+                    inventory80_require(owned==z and q<=unassigned,"MANUAL_REDUCTION_UNRESOLVED")
+                    unassigned-=q
+            elif f["side"]=="buy":
+                inventory80_require(unassigned==z and q>coin,"LOT_CREATION_BLOCKED")
+                lots[f["id"]]=dict(account=account,sleeve=sleeve,asset=asset,lot=f["id"],claim=c["id"],
+                    order=f["order_id"],tick=f["tick"],gross=q,coin_fee=coin,fee_ids=sorted(i for i,_ in by_fill[f["id"]]),
+                    acquired=q-coin,remaining=q-coin)
+            else:
+                inventory80_require(unassigned==z,"UNASSIGNED_INVENTORY_CONFLICT")
+                arows=by_sell.get(f["id"],[])
+                inventory80_require(bool(arows),"SELL_ALLOCATION_MISSING")
+                inventory80_require(sum((correlation66_quantity(a["qty"],True) for a in arows),z)==q,
+                    "SELL_ALLOCATION_TOTAL_MISMATCH")
+                for a in sorted(arows,key=lambda a:a["id"]):
+                    lot=lots.get(a["buy_fill_id"]);amount=correlation66_quantity(a["qty"],True)
+                    inventory80_require(lot is not None and amount<=lot["remaining"],"LOT_OVERCONSUMPTION")
+                    before=lot["remaining"];lot["remaining"]-=amount
+                    consumptions.append(dict(account=account,sleeve=sleeve,asset=asset,id=a["id"],sell_claim=c["id"],
+                        sell_order=f["order_id"],sell_fill=f["id"],lot=lot["lot"],tick=f["tick"],
+                        before=dec_text(before),qty=dec_text(amount),after=dec_text(lot["remaining"])))
+        owned=sum((x["remaining"] for x in lots.values()),z)
+        inventory80_require(dec_text(owned)==r["owned"] and dec_text(unassigned)==r["unassigned"]
+            and owned+unassigned==correlation66_quantity(e["observed"]),"LOT_AGGREGATE_MISMATCH")
+        rows=[{**x,**{k:dec_text(x[k]) for k in ("gross","coin_fee","acquired","remaining")},
+            "state":"CLOSED_FIXTURE" if x["remaining"]==z else "OPEN_FIXTURE"} for x in lots.values()]
+        summary=dict(sleeve=sleeve,asset=asset,state=r["state"],owned=dec_text(owned),unassigned=dec_text(unassigned),
+            observed=e["observed"],entry={"FLAT":"ENTRY_REVIEW","OWNED":"HOLD_NO_ADD","UNASSIGNED":"BLOCK_UNASSIGNED","MIXED":"BLOCK_UNASSIGNED"}[r["state"]],
+            exit=r["exit_review"],authority="DISABLED")
+        return summary,rows,consumptions,r["counts"]["duplicates"]+duplicates
+
+
+def inventory80_review(fixture,prior=None):
+    """Account-wide all-or-withhold synthetic read. No actual quantities.
+    A fresh reobservation must retain the previously verified whole evidence
+    set; a later record may invalidate earlier lots but cannot erase history.
+    No recovery from altered prior facts or inferred opening ownership."""
+    def out(status,reason,scope=None,**kw):
+        return dict(status=status,reason=reason,blocked_scope=scope,scopes=None,lots=None,consumptions=None,duplicates=None,
+            authority="DISABLED",new_actual_claims=0,new_actual_orders=0)|kw
+    scope=None
+    try:
+        scopes,identities=inventory80_intake(fixture)
+        if prior is not None:
+            previous=inventory80_review(prior)
+            inventory80_require(previous["status"]=="VERIFIED_FIXTURE","PRIOR_NOT_VERIFIED")
+            pp,old_ids=inventory80_intake(prior)
+            inventory80_require(prior["account"]==fixture["account"],"PRIOR_ACCOUNT_MISMATCH")
+            if fixture["read_id"]==prior["read_id"]:
+                return out("WITHHELD","READ_NOT_INDEPENDENT" if recovery60_digest(fixture)==recovery60_digest(prior) else "READ_ID_CONFLICT")
+            inventory80_require(fixture["observed_tick"]>prior["observed_tick"],"STALE_OBSERVATION")
+            inventory80_require(all(scopes[k]["evidence"]["baseline"]==pp[k]["evidence"]["baseline"] for k in INVENTORY80_SCOPES),
+                "OPENING_BASELINE_CHANGED")
+            for k,v in old_ids.items():
+                inventory80_require(k in identities,"PRIOR_EVIDENCE_MISSING")
+                inventory80_require(identities[k][0]==v[0] and recovery60_digest(identities[k][1])==recovery60_digest(v[1]),"PRIOR_EVIDENCE_CHANGED")
+        summaries=[];lots=[];consumptions=[];dups=0
+        for sleeve,asset in INVENTORY80_SCOPES:
+            scope=asset
+            s,l,cons,d=inventory80_scope(scopes[(sleeve,asset)])
+            summaries.append(s);lots.extend(l);consumptions.extend(cons);dups+=d
+        return out("VERIFIED_FIXTURE","EXACT_LOT_RECONCILIATION",scopes=summaries,lots=lots,consumptions=consumptions,duplicates=dups)
+    except Inventory80Blocked as exc:return out("WITHHELD",str(exc),scope)
+    except (ValueError,TypeError,KeyError,AttributeError,DecimalException,OverflowError):
+        return out("WITHHELD","INVALID_QUANTITY_OR_FIXTURE",scope)
+
+
+def inventory80_cases():
+    """Independent expected outcomes; fixed, invented three-scope cases.
+    No real account facts or actual order/price/quantity route enters the suite."""
+    cases=[]
+    def empty(scope,opening="0",observed=None,tick=100,account="SIM-A01"):
+        sleeve,asset=scope
+        return dict(evidence=dict(version=FEE69_VERSION,account=account,sleeve=sleeve,asset=asset,baseline=opening,
+            observed=opening if observed is None else observed,observed_tick=tick,complete=True,pending=False,fees_complete=True,
+            claims=[],orders=[],fills=[],fees=[]),allocations=[])
+    def fixture(*parts,read="SIM-Q01",tick=100,account="SIM-A01"):
+        by={(p["evidence"]["sleeve"],p["evidence"]["asset"]):p for p in parts}
+        return dict(version=INVENTORY80_VERSION,account=account,read_id=read,observed_tick=tick,
+            scopes=[recovery60_copy(by.get(s,empty(s,tick=tick,account=account))) for s in INVENTORY80_SCOPES])
+    def part(f,asset="ETH/USD"):
+        return next(s for s in f["scopes"] if s["evidence"]["asset"]==asset)
+    def order(p,n,side,qty,filled,begin,end,executions,source="STRATEGY",status="FILLED"):
+        e=p["evidence"];a=e["account"];asset=e["asset"];sleeve=e["sleeve"];oid=f"SIM-B{n:02}";cid=f"SIM-C{n:02}"
+        e["claims"].append(dict(id=f"SIM-{'I' if source=='STRATEGY' else 'M'}{n:02}",source=source,account=a,
+            sleeve=sleeve if source=="STRATEGY" else None,asset=asset,side=side,qty=qty,client_id=cid,order_id=oid,lifecycle="CONFIRMED_TERMINAL"))
+        e["orders"].append(dict(id=oid,account=a,asset=asset,side=side,client_id=cid,qty=qty,filled_qty=filled,status=status,opened_tick=begin,terminal_tick=end))
+        for fid,q,t in executions:e["fills"].append(dict(id=f"SIM-F{fid:02}",account=a,asset=asset,side=side,order_id=oid,qty=q,tick=t))
+    def fee(p,n,amount,fid=None,kind="COIN",tick=None):
+        e=p["evidence"];f=next((x for x in e["fills"] if x["id"]==f"SIM-F{fid:02}"),None) if fid is not None else None
+        e["fees"].append(dict(id=f"SIM-V{n:02}",account=e["account"],asset=e["asset"] if kind=="COIN" or f else None,
+            order_id=f["order_id"] if f else None,fill_id=f["id"] if f else None,kind=kind,
+            currency=e["asset"].split("/")[0] if kind=="COIN" else "USD",signed_qty=amount,posted=True,tick=f["tick"] if f and tick is None else tick))
+    def allocation(p,n,sell,buy,qty):
+        e=p["evidence"];p["allocations"].append(dict(id=f"SIM-X{n:02}",account=e["account"],sleeve=e["sleeve"],asset=e["asset"],
+            sell_fill_id=f"SIM-F{sell:02}",buy_fill_id=f"SIM-F{buy:02}",qty=qty))
+    BTC,ETH,DIS=INVENTORY80_SCOPES
+    def success(name,f,quantities,lots=(),cons=(),dups=0,prior=None):
+        cases.append(dict(name=name,fixture=recovery60_copy(f),prior=recovery60_copy(prior) if prior else None,
+            expected=dict(status="VERIFIED_FIXTURE",reason="EXACT_LOT_RECONCILIATION",quantities=tuple(quantities),
+                lots=tuple(lots),consumptions=tuple(cons),duplicates=dups,authority="DISABLED")))
+    def blocked(name,f,reason,prior=None):
+        cases.append(dict(name=name,fixture=recovery60_copy(f),prior=recovery60_copy(prior) if prior else None,
+            expected=dict(status="WITHHELD",reason=reason,quantities=None,lots=None,consumptions=None,duplicates=None,authority="DISABLED")))
+    def change(f,fn):
+        f=recovery60_copy(f);fn(part(f));return f
+    def later(f,read="SIM-Q02",tick=120):
+        f=recovery60_copy(f);f["read_id"]=read;f["observed_tick"]=tick
+        for p in f["scopes"]:p["evidence"]["observed_tick"]=tick
+        return f
+    flat=("FLAT","0","0");btc=("UNASSIGNED","0","0.25");eth2=("OWNED","2","0")
+    opening=fixture(empty(BTC,"0.25"))
+    success("All three independently verified empty scopes",fixture(),(flat,flat,flat))
+    success("Opening BTC remains entirely unassigned",opening,(btc,flat,flat))
+    p=empty(ETH,observed="2");order(p,1,"buy","2","2",10,20,[(1,"2",15)])
+    entry=fixture(empty(BTC,"0.25"),p)
+    success("Strategy fill creates one exact owned lot; opening BTC stays separate",entry,(btc,eth2,flat),(("ETH/USD","SIM-F01","2","2","OPEN_FIXTURE"),))
+    p=part(entry);p["evidence"]["observed"]="1.99";fee(p,1,"-0.01",1)
+    net=entry
+    success("Exact linked coin debit reduces only its originating lot",net,(btc,("OWNED","1.99","0"),flat),(("ETH/USD","SIM-F01","1.99","1.99","OPEN_FIXTURE"),))
+    multi=fixture(empty(BTC,"0.25"),empty(ETH,observed="1.99"),empty(DIS,observed="3"))
+    p=part(multi);order(p,1,"buy","2","2",10,20,[(1,"0.8",14),(2,"1.2",15)])
+    fee(p,1,"-0.004",1);fee(p,2,"-0.006",2)
+    order(part(multi,"DIS"),3,"buy","3","3",10,20,[(3,"3",15)])
+    lots=(("ETH/USD","SIM-F01","0.796","0.796","OPEN_FIXTURE"),("ETH/USD","SIM-F02","1.194","1.194","OPEN_FIXTURE"),("DIS","SIM-F03","3","3","OPEN_FIXTURE"))
+    qty=(btc,("OWNED","1.99","0"),("OWNED","3","0"))
+    success("One entry split into two distinct owned lots; equity independently owned",multi,qty,lots)
+    partial=later(multi);p=part(partial);p["evidence"]["observed"]="0.99"
+    order(p,2,"sell","1","1",25,35,[(4,"1",30)]);allocation(p,1,4,1,"0.5");allocation(p,2,4,2,"0.5")
+    pl=(("ETH/USD","SIM-F01","0.796","0.296","OPEN_FIXTURE"),("ETH/USD","SIM-F02","1.194","0.694","OPEN_FIXTURE"),lots[2])
+    pc=(("SIM-X01","SIM-F04","SIM-F01","0.5","0.296"),("SIM-X02","SIM-F04","SIM-F02","0.5","0.694"))
+    success("Explicit partial exit consumes two named lots, no FIFO inference",partial,(btc,("OWNED","0.99","0"),qty[2]),pl,pc,prior=multi)
+    close=later(partial,"SIM-Q03",140);p=part(close);p["evidence"]["observed"]="0"
+    order(p,4,"sell","0.99","0.99",40,50,[(5,"0.99",45)]);allocation(p,3,5,1,"0.296");allocation(p,4,5,2,"0.694")
+    cl=(("ETH/USD","SIM-F01","0.796","0","CLOSED_FIXTURE"),("ETH/USD","SIM-F02","1.194","0","CLOSED_FIXTURE"),lots[2])
+    cc=pc+(("SIM-X03","SIM-F05","SIM-F01","0.296","0"),("SIM-X04","SIM-F05","SIM-F02","0.694","0"))
+    success("Full exit preserves closed lot identities and unrelated equity",close,(btc,flat,qty[2]),cl,cc,prior=partial)
+    reentry=later(close,"SIM-Q04",160);p=part(reentry);p["evidence"]["observed"]="0.4"
+    order(p,5,"buy","0.4","0.4",60,70,[(6,"0.4",65)])
+    success("New distinct entry after flat creates a new lot, not a reopened lot",reentry,
+        (btc,("OWNED","0.4","0"),qty[2]),cl[:2]+(("ETH/USD","SIM-F06","0.4","0.4","OPEN_FIXTURE"),cl[2]),cc,prior=close)
+    dup=change(partial,lambda p:(p["evidence"]["orders"].append(recovery60_copy(p["evidence"]["orders"][0])),
+        p["evidence"]["fills"].append(recovery60_copy(p["evidence"]["fills"][0])),
+        p["evidence"]["fees"].append(recovery60_copy(p["evidence"]["fees"][0])),p["allocations"].append(recovery60_copy(p["allocations"][0]))))
+    success("Identical order, fill, fee and allocation deliveries counted once",dup,(btc,("OWNED","0.99","0"),qty[2]),pl,pc,4)
+    canceled=fixture(empty(ETH));order(part(canceled),1,"buy","2","0",10,20,[],status="CANCELED")
+    success("Zero-fill cancellation creates no lot",canceled,(flat,flat,flat))
+    canceled_partial=fixture(empty(ETH,observed="0.79"))
+    order(part(canceled_partial),1,"buy","2","0.8",10,20,[(1,"0.8",15)],status="CANCELED");fee(part(canceled_partial),1,"-0.01",1)
+    success("Terminal partial cancellation creates only net executed lot",canceled_partial,(flat,("OWNED","0.79","0"),flat),
+        (("ETH/USD","SIM-F01","0.79","0.79","OPEN_FIXTURE"),))
+    cash=change(net,lambda p:fee(p,2,"-0.07",kind="USD"))
+    success("Unallocated cash fee has no lot-unit effect",cash,(btc,("OWNED","1.99","0"),flat),
+        (("ETH/USD","SIM-F01","1.99","1.99","OPEN_FIXTURE"),))
+    manual=fixture(empty(ETH,observed="0.49"));p=part(manual);order(p,1,"buy","0.5","0.5",10,20,[(1,"0.5",15)],source="MANUAL");fee(p,1,"-0.01",1)
+    success("Manual entry plus linked fee remains wholly unassigned",manual,(flat,("UNASSIGNED","0","0.49"),flat))
+    mixed=change(net,lambda p:(order(p,6,"buy","0.5","0.5",25,35,[(6,"0.5",30)],source="MANUAL"),p["evidence"].update(observed="2.49")))
+    success("Manual addition creates mixed inventory; both reviews block",mixed,(btc,("MIXED","1.99","0.5"),flat),
+        (("ETH/USD","SIM-F01","1.99","1.99","OPEN_FIXTURE"),))
+    # Every failure withholds the entire account-wide fictional ledger.
+    blocked("Missing explicit sell allocation",change(partial,lambda p:p["allocations"].clear()),"SELL_ALLOCATION_MISSING")
+    blocked("Allocation sum smaller than exact sell fill",change(partial,lambda p:p["allocations"][0].update(qty="0.4")),"SELL_ALLOCATION_TOTAL_MISMATCH")
+    blocked("Allocation sum exceeds exact sell fill",change(partial,lambda p:p["allocations"][0].update(qty="0.6")),"SELL_ALLOCATION_TOTAL_MISMATCH")
+    blocked("Account total sufficient but named lot overconsumed",change(partial,lambda p:(p["allocations"][0].update(qty="0.8"),p["allocations"][1].update(qty="0.2"))),"LOT_OVERCONSUMPTION")
+    blocked("Unknown acquisition fill cannot be allocated",change(partial,lambda p:p["allocations"][0].update(buy_fill_id="SIM-F99")),"ALLOCATION_FILL_LINK_INVALID")
+    blocked("Allocation cannot refer to a different asset's lot",change(partial,lambda p:p["allocations"][0].update(buy_fill_id="SIM-F03")),"ALLOCATION_FILL_LINK_INVALID")
+    blocked("Allocation cannot refer to an unknown sell fill",change(partial,lambda p:p["allocations"][0].update(sell_fill_id="SIM-F99")),"ALLOCATION_FILL_LINK_INVALID")
+    blocked("Wrong account allocation",change(partial,lambda p:p["allocations"][0].update(account="SIM-A02")),"ALLOCATION_SCOPE_MISMATCH")
+    blocked("Wrong sleeve allocation",change(partial,lambda p:p["allocations"][0].update(sleeve="Macro BTC")),"ALLOCATION_SCOPE_MISMATCH")
+    blocked("Wrong asset allocation",change(partial,lambda p:p["allocations"][0].update(asset="BTC/USD")),"ALLOCATION_SCOPE_MISMATCH")
+    blocked("Repeated semantic allocation pair under distinct IDs",change(partial,lambda p:p["allocations"].append({**p["allocations"][0],"id":"SIM-X09"})),"DUPLICATE_ALLOCATION_PAIR")
+    blocked("Conflicting allocation identity",change(partial,lambda p:p["allocations"].append({**p["allocations"][0],"qty":"0.4"})),"CONFLICTING_EVIDENCE_ID")
+    blocked("Noncanonical allocation quantity",change(partial,lambda p:p["allocations"][0].update(qty="0.50")),"INVALID_QUANTITY_OR_FIXTURE")
+    blocked("Zero allocation quantity",change(partial,lambda p:p["allocations"][0].update(qty="0")),"INVALID_QUANTITY_OR_FIXTURE")
+    blocked("Unallocated coin debit with matching account quantity",change(net,lambda p:p["evidence"]["fees"][0].update(order_id=None,fill_id=None,tick=None)),"UNALLOCATED_COIN_OWNERSHIP_UNKNOWN")
+    blocked("Fee candidate IDs without an exact tick",change(net,lambda p:p["evidence"]["fees"][0].update(tick=None)),"UNALLOCATED_COIN_OWNERSHIP_UNKNOWN")
+    blocked("Missing fee history",change(net,lambda p:p["evidence"].update(fees_complete=False)),"INCOMPLETE_FEE_EVIDENCE")
+    blocked("Independent balance disagrees with lot totals",change(net,lambda p:p["evidence"].update(observed="2")),"ACCOUNT_QUANTITY_MISMATCH")
+    blocked("Pending order prevents lot projection",change(net,lambda p:p["evidence"].update(pending=True)),"OPEN_ORDER_UNRESOLVED")
+    blocked("Incomplete available source history",change(net,lambda p:p["evidence"].update(complete=False)),"INCOMPLETE_EVIDENCE")
+    blocked("Opening balance cannot be adopted by a strategy",change(net,lambda p:p["evidence"].update(baseline="0.5",observed="2.49")),"UNASSIGNED_INVENTORY_CONFLICT")
+    blocked("Manual reduction overlaps strategy-owned inventory",change(mixed,lambda p:(order(p,7,"sell","0.1","0.1",40,50,[(7,"0.1",45)],source="MANUAL"),p["evidence"].update(observed="2.39"))),"AMBIGUOUS_MANUAL_REDUCTION")
+    bad=recovery60_copy(multi);part(bad,"DIS")["evidence"]["fills"][0]["id"]="SIM-F01"
+    blocked("Fill identity reused across crypto and equity",bad,"CROSS_SCOPE_EVIDENCE_ID")
+    bad=recovery60_copy(multi);part(bad,"DIS")["evidence"]["claims"][0]["client_id"]="SIM-C01"
+    blocked("Client identity reused across scopes",bad,"CROSS_SCOPE_CLIENT_ID")
+    bad=recovery60_copy(multi);part(bad,"DIS")["evidence"]["account"]="SIM-A02"
+    blocked("Account scope contamination",bad,"ACCOUNT_OR_OBSERVATION_MISMATCH")
+    bad=recovery60_copy(multi);bad["scopes"].pop()
+    blocked("Missing scope never implies zero inventory",bad,"INVALID_LEDGER_FIXTURE")
+    bad=recovery60_copy(multi);bad["scopes"][2]=recovery60_copy(bad["scopes"][1])
+    blocked("Duplicate scope cannot replace missing equity scope",bad,"SCOPE_MANIFEST_MISMATCH")
+    bad=recovery60_copy(multi);part(bad,"DIS")["evidence"]["observed_tick"]=99
+    blocked("Different observation tick across scopes",bad,"ACCOUNT_OR_OBSERVATION_MISMATCH")
+    # Reobservation tests: no authority from a previous successful projection.
+    success("Fresh identical evidence preserves lots on independent reobservation",later(multi),qty,lots,prior=multi)
+    blocked("Identical read identity is not independent",multi,"READ_NOT_INDEPENDENT",prior=multi)
+    blocked("Same read identity with changed payload",change(multi,lambda p:p["evidence"].update(observed="2")),"READ_ID_CONFLICT",prior=multi)
+    blocked("Older observation cannot replace verified ledger",later(multi,tick=99),"STALE_OBSERVATION",prior=multi)
+    bad=later(multi);part(bad,"BTC/USD")["evidence"].update(baseline="0",observed="0")
+    blocked("Opening baseline cannot be rewritten",bad,"OPENING_BASELINE_CHANGED",prior=multi)
+    bad=later(close,"SIM-Q04",160);p=part(bad);p["evidence"].update(claims=[],orders=[],fills=[],fees=[],observed="0");p["allocations"]=[]
+    blocked("History disappears despite same flat endpoint",bad,"PRIOR_EVIDENCE_MISSING",prior=close)
+    bad=later(multi);part(bad)["evidence"]["fills"][0].update(qty="0.7")
+    blocked("Earlier fill cannot be replaced",bad,"PRIOR_EVIDENCE_CHANGED",prior=multi)
+    bad=later(partial,"SIM-Q03",140);part(bad)["allocations"][0].update(qty="0.4")
+    blocked("Earlier lot consumption cannot be rewritten",bad,"PRIOR_EVIDENCE_CHANGED",prior=partial)
+    bad=later(multi);p=part(bad);fee(p,8,"-0.01");p["evidence"]["observed"]="1.98"
+    blocked("Later unallocated coin fee withholds previous verified lots",bad,"UNALLOCATED_COIN_OWNERSHIP_UNKNOWN",prior=multi)
+    bad=later(multi);p=part(bad);fee(p,8,"-0.01",1);p["evidence"]["observed"]="1.98"
+    success("New independently linked fictional fee replays exact affected lot",bad,
+        (btc,("OWNED","1.98","0"),qty[2]),(("ETH/USD","SIM-F01","0.786","0.786","OPEN_FIXTURE"),lots[1],lots[2]),prior=multi)
+    bad=later(close,"SIM-Q04",160);p=part(bad);fee(p,8,"-0.01",1);p["evidence"]["observed"]="0"
+    blocked("Late fee cannot preserve prior flat ownership by arithmetic",bad,"ACCOUNT_QUANTITY_MISMATCH",prior=close)
+    bad=later(partial,"SIM-Q03",140);p=part(bad);fee(p,8,"-0.3",1);p["evidence"]["observed"]="0.69"
+    blocked("Later exact coin debit leaves account matched but named lot overconsumed",bad,"LOT_OVERCONSUMPTION",prior=partial)
+    ownedbtc=fixture(empty(BTC,observed="0.01"));order(part(ownedbtc,"BTC/USD"),8,"buy","0.01","0.01",10,20,[(8,"0.01",15)])
+    success("Fictional Macro BTC entry from independently verified flat scope",ownedbtc,(("OWNED","0.01","0"),flat,flat),
+        (("BTC/USD","SIM-F08","0.01","0.01","OPEN_FIXTURE"),))
+    reduced=fixture(empty(BTC,"0.25","0.2"));order(part(reduced,"BTC/USD"),8,"sell","0.05","0.05",10,20,[(8,"0.05",15)],source="MANUAL")
+    success("Manual-only reduction never creates a strategy lot",reduced,(("UNASSIGNED","0","0.2"),flat,flat))
+    bad=fixture(empty(BTC,"0.25","0.2"));order(part(bad,"BTC/USD"),8,"sell","0.05","0.05",10,20,[(8,"0.05",15)])
+    blocked("Strategy cannot sell unassigned opening BTC",bad,"UNASSIGNED_INVENTORY_CONFLICT")
+    blocked("Previously unverified evidence cannot establish continuity",later(multi), "PRIOR_NOT_VERIFIED",
+        prior=change(multi,lambda p:p["evidence"].update(complete=False)))
+    bad=fixture(read="SIM-Q02",tick=120,account="SIM-A02")
+    blocked("Other fictional account cannot continue this account's history",bad,"PRIOR_ACCOUNT_MISMATCH",prior=multi)
+    success("Other fictional account has its own independently verified empty scopes",fixture(account="SIM-A02"),(flat,flat,flat))
+    bad=change(canceled,lambda p:p["evidence"]["orders"][0].update(opened_tick=1))
+    p=part(bad);p["evidence"]["orders"].append({**p["evidence"]["orders"][0],"opened_tick":True})
+    blocked("Boolean and integer fields are not identical evidence deliveries",bad,"CONFLICTING_EVIDENCE_ID")
+    blocked("Scalar type change under same read identity is a conflict",change(multi,lambda p:p["evidence"].update(complete=1)),"READ_ID_CONFLICT",prior=multi)
+    # Allocation chronology across separate cycles, with matching aggregate.
+    bad=change(reentry,lambda p:p["allocations"][2].update(buy_fill_id="SIM-F06"))
+    blocked("Sell cannot allocate a future acquisition lot",bad,"ALLOCATION_CHRONOLOGY_INVALID")
+    # Default inspector demonstrates two owned lots, explicit consumption, and isolated opening BTC.
+    first=next(i for i,x in enumerate(cases) if x["name"]=="Explicit partial exit consumes two named lots, no FIFO inference")
+    return [cases[first],*cases[:first],*cases[first+1:]]
+
+
+def inventory80_result(result):
+    """Exact comparable projection; withheld results contain no lot balances."""
+    return dict(status=result["status"],reason=result["reason"],
+        quantities=None if result["scopes"] is None else tuple((x["state"],x["owned"],x["unassigned"]) for x in result["scopes"]),
+        lots=None if result["lots"] is None else tuple((x["asset"],x["lot"],x["acquired"],x["remaining"],x["state"]) for x in result["lots"]),
+        consumptions=None if result["consumptions"] is None else tuple((x["id"],x["sell_fill"],x["lot"],x["qty"],x["after"]) for x in result["consumptions"]),
+        duplicates=result["duplicates"],authority=result["authority"])
+
+
+def inventory80_run():
+    rows=[]
+    for c in inventory80_cases():
+        r=inventory80_review(c["fixture"],c["prior"])
+        rows.append({**c,"actual":r,"passed":inventory80_result(r)==c["expected"] and r["new_actual_claims"]==r["new_actual_orders"]==0})
+    return rows
+
+
+def show_synthetic_inventory80():
+    with st.expander("Step 80 · Strategy-owned inventory ledger foundation (SYNTHETIC ONLY · NO ORDERS)",expanded=True):
+        st.caption("Fixed invented three-scope account observations. Exact terminal fills create fictional strategy lots only after the existing "
+            "Step 69 reconciliation; each synthetic sell requires an explicit lot allocation. No actual holdings, Step 79 account data, DB, or order entry.")
+        try:rows=inventory80_run()
+        except (ValueError,TypeError,KeyError,AttributeError,DecimalException):
+            st.error("Synthetic lot ledger rehearsal unavailable. Actual strategy ownership and execution remain disabled.");return
+        n=len(rows);passed=sum(x["passed"] for x in rows);verified=sum(x["actual"]["status"]=="VERIFIED_FIXTURE" for x in rows)
+        a,b,c,d=st.columns(4)
+        card(a,"Lot ledger scenario checks",f"{passed} / {n}",GREEN if passed==n else RED,"Independent expected outcomes")
+        card(b,"Verified fictional ledgers",str(verified),BLUE,"Three explicit asset / sleeve scopes")
+        card(c,"Fictional ledgers withheld",str(n-verified),GRAY,"No quantities on any unresolved scope")
+        card(d,"Actual strategy execution","DISABLED",RED,"Actual strategy ownership not established")
+        if passed==n:st.success("All invented lot creation, allocation, isolation and reobservation scenarios match their independent expectations.")
+        else:st.error("At least one synthetic inventory outcome differs from its expectation.")
+        analytics_table([{"Scenario":x["name"],"Fictional ledger":x["actual"]["status"],"Reason":x["actual"]["reason"],
+            "Blocked scope":x["actual"]["blocked_scope"],"Open lots":sum(y["state"]=="OPEN_FIXTURE" for y in x["actual"]["lots"]) if x["actual"]["lots"] is not None else None,
+            "Closed lots":sum(y["state"]=="CLOSED_FIXTURE" for y in x["actual"]["lots"]) if x["actual"]["lots"] is not None else None,
+            "Explicit consumptions":len(x["actual"]["consumptions"]) if x["actual"]["consumptions"] is not None else None,
+            "Test":"PASS" if x["passed"] else "FAIL"} for x in rows])
+        name=st.selectbox("Inspect synthetic fill-lot evidence",[x["name"] for x in rows],key="inventory80_case")
+        x=next((x for x in rows if x["name"]==name),rows[0]);f=x["fixture"];r=x["actual"]
+        st.caption(f"Fictional account {f['account']} · observation {f['read_id']} · invented tick {f['observed_tick']}."
+            + (f" Prior independent observation {x['prior']['read_id']} at tick {x['prior']['observed_tick']}." if x["prior"] else " Independent alternative; no previous account state assumed."))
+        if r["scopes"] is not None:
+            st.markdown("**Reconciled fictional inventory by scope · review only**")
+            analytics_table([{"Sleeve":s["sleeve"],"Asset":s["asset"],"Fictional state":s["state"],"Owned qty":s["owned"],
+                "Unassigned qty":s["unassigned"],"Independent observed qty":s["observed"],"Hypothetical entry":s["entry"],
+                "Hypothetical exit":s["exit"],"Actual authority":"DISABLED"} for s in r["scopes"]])
+            st.markdown("**Fictional strategy lots · exact acquisition fill identity**")
+            if r["lots"]:
+                analytics_table([{"Asset":l["asset"],"Sleeve":l["sleeve"],"Lot / buy fill":l["lot"],"Claim":l["claim"],"Order":l["order"],
+                    "Fill tick":l["tick"],"Gross units":l["gross"],"Linked coin fee units":l["coin_fee"],"Linked fee IDs":", ".join(l["fee_ids"]) or "—",
+                    "Net acquired units":l["acquired"],"Remaining units":l["remaining"],"Fictional state":l["state"]} for l in r["lots"]])
+            else:st.info("No fictional strategy acquisition lots in this independently verified observation.")
+            st.markdown("**Exact fictional sell-to-lot consumptions**")
+            if r["consumptions"]:
+                analytics_table([{"Asset":a["asset"],"Allocation ID":a["id"],"Sell claim":a["sell_claim"],"Sell order":a["sell_order"],
+                    "Sell fill":a["sell_fill"],"Acquisition lot":a["lot"],"Tick":a["tick"],"Before":a["before"],"Consumed":a["qty"],"After":a["after"]} for a in r["consumptions"]])
+            else:st.caption("No fictional sell-to-lot consumptions in this observation.")
+            st.caption(f"Identical duplicate evidence deliveries ignored: {r['duplicates']}. Closed lot identities remain visible; no cost basis or P/L is inferred.")
+        else:
+            st.warning("Fictional ledger withheld: "+r["reason"]+". No owned or unassigned lot quantity is inferred for any scope. Earlier evidence never overrides a failed current observation.")
+        st.markdown("**Independent fictional source evidence · not accepted lot quantities**")
+        analytics_table([{"Sleeve":p["evidence"]["sleeve"],"Asset":p["evidence"]["asset"],"Opening unassigned (fixture)":p["evidence"]["baseline"],
+            "Observed qty (fixture)":p["evidence"]["observed"],"Terminal claims":len(p["evidence"]["claims"]),"Fill deliveries":len(p["evidence"]["fills"]),
+            "Fee deliveries":len(p["evidence"]["fees"]),"Proposed allocation deliveries":len(p["allocations"])} for p in f["scopes"]])
+        st.info("All three scopes must independently reconcile before any fictional lot projection is shown. The explicit allocation links are invented fixture assertions, "
+            "not broker-derived allocations or a FIFO/tax policy. This is an in-memory foundation only: no actual ownership, adoption of opening holdings, "
+            "database writes, reservation, execution sizing, scheduler or broker route.")
+
+
 # Phase 11 Step 41 — deterministic, synthetic-only position lifecycle.
 LIFE41_STATE="_alpaca_lifecycle_rehearsal"
 LIFE41_VERSION="STEP41_SYNTHETIC_LIFECYCLE_V1"
@@ -18968,6 +19373,7 @@ def show_snapshot(snapshot, credentials=None):
         show_synthetic_release77()
         show_durable_release78(credentials)
         show_lifecycle_safety79(credentials)
+        show_synthetic_inventory80()
         show_strategy_scanner(credentials)
         show_strategy_backtest(credentials)
         show_adaptive_research(credentials)
