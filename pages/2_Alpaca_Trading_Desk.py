@@ -330,6 +330,7 @@ def clear_desk():
     st.session_state.pop(SAFETY82_STATE, None)
     st.session_state.pop(RESERVE84_STATE, None)
     st.session_state.pop(RESLIFE86_STATE, None)
+    st.session_state.pop(SAFETY87_STATE, None)
     st.session_state.pop(COMPAT67_STATE, None)
     st.session_state.pop(LIFE41_STATE, None)
     st.session_state.pop(REPLAY42_STATE, None)
@@ -14087,7 +14088,7 @@ def safety72_build(context,final_controls,flags_end,records,finished):
         fee_counts=fee if account_verified else None)
 
 
-def safety72_load(credentials,*,review74=False,lifecycle79=False,lifecycle82=False):
+def safety72_load(credentials,*,review74=False,lifecycle79=False,lifecycle82=False,lifecycle87=False):
     """One explicit paper evidence scan; read-only RPCs; independent final
     control observation, identity and five-minute expiration. No writes."""
     if not journal_access(credentials):raise Safety72Blocked("Unlock the desk first.")
@@ -14097,8 +14098,10 @@ def safety72_load(credentials,*,review74=False,lifecycle79=False,lifecycle82=Fal
         or not journal_access(credentials)):raise Safety72Blocked("Account scope changed.")
     records={}
     factories=(("64",IntentRegistry64DB),("65",IntentLifecycle65DB),("71",ExecutionRecovery71DB))
+    if lifecycle87:lifecycle82=True
     if lifecycle79 or lifecycle82:factories+=(("76",StrategyClaim76DB),("78",StrategyRelease78DB))
     if lifecycle82:factories+=(("81",StrategyInventory81DB),)
+    if lifecycle87:factories+=(("84",StrategyReserve84DB),("86",StrategyReslife86DB))
     for step,factory in factories:
         try:records[step]=(True,factory().read(ref))
         except Exception:records[step]=(False,None)
@@ -14114,6 +14117,7 @@ def safety72_load(credentials,*,review74=False,lifecycle79=False,lifecycle82=Fal
     report=safety72_build(context,final,flags_end,records,finished)
     if lifecycle79 or lifecycle82:report=safety79_build(report,records,finished)
     if lifecycle82:report=safety82_build(report,records,finished,ref)
+    if lifecycle87:report=safety87_build(report,records,finished,ref)
     out=dict(binding=binding,started=context["started"],finished=finished,report=report)
     if review74:
         verified=report["account_status"]=="VERIFIED OBSERVATION" and context["current"] is not None
@@ -16253,15 +16257,16 @@ def safety79_load(credentials):
     return safety72_load(credentials,lifecycle79=True)
 
 
-def show_lifecycle_safety79(credentials,*,inventory82=False):
-    state=SAFETY82_STATE if inventory82 else SAFETY79_STATE
-    key="safety82_load" if inventory82 else "safety79_load"
-    total=6 if inventory82 else 5
-    load=safety82_load if inventory82 else safety79_load
-    with st.expander("Step 82 · Integrated strategy lifecycle and inventory safety review (READ ONLY)" if inventory82 else "Step 79 · Integrated strategy lifecycle and execution safety review (READ ONLY)",expanded=True):
+def show_lifecycle_safety79(credentials,*,inventory82=False,reservation87=False):
+    if reservation87:inventory82=True
+    state=SAFETY87_STATE if reservation87 else SAFETY82_STATE if inventory82 else SAFETY79_STATE
+    key="safety87_load" if reservation87 else "safety82_load" if inventory82 else "safety79_load"
+    total=8 if reservation87 else 6 if inventory82 else 5
+    load=safety87_load if reservation87 else safety82_load if inventory82 else safety79_load
+    with st.expander("Step 87 · Integrated strategy lifecycle, inventory and reservation safety review (READ ONLY)" if reservation87 else "Step 82 · Integrated strategy lifecycle and inventory safety review (READ ONLY)" if inventory82 else "Step 79 · Integrated strategy lifecycle and execution safety review (READ ONLY)",expanded=True):
         st.caption(f"One explicit current paper-account scan and {total} independently replayed durable synthetic receipts. "
             "No new record, actual claim, ownership transfer, release, order or scheduler action.")
-        if st.button("Load / refresh integrated lifecycle and inventory safety review" if inventory82 else "Load / refresh integrated lifecycle safety review",key=key,use_container_width=True):
+        if st.button("Load / refresh integrated lifecycle, inventory and reservation safety review" if reservation87 else "Load / refresh integrated lifecycle and inventory safety review" if inventory82 else "Load / refresh integrated lifecycle safety review",key=key,use_container_width=True):
             st.session_state.pop(state,None)
             try:
                 with st.spinner(f"Reverifying current paper evidence, all {total} synthetic receipts and control states…"):
@@ -16290,7 +16295,7 @@ def show_lifecycle_safety79(credentials,*,inventory82=False):
         if count!=total:st.warning("Synthetic receipt chain incomplete. Dependent histories are withheld; verified current account evidence is evaluated separately.")
         st.markdown("**Current paper-account evidence and boundaries**")
         rows=r["rows"] if flags_now else [({**x,"status":"REFRESH REQUIRED","detail":"Current flag state no longer verifies the earlier observation."}
-            if x["area"] not in ("Actual strategy ownership","Actual strategy intent / execution","Research handoff") else x) for x in r["rows"]]
+            if x["area"] not in ("Actual strategy ownership","Actual strategy intent / execution","Research handoff","Synthetic reservation evidence") else x) for x in r["rows"]]
         analytics_table([{"Area":x["area"],"Step":x["step"],"Status":x["status"],"Evidence / boundary":x["detail"],"Review":x["next"]} for x in rows])
         if flags_now:
             st.markdown("**Control observations · initial and final**")
@@ -16302,7 +16307,7 @@ def show_lifecycle_safety79(credentials,*,inventory82=False):
                 analytics_table([{"Asset":x["symbol"],"Observed unassigned qty":x["qty"],"Actual strategy sell authority":"DISABLED"} for x in r["positions"]])
             else:st.info("No open holdings in the verified bounded observation.")
         st.markdown("**Durable synthetic receipt chain · historical proof only**")
-        parents={"64":"61","65":"64","71":"65","76":"71","78":"76","81":"78"}
+        parents={"64":"61","65":"64","71":"65","76":"71","78":"76","81":"78","84":"81","86":"84"}
         analytics_table([{"Step":x["step"],"Parent step":parents[x["step"]],"Historical evidence":x["label"],"Readback":x["status"],
             "Checks":x["checks"],"Fixed records":x["records"],"Recorded (LA)":history27_display_time(x["recorded"],True) if x["recorded"] else None} for x in history])
         if r["heads"]:
@@ -16325,6 +16330,7 @@ def show_lifecycle_safety79(credentials,*,inventory82=False):
             analytics_table([{"History":x["history"],"Marker":x["marker"],"Asset":x["asset"],"Fictional disposition":x["state"],
                 "Actual authority":x["authority"]} for x in r["release_markers"]])
         if inventory82:safety82_show_inventory(r)
+        if reservation87:safety87_show_reservations(r)
         st.info("Historical synthetic success never substitutes for current evidence. No fictional quantity or release can become actual ownership, "
             "authorization or a new intent. Actual fees remain unallocated; model performance and forward collection are separate reviews. "
             "No readiness score or automatic promotion.")
@@ -18953,6 +18959,218 @@ def show_durable_reslife86(credentials):
         st.caption("The fixed transaction exercises real database identity and release uniqueness constraints, and computes fictional original-basis capacity. "
             "The receipt is historical proof only; external reads are not atomic with its locks. Unsupported exit cash debits or coin fees remain withheld. "
             "No actual release, acquired lot, sizing, scheduler or broker dispatch is implemented.")
+
+
+# Phase 11 Step 87 — integrated lifecycle, inventory and reservation review.
+# One bounded actual paper observation; eight independently replayed historical
+# receipts. No new writes, current strategy ownership, sizing or authority.
+SAFETY87_STATE="_alpaca_reservation_safety87"
+SAFETY87_STEPS=("64","65","71","76","78","81","84","86")
+SAFETY87_RECORDS=(3,6,19,3,9,9,12,17)
+SAFETY87_CHECKS=(10,21,45,24,35,37,54,62)
+
+
+def safety87_stamp(value,finished):
+    if not isinstance(value,datetime) or value.tzinfo is None or value>finished:
+        raise ValueError("Invalid historical receipt chronology")
+    return value.isoformat()
+
+
+def safety87_exact(value):
+    """Identity comparison of normalized adapter results, retaining exact
+    scalar types in JSON and rejecting unexpected datetime values elsewhere."""
+    if isinstance(value,datetime):
+        if value.tzinfo is None:raise ValueError("Naive receipt timestamp")
+        return {"__receipt_datetime__":value.isoformat()}
+    if isinstance(value,dict):return {k:safety87_exact(v) for k,v in value.items()}
+    if isinstance(value,list):return [safety87_exact(x) for x in value]
+    return value
+
+
+def safety87_reservation_projection(receipt,ref,finished):
+    """Reconstruct the normalized Step84 adapter response using only its
+    immutable source contexts and computed reservation rows. Then remove raw
+    evidence, account identifiers and source requests from the UI projection."""
+    if not isinstance(receipt,dict) or set(receipt)!={"version","inventory_recorded_at","parent_digest","recorded_at","checks","heads","contexts","events"}:
+        raise ValueError("Invalid reservation receipt fields")
+    if (not isinstance(receipt["heads"],list) or len(receipt["heads"])!=RESERVE84_CONTEXT_COUNT
+        or not isinstance(receipt["contexts"],list) or len(receipt["contexts"])!=RESERVE84_CONTEXT_COUNT
+        or not isinstance(receipt["events"],list) or len(receipt["events"])!=RESERVE84_EVENT_COUNT):
+        raise ValueError("Invalid reservation history bounds")
+    meta={k:receipt[k] for k in ("version","parent_digest","checks")}
+    for k in ("inventory_recorded_at","recorded_at"):meta[k]=safety87_stamp(receipt[k],finished)
+    meta["heads"]=[dict(history_id=h["history_id"],revision=h["revision"],digest=h["head"]) for h in receipt["heads"]]
+    contexts=[{**x,"captured_at":safety87_stamp(x["captured_at"],finished)} for x in receipt["contexts"]]
+    rows=[{**{k:v for k,v in x.items() if k!="readback"},"captured_at":safety87_stamp(x["captured_at"],finished)} for x in receipt["events"]]
+    rebuilt=reserve84_validate(dict(account_ref=ref,server_now=finished.isoformat(),receipt=meta,contexts=contexts,events=rows),ref)
+    if rebuilt is None or recovery60_digest(safety87_exact(rebuilt))!=recovery60_digest(safety87_exact(receipt)):
+        raise ValueError("Replayed reservation registry differs from readback")
+    heads=[];markers=[];lots=[]
+    for h in rebuilt["heads"]:
+        if h["authority"]!="DISABLED":raise ValueError("Invalid synthetic authority")
+        heads.append(dict(history=h["history_id"],label=h["label"],revision=h["revision"],head=h["head"],tick=h["fixture_tick"],
+            entries=h["entries"],exits=h["exits"],reserved_cash=h["reserved_cash"],unreserved_cash=h["unreserved_cash"],
+            named_lot_links=h["named_lot_links"],authority="DISABLED"))
+    for x in rebuilt["events"]:
+        p=x["projection"]
+        if p["authority"]!="DISABLED":raise ValueError("Invalid synthetic authority")
+        markers.append(dict(history=x["history_id"],revision=x["revision"],reservation=x["reservation_id"],asset=x["asset"],sleeve=x["sleeve"],
+            action=x["side"],qty=p["qty"],cash=p["cash_debit"],readback=x["readback"],state="UNRESOLVED_FIXTURE",authority="DISABLED"))
+        for l in p["lot_links"]:
+            lots.append(dict(history=x["history_id"],reservation=x["reservation_id"],asset=x["asset"],lot=l["lot"],
+                reserved=l["qty"],before=l["before"],after=l["after"],authority="DISABLED"))
+    return heads,markers,lots
+
+
+def safety87_lifecycle_projection(receipt,ref,finished):
+    """Reconstruct every Step86 output. For a withheld alternative suppress
+    all per-marker numeric capacity, even if an earlier release is historical
+    proof or one unrelated marker still has exact evidence."""
+    if not isinstance(receipt,dict) or set(receipt)!={"version","reservation_recorded_at","parent_digest","recorded_at","checks","heads","events"}:
+        raise ValueError("Invalid lifecycle receipt fields")
+    if (not isinstance(receipt["heads"],list) or len(receipt["heads"])!=RESLIFE86_HISTORY_COUNT
+        or not isinstance(receipt["events"],list) or len(receipt["events"])!=RESLIFE86_EVENT_COUNT):
+        raise ValueError("Invalid lifecycle history bounds")
+    meta={k:receipt[k] for k in ("version","parent_digest","checks","heads")}
+    for k in ("reservation_recorded_at","recorded_at"):meta[k]=safety87_stamp(receipt[k],finished)
+    rows=[{**{k:v for k,v in x.items() if k!="readback"},"captured_at":safety87_stamp(x["captured_at"],finished)} for x in receipt["events"]]
+    rebuilt=reslife86_validate(dict(account_ref=ref,server_now=finished.isoformat(),receipt=meta,events=rows),ref)
+    if rebuilt is None or recovery60_digest(safety87_exact(rebuilt))!=recovery60_digest(safety87_exact(receipt)):
+        raise ValueError("Replayed reservation lifecycle differs from readback")
+    heads=[];markers=[];lots=[]
+    for h in rebuilt["heads"]:
+        p=h["projection"];verified=p["capacity"]=="FIXTURE_ONLY"
+        if p["authority"]!="DISABLED" or p["capacity"] not in ("FIXTURE_ONLY","WITHHELD"):
+            raise ValueError("Invalid synthetic capacity authority")
+        if not verified and any(p[k] is not None for k in ("held_cash","consumed_cash","restored_cash","unreserved_cash","restored_lots")):
+            raise ValueError("Withheld aggregate includes quantities")
+        heads.append(dict(history=h["history_id"],parent_history=h["parent_history"],label=RESLIFE86_LABELS[h["history_id"]],
+            revision=h["revision"],head=h["digest"],tick=h["fixture_tick"],capacity=p["capacity"],released=p["released_count"],
+            held_cash=p["held_cash"],consumed_cash=p["consumed_cash"],restored_cash=p["restored_cash"],
+            unreserved_cash=p["unreserved_cash"],authority="DISABLED"))
+        for x in p["markers"]:
+            if x["authority"]!="DISABLED":raise ValueError("Invalid synthetic marker authority")
+            markers.append(dict(history=h["history_id"],parent_history=h["parent_history"],reservation=x["reservation_id"],
+                asset=x["asset"],action=x["side"],phase=x["phase"],evidence=x["evidence"],released=x["released"],capacity=p["capacity"],
+                held_cash=x["held_cash"] if verified else None,consumed_cash=x["consumed_cash"] if verified else None,
+                restored_cash=x["restored_cash"] if verified else None,filled_qty=x["confirmed_filled_qty"] if verified else None,authority="DISABLED"))
+        for x in p["lots"]:
+            if x["authority"]!="DISABLED":raise ValueError("Invalid synthetic lot authority")
+            if verified:
+                lots.append(dict(history=h["history_id"],parent_history=h["parent_history"],reservation=x["reservation_id"],
+                    asset=x["asset"],lot=x["lot"],original_reserved=x["original_reserved"],held=x["held_qty"],consumed=x["consumed_qty"],
+                    restored=x["restored_qty"],authority="DISABLED"))
+    if sum(x["released"] for x in heads)!=RESLIFE86_RELEASE_COUNT:raise ValueError("Unexpected historical fictional release count")
+    return heads,markers,lots
+
+
+def safety87_build(report,records,finished,ref):
+    """Extend only the contiguous Step64/65/71/76/78/81 verified chain.
+    A child cannot count as verified with a missing or nonmatching parent.
+    Independent current account evidence is neither promoted nor suppressed by
+    historical receipt outcomes. All results remain descriptive, read-only."""
+    history=[dict(x) for x in report["history"]]
+    if [x["step"] for x in history]!=list(SAFETY87_STEPS[:6]):
+        raise ValueError("Unexpected integrated historical chain")
+    reservation_heads=[];reservation_markers=[];reservation_lots=[]
+    lifecycle_heads=[];lifecycle_markers=[];lifecycle_lots=[]
+    specs=(
+        ("84","Durable synthetic reservation registry","81","inventory_recorded_at",RESERVE84_VERSION,RESERVE84_CHECK_COUNT,
+            RESERVE84_EVENT_COUNT,reserve84_expected_checks,reserve84_parent_readback,safety87_reservation_projection),
+        ("86","Durable synthetic reservation lifecycle and controlled release","84","reservation_recorded_at",RESLIFE86_VERSION,RESLIFE86_CHECK_COUNT,
+            RESLIFE86_EVENT_COUNT,reslife86_expected_checks,reslife86_parent_readback,safety87_lifecycle_projection),
+    )
+    for step,label,parent_step,parent_field,version,n_checks,n_records,checks,parent_manifest,project in specs:
+        parent=history[-1];ok,receipt=records[step];verified=False;stamp=None
+        if ok is not True:status="READ UNAVAILABLE"
+        elif receipt is None:status="NOT RECORDED"
+        else:
+            try:
+                stamp=receipt["recorded_at"];captured_parent=receipt[parent_field]
+                safety87_stamp(stamp,finished);safety87_stamp(captured_parent,finished)
+                if (receipt["version"]!=version or captured_parent>stamp or receipt["checks"]!=checks()
+                    or len(receipt["checks"])!=n_checks or not isinstance(receipt["events"],list) or len(receipt["events"])!=n_records
+                    or not handoff73_hash(receipt["parent_digest"])):
+                    raise ValueError("Invalid historical receipt summary")
+                if parent["step"]!=parent_step or not parent["verified"]:status="PARENT NOT VERIFIED"
+                elif captured_parent!=parent["recorded"]:status="PARENT MISMATCH"
+                else:
+                    try:parent_digest=parent_manifest(records[parent_step][1])
+                    except (ValueError,TypeError,KeyError,IndexError,AttributeError,OverflowError,DecimalException):parent_digest=None
+                    if parent_digest is None or receipt["parent_digest"]!=parent_digest:status="PARENT MISMATCH"
+                    else:
+                        projection=project(receipt,ref,finished)
+                        status="EXACT READBACK";verified=True
+                        if step=="84":reservation_heads,reservation_markers,reservation_lots=projection
+                        else:lifecycle_heads,lifecycle_markers,lifecycle_lots=projection
+            except (ValueError,TypeError,KeyError,IndexError,AttributeError,OverflowError,DecimalException):
+                status="INCONSISTENT";verified=False
+        history.append(dict(step=step,label=label,parent_step=parent_step,status=status,verified=verified,
+            recorded=stamp if verified else None,checks=n_checks if verified else None,records=n_records if verified else None))
+    rows=[]
+    for x in report["rows"]:
+        y=dict(x)
+        if y["area"]=="Actual strategy ownership":
+            y.update(step="58–86",detail="Step 80/81 lots and Step 84/86 reservations are fictional. All observed actual holdings remain unassigned; no actual owned inventory ledger.")
+        elif y["area"]=="Actual strategy intent / execution":
+            y.update(step="63–86",detail="No actual claim, lot allocation, sizing, reservation, release, capacity restoration, retry, strategy order or scheduler route.")
+        rows.append(y)
+    rows.append(dict(area="Synthetic reservation evidence",step="83 / 84 / 85 / 86",status="HISTORICAL ONLY",
+        detail="Original fictional reservation holds and alternate release histories never represent actual available cash, lots or order authority.",
+        next="Inspect each alternative separately. No synthetic capacity may authorize another reservation or order."))
+    return {**report,"rows":rows,"history":history,"historical_count":sum(x["verified"] for x in history),
+        "reservation_heads":reservation_heads,"reservation_markers":reservation_markers,"reservation_lots":reservation_lots,
+        "lifecycle_heads":lifecycle_heads,"lifecycle_markers":lifecycle_markers,"lifecycle_lots":lifecycle_lots,
+        "authority":"DISABLED","ownership":"NOT ESTABLISHED"}
+
+
+def safety87_load(credentials):
+    """Exactly one account scan and eight independently validated read-only
+    receipt reads, all bracketed by the same initial/final control checks."""
+    return safety72_load(credentials,lifecycle87=True)
+
+
+def show_reservation_safety87(credentials):
+    show_lifecycle_safety79(credentials,reservation87=True)
+
+
+def safety87_show_reservations(report):
+    if report["reservation_heads"]:
+        st.markdown("**Step 84 original fictional reservation registry heads · independent alternatives**")
+        analytics_table([{"History":x["history"],"Scenario":x["label"],"Revision":x["revision"],"Exact head":x["head"],"Invented tick":x["tick"],
+            "Entry reservations":x["entries"],"Exit reservations":x["exits"],"Cash reserved (fixture)":x["reserved_cash"],
+            "Cash unreserved (fixture)":x["unreserved_cash"],"Named lot links":x["named_lot_links"],"Actual authority":x["authority"]}
+            for x in report["reservation_heads"]])
+        st.markdown("**Original fictional reservation identities · unchanged**")
+        analytics_table([{"History":x["history"],"Revision":x["revision"],"Reservation":x["reservation"],"Sleeve":x["sleeve"],"Asset":x["asset"],
+            "Action":x["action"],"Fictional reserved qty":x["qty"],"Fictional cash debit":x["cash"],"Readback":x["readback"],
+            "Original state":x["state"],"Actual authority":x["authority"]} for x in report["reservation_markers"]])
+        if report["reservation_lots"]:
+            st.markdown("**Original named-lot links · fictional reservations, not actual consumption**")
+            analytics_table([{"History":x["history"],"Reservation":x["reservation"],"Asset":x["asset"],"Named lot":x["lot"],
+                "Before reservation (fixture)":x["before"],"Reserved units (fixture)":x["reserved"],"Unreserved units (fixture)":x["after"],
+                "Actual authority":x["authority"]} for x in report["reservation_lots"]])
+    if report["lifecycle_heads"]:
+        st.markdown("**Step 86 reservation lifecycle heads · independent fictional alternatives**")
+        analytics_table([{"History":x["history"],"Original registry":x["parent_history"],"Scenario":x["label"],"Revision":x["revision"],"Exact head":x["head"],
+            "Invented tick":x["tick"],"Capacity":x["capacity"],"Historical releases":x["released"],"Cash held (fixture)":x["held_cash"],
+            "Cash consumed (fixture)":x["consumed_cash"],"Unused cash restored (fixture)":x["restored_cash"],
+            "Original-basis cash unreserved (fixture)":x["unreserved_cash"],"Actual authority":x["authority"]} for x in report["lifecycle_heads"]])
+        st.info("Four independent lifecycle alternatives reconstruct original-basis fictional capacity. The incomplete-evidence alternative retains its holds; "
+            "the later-fee alternative retains the historical release but withholds all current fixture capacity. No original Step 84 reservation is changed. "
+            "The five original contexts and six overlay histories are never combined or applied to actual holdings.")
+        st.markdown("**Per-alternative fictional reservation dispositions**")
+        analytics_table([{"History":x["history"],"Original registry":x["parent_history"],"Reservation":x["reservation"],"Asset":x["asset"],"Action":x["action"],
+            "Fictional phase":x["phase"],"Evidence":x["evidence"],"Historical release":x["released"],"Capacity":x["capacity"],
+            "Cash held (fixture)":x["held_cash"],"Cash consumed (fixture)":x["consumed_cash"],"Unused cash restored (fixture)":x["restored_cash"],
+            "Filled qty (fixture)":x["filled_qty"],"Actual authority":x["authority"]} for x in report["lifecycle_markers"]])
+        if report["lifecycle_lots"]:
+            st.markdown("**Verified fictional named-lot consumption and residual release · fixture tick only**")
+            analytics_table([{"History":x["history"],"Original registry":x["parent_history"],"Reservation":x["reservation"],"Asset":x["asset"],"Named lot":x["lot"],
+                "Originally reserved (fixture)":x["original_reserved"],"Still held (fixture)":x["held"],"Consumed (fixture)":x["consumed"],
+                "Unused restored (fixture)":x["restored"],"Actual authority":x["authority"]} for x in report["lifecycle_lots"]])
+    st.caption("Receipt record totals count the 78 core fixed fixture/event/observation records, excluding Step 84's five supplemental stored source contexts and receipt rows. "
+        "Original-basis fictional capacity is historical research evidence only, not current available cash, real portfolio capacity, acquired inventory, or trading permission.")
 
 
 # Phase 11 Step 41 — deterministic, synthetic-only position lifecycle.
@@ -21611,6 +21829,7 @@ def show_snapshot(snapshot, credentials=None):
         show_durable_reserve84(credentials)
         show_synthetic_reservation_lifecycle85()
         show_durable_reslife86(credentials)
+        show_reservation_safety87(credentials)
         show_strategy_scanner(credentials)
         show_strategy_backtest(credentials)
         show_adaptive_research(credentials)
@@ -21789,6 +22008,7 @@ def main():
         st.session_state.pop(SAFETY82_STATE, None)
         st.session_state.pop(RESERVE84_STATE, None)
         st.session_state.pop(RESLIFE86_STATE, None)
+        st.session_state.pop(SAFETY87_STATE, None)
         st.session_state.pop(COMPAT67_STATE, None)
         st.session_state.pop(LIFE41_STATE, None)
         st.session_state.pop(REPLAY42_STATE, None)
