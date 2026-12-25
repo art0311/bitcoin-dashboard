@@ -1,4 +1,4 @@
-"""Phase 11 Step 13: immutable, forward-only strategy research; never places orders."""
+"""Phase 11 Steps 13 / 56: immutable forward-only research and writer receipt; never places orders."""
 from __future__ import annotations
 import argparse
 from datetime import date, datetime, time, timedelta, timezone
@@ -356,10 +356,11 @@ def simulate(observations,evaluations):
     return result
 
 
-def run(save):
+def run(save,report=None):
     ledger=Ledger(os.environ.get("SUPABASE_URL",""), os.environ.get("STRATEGY_SHADOW_SUPABASE_KEY") or os.environ.get("SUPABASE_KEY",""))
     started=now_utc()
     obs,ev=read_report(ledger,started)
+    forward56_observe(report,"read_seen",obs,ev)
     known={rowkey(r) for r in obs}
     checked={rowkey(r) for r in ev}
     try:
@@ -368,24 +369,30 @@ def run(save):
     except Exception:
         sessions=None
         print("CALENDAR UNAVAILABLE: equity observations withheld; crypto may still be captured.")
+    forward56_observe(report,"calendar_seen",sessions is not None)
     raw=download()
     when=now_utc()
     if (started.date()!=when.date() or started.astimezone(ET).date()!=when.astimezone(ET).date()
             or when-started>timedelta(minutes=10)):
         raise RuntimeError("Clock boundary or slow retrieval; rerun capture")
     new=[]; outcomes=[]; missing=[]
+    signals={}; evaluation_states={}
     for sym in SYMBOLS:
         try:
             row=observation(raw,sym,when,sessions)
             if rowkey(row) in known:
+                signals[sym]="ALREADY RECORDED"
                 print(sym,"already recorded",row["target_day"])
                 continue
             new.append(row)
+            signals[sym]="CANDIDATE"
             print(sym,row["origin_day"],"->",row["target_day"],row["v1_action"],row["v2_action"])
         except ValueError as exc:
             print(sym,"SKIP",str(exc))
             if "already open or too near" not in str(exc):
                 missing.append(sym)
+                signals[sym]="SOURCE / PLAN UNAVAILABLE"
+            else:signals[sym]="LATE / TOO NEAR"
     for row in obs:
         if rowkey(row) in checked:
             continue
@@ -393,8 +400,12 @@ def run(save):
             result=evaluation(raw,row,when)
             if result is not None:
                 outcomes.append(result)
+                evaluation_states[rowkey(row)]="CANDIDATE"
+            else:evaluation_states[rowkey(row)]="WAIT ENDPOINT / POLICY"
         except ValueError:
+            evaluation_states[rowkey(row)]="UNAVAILABLE"
             print(row["symbol"],row["target_day"],"evaluation unavailable; leave pending")
+    forward56_observe(report,"plan_seen",signals,evaluation_states,new,outcomes,when)
     if missing:
         print("::warning::Partial capture: required data unavailable for " + ", ".join(missing))
     print(f"Existing observations: {len(obs)}; evaluations: {len(ev)}. New eligible: {len(new)}; new evaluations: {len(outcomes)}.")
@@ -403,8 +414,12 @@ def run(save):
         return
     new=[r for r in new if instant(r["target_open_at"])>now_utc()+timedelta(seconds=30)]
     # DB independently enforces actual issuance/evaluation timestamps.
+    forward56_observe(report,"insert_started",OBS,new)
     written=ledger.insert(OBS,new)
+    forward56_observe(report,"insert_seen",OBS,written)
+    forward56_observe(report,"insert_started",EVAL,outcomes)
     completed=ledger.insert(EVAL,outcomes)
+    forward56_observe(report,"insert_seen",EVAL,completed)
     print(f"SAVED new observations: {len(written)}; new evaluations: {len(completed)}. No broker orders.")
     if not new and not outcomes:
         print("No new eligible records. Review asset-level reasons above.")
@@ -459,6 +474,208 @@ def self_test():
     print("PASS: forward timing, frozen indicator rules, evaluation gating, missing-data refusal, gap isolation, late-equity rejection")
 
 
+# Step 56: original forward-source writer receipt (only for the CLI).
+# The existing candidate timing, source validation and append operations are
+# unchanged. This reports the returned INSERT representation, not a new read.
+FORWARD56_GROUPS={
+    "US equities / ETFs":tuple(s for s in SYMBOLS if "/" not in s),
+    "Crypto Swing":tuple(s for s in SYMBOLS if "/" in s and s!="BTC/USD"),
+    "BTC Macro":("BTC/USD",),
+}
+
+
+def forward56_keys(rows):
+    keys=[rowkey(r) for r in rows]
+    if len(keys)!=len(set(keys)):raise ValueError("Duplicate receipt identity")
+    return set(keys)
+
+
+def forward56_verify(table,submitted,returned,originals):
+    """Verify exact identities and immutable values in insert representations.
+
+    No omitted proposal is assumed to be a duplicate or newly recorded.
+    The existing server-generated timestamps are checked separately. No
+    additional readback, retry, change of receipt state, or source write.
+    """
+    if table not in (OBS,EVAL) or not isinstance(returned,list):raise ValueError("Invalid receipt")
+    expected={rowkey(r):r for r in submitted}
+    if len(expected)!=len(submitted):raise ValueError("Duplicate submission")
+    seen=forward56_keys(returned)
+    if not seen<=set(expected):raise ValueError("Unsubmitted returned identity")
+    timestamps={}
+    for r in returned:
+        key=rowkey(r);p=expected[key]
+        for k,v in p.items():
+            actual=r[k]
+            if k in ("observed_at","target_open_at","end_open_at","end_close_at"):
+                same=instant(v)==instant(actual)
+            elif k in ("origin_close","start_open","end_open"):
+                same=price(v)==price(actual)
+            elif k=="v1_score":
+                same=type(actual) is int and actual==v
+            else:same=actual==v
+            if not same:raise ValueError("Returned source fields differ")
+        if table==OBS:
+            stamp=instant(r["issued_at"])
+            if not instant(p["observed_at"])<=stamp<instant(p["target_open_at"]):
+                raise ValueError("Invalid server issuance time")
+        else:
+            stamp=instant(r["evaluated_at"])
+            source=originals[key]
+            if stamp<instant(source["end_close_at"]):raise ValueError("Early evaluation receipt")
+            if "/" not in key[0] and stamp.astimezone(ET).date()<=date.fromisoformat(source["end_day"]):
+                raise ValueError("Evaluation before writer policy date")
+        timestamps[key]=stamp
+    return timestamps
+
+
+class Forward56Receipt:
+    """Bounded observational telemetry; never feeds back into strategy or IO."""
+    def __init__(self,save,env=None):
+        e=os.environ if env is None else env
+        self.mode="save" if save else "dry_run"
+        self.started=now_utc()
+        github=e.get("GITHUB_ACTIONS")=="true"
+        self.event=e.get("GITHUB_EVENT_NAME") if github and e.get("GITHUB_EVENT_NAME") in ("schedule","workflow_dispatch") else "UNKNOWN"
+        def digits(v):
+            return v if isinstance(v,str) and v.isascii() and v.isdigit() and 0<len(v)<=24 and not v.startswith("0") else None
+        self.run_id=digits(e.get("GITHUB_RUN_ID")) if github else None
+        self.attempt=digits(e.get("GITHUB_RUN_ATTEMPT")) if github else None
+        self.path=e.get("GITHUB_STEP_SUMMARY") if github else None
+        self.originals=None
+        self.checked=None
+        self.calendar=None
+        self.plan_at=None
+        self.signals=None
+        self.evaluations=None
+        self.proposals={}
+        self.submitted={}
+        self.ack={}
+        self.response_inconsistent=set()
+        self.invalid=False
+
+    def read_seen(self,obs,ev):
+        o=forward56_keys(obs);e=forward56_keys(ev)
+        if not e<=o:raise ValueError("Orphan evaluation")
+        self.originals={rowkey(r):r.copy() for r in obs}
+        self.checked=e
+
+    def calendar_seen(self,available):
+        if type(available) is not bool:raise ValueError("Invalid calendar state")
+        self.calendar=available
+
+    def plan_seen(self,signals,evaluations,new,outcomes,when):
+        if self.originals is None or self.checked is None:raise ValueError("No original read")
+        if (set(signals)!=set(SYMBOLS) or any(v not in ("ALREADY RECORDED","CANDIDATE","LATE / TOO NEAR","SOURCE / PLAN UNAVAILABLE") for v in signals.values())
+            or set(evaluations)!=set(self.originals)-self.checked or any(v not in ("CANDIDATE","WAIT ENDPOINT / POLICY","UNAVAILABLE") for v in evaluations.values())):
+            raise ValueError("Incomplete forward receipt plan")
+        ok=forward56_keys(new);ek=forward56_keys(outcomes)
+        if ({s for s,d in ok}!={s for s,v in signals.items() if v=="CANDIDATE"} or len(ok)!=sum(v=="CANDIDATE" for v in signals.values())
+            or ek!={k for k,v in evaluations.items() if v=="CANDIDATE"} or ok&set(self.originals)):
+            raise ValueError("Source proposal count mismatch")
+        self.plan_at=when
+        self.signals=dict(signals)
+        self.evaluations=dict(evaluations)
+        self.proposals={OBS:ok,EVAL:ek}
+
+    def insert_started(self,table,rows):
+        if self.mode!="save" or table not in self.proposals or table in self.submitted:raise ValueError("Unexpected writer stage")
+        keys=forward56_keys(rows)
+        if not keys<=self.proposals[table] or (table==EVAL and keys!=self.proposals[table]):raise ValueError("Submitted proposal changed")
+        self.submitted[table]=[r.copy() for r in rows]
+
+    def insert_seen(self,table,returned):
+        if table not in self.submitted or table in self.ack:raise ValueError("Unexpected response")
+        try:self.ack[table]=forward56_verify(table,self.submitted[table],returned,self.originals)
+        except (ValueError,KeyError,TypeError,OverflowError):
+            self.response_inconsistent.add(table)
+            print("Step 56 insert representation could not be verified; review saved ledger separately.")
+
+    def trigger(self):
+        if self.run_id is None or self.attempt is None:return "Origin unverified"
+        if self.attempt!="1":return "Rerun; not a new scheduled-trigger observation"
+        if self.event=="schedule" and self.mode=="save":return "Native GitHub schedule (first attempt)"
+        if self.event=="workflow_dispatch":return "Dispatch; manual vs external cron unverified"
+        return "Origin unverified"
+
+    def markdown(self,result):
+        def value(n):return "—" if n is None else str(n)
+        def stamp(t):return t.astimezone(UTC).isoformat(timespec="seconds") if t is not None else "—"
+        def count(keys,group):return sum(k[0] in group for k in keys)
+        lines=["","## Step 56 · Original forward evidence writer receipt","",
+            f"- Run ID: **{value(self.run_id)}** · attempt **{value(self.attempt)}** · event **{self.event}**",
+            f"- Trigger evidence: **{self.trigger()}**",
+            f"- Mode: **{self.mode}** · runner process: **{'COMPLETED' if result==0 else 'REVIEW REQUIRED'}**",
+            f"- Actual runner UTC: {stamp(self.started)} to {stamp(now_utc())} · plan evaluated: {stamp(self.plan_at)}",
+            f"- Equity calendar: **{'AVAILABLE' if self.calendar is True else 'UNAVAILABLE' if self.calendar is False else 'NOT REACHED'}**",""]
+        if self.invalid:
+            lines.extend(["**Receipt inconsistent or incomplete.** Review original writer logs and Step 39. No append count inferred from this summary.",""])
+        elif self.signals is None or self.evaluations is None:
+            lines.extend(["**Source plan not completed.** No issuance or evaluation result inferred.",""])
+        else:
+            lines.extend(["### Original signal issuance · one review per asset","","| Market | Assets | Already saved target | New candidates | Late / too near | Source / plan unavailable |",
+                "| --- | ---: | ---: | ---: | ---: | ---: |"])
+            for name,group in FORWARD56_GROUPS.items():
+                states=[self.signals[s] for s in group]
+                lines.append(f"| {name} | {len(group)} | {states.count('ALREADY RECORDED')} | {states.count('CANDIDATE')} | {states.count('LATE / TOO NEAR')} | {states.count('SOURCE / PLAN UNAVAILABLE')} |")
+            lines.extend(["","### Original evaluations · existing bounded ledger read","","| Market | Saved signals | Already evaluated | Waiting endpoint / policy | Evaluation unavailable | New evaluation candidates |",
+                "| --- | ---: | ---: | ---: | ---: | ---: |"])
+            for name,group in FORWARD56_GROUPS.items():
+                states=[v for k,v in self.evaluations.items() if k[0] in group]
+                lines.append(f"| {name} | {count(self.originals,group)} | {count(self.checked,group)} | {states.count('WAIT ENDPOINT / POLICY')} | {states.count('UNAVAILABLE')} | {states.count('CANDIDATE')} |")
+            lines.extend(["","### Insert response · original asset-target identities","",
+                "| Record | Market | Proposed | Submitted | Acknowledged | Not acknowledged |",
+                "| --- | --- | ---: | ---: | ---: | ---: |"])
+            for label,table in (("Signals",OBS),("Evaluations",EVAL)):
+                for name,group in FORWARD56_GROUPS.items():
+                    plan=count(self.proposals[table],group)
+                    sent=count(forward56_keys(self.submitted[table]),group) if table in self.submitted else 0 if self.mode=="dry_run" else None
+                    ack=count(self.ack[table],group) if table in self.ack else 0 if self.mode=="dry_run" else None
+                    rest=sent-ack if sent is not None and ack is not None else None
+                    lines.append(f"| {label} | {name} | {plan} | {value(sent)} | {value(ack)} | {value(rest)} |")
+            if self.mode=="dry_run":
+                lines.extend(["","**DRY RUN — no inserts attempted.**"])
+            else:
+                lines.extend(["","Counts describe only returned, validated insert representations. A submitted but unacknowledged row is not assumed to be newly written or already recorded. "
+                    "Unsubmitted signal candidates may have expired before submission. An unavailable response leaves the outcome unknown; do not retry an ambiguous write in this run."])
+                for label,table in (("Signals",OBS),("Evaluations",EVAL)):
+                    if table in self.response_inconsistent:lines.append(f"- **{label} response inconsistent:** acknowledgement unknown; review Step 39. Other verified response counts remain separate.")
+                    elif table in self.submitted and table not in self.ack:lines.append(f"- **{label} response unavailable:** acknowledgement unknown; inspect the original logs and Step 39.")
+                    elif table not in self.submitted:lines.append(f"- **{label} insert stage not reached.**")
+                total=sum(len(v) for v in self.ack.values())
+                if total:
+                    lines.extend(["","### Acknowledged target dates (latest 10 per record / market)",""])
+                    for label,table in (("Signals",OBS),("Evaluations",EVAL)):
+                        for name,group in FORWARD56_GROUPS.items():
+                            items={k:t for k,t in self.ack.get(table,{}).items() if k[0] in group}
+                            if not items:continue
+                            days=sorted({k[1] for k in items})
+                            lines.append(f"- **{label} · {name}:** {len(items)} acknowledged; latest server stamp {stamp(max(items.values()))}.")
+                            for day in days[-10:]:
+                                symbols=", ".join(sorted(k[0] for k in items if k[1]==day))
+                                lines.append(f"  - Original target {day.isoformat()}: {symbols}")
+                            if len(days)>10:lines.append(f"  - Earlier target dates omitted: {len(days)-10}.")
+                else:lines.extend(["","**No new source record acknowledgement confirmed in this invocation.**"])
+        lines.extend(["","Writer evidence only: this is not a fresh ledger readback, a complete-market checkpoint, proof of scheduler uptime, or Step 45 accounting audit. "
+            "Use Step 39 / Step 47 for exact saved evidence, and Step 55 for the separate virtual checkpoint append receipt. "
+            "The BTC source is shown separately; it is not in the four-asset Crypto Swing virtual portfolio. "
+            "A missing summary may mean Python capture was not reached or publication failed. No broker orders or strategy execution authority.",""])
+        return "\n".join(lines)
+
+    def publish(self,result):
+        if self.path:
+            with open(self.path,"a",encoding="utf-8") as f:f.write(self.markdown(result))
+
+
+def forward56_observe(report,method,*args):
+    # Telemetry is best-effort; never retries or affects the writer's outcome.
+    if report is None:return
+    try:getattr(report,method)(*args)
+    except Exception:
+        report.invalid=True
+        print("Step 56 receipt observation incomplete; existing writer logic unchanged.")
+
+
 if __name__=="__main__":
     parser=argparse.ArgumentParser()
     mode=parser.add_mutually_exclusive_group(required=True)
@@ -469,9 +686,16 @@ if __name__=="__main__":
     if args.self_test:
         self_test()
     else:
+        report=Forward56Receipt(args.save)
+        result=1
         try:
-            run(args.save)
+            run(args.save,report=report)
+            result=0
         except Exception as exc:
             # No credentials, response bodies, or provider request details in workflow logs.
             print("FAILED safely:",type(exc).__name__,"— review configuration, timing and service availability.")
             raise SystemExit(1) from None
+        finally:
+            try:report.publish(result)
+            except Exception:
+                print("Step 56 job summary unavailable; use original writer logs. No additional capture attempted.")
