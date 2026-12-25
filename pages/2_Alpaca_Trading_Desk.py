@@ -15342,6 +15342,534 @@ def show_durable_claim76(credentials):
             "Independent post-commit readback replays the full fixed Step 75 proof. External broker reads are non-atomic. No general-purpose claim engine or concurrent broker transaction is tested.")
 
 
+# Phase 11 Step 77 — synthetic marker resolution and controlled release.
+# Only fixed in-memory Step75 fixtures and separately invented Step70 evidence
+# enter this replay. Nothing is read from the durable Step76 registry. There is
+# no marker-to-order conversion, actual ownership, order route, DB or scheduler.
+RELEASE77_VERSION="STEP77_SYNTHETIC_CONTROLLED_RELEASE_V1"
+RELEASE77_LIMIT=32
+RELEASE77_MAX_AGE=5 # invented ticks only, not an actual trading/risk rule
+
+
+class Release77Blocked(ValueError):
+    pass
+
+
+def release77_require(ok,code):
+    if not ok:raise Release77Blocked(code)
+
+
+def release77_genesis(parent):
+    return recovery60_digest(dict(version=RELEASE77_VERSION,parent_head=parent["head"],account=parent["account"]))
+
+
+def release77_empty(parent):
+    markers=claim75_rebuild(parent)
+    release77_require(bool(markers),"PARENT_REQUIRED")
+    return dict(version=RELEASE77_VERSION,parent=recovery60_copy(parent),revision=0,head=release77_genesis(parent),events=[])
+
+
+def release77_event(store,event_id,marker,kind,tick,payload):
+    return handoff73_seal(dict(version=RELEASE77_VERSION,id=event_id,parent_head=store["parent"]["head"],
+        expected_revision=store["revision"],expected_head=store["head"],marker_id=marker,kind=kind,tick=tick,
+        payload=recovery60_copy(payload)))
+
+
+def release77_event_valid(e):
+    release77_require(isinstance(e,dict) and set(e)=={"version","id","parent_head","expected_revision","expected_head",
+        "marker_id","kind","tick","payload","digest"} and e["version"]==RELEASE77_VERSION
+        and correlation66_token(e["id"],"E") and correlation66_token(e["marker_id"],"I")
+        and all(handoff73_hash(e[k]) for k in ("parent_head","expected_head","digest"))
+        and type(e["expected_revision"]) is int and 0<=e["expected_revision"]<=RELEASE77_LIMIT
+        and e["kind"] in ("OBSERVATION","UNAVAILABLE","RELEASE") and handoff73_tick(e["tick"])
+        and isinstance(e["payload"],dict),"INVALID_EVENT")
+    release77_require(e["digest"]==recovery60_digest({k:v for k,v in e.items() if k!="digest"}),"INVALID_EVENT_DIGEST")
+
+
+def release77_new_state(parent):
+    markers=claim75_rebuild(parent)
+    release77_require(bool(markers),"PARENT_REQUIRED")
+    states={}
+    for m,e in zip(markers,parent["events"]):
+        states[m["intent_id"]]=dict(marker=m,original_store=e["commit"]["store"],
+            original_reads=[e["handoff"]["initial"]["read_id"],e["handoff"]["final"]["read_id"],e["commit"]["read_id"]],
+            released=False,release_id=None,last_tick=m["commit_tick"],latest=None,latest_event=None,evidence=None,
+            read_ids=[],verified=None)
+    return states
+
+
+def release77_observe(s,ob,tick):
+    """Independently replay a separate fictional evidence history anchored to
+    the original review head and exactly one matching later fictional claim.
+    Historical quantities and a mere aggregate balance never resolve a marker.
+    """
+    fields={"read_id","read_tick","store","proof","flags_off","controls","context_verified"}
+    release77_require(isinstance(ob,dict) and set(ob)==fields and correlation66_token(ob["read_id"],"Q")
+        and handoff73_tick(ob["read_tick"]) and type(ob["flags_off"]) is bool and type(ob["context_verified"]) is bool,
+        "INVALID_OBSERVATION")
+    release77_require(ob["read_id"] not in s["original_reads"]+s["read_ids"]
+        and s["last_tick"]<ob["read_tick"]<=tick and tick-ob["read_tick"]<=RELEASE77_MAX_AGE,"INDEPENDENT_READ_REQUIRED")
+    release77_require(ob["flags_off"] and ob["context_verified"],"CONTEXT_NOT_VERIFIED")
+    cs=ob["controls"]
+    release77_require(isinstance(cs,list) and len(cs)==3 and all(isinstance(c,dict)
+        and set(c)=={"mode","revision","active"} and c["mode"]=="STOPPED" and type(c["active"]) is int and c["active"]==0
+        for c in cs) and baseline61_revisions([c["revision"] for c in cs]),"CONTROLS_NOT_VERIFIED")
+    rb=fee70_readback(ob["store"],ob["proof"])
+    release77_require(rb["readback"]=="CONFIRMED_HEAD","EVIDENCE_"+rb["readback"])
+    st=ob["store"];base=s["original_store"];m=s["marker"]
+    release77_require(st["revision"]>base["revision"] and st["events"][:base["revision"]]==base["events"],"ORIGINAL_HEAD_MISMATCH")
+    prior=s["evidence"]
+    release77_require(prior is None or (st["revision"]>=prior["revision"] and st["events"][:prior["revision"]]==prior["events"]),
+        "EVIDENCE_HISTORY_REPLACED")
+    state=fee70_rebuild(st)
+    release77_require(state is not None and all(state["raw"][k]==m[k] for k in ("account","sleeve","asset")),"EVIDENCE_SCOPE_MISMATCH")
+    later=st["events"][base["revision"]:]
+    # The evidence fixture includes one separate invented claim record, not an
+    # instruction issued by Step75. Do not adopt unrelated later claims.
+    claims=[e["payload"] for e in later if e["kind"]=="CLAIM"]
+    release77_require(len(claims)==1 and later[0]["kind"]=="CLAIM","BOUND_CLAIM_REQUIRED")
+    c=claims[0]
+    release77_require(all(c[k]==m[k] for k in ("account","sleeve","asset","intent_id","review_id","target_id","action")),
+        "CLAIM_IDENTITY_MISMATCH")
+    release77_require(state["last_tick"]<=ob["read_tick"],"EVIDENCE_FROM_FUTURE")
+    terminal=next((o for o in state["raw"]["orders"] if o["id"]==c["order_id"]),None)
+    if terminal is not None:
+        release77_require(terminal["opened_tick"]>m["commit_tick"] and terminal["terminal_tick"]<=state["last_tick"],
+            "TERMINAL_PRECEDES_MARKER")
+    claim=next((x for x in state["claims"] if x["claim"]["intent_id"]==m["intent_id"]),None)
+    # Step70's explicit exact terminal reconciliation must occur before the
+    # overlay can release its marker. It is not enough to observe a terminal
+    # status or an apparently flat/owned ledger without explicit resolution.
+    known=bool(claim is not None and claim["resolved"] is True and state["active"] is None
+        and state["phase"] in ("FICTIONAL_RESOLVED","OWNERSHIP_REVERIFIED")
+        and rb["owned"] is not None and rb["observed_state"] in ("FLAT","OWNED","UNASSIGNED","MIXED")
+        and state["review"]["quantity"]=="MATCHED" and terminal is not None
+        and m["commit_tick"]<state["last_tick"]<=ob["read_tick"])
+    # Terminal evidence itself must also be recent at both reads. Re-reading
+    # an old resolved history does not refresh the independent balance.
+    fresh=known and tick-state["last_tick"]<=RELEASE77_MAX_AGE
+    return dict(phase=state["phase"],known=bool(fresh),
+        state=rb["observed_state"] if fresh else None,owned=rb["owned"] if fresh else None,
+        unassigned=rb["unassigned"] if fresh else None,
+        entry=rb["entry_review"] if fresh else "BLOCK_OWNERSHIP_UNKNOWN",
+        exit=rb["exit_review"] if fresh else "BLOCK_OWNERSHIP_UNKNOWN",
+        recovery_revision=st["revision"],recovery_head=st["head"],observed_tick=state["last_tick"],
+        controls=[c["revision"] for c in cs],terminal_status=terminal["status"] if terminal is not None else None)
+
+
+def release77_apply(states,e):
+    s=states.get(e["marker_id"]);p=e["payload"];tick=e["tick"];kind=e["kind"]
+    release77_require(s is not None,"MARKER_NOT_FOUND")
+    release77_require(tick>s["last_tick"],"STALE_MARKER_TICK")
+    if kind=="UNAVAILABLE":
+        release77_require(set(p)=={"read_id","read_tick","reason"}
+            and correlation66_token(p["read_id"],"Q") and handoff73_tick(p["read_tick"])
+            and p["reason"] in ("READ_UNAVAILABLE","INCOMPLETE_EVIDENCE","CONTROLS_CHANGED"),"INVALID_UNAVAILABLE")
+        release77_require(p["read_id"] not in s["original_reads"]+s["read_ids"]
+            and s["last_tick"]<p["read_tick"]<=tick and tick-p["read_tick"]<=RELEASE77_MAX_AGE,"INDEPENDENT_READ_REQUIRED")
+        s.update(last_tick=tick,latest=None,latest_event=e,verified=None);s["read_ids"].append(p["read_id"]);return
+    if kind=="RELEASE":
+        release77_require(not s["released"],"MARKER_ALREADY_RELEASED")
+        release77_require(set(p)=={"observation_id","observation_digest","observation"},"INVALID_RELEASE")
+        prior=s["latest_event"]
+        release77_require(prior is not None and prior["kind"]=="OBSERVATION" and s["latest"] is not None,
+            "FRESH_OBSERVATION_REQUIRED")
+        release77_require(p["observation_id"]==prior["id"] and p["observation_digest"]==prior["digest"],"OBSERVATION_BINDING_MISMATCH")
+        release77_require(tick-prior["tick"]<=RELEASE77_MAX_AGE and s["verified"] is not None and s["verified"]["known"],
+            "TERMINAL_PROOF_NOT_READY")
+        ob=p["observation"];v=release77_observe(s,ob,tick)
+        release77_require(v["known"],"TERMINAL_PROOF_NOT_READY")
+        release77_require(ob["store"]==s["latest"]["store"] and ob["proof"]==s["latest"]["proof"],"TERMINAL_EVIDENCE_CHANGED")
+        release77_require(v["controls"]==s["verified"]["controls"],"CONTROL_REVISION_CHANGED")
+        s.update(released=True,release_id=e["id"],last_tick=tick,latest=ob,latest_event=e,evidence=ob["store"],verified=v)
+        s["read_ids"].append(ob["read_id"]);return
+    release77_require(kind=="OBSERVATION" and set(p)=={"observation"},"INVALID_OBSERVATION")
+    ob=p["observation"];v=release77_observe(s,ob,tick)
+    s.update(last_tick=tick,latest=ob,latest_event=e,evidence=ob["store"],verified=v);s["read_ids"].append(ob["read_id"])
+
+
+def release77_rebuild(store):
+    release77_require(isinstance(store,dict) and set(store)=={"version","parent","revision","head","events"}
+        and store["version"]==RELEASE77_VERSION and isinstance(store["events"],list) and type(store["revision"]) is int
+        and 0<=store["revision"]<=RELEASE77_LIMIT and store["revision"]==len(store["events"]),"INVALID_HISTORY")
+    parent=store["parent"];states=release77_new_state(parent);head=release77_genesis(parent);ids=set()
+    clock=max(s["last_tick"] for s in states.values())
+    for rev,e in enumerate(store["events"]):
+        release77_event_valid(e)
+        release77_require(e["id"] not in ids and e["parent_head"]==parent["head"] and e["expected_revision"]==rev
+            and e["expected_head"]==head and e["tick"]>=clock,"INVALID_HISTORY")
+        release77_apply(states,e);ids.add(e["id"]);head=e["digest"];clock=e["tick"]
+    release77_require(store["head"]==head,"INVALID_HISTORY")
+    return states
+
+
+def release77_append(store,event,tick):
+    """Pure atomic compare-and-append analogue, not an actual transaction."""
+    try:states=release77_rebuild(store)
+    except (ValueError,TypeError,KeyError,AttributeError,DecimalException,OverflowError):return "INVALID_HISTORY",store
+    try:release77_event_valid(event)
+    except Release77Blocked as ex:return str(ex),store
+    except (ValueError,TypeError,KeyError,AttributeError,DecimalException,OverflowError):return "INVALID_EVENT",store
+    for old in store["events"]:
+        if old["id"]==event["id"]:return ("ALREADY_RECORDED" if old==event else "EVENT_ID_CONFLICT"),store
+    if event["parent_head"]!=store["parent"]["head"]:return "PARENT_HEAD_MISMATCH",store
+    if event["expected_revision"]!=store["revision"] or event["expected_head"]!=store["head"]:return "STALE_RELEASE_HEAD",store
+    if not handoff73_tick(tick) or tick!=event["tick"] or tick<max(s["last_tick"] for s in states.values()):return "COMMIT_CLOCK_MISMATCH",store
+    if store["revision"]>=RELEASE77_LIMIT:return "CAPACITY_REACHED",store
+    try:release77_apply(states,event)
+    except Release77Blocked as ex:return str(ex),store
+    except (ValueError,TypeError,KeyError,AttributeError,DecimalException,OverflowError):return "INVALID_FIXTURE",store
+    return "RECORDED",dict(version=RELEASE77_VERSION,parent=recovery60_copy(store["parent"]),revision=store["revision"]+1,
+        head=event["digest"],events=[*recovery60_copy(store["events"]),recovery60_copy(event)])
+
+
+def release77_readback(store,event,clock):
+    """An independently confirmed current overlay head may expose fictional
+    review-only inventory. A historical release never proves current quantity.
+    """
+    def out(code,rev=None,**kw):
+        return dict(readback=code,revision=rev,marker=None,phase=None,released=None,other_unresolved=None,
+            owned=None,unassigned=None,entry="BLOCK_HEAD_UNCONFIRMED",exit="BLOCK_HEAD_UNCONFIRMED",
+            new_actual_intents=0,new_actual_orders=0,actual_authority="DISABLED")|kw
+    if store is None:return out("READBACK_UNAVAILABLE")
+    try:states=release77_rebuild(store)
+    except (ValueError,TypeError,KeyError,AttributeError,DecimalException,OverflowError):return out("INVALID_HISTORY")
+    rev=store["revision"]
+    try:release77_event_valid(event)
+    except (ValueError,TypeError,KeyError,AttributeError,DecimalException,OverflowError):return out("INVALID_EVENT",rev)
+    old=next((e for e in store["events"] if e["id"]==event["id"]),None)
+    if old is None:return out("HISTORY_BEHIND" if rev<event["expected_revision"] else "NOT_CONFIRMED",rev)
+    if old!=event:return out("EVENT_ID_CONFLICT",rev)
+    if old["digest"]!=store["head"]:return out("CONFIRMED_HISTORICAL",rev)
+    if not handoff73_tick(clock) or clock<event["tick"]:return out("INVALID_READ_CLOCK",rev)
+    s=states[event["marker_id"]];v=s["verified"];n=sum(not x["released"] for k,x in states.items() if k!=event["marker_id"])
+    fresh=bool(v is not None and v["known"] and clock-s["last_tick"]<=RELEASE77_MAX_AGE
+        and clock-v["observed_tick"]<=RELEASE77_MAX_AGE)
+    if not s["released"]:
+        return out("CONFIRMED_HEAD",rev,marker=event["marker_id"],phase="TERMINAL_READY_UNRELEASED" if fresh else "UNRESOLVED_MARKER",
+            released=False,other_unresolved=n,entry="BLOCK_UNRESOLVED_MARKER",exit="BLOCK_UNRESOLVED_MARKER")
+    if not fresh:
+        return out("CONFIRMED_HEAD",rev,marker=event["marker_id"],phase="RELEASED_REVIEW_WITHHELD",released=True,other_unresolved=n,
+            entry="BLOCK_OWNERSHIP_UNKNOWN",exit="BLOCK_OWNERSHIP_UNKNOWN")
+    return out("CONFIRMED_HEAD",rev,marker=event["marker_id"],phase="RELEASED_REVIEW_ONLY",released=True,other_unresolved=n,
+        owned=v["owned"],unassigned=v["unassigned"],entry=v["entry"],exit=v["exit"])
+
+
+def release77_attempt(store,event,tick,fault="normal",later=None,older=None,clock=None):
+    release77_require(fault in ("normal","lost_before","lost_after","unavailable","lost_after_unavailable",
+        "advance","corrupt","truncate","restore_older"),"INVALID_FAULT")
+    if fault=="lost_before":ack="ACK_LOST";committed=store
+    else:
+        ack,committed=release77_append(store,event,tick)
+        if fault in ("lost_after","lost_after_unavailable"):ack="ACK_LOST"
+    new=len(committed["events"])-len(store["events"]);restarted=recovery60_copy(committed)
+    if fault in ("unavailable","lost_after_unavailable"):restarted=None
+    elif fault=="advance":
+        code,restarted=release77_append(restarted,later,later["tick"])
+        release77_require(code=="RECORDED","INVALID_COMPETING_APPEND")
+    elif fault=="corrupt":
+        if restarted["events"]:restarted["events"][0]["digest"]="f"*64
+    elif fault=="truncate":restarted["events"]=restarted["events"][:-1]
+    elif fault=="restore_older":restarted=recovery60_copy(older)
+    readclock=clock if clock is not None else max(tick,later["tick"] if fault=="advance" else tick)
+    return dict(ack=ack,new_events=new,**release77_readback(restarted,event,readclock))
+
+
+def release77_cases():
+    """Invent independent evidence and specify outputs without using the tested
+    release result as an expectation. The three parent markers are unchanged.
+    """
+    parent_events=claim76_expected_events()
+    parent=dict(version=CLAIM75_VERSION,account="SIM-A01",revision=3,head=parent_events[-1]["digest"],events=parent_events)
+    empty=release77_empty(parent);base=parent_events[0]["commit"]["store"]
+    raw={n:c for n,c,_ in fee69_cases()}
+    def fee_step(store,n,kind,payload):
+        e=fee70_proposal(store,f"SIM-E{n:02}",kind,payload);code,new=fee70_append(store,e)
+        if code!="RECORDED":raise Release77Blocked("INVALID_FICTIONAL_EVIDENCE_"+code)
+        return new
+    claim=dict(account="SIM-A01",sleeve="Swing",asset="ETH/USD",intent_id="SIM-I03",review_id="SIM-R03",
+        target_id="SIM-T03",action="ENTRY",qty="2",order_id="SIM-B01",client_id="SIM-C01")
+    claimed=fee_step(base,2,"CLAIM",claim)
+    unknown=fee_step(claimed,3,"OUTCOME_UNKNOWN",{"intent_id":"SIM-I03"})
+    def terminal_case(name,observed=221):
+        q=recovery60_copy(raw[name]);q["observed_tick"]=observed;q["claims"][0]["id"]="SIM-I03"
+        for order in q["orders"]:order.update(opened_tick=210,terminal_tick=220)
+        for fill in q["fills"]:fill["tick"]=215
+        for fee in q["fees"]:
+            if fee["tick"] is not None:fee["tick"]=215
+        return q
+    def observed(store,n,q,intent="SIM-I03"):
+        return fee_step(store,n,"OBSERVATION",dict(intent_id=intent,case=q))
+    def resolved(store,n,q,obsid):
+        return fee_step(store,n,"RESOLVE",dict(intent_id="SIM-I03",observation_id=f"SIM-E{obsid:02}",observation_digest=recovery60_digest(q)))
+    linked=terminal_case("Same quantities with exact linked fictional coin debit")
+    terminal=observed(unknown,4,linked);owned=resolved(terminal,5,linked,4)
+    nofill=terminal_case("Zero-fill cancellation and posted cash fee")
+    cancel=resolved(observed(unknown,4,nofill),5,nofill,4)
+    part=recovery60_copy(linked);part["orders"][0].update(status="CANCELED",filled_qty="0.8")
+    part["fills"][0]["qty"]="0.8";part["observed"]="0.79"
+    partial=resolved(observed(unknown,4,part),5,part,4)
+    raw_unlinked=terminal_case("Exact account match; missing coin fee IDs")
+    unallocated=observed(unknown,4,raw_unlinked)
+    supplement=dict(intent_id="SIM-I03",link_id="SIM-L01",account="SIM-A01",asset="ETH/USD",fee_id="SIM-V01",
+        fee_digest=recovery60_digest(raw_unlinked["fees"][0]),order_id="SIM-B01",fill_id="SIM-F01",tick=215,learned_tick=223,
+        source="SIMULATED_INDEPENDENT_EXACT_LINK")
+    supplemented=fee_step(unallocated,5,"FEE_LINK_SUPPLEMENT",supplement)
+    fresh={**raw_unlinked,"observed_tick":224};fresh_terminal=observed(supplemented,6,fresh)
+    corrected=resolved(fresh_terminal,7,fresh,6)
+    late=recovery60_copy(linked);late["observed_tick"]=226;late["observed"]="1.98"
+    late["fees"].append({**raw_unlinked["fees"][0],"id":"SIM-V02"})
+    late_store=observed(owned,6,late,None)
+    late_link={**supplement,"intent_id":None,"link_id":"SIM-L02","fee_id":"SIM-V02",
+        "fee_digest":recovery60_digest(late["fees"][1]),"learned_tick":228}
+    late_sup=fee_step(late_store,7,"FEE_LINK_SUPPLEMENT",late_link)
+    updated=observed(late_sup,8,{**late,"observed_tick":229},None)
+    fresh_same=observed(owned,6,{**linked,"observed_tick":223},None)
+    # A real-looking terminal balance with the right account/asset but the
+    # wrong original claim identity is a distinct valid Step70 history.
+    wrong_claim=fee_step(base,2,"CLAIM",{**claim,"review_id":"SIM-R09"})
+    wrong_terminal=observed(wrong_claim,3,linked)
+    wrong_owned=resolved(wrong_terminal,4,linked,3)
+    old_case=recovery60_copy(linked);old_case["orders"][0].update(opened_tick=200,terminal_tick=202)
+    old_case["fills"][0]["tick"]=201;old_case["fees"][0]["tick"]=201
+    early=resolved(observed(unknown,4,old_case),5,old_case,4)
+    mismatch=recovery60_copy(linked);mismatch["observed"]="1.5"
+    mismatch_store=observed(unknown,4,mismatch)
+    def ob(st,tick,read,**kw):
+        return dict(read_id=f"SIM-Q{read:02}",read_tick=tick,store=st,proof=st["events"][-1],flags_off=True,
+            controls=[dict(mode="STOPPED",revision=n,active=0) for n in (4,7,3)],context_verified=True)|kw
+    def observe(st,proof,n,tick,read,marker="SIM-I03",**kw):
+        return release77_event(st,f"SIM-E{n:02}",marker,"OBSERVATION",tick,dict(observation=ob(proof,tick-1,read,**kw)))
+    def release(st,proof,previous,n,tick,read,marker="SIM-I03",**kw):
+        return release77_event(st,f"SIM-E{n:02}",marker,"RELEASE",tick,
+            dict(observation_id=previous["id"],observation_digest=previous["digest"],observation=ob(proof,tick-1,read,**kw)))
+    def unavailable(st,n,tick,read,marker="SIM-I03"):
+        return release77_event(st,f"SIM-E{n:02}",marker,"UNAVAILABLE",tick,
+            dict(read_id=f"SIM-Q{read:02}",read_tick=tick-1,reason="READ_UNAVAILABLE"))
+    def advance(st,e):
+        code,new=release77_append(st,e,e["tick"])
+        if code!="RECORDED":raise Release77Blocked("INVALID_SCRIPT_"+code)
+        return new
+    def change(e,**kw):
+        p={k:recovery60_copy(v) for k,v in e.items() if k!="digest"};p.update(recovery60_copy(kw))
+        return handoff73_seal(p)
+    def payload(e,**kw):return change(e,payload={**e["payload"],**kw})
+    def obs_patch(e,**kw):return payload(e,observation={**e["payload"]["observation"],**kw})
+    rows=[]
+    def add(name,st,e,ack,new,rb,rev,phase=None,released=None,owned=None,unassigned=None,entry="BLOCK_HEAD_UNCONFIRMED",exit="BLOCK_HEAD_UNCONFIRMED",marker_label="SIM-I03",others=2,**opts):
+        rows.append(dict(name=name,store=st,event=e,tick=e["tick"],opts=opts,
+            expected=dict(ack=ack,new_events=new,readback=rb,revision=rev,phase=phase,released=released,owned=owned,unassigned=unassigned,
+                marker=marker_label if phase is not None else None,other_unresolved=others if phase is not None else None,
+                entry=entry,exit=exit,new_actual_intents=0,new_actual_orders=0,actual_authority="DISABLED")))
+    def held(name,st,e,rev,ready=False,**opts):
+        add(name,st,e,"RECORDED",1,"CONFIRMED_HEAD",rev,"TERMINAL_READY_UNRELEASED" if ready else "UNRESOLVED_MARKER",
+            False,entry="BLOCK_UNRESOLVED_MARKER",exit="BLOCK_UNRESOLVED_MARKER",**opts)
+    def released(name,st,e,rev,qty="1.99",ack="RECORDED",new=1,**opts):
+        add(name,st,e,ack,new,"CONFIRMED_HEAD",rev,"RELEASED_REVIEW_ONLY",True,qty,"0",
+            "ENTRY_REVIEW" if qty=="0" else "HOLD_NO_ADD","WAIT_NO_POSITION" if qty=="0" else "EXIT_REVIEW",**opts)
+    def withheld(name,st,e,rev,**opts):
+        add(name,st,e,"RECORDED",1,"CONFIRMED_HEAD",rev,"RELEASED_REVIEW_WITHHELD",True,
+            entry="BLOCK_OWNERSHIP_UNKNOWN",exit="BLOCK_OWNERSHIP_UNKNOWN",**opts)
+    def reject(name,st,e,code,rb="NOT_CONFIRMED",**opts):
+        add(name,st,e,code,0,rb,st["revision"],**opts)
+    # Independent alternative owned-exit marker, with the same other two
+    # distinct scope fixtures re-bound to its exact registry head.
+    exit_fixture=next(x["event"] for x in claim75_cases() if x["name"]=="Owned exit: fictional marker only; no quantity or order")
+    ep=claim75_empty()
+    for source in (exit_fixture,*parent_events[1:]):
+        ce=handoff73_seal({**{k:v for k,v in source.items() if k!="digest"},
+            "expected_revision":ep["revision"],"expected_head":ep["head"]})
+        code,ep=claim75_append(ep,ce,ce["commit_tick"])
+        if code!="RECORDED":raise Release77Blocked("INVALID_EXIT_PARENT")
+    exit_empty=release77_empty(ep);exit_base=exit_fixture["commit"]["store"]
+    exit_claim={**claim,"action":"EXIT","qty":"1.99","order_id":"SIM-B02","client_id":"SIM-C02"}
+    exit_claimed=fee_step(exit_base,8,"CLAIM",exit_claim)
+    exit_unknown=fee_step(exit_claimed,9,"OUTCOME_UNKNOWN",{"intent_id":"SIM-I03"})
+    close=recovery60_copy(next(x["event"]["payload"]["case"] for x in fee70_cases()
+        if x["name"]=="Recovered full exit preserves original raw fee and exact supplement"))
+    close["observed_tick"]=221
+    for item in close["claims"]:
+        if item["id"]=="SIM-I02":item["id"]="SIM-I03"
+    for item in close["orders"]:
+        if item["id"]=="SIM-B02":item.update(opened_tick=210,terminal_tick=220)
+    for item in close["fills"]:
+        if item["id"]=="SIM-F02":item["tick"]=215
+    exit_resolved=resolved(observed(exit_unknown,10,close),11,close,10)
+    xa=observe(exit_empty,exit_resolved,30,222,10);xs=advance(exit_empty,xa)
+    xr=release(xs,exit_resolved,xa,31,224,11)
+    released("Explicit full exit release restores only fictional flat review",xs,xr,2,"0")
+    xu=observe(exit_empty,exit_unknown,30,222,10);xsu=advance(exit_empty,xu)
+    held("Uncertain exit withholds previously verified owned quantity",exit_empty,xu,1)
+    reject("Uncertain exit cannot release its marker",xsu,release(xsu,exit_unknown,xu,31,224,11),"TERMINAL_PROOF_NOT_READY")
+    # Initial known terminal observation alone does not release the marker.
+    a=observe(empty,owned,30,222,10);sa=advance(empty,a)
+    r=release(sa,owned,a,31,224,11);sr=advance(sa,r)
+    held("Exact resolved evidence observed; marker still blocks both sides",empty,a,1,True)
+    released("Explicit release after fresh exact independent terminal recheck",sa,r,2)
+    # Confirm release of a second distinct scope without changing the
+    # first released marker or the third unresolved Macro BTC marker.
+    disbase=parent_events[1]["commit"]["store"]
+    disclaim={**claim,"asset":"DIS","intent_id":"SIM-I04","review_id":"SIM-R04","order_id":"SIM-B04","client_id":"SIM-C04"}
+    disclaimed=fee_step(disbase,2,"CLAIM",disclaim)
+    disraw=recovery60_copy(nofill)
+    disraw.update(asset="DIS",observed_tick=225)
+    disraw["claims"]=[fee70_claim_record(disclaim,{"account":"SIM-A01","sleeve":"Swing","asset":"DIS"})]
+    disraw["orders"][0].update(asset="DIS",id="SIM-B04",client_id="SIM-C04")
+    disraw["fees"]=[] # Complete invented equity evidence with no fee sample.
+    disobs=observed(disclaimed,3,disraw,"SIM-I04")
+    disresolved=fee_step(disobs,4,"RESOLVE",dict(intent_id="SIM-I04",observation_id="SIM-E03",observation_digest=recovery60_digest(disraw)))
+    da=observe(sr,disresolved,32,226,12,marker="SIM-I04");ds=advance(sr,da)
+    dr=release(ds,disresolved,da,33,228,13,marker="SIM-I04")
+    add("Second distinct asset ready while original release and third marker remain isolated",sr,da,"RECORDED",1,"CONFIRMED_HEAD",3,
+        "TERMINAL_READY_UNRELEASED",False,entry="BLOCK_UNRESOLVED_MARKER",exit="BLOCK_UNRESOLVED_MARKER",marker_label="SIM-I04",others=1)
+    add("Second distinct marker release leaves third marker unresolved",ds,dr,"RECORDED",1,"CONFIRMED_HEAD",4,
+        "RELEASED_REVIEW_ONLY",True,"0","0","ENTRY_REVIEW","WAIT_NO_POSITION",marker_label="SIM-I04",others=1)
+    ca=observe(empty,cancel,30,222,10);sc=advance(empty,ca);cr=release(sc,cancel,ca,31,224,11)
+    released("Confirmed zero-fill cancellation releases to fictional flat",sc,cr,2,"0")
+    pa=observe(empty,partial,30,222,10);sp=advance(empty,pa);pr=release(sp,partial,pa,31,224,11)
+    released("Terminal partial cancellation releases only net fictional ownership",sp,pr,2,"0.79")
+    u=observe(empty,unknown,30,222,10);su=advance(empty,u)
+    held("Uncertain outcome retains unresolved marker",empty,u,1)
+    t=observe(empty,terminal,30,222,10);st=advance(empty,t)
+    held("Terminal receipt not explicitly reconciled retains marker",empty,t,1)
+    un=observe(empty,unallocated,30,222,10);sun=advance(empty,un)
+    held("Matching balance with unallocated coin fee does not release",empty,un,1)
+    mi=observe(empty,mismatch_store,30,222,10);sm=advance(empty,mi)
+    held("Quantity mismatch remains unresolved",empty,mi,1)
+    sl=observe(sun,supplemented,31,224,11);ssl=advance(sun,sl)
+    held("Exact fee supplement alone still needs fresh observation",sun,sl,2)
+    fr=observe(ssl,fresh_terminal,32,226,12);sf=advance(ssl,fr)
+    held("Fresh terminal observation before explicit Step70 resolution",ssl,fr,3)
+    co=observe(sf,corrected,33,227,13,read_tick=227);sco=advance(sf,co)
+    held("Fresh corrected proof is ready but marker still unresolved",sf,co,4,True)
+    rr=release(sco,corrected,co,34,229,14)
+    released("Fee correction plus explicit resolution and independent release",sco,rr,5)
+    lu=observe(sr,late_store,32,227,12);slu=advance(sr,lu)
+    withheld("Later unallocated fee withholds inventory without undoing release",sr,lu,3)
+    ls=observe(slu,late_sup,33,229,13);sls=advance(slu,ls)
+    withheld("Later exact supplement alone does not restore quantity",slu,ls,4)
+    lf=observe(sls,updated,34,231,14)
+    released("Fresh later reobservation restores smaller review-only inventory",sls,lf,5,"1.98")
+    lost=unavailable(sr,32,227,12);slost=advance(sr,lost)
+    withheld("Later unavailable evidence preserves release but withholds ownership",sr,lost,3)
+    unbefore=unavailable(sa,31,224,11);sub=advance(sa,unbefore)
+    held("Unavailable recheck before release retains marker",sa,unbefore,2)
+    reject("No recorded terminal observation cannot release",empty,release(empty,owned,a,31,224,11),"FRESH_OBSERVATION_REQUIRED")
+    reject("Unknown outcome cannot release",su,release(su,unknown,u,31,224,11),"TERMINAL_PROOF_NOT_READY")
+    reject("Terminal-reviewed unresolved proof cannot release",st,release(st,terminal,t,31,224,11),"TERMINAL_PROOF_NOT_READY")
+    reject("Unallocated fee cannot release",sun,release(sun,unallocated,un,31,224,11),"TERMINAL_PROOF_NOT_READY")
+    reject("Mismatch cannot release",sm,release(sm,mismatch_store,mi,31,224,11),"TERMINAL_PROOF_NOT_READY")
+    reject("Supplement without fresh observation cannot release",ssl,release(ssl,supplemented,sl,32,226,12),"TERMINAL_PROOF_NOT_READY")
+    reject("Unavailable marker invalidates older positive observation",sub,release(sub,owned,a,32,226,12),"FRESH_OBSERVATION_REQUIRED")
+    reject("Prior marker release cannot be repeated under new event identity",sr,release(sr,owned,r,32,226,12),"MARKER_ALREADY_RELEASED")
+    reject("Original positive observation cannot be used after subsequent read",sa,payload(r,observation_id="SIM-E99"),"OBSERVATION_BINDING_MISMATCH")
+    reject("Wrong prior observation digest",sa,payload(r,observation_digest="0"*64),"OBSERVATION_BINDING_MISMATCH")
+    reject("Changed exact terminal proof requires new observation",sa,obs_patch(r,store=fresh_same,proof=fresh_same["events"][-1]),"TERMINAL_EVIDENCE_CHANGED")
+    reject("Recheck uses historical proof after newer evidence",sa,obs_patch(r,store=fresh_same),"EVIDENCE_CONFIRMED_HISTORICAL")
+    reject("New unallocated coin fee at release boundary blocks release",sa,
+        release(sa,observed(owned,6,{**late,"observed_tick":224},None),a,31,226,11),"TERMINAL_PROOF_NOT_READY")
+    reject("Release does not authorize a new claim event",sr,change(r,id="SIM-E99",kind="CLAIM"),"INVALID_EVENT","INVALID_EVENT")
+    reject("Read identity from earlier observation reused",sa,obs_patch(r,read_id="SIM-Q10"),"INDEPENDENT_READ_REQUIRED")
+    reject("Original claim read identity cannot be reused",sa,obs_patch(r,read_id="SIM-Q03"),"INDEPENDENT_READ_REQUIRED")
+    reject("Recheck read is not later than prior event",sa,obs_patch(r,read_tick=222),"INDEPENDENT_READ_REQUIRED")
+    reject("Recheck read from future",sa,obs_patch(r,read_tick=225),"INDEPENDENT_READ_REQUIRED")
+    reject("Recheck flags no longer off",sa,obs_patch(r,flags_off=False),"CONTEXT_NOT_VERIFIED")
+    reject("Recheck context unavailable",sa,obs_patch(r,context_verified=False),"CONTEXT_NOT_VERIFIED")
+    controls=recovery60_copy(r["payload"]["observation"]["controls"]);controls[0]["revision"]+=1
+    reject("Stopped control changed revision at release",sa,obs_patch(r,controls=controls),"CONTROL_REVISION_CHANGED")
+    controls[0]["mode"]="TEST_OPEN"
+    reject("Control opened before release",sa,obs_patch(r,controls=controls),"CONTROLS_NOT_VERIFIED")
+    reject("Expired initial proof cannot release",sa,release(sa,owned,a,31,229,11),"TERMINAL_PROOF_NOT_READY")
+    reject("Independent terminal quantity is stale even with recent read",sa,release(sa,owned,a,31,227,11),"TERMINAL_PROOF_NOT_READY")
+    reject("Missing current proof",empty,obs_patch(a,proof=None),"EVIDENCE_INVALID_EVENT")
+    reject("Incorrect original recovery prefix",empty,obs_patch(a,store=parent_events[1]["commit"]["store"],proof=parent_events[1]["commit"]["proof"]),"ORIGINAL_HEAD_MISMATCH")
+    reject("Wrong review identity in otherwise valid fictional evidence",empty,obs_patch(a,store=wrong_owned,proof=wrong_owned["events"][-1]),"CLAIM_IDENTITY_MISMATCH")
+    reject("Terminal order predates original marker",empty,obs_patch(a,store=early,proof=early["events"][-1]),"TERMINAL_PRECEDES_MARKER")
+    reject("Evidence proof from future",empty,obs_patch(a,read_tick=220),"EVIDENCE_FROM_FUTURE")
+    reject("Other marker cannot adopt ETH resolution evidence",empty,change(a,marker_id="SIM-I04"),"ORIGINAL_HEAD_MISMATCH")
+    reject("Unknown marker identity",empty,change(a,marker_id="SIM-I99"),"MARKER_NOT_FOUND")
+    reject("Different parent digest",empty,change(a,parent_head="0"*64),"PARENT_HEAD_MISMATCH")
+    reject("Stale compare-and-append head",sa,change(r,expected_head="0"*64),"STALE_RELEASE_HEAD")
+    reject("Stale competing release revision",sa,change(r,expected_revision=0),"STALE_RELEASE_HEAD")
+    reject("Replaced past evidence after newer unallocated fee",slu,observe(slu,owned,33,229,13),"EVIDENCE_HISTORY_REPLACED")
+    reject("Injected order payload cannot be an observation",empty,obs_patch(a,order_payload={"side":"buy"}),"INVALID_OBSERVATION")
+    reject("Injected owned quantity cannot be an observation",empty,obs_patch(a,owned="5"),"INVALID_OBSERVATION")
+    reject("Tampered event digest",empty,{**a,"digest":"f"*64},"INVALID_EVENT_DIGEST","INVALID_EVENT")
+    reject("Conflicting event under existing identity",sa,change(a,tick=223),"EVENT_ID_CONFLICT","EVENT_ID_CONFLICT")
+    released("Lost release acknowledgement after commit recovered exactly",sa,r,2,ack="ACK_LOST",fault="lost_after")
+    add("Lost release acknowledgement before commit",sa,r,"ACK_LOST",0,"NOT_CONFIRMED",1,fault="lost_before")
+    add("Release acknowledged but readback unavailable",sa,r,"RECORDED",1,"READBACK_UNAVAILABLE",None,fault="unavailable")
+    add("Lost release response and readback unavailable",sa,r,"ACK_LOST",1,"READBACK_UNAVAILABLE",None,fault="lost_after_unavailable")
+    add("Corrupt restarted release history",sa,r,"RECORDED",1,"INVALID_HISTORY",None,fault="corrupt")
+    add("Truncated restarted release history",sa,r,"RECORDED",1,"INVALID_HISTORY",None,fault="truncate")
+    add("Restart reads history older than release expected revision",sa,r,"RECORDED",1,"HISTORY_BEHIND",0,fault="restore_older",older=empty)
+    add("Competing later fee makes release confirmation historical",sa,r,"RECORDED",1,"CONFIRMED_HISTORICAL",3,fault="advance",later=lu)
+    released("Exact current release retry is idempotent",sr,r,2,ack="ALREADY_RECORDED",new=0)
+    add("Historical release retry never restores current quantity",slu,r,"ALREADY_RECORDED",0,"CONFIRMED_HISTORICAL",3)
+    add("Exact release receipt outlives its current quantity proof",sr,r,"ALREADY_RECORDED",0,"CONFIRMED_HEAD",2,
+        "RELEASED_REVIEW_WITHHELD",True,entry="BLOCK_OWNERSHIP_UNKNOWN",exit="BLOCK_OWNERSHIP_UNKNOWN",clock=230)
+    add("Independent restart clock cannot precede commit",sa,r,"RECORDED",1,"INVALID_READ_CLOCK",2,clock=223)
+    bad=recovery60_copy(sa);bad["parent"]["events"][0]["digest"]="f"*64
+    add("Corrupted immutable parent blocks release and restart",bad,r,"INVALID_HISTORY",0,"INVALID_HISTORY",None)
+    return rows
+
+
+def release77_run():
+    rows=[]
+    for x in release77_cases():
+        result=release77_attempt(x["store"],x["event"],x["tick"],**x["opts"])
+        rows.append({**x,"actual":result,"passed":all(result[k]==v for k,v in x["expected"].items())})
+    return rows
+
+
+def show_synthetic_release77():
+    with st.expander("Step 77 · Synthetic claim resolution and controlled release (SYNTHETIC ONLY · NO ORDERS)",expanded=True):
+        st.caption("Fixed invented Step 75 markers and separately constructed Step 70 terminal evidence. "
+            "A fresh exact observation and independent release-boundary read are required; historical release does not prove current inventory. "
+            "No Step 76 database record, actual paper holding, order or fee enters these tests.")
+        try:rows=release77_run()
+        except (ValueError,TypeError,KeyError,AttributeError,DecimalException):
+            st.error("Synthetic release rehearsal unavailable. Actual strategy execution remains disabled.");return
+        passed=sum(x["passed"] for x in rows);released=sum(x["actual"]["phase"]=="RELEASED_REVIEW_ONLY" for x in rows)
+        withheld=sum(x["actual"]["owned"] is None for x in rows)
+        a,b,c,d=st.columns(4)
+        card(a,"Controlled release checks",f"{passed} / {len(rows)}",GREEN if passed==len(rows) else RED,"Independent expected outcomes")
+        card(b,"Released review-only scenarios",str(released),BLUE,"Exact current fictional inventory")
+        card(c,"Current quantity withheld",str(withheld),GRAY,"Unresolved, expired or unconfirmed proof")
+        card(d,"Actual strategy execution","DISABLED",RED,"No actual release, quantity or orders")
+        if passed==len(rows):st.success("All fictional release, later evidence and restart scenarios match their specified outcomes.")
+        else:st.error("At least one fictional release outcome differs from its independent expectation.")
+        analytics_table([{"Scenario":x["name"],"Append response":x["actual"]["ack"],"New events (fixture truth)":x["actual"]["new_events"],
+            "Restart readback":x["actual"]["readback"],"Read revision":x["actual"]["revision"],"Fictional phase":x["actual"]["phase"],
+            "Marker released":x["actual"]["released"],"Owned qty (fictional)":x["actual"]["owned"],"Test":"PASS" if x["passed"] else "FAIL"} for x in rows])
+        selected=st.selectbox("Inspect synthetic release evidence",[x["name"] for x in rows],key="release77_case")
+        x=next((v for v in rows if v["name"]==selected),rows[0]);e=x["event"];r=x["actual"]
+        st.markdown("**Original immutable marker and proposed event**")
+        parent=x["store"]["parent"]
+        m=next((v["handoff"]["request"] for v in parent["events"] if v["handoff"]["request"]["intent_id"]==e["marker_id"]),{})
+        analytics_table([{"Marker":e["marker_id"],"Sleeve":m.get("sleeve"),"Asset":m.get("asset"),"Original target":m.get("target_id"),
+            "Review ID":m.get("review_id"),"Attempt":e["kind"],"Event ID":e["id"],"Expected revision":e["expected_revision"],
+            "Original registry head":e["parent_head"],"Expected release head":e["expected_head"]}])
+        st.markdown("**Prior overlay evidence and attempted event · separate invented history**")
+        details=[]
+        for ev in [*x["store"]["events"],e]:
+            p=ev["payload"];ob=p.get("observation") or {};store=ob.get("store") or {};proof=ob.get("proof") or {}
+            details.append({"Event ID":ev["id"],"Marker":ev["marker_id"],"Event":ev["kind"],"Tick":ev["tick"],
+                "Read ID":ob.get("read_id",p.get("read_id")),"Read tick":ob.get("read_tick",p.get("read_tick")),
+                "Recovery revision":store.get("revision"),"Recovery event":proof.get("id"),"Recovery digest":store.get("head"),
+                "Bound observation":p.get("observation_id"),"Role":"ATTEMPT" if ev is e else "PRIOR"})
+        analytics_table(details)
+        st.markdown("**Independent restart · current review only**")
+        analytics_table([{"Readback":r["readback"],"Read revision":r["revision"],"Fictional phase":r["phase"],"Released":r["released"],
+            "Other unresolved fictional markers":r["other_unresolved"],"Owned qty (fictional)":r["owned"],"Unassigned qty (fictional)":r["unassigned"],
+            "Hypothetical entry":r["entry"],"Hypothetical exit":r["exit"],"Actual authority":"DISABLED"}])
+        if r["phase"]=="RELEASED_REVIEW_ONLY":st.info("This exact fictional marker is explicitly released and its current evidence supports review only. Original identity history is retained; the other markers remain unresolved.")
+        elif r["released"] is True:st.warning("The historical release remains recorded, but current fictional quantity and new review are withheld.")
+        else:st.warning("No currently confirmed release with reviewable quantity. A terminal receipt, acknowledgement or historical proof cannot authorize another claim.")
+        st.caption("Invented tick freshness bounds are rehearsal fixtures only. The original Step 75 markers are never changed; a separate append-only overlay records fictional release. "
+            "No new claim, conversion, reservation, sizing, scheduler, database mutation or actual broker authority is introduced.")
+
+
 # Phase 11 Step 41 — deterministic, synthetic-only position lifecycle.
 LIFE41_STATE="_alpaca_lifecycle_rehearsal"
 LIFE41_VERSION="STEP41_SYNTHETIC_LIFECYCLE_V1"
@@ -17988,6 +18516,7 @@ def show_snapshot(snapshot, credentials=None):
         show_actual_research_handoff74(credentials)
         show_synthetic_claim75()
         show_durable_claim76(credentials)
+        show_synthetic_release77()
         show_strategy_scanner(credentials)
         show_strategy_backtest(credentials)
         show_adaptive_research(credentials)
