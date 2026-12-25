@@ -14152,6 +14152,360 @@ def show_execution_safety72(credentials):
             "unallocated actual fees stay unallocated. Model performance and forward collection remain separate reviews. No readiness score or automatic promotion.")
 
 
+# Phase 11 Step 73 — two-observation synthetic pre-claim handoff.
+# Pure invented evidence only; no real route, adapter, order quantities,
+# order/client IDs, database mutation, claim, reservation or dispatch token.
+HANDOFF73_VERSION="STEP73_SYNTHETIC_PRECLAIM_HANDOFF_V1"
+HANDOFF73_MAX_AGE_TICKS=5  # invented test clock only; not a new market or risk limit
+HANDOFF73_SCOPE=("account","sleeve","asset")
+
+
+def handoff73_hash(value):
+    return isinstance(value,str) and re.fullmatch(r"[0-9a-f]{64}",value) is not None
+
+
+def handoff73_tick(value):
+    return type(value) is int and 0<=value<=10000
+
+
+def handoff73_seal(body):
+    return {**body,"digest":recovery60_digest(body)}
+
+
+def handoff73_source_valid(source):
+    fields={"account","sleeve","asset","source_id","target_id","issued_tick","target_tick","signal","digest"}
+    return (isinstance(source,dict) and set(source)==fields and correlation66_token(source["account"],"A")
+        and isolation63_scope(source["sleeve"],source["asset"]) and correlation66_token(source["source_id"],"S")
+        and correlation66_token(source["target_id"],"T") and handoff73_tick(source["issued_tick"])
+        and handoff73_tick(source["target_tick"]) and source["issued_tick"]<source["target_tick"]
+        and source["signal"] in ("ENTRY","EXIT","NEUTRAL","UNAVAILABLE")
+        and handoff73_hash(source["digest"])
+        and source["digest"]==recovery60_digest({k:v for k,v in source.items() if k!="digest"}))
+
+
+def handoff73_request_valid(req):
+    fields={"version","account","sleeve","asset","action","target_id","review_id","intent_id",
+        "source_digest","head_digest","head_revision","digest"}
+    return (isinstance(req,dict) and set(req)==fields and req["version"]==HANDOFF73_VERSION
+        and correlation66_token(req["account"],"A") and req["sleeve"] in ("Macro BTC","Swing")
+        and req["asset"] in PREVIEW_ASSETS and req["action"] in ("ENTRY","EXIT")
+        and all(correlation66_token(req[k],p) for k,p in (("target_id","T"),("review_id","R"),("intent_id","I")))
+        and all(handoff73_hash(req[k]) for k in ("source_digest","head_digest","digest"))
+        and type(req["head_revision"]) is int and 1<=req["head_revision"]<=FEE70_LIMIT
+        and req["digest"]==recovery60_digest({k:v for k,v in req.items() if k!="digest"}))
+
+
+def handoff73_observation(req,obs,clock):
+    """Rebuild one independently supplied invented evidence read.
+    A positive result is never an intent or a claim. Own quantity is exposed
+    only in a review result, and not used as an order size.
+    """
+    r=dict(code="INVALID_OBSERVATION",readback=None,revision=None,phase=None,state=None,active=None,
+        owned=None,control_revisions=None)
+    def out(code,**kw):return {**r,"code":code,**kw}
+    try:
+        if obs is None:return out("OBSERVATION_UNAVAILABLE")
+        fields={"read_id","read_tick","account","sleeve","asset","source","source_complete","store","proof",
+            "account_verified","historical_receipts_verified","flags_off","controls","pending",
+            "entry_risk","selected","enabled","enabled_sources"}
+        if not isinstance(obs,dict) or set(obs)!=fields:return r
+        if any(obs[k]!=req[k] for k in HANDOFF73_SCOPE):return out("OBSERVATION_SCOPE_MISMATCH")
+        if (not correlation66_token(obs["read_id"],"Q") or not handoff73_tick(obs["read_tick"])
+            or not handoff73_tick(clock) or not 0<=clock-obs["read_tick"]<=HANDOFF73_MAX_AGE_TICKS):
+            return out("OBSERVATION_STALE_OR_INVALID")
+        if not all(type(obs[k]) is bool for k in ("source_complete","account_verified","historical_receipts_verified",
+            "flags_off","entry_risk","selected","enabled","enabled_sources")):
+            return r
+        if type(obs["pending"]) is not int or not 0<=obs["pending"]<=100:return r
+        controls=obs["controls"]
+        if (not isinstance(controls,list) or len(controls)!=3 or any(not isinstance(c,dict)
+            or set(c)!={"mode","revision","active"} or c["mode"] not in ("STOPPED","TEST_OPEN","REHEARSAL_OPEN","ARMED","IN_FLIGHT")
+            or type(c["active"]) is not int or not 0<=c["active"]<=1 for c in controls)
+            or not baseline61_revisions([c["revision"] for c in controls])):return r
+        r["control_revisions"]=[c["revision"] for c in controls]
+        if not obs["flags_off"]:return out("BLOCK_FLAGS_NOT_OFF")
+        if any(c["mode"]!="STOPPED" or c["active"]!=0 for c in controls):return out("BLOCK_CONTROLS")
+        if obs["pending"]:return out("BLOCK_PENDING_ORDER")
+        if not obs["account_verified"]:return out("BLOCK_ACCOUNT_CONTEXT")
+        if not obs["historical_receipts_verified"]:return out("BLOCK_HISTORICAL_EVIDENCE")
+        if not obs["source_complete"] or obs["source"] is None:return out("WAIT_SOURCE")
+        source=obs["source"]
+        if not handoff73_source_valid(source):return out("INVALID_SOURCE")
+        if any(source[k]!=req[k] for k in (*HANDOFF73_SCOPE,"target_id")):return out("SOURCE_SCOPE_MISMATCH")
+        if source["digest"]!=req["source_digest"]:return out("SOURCE_CHANGED")
+        if source["issued_tick"]>obs["read_tick"]:return out("SOURCE_NOT_YET_OBSERVED")
+        if source["target_tick"]<=clock:return out("WAIT_TARGET")
+        if source["signal"]=="UNAVAILABLE":return out("WAIT_SOURCE")
+        if source["signal"]!=req["action"]:return out("SIGNAL_ACTION_MISMATCH")
+        # Reject actual account and arbitrary nonfixture scope. Derive the
+        # inventory exclusively from Step70's immutable history and exact head.
+        rb=fee70_readback(obs["store"],obs["proof"])
+        r.update(readback=rb["readback"],revision=rb["revision"],phase=rb["phase"],
+            state=rb["observed_state"],active=rb["active"])
+        if rb["readback"]!="CONFIRMED_HEAD":return out("HEAD_"+rb["readback"])
+        store=obs["store"];state=fee70_rebuild(store)
+        if state is None or any(state["raw"][k]!=req[k] for k in HANDOFF73_SCOPE):return out("HEAD_SCOPE_MISMATCH")
+        if state["last_tick"]>obs["read_tick"]:return out("HEAD_OBSERVATION_FROM_FUTURE")
+        if store["revision"]!=req["head_revision"] or store["head"]!=req["head_digest"]:return out("HEAD_CHANGED")
+        # No automatic retry, even after a prior claim is resolved. Also
+        # prevent reusing the original research target through another identity.
+        for k,code in (("intent_id","INTENT_ID_ALREADY_USED"),("review_id","REVIEW_ID_ALREADY_USED"),("target_id","TARGET_ALREADY_USED")):
+            if any(c["claim"][k]==req[k] for c in state["claims"]):return out(code)
+        if rb["active"] is not None:return out("BLOCK_UNRESOLVED_INTENT")
+        if rb["owned"] is None or rb["observed_state"] is None or rb["observed_state"]=="UNKNOWN":return out("BLOCK_OWNERSHIP_UNKNOWN")
+        code,_=strategy_decision_review(req["sleeve"],req["asset"],req["action"],rb["observed_state"],
+            True,obs["entry_risk"],obs["selected"],obs["enabled"],obs["enabled_sources"])
+        if code not in ("ENTRY_REVIEW","EXIT_REVIEW"):return out(code)
+        return out(code,owned=rb["owned"])
+    except (ValueError,TypeError,KeyError,AttributeError,DecimalException,OverflowError):
+        return out("INVALID_OBSERVATION")
+
+
+def handoff73_review(fixture):
+    """Two independent fictional observations, bound to one exact request.
+    Nothing in this contract is consumed by any actual broker or DB adapter.
+    """
+    result=dict(code="INVALID_FIXTURE",stage="REQUEST",initial=None,final=None,fictional_owned=None,
+        new_intents=0,new_reservations=0,broker_requests=0,actual_authority="DISABLED")
+    def out(code,stage,**kw):return {**result,"code":code,"stage":stage,**kw}
+    try:
+        if not isinstance(fixture,dict) or set(fixture)!={"request","initial","final","now_tick"}:return result
+        req=fixture["request"]
+        if not handoff73_request_valid(req):return out("INVALID_REQUEST_IDENTITY","REQUEST")
+        if not isolation63_scope(req["sleeve"],req["asset"]):return out("SCOPE_MISMATCH","REQUEST")
+        first=fixture["initial"];last=fixture["final"];now=fixture["now_tick"]
+        if not handoff73_tick(now):return out("INVALID_CLOCK","REQUEST")
+        # First read is evaluated at its invented capture tick. The second
+        # alone is evaluated against the final clock to prevent stale handoff.
+        a=handoff73_observation(req,first,first.get("read_tick") if isinstance(first,dict) else now)
+        result["initial"]=a["code"]
+        if a["code"] not in ("ENTRY_REVIEW","EXIT_REVIEW"):return out(a["code"],"INITIAL")
+        if last is None:return out("OBSERVATION_UNAVAILABLE","FINAL",final="OBSERVATION_UNAVAILABLE")
+        if not isinstance(last,dict):return out("INVALID_OBSERVATION","FINAL",final="INVALID_OBSERVATION")
+        if (not handoff73_tick(last.get("read_tick")) or last.get("read_id")==first["read_id"]
+            or not first["read_tick"]<last["read_tick"]<=now
+            or now-first["read_tick"]>HANDOFF73_MAX_AGE_TICKS):
+            return out("INDEPENDENT_RECHECK_REQUIRED","FINAL",final="INDEPENDENT_RECHECK_REQUIRED")
+        b=handoff73_observation(req,last,now);result["final"]=b["code"]
+        if b["code"] not in ("ENTRY_REVIEW","EXIT_REVIEW"):return out(b["code"],"FINAL")
+        if a["control_revisions"]!=b["control_revisions"]:return out("CONTROL_REVISION_CHANGED","FINAL")
+        # Equal exact head and source identities already checked on both reads.
+        # No claim/quantity/reservation/dispatch token is created; even the
+        # affirmative path is exclusively fictional evidence for inspection.
+        if a["code"]!=b["code"] or a["owned"]!=b["owned"]:return out("REVIEW_CHANGED","FINAL")
+        return out("SYNTHETIC_"+b["code"],"REVIEW ONLY",fictional_owned=b["owned"])
+    except (ValueError,TypeError,KeyError,AttributeError,DecimalException,OverflowError):
+        return result
+
+
+def handoff73_cases():
+    """Fixed invented histories and independently declared expectations."""
+    by={x["name"]:x for x in fee70_cases()}
+    def chain(name):
+        x=by[name];code,store=fee70_append(x["store"],x["event"])
+        if code!="RECORDED":raise ValueError("Invalid handoff fixture history")
+        return recovery60_copy(store)
+    flat=chain("Establish empty fictional opening baseline")
+    owned=chain("Explicit fictional resolution after fresh reverified evidence")
+    pending=chain("Record one fictional unresolved entry claim")
+    unknown=chain("Persist uncertain outcome across restart")
+    fee=chain("Exact account match with coin fee unallocated remains unresolved")
+    supplement=chain("Independent link supplement retained; reobservation required")
+    terminal=chain("Fresh exact observation still reserves prior intent")
+    late=chain("New unallocated coin fee invalidates earlier resolved quantity")
+    unavailable=chain("Later unavailable read invalidates resolved fictional quantity")
+    reverified=chain("Fresh late-fee observation reconstructs smaller fictional ownership")
+    existing=chain("Existing fictional unassigned inventory remains blocked")
+    closed=chain("Explicit exit resolution restores review-only flat state")
+    canceled=chain("Exact canceled zero-fill claim resolves to fictional flat")
+    def scoped_baseline(sleeve,asset,qty="0"):
+        raw=recovery60_copy(flat["events"][0]["payload"]["case"])
+        raw.update(sleeve=sleeve,asset=asset,baseline=qty,observed=qty)
+        empty=fee70_empty();event=fee70_proposal(empty,"SIM-E01","BASELINE",{"case":raw})
+        code,store=fee70_append(empty,event)
+        if code!="RECORDED":raise ValueError("Invalid fictional scope baseline")
+        return store
+    macro_flat=scoped_baseline("Macro BTC","BTC/USD")
+    macro_unassigned=scoped_baseline("Macro BTC","BTC/USD","0.25")
+    equity_flat=scoped_baseline("Swing","DIS")
+    samples=[]
+    def base(store,action="ENTRY",ident=3):
+        s=fee70_rebuild(store);scope={k:s["raw"][k] for k in HANDOFF73_SCOPE}
+        source=handoff73_seal(dict(**scope,source_id=f"SIM-S{ident:02}",target_id=f"SIM-T{ident:02}",
+            issued_tick=190,target_tick=210,signal=action))
+        req=handoff73_seal(dict(version=HANDOFF73_VERSION,**scope,action=action,target_id=source["target_id"],
+            review_id=f"SIM-R{ident:02}",intent_id=f"SIM-I{ident:02}",source_digest=source["digest"],
+            head_digest=store["head"],head_revision=store["revision"]))
+        obs=dict(**scope,read_id="SIM-Q01",read_tick=200,source=source,source_complete=True,
+            store=store,proof=store["events"][-1],account_verified=True,historical_receipts_verified=True,flags_off=True,
+            controls=[dict(mode="STOPPED",revision=n,active=0) for n in (4,7,3)],pending=0,
+            entry_risk=True,selected=True,enabled=True,enabled_sources=True)
+        return recovery60_copy(dict(request=req,initial=obs,final={**obs,"read_id":"SIM-Q02","read_tick":202},now_tick=203))
+    def add(name,f,code,stage,qty=None):
+        samples.append(dict(name=name,fixture=f,expected=dict(code=code,stage=stage,fictional_owned=qty,
+            new_intents=0,new_reservations=0,broker_requests=0,actual_authority="DISABLED")))
+    def patch(f,where,**kw):
+        x=recovery60_copy(f);x[where].update(kw);return x
+    def reqpatch(f,**kw):
+        x=recovery60_copy(f);body={k:v for k,v in x["request"].items() if k!="digest"};body.update(kw)
+        x["request"]=handoff73_seal(body);return x
+    def sourcepatch(f,**kw):
+        # Change the source and bind a new exact request, for initial-only source cases.
+        x=recovery60_copy(f);body={k:v for k,v in x["initial"]["source"].items() if k!="digest"};body.update(kw)
+        source=handoff73_seal(body)
+        for side in ("initial","final"):x[side]["source"]=recovery60_copy(source)
+        x=reqpatch(x,source_digest=source["digest"],target_id=source["target_id"])
+        return x
+    def change_control(f,i,**kw):
+        x=recovery60_copy(f);x["final"]["controls"][i].update(kw);return x
+    b=base(flat);o=base(owned,"EXIT")
+    add("Flat: exact entry handoff remains review only",b,"SYNTHETIC_ENTRY_REVIEW","REVIEW ONLY","0")
+    add("Macro BTC flat: review only in its own scope",base(macro_flat),"SYNTHETIC_ENTRY_REVIEW","REVIEW ONLY","0")
+    add("Macro BTC opening unassigned inventory stays blocked",base(macro_unassigned,"EXIT"),"BLOCK_UNASSIGNED","INITIAL")
+    add("Equity Swing flat: review only in its own scope",base(equity_flat),"SYNTHETIC_ENTRY_REVIEW","REVIEW ONLY","0")
+    add("Owned: exact exit handoff remains review only",o,"SYNTHETIC_EXIT_REVIEW","REVIEW ONLY","1.99")
+    add("Fresh smaller ownership after later fee reverified",base(reverified,"EXIT"),"SYNTHETIC_EXIT_REVIEW","REVIEW ONLY","1.98")
+    add("Resolved full exit: new distinct entry review",base(closed),"SYNTHETIC_ENTRY_REVIEW","REVIEW ONLY","0")
+    add("Resolved cancellation: distinct entry review",base(canceled),"SYNTHETIC_ENTRY_REVIEW","REVIEW ONLY","0")
+    add("Entry-specific risk does not create an exit order",patch(o,"final",entry_risk=False,selected=False,enabled=False,enabled_sources=False),
+        "SYNTHETIC_EXIT_REVIEW","REVIEW ONLY","1.99")
+    for name,store,action,result in (
+        ("Flat cannot exit",flat,"EXIT","WAIT_NO_POSITION"),("Owned cannot add",owned,"ENTRY","HOLD_NO_ADD"),
+        ("Existing unassigned inventory cannot enter",existing,"ENTRY","BLOCK_UNASSIGNED"),
+        ("Existing unassigned inventory cannot exit",existing,"EXIT","BLOCK_UNASSIGNED"),
+        ("Claim blocks a new entry",pending,"ENTRY","BLOCK_UNRESOLVED_INTENT"),
+        ("Unknown outcome blocks exit",unknown,"EXIT","BLOCK_UNRESOLVED_INTENT"),
+        ("Matching aggregate with unallocated fee retains reservation",fee,"ENTRY","BLOCK_UNRESOLVED_INTENT"),
+        ("Fee supplement alone retains reservation",supplement,"EXIT","BLOCK_UNRESOLVED_INTENT"),
+        ("Known terminal units still not resolved",terminal,"EXIT","BLOCK_UNRESOLVED_INTENT"),
+        ("Late fee invalidates owned units",late,"EXIT","BLOCK_OWNERSHIP_UNKNOWN"),
+        ("Later unavailable read invalidates owned units",unavailable,"EXIT","BLOCK_OWNERSHIP_UNKNOWN")):
+        add(name,base(store,action),result,"INITIAL")
+    for name,key,value,code in (
+        ("Initial account context not verified","account_verified",False,"BLOCK_ACCOUNT_CONTEXT"),
+        ("Historical receipts not verified","historical_receipts_verified",False,"BLOCK_HISTORICAL_EVIDENCE"),
+        ("Initial flags not explicitly OFF","flags_off",False,"BLOCK_FLAGS_NOT_OFF"),
+        ("Initial pending order","pending",1,"BLOCK_PENDING_ORDER"),
+        ("Initial source incomplete","source_complete",False,"WAIT_SOURCE"),
+        ("Initial enabled source unavailable","enabled_sources",False,"BLOCK_ENABLED_SOURCE"),
+        ("Initial entry risk not verified","entry_risk",False,"BLOCK_ENTRY_RISK"),
+        ("Initial slot not selected","selected",False,"WAIT_SLOT_LIMIT"),
+        ("Initial sleeve disabled","enabled",False,"WAIT_DISABLED")):
+        add(name,patch(b,"initial",**{key:value}),code,"INITIAL")
+    for name,key,value,code in (
+        ("Account evidence changes before handoff","account_verified",False,"BLOCK_ACCOUNT_CONTEXT"),
+        ("Receipt chain unavailable at final read","historical_receipts_verified",False,"BLOCK_HISTORICAL_EVIDENCE"),
+        ("Flag changes before handoff","flags_off",False,"BLOCK_FLAGS_NOT_OFF"),
+        ("New pending order before handoff","pending",1,"BLOCK_PENDING_ORDER"),
+        ("Source read incomplete at final","source_complete",False,"WAIT_SOURCE"),
+        ("Source unavailable at final","source",None,"WAIT_SOURCE"),
+        ("Enabled source invalidated before entry","enabled_sources",False,"BLOCK_ENABLED_SOURCE"),
+        ("Entry risk invalidated before entry","entry_risk",False,"BLOCK_ENTRY_RISK"),
+        ("Candidate slot lost before entry","selected",False,"WAIT_SLOT_LIMIT"),
+        ("Entry budget disabled before entry","enabled",False,"WAIT_DISABLED"),
+        ("Final observation belongs to different account","account","SIM-A02","OBSERVATION_SCOPE_MISMATCH"),
+        ("Final observation belongs to different asset","asset","SOL/USD","OBSERVATION_SCOPE_MISMATCH"),
+        ("Final head unavailable","store",None,"HEAD_READBACK_UNAVAILABLE"),
+        ("Final proof absent","proof",None,"HEAD_INVALID_EVENT"),
+        ("Invalid boolean in final observation","flags_off",1,"INVALID_OBSERVATION"),
+        ("Invalid pending count in final observation","pending",-1,"INVALID_OBSERVATION")):
+        add(name,patch(b,"final",**{key:value}),code,"FINAL")
+    add("Control revision changed while still stopped",change_control(b,0,revision=5),"CONTROL_REVISION_CHANGED","FINAL")
+    add("Gateway no longer stopped",change_control(b,1,mode="REHEARSAL_OPEN"),"BLOCK_CONTROLS","FINAL")
+    add("Stopped supervised control retains active record",change_control(b,2,active=1),"BLOCK_CONTROLS","FINAL")
+    add("No independent final observation",{**b,"final":None},"OBSERVATION_UNAVAILABLE","FINAL")
+    add("Reused original read identity",patch(b,"final",read_id="SIM-Q01"),"INDEPENDENT_RECHECK_REQUIRED","FINAL")
+    add("Same invented read tick",patch(b,"final",read_tick=200),"INDEPENDENT_RECHECK_REQUIRED","FINAL")
+    add("Future final observation",patch(b,"final",read_tick=204),"INDEPENDENT_RECHECK_REQUIRED","FINAL")
+    add("Original observation expired before final",{**b,"now_tick":206},"INDEPENDENT_RECHECK_REQUIRED","FINAL")
+    add("Malformed synthetic clock",{**b,"now_tick":True},"INVALID_CLOCK","REQUEST")
+    add("Original target opens at final clock",sourcepatch(b,target_tick=203),"WAIT_TARGET","FINAL")
+    add("Original target already open",sourcepatch(b,target_tick=199),"WAIT_TARGET","INITIAL")
+    add("Source issued after initial observation",sourcepatch(b,issued_tick=201),"SOURCE_NOT_YET_OBSERVED","INITIAL")
+    add("Neutral source cannot bind an entry",sourcepatch(b,signal="NEUTRAL"),"SIGNAL_ACTION_MISMATCH","INITIAL")
+    add("Unavailable original source remains unavailable",sourcepatch(b,signal="UNAVAILABLE"),"WAIT_SOURCE","INITIAL")
+    changed=handoff73_seal({**{k:v for k,v in b["final"]["source"].items() if k!="digest"},"signal":"EXIT"})
+    add("Changed exact source under original target",patch(b,"final",source=changed),"SOURCE_CHANGED","FINAL")
+    add("Tampered source digest",patch(b,"final",source={**b["final"]["source"],"digest":"f"*64}),"INVALID_SOURCE","FINAL")
+    different=handoff73_seal({**{k:v for k,v in b["final"]["source"].items() if k!="digest"},"target_id":"SIM-T04"})
+    add("Different target cannot replace original",patch(b,"final",source=different),"SOURCE_SCOPE_MISMATCH","FINAL")
+    add("Newer claim makes earlier flat head historical",patch(b,"final",store=pending),"HEAD_CONFIRMED_HISTORICAL","FINAL")
+    add("Latest unresolved head cannot replace earlier review",patch(b,"final",store=pending,proof=pending["events"][-1]),"HEAD_CHANGED","FINAL")
+    add("Late fee makes earlier owned head historical",patch(o,"final",store=late),"HEAD_CONFIRMED_HISTORICAL","FINAL")
+    add("Even newer reverified ownership requires new review",patch(o,"final",store=reverified,proof=reverified["events"][-1]),"HEAD_CHANGED","FINAL")
+    add("Prior empty head cannot stand in for resolved ownership",patch(o,"final",store=flat),"HEAD_HISTORY_BEHIND","FINAL")
+    corrupt=recovery60_copy(owned);corrupt["events"][0]["payload"]["case"]["observed"]="999"
+    add("Corrupted prior event invalidates entire final head",patch(o,"final",store=corrupt),"HEAD_INVALID_HISTORY","FINAL")
+    conflict=recovery60_copy(owned["events"][-1]);body={k:v for k,v in conflict.items() if k!="digest"};body["payload"]["observation_digest"]="f"*64
+    add("Conflicting final event identity",patch(o,"final",proof=handoff73_seal(body)),"HEAD_EVENT_ID_CONFLICT","FINAL")
+    add("Prior resolved intent ID cannot be reused",reqpatch(o,intent_id="SIM-I01"),"INTENT_ID_ALREADY_USED","INITIAL")
+    add("Prior resolved review ID cannot be reused",reqpatch(o,review_id="SIM-R01"),"REVIEW_ID_ALREADY_USED","INITIAL")
+    add("Prior resolved target cannot be reused",sourcepatch(o,target_id="SIM-T01"),"TARGET_ALREADY_USED","INITIAL")
+    add("Tampered request digest",patch(b,"request",digest="f"*64),"INVALID_REQUEST_IDENTITY","REQUEST")
+    add("Actual-looking account identity rejected",reqpatch(b,account="paper-account"),"INVALID_REQUEST_IDENTITY","REQUEST")
+    add("Broker payload field cannot enter contract",reqpatch(b,order_id="SIM-B01"),"INVALID_REQUEST_IDENTITY","REQUEST")
+    add("Swing BTC scope rejected",reqpatch(b,asset="BTC/USD"),"SCOPE_MISMATCH","REQUEST")
+    add("Macro ETH scope rejected",reqpatch(b,sleeve="Macro BTC"),"SCOPE_MISMATCH","REQUEST")
+    add("Cross-sleeve head cannot substitute for Swing",patch(b,"final",store=macro_flat,proof=macro_flat["events"][-1]),"HEAD_SCOPE_MISMATCH","FINAL")
+    add("Incorrect expected head revision",reqpatch(b,head_revision=2),"HEAD_CHANGED","INITIAL")
+    add("Initial recheck of unrelated source digest",reqpatch(b,source_digest="a"*64),"SOURCE_CHANGED","INITIAL")
+    return samples
+
+
+def handoff73_run():
+    rows=[]
+    for x in handoff73_cases():
+        actual=handoff73_review(x["fixture"])
+        rows.append({**x,"actual":actual,"passed":{k:actual[k] for k in x["expected"]}==x["expected"]})
+    return rows
+
+
+def show_preclaim_handoff73():
+    with st.expander("Step 73 · Two-observation strategy handoff (SYNTHETIC ONLY · NO ORDERS)",expanded=True):
+        st.caption("Fixed invented original targets, review identities, independent reads and Step 70 recovery heads. "
+            "The final review rechecks the exact same request after context, control and ownership changes. No actual account, broker order payload or database record enters these tests.")
+        try:rows=handoff73_run()
+        except (ValueError,TypeError,KeyError,AttributeError,DecimalException):
+            st.error("Synthetic handoff rehearsal unavailable. Actual strategy execution remains disabled.");return
+        passed=sum(x["passed"] for x in rows)
+        reviews=sum(x["actual"]["stage"]=="REVIEW ONLY" for x in rows)
+        final_blocks=sum(x["actual"]["stage"]=="FINAL" for x in rows)
+        a,b,c,d=st.columns(4)
+        card(a,"Handoff scenario checks",f"{passed} / {len(rows)}",GREEN if passed==len(rows) else RED,"Independent expected outcomes")
+        card(b,"Fictional review-only handoffs",str(reviews),BLUE,"No claims, reservations or quantity authority")
+        card(c,"Final recheck blocks",str(final_blocks),PURPLE,"Earlier positive review is insufficient")
+        card(d,"Actual strategy execution","DISABLED",RED,"No actual order or strategy intent route")
+        if passed==len(rows):st.success("All fictional request, initial evidence and final independent recheck outcomes match expectations.")
+        else:st.error("At least one fictional handoff scenario differs from its expected outcome.")
+        analytics_table([{"Scenario":x["name"],"Initial review":x["actual"]["initial"],"Final review":x["actual"]["final"],
+            "Result":x["actual"]["code"],"Stopped at":x["actual"]["stage"],"Fictional owned qty":x["actual"]["fictional_owned"],
+            "Test":"PASS" if x["passed"] else "FAIL"} for x in rows])
+        selected=st.selectbox("Inspect synthetic handoff evidence",[x["name"] for x in rows],key="handoff73_case")
+        x=next((x for x in rows if x["name"]==selected),rows[0]);f=x["fixture"];req=f["request"];r=x["actual"]
+        st.markdown("**Original bound fictional request · not a broker order**")
+        analytics_table([{"Account":req.get("account"),"Sleeve":req.get("sleeve"),"Asset":req.get("asset"),
+            "Action":req.get("action"),"Original target":req.get("target_id"),"Review ID":req.get("review_id"),
+            "Candidate identity":req.get("intent_id"),"Expected head revision":req.get("head_revision"),"Expected head digest":req.get("head_digest"),
+            "Original source digest":req.get("source_digest")}])
+        st.markdown("**Independent invented observations**")
+        compare=[]
+        for label,ob in (("Initial",f["initial"]),("Final",f["final"])):
+            if not isinstance(ob,dict):
+                compare.append({"Observation":label,"Read ID":None,"Tick":None,"Readback":None});continue
+            rb=fee70_readback(ob.get("store"),ob.get("proof"))
+            source=ob.get("source") or {}
+            compare.append({"Observation":label,"Read ID":ob.get("read_id"),"Tick":ob.get("read_tick"),
+                "Source target":source.get("target_id"),"Signal":source.get("signal"),"Target tick":source.get("target_tick"),
+                "Control revisions":"/".join(str(c.get("revision")) for c in ob["controls"]),"Account context":ob["account_verified"],
+                "Flags OFF":ob["flags_off"],"Pending":ob["pending"],"Head revision":rb["revision"],"Readback":rb["readback"],
+                "Fictional phase":rb["phase"],"Unresolved intent":rb["active"]})
+        analytics_table(compare)
+        if r["stage"]=="REVIEW ONLY":st.info("Both invented observations support the same review-only result. No actual quantity, claim or order is authorized.")
+        else:st.warning("Handoff withheld: "+r["code"]+". A previous positive result cannot bypass the final check.")
+        st.caption("Invented tick freshness bounds are test fixtures, not market timing or risk rules. Step 24 entry-only policy remains unchanged; a hypothetical exit review is not an exit order. "
+            "The contract has no actual account binding, dispatch token, reservation mutation, fee allocation, scheduler or execution authority.")
+
+
 # Phase 11 Step 41 — deterministic, synthetic-only position lifecycle.
 LIFE41_STATE="_alpaca_lifecycle_rehearsal"
 LIFE41_VERSION="STEP41_SYNTHETIC_LIFECYCLE_V1"
@@ -16794,6 +17148,7 @@ def show_snapshot(snapshot, credentials=None):
         show_execution_recovery70()
         show_execution_recovery71(credentials)
         show_execution_safety72(credentials)
+        show_preclaim_handoff73()
         show_strategy_scanner(credentials)
         show_strategy_backtest(credentials)
         show_adaptive_research(credentials)
