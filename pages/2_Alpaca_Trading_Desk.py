@@ -328,6 +328,7 @@ def clear_desk():
     st.session_state.pop(SAFETY79_STATE, None)
     st.session_state.pop(INVENTORY81_STATE, None)
     st.session_state.pop(SAFETY82_STATE, None)
+    st.session_state.pop(RESERVE84_STATE, None)
     st.session_state.pop(COMPAT67_STATE, None)
     st.session_state.pop(LIFE41_STATE, None)
     st.session_state.pop(REPLAY42_STATE, None)
@@ -17636,6 +17637,378 @@ def show_synthetic_reservation83():
             "Only the fixture cash-only exit fee mode is modeled; no future real fee, fill, price, proceeds, release, order or scheduler is implemented.")
 
 
+# Phase 11 Step 84 — fixed durable synthetic reservation registry.
+# No real price, owned quantity, capital, claim, reservation, release or order.
+RESERVE84_STATE="_alpaca_reservation84"
+RESERVE84_VERSION="STEP84_DURABLE_SYNTHETIC_RESERVATION_V1"
+RESERVE84_LABELS={
+    "SIM-H01":"Three distinct entries share fictional cash and capital limits",
+    "SIM-H02":"Named-lot exits; cumulative capacity and asset isolation",
+    "SIM-H03":"Cash exhaustion rejects larger competing entry",
+    "SIM-H04":"Combined Swing sleeve capacity blocks another entry",
+    "SIM-H05":"Combined strategy capital ceiling blocks a third entry",
+}
+
+
+class Reserve84Blocked(ValueError):
+    pass
+
+
+def reserve84_parent():
+    parent,_,histories,_=inventory81_expected()
+    return dict(parent_digest=recovery60_digest(parent),
+        heads=[dict(history_id=h,revision=len(es),digest=es[-1]["digest"]) for h,es in histories.items()])
+
+
+def reserve84_parent_readback(receipt):
+    if not isinstance(receipt,dict) or receipt.get("version")!=INVENTORY81_VERSION:
+        raise Reserve84Blocked("Step 81 receipt unavailable")
+    manifest=dict(parent_digest=receipt["parent_digest"],
+        heads=[dict(history_id=x["history_id"],revision=x["revision"],digest=x["digest"]) for x in receipt["heads"]])
+    if recovery60_digest(manifest)!=recovery60_digest(reserve84_parent()):
+        raise Reserve84Blocked("Step 81 exact historical manifest mismatch")
+    return recovery60_digest(manifest)
+
+
+def reserve84_fixture():
+    """Fixed server-owned reservation rehearsal specification. Each history
+    starts from its own exact invented context; no actual account data enters."""
+    cases={x["name"]:x for x in inventory80_cases()}
+    flat=cases["All three independently verified empty scopes"]
+    partial=cases["Explicit partial exit consumes two named lots, no FIFO inference"]
+    def context(c,cash="750"):return reserve83_fixture_context(c["fixture"],c["prior"],cash=cash)
+    contexts={"SIM-H01":context(flat),"SIM-H02":context(partial),"SIM-H03":context(flat,"400"),
+        "SIM-H04":context(flat),"SIM-H05":context(flat,"1000")}
+    parent=reserve84_parent();pd=recovery60_digest(parent)
+    genesis={h:reserve83_genesis(recovery60_digest(c),c["account"]) for h,c in contexts.items()}
+    # The two identical flat contexts are deliberately independent alternatives;
+    # the database history namespace separates all identities.
+    specs={};histories={h:[] for h in contexts};plan=[];requests={}
+    for h,c in contexts.items():
+        r=inventory80_review(c["ledger"],c["prior"])
+        if r["status"]!="VERIFIED_FIXTURE":raise Reserve84Blocked("Fixed sizing context not verified")
+        specs[h]=dict(context_digest=recovery60_digest(c),scope_rows=r["scopes"],lots=r["lots"])
+    def req(h,asset,side,amount,n,*,target=None,review=None,links=(),history=None,**patch):
+        c=contexts[h];old=histories[h] if history is None else history
+        r=reserve83_fixture_request(c,old,asset,side,amount,n,target=target,review=review,allocations=links)
+        return reserve83_reseal(r,**patch) if patch else r
+    def buy(h,asset,b,n,**kw):return req(h,asset,"ENTRY",b,n,**kw)
+    def sell(h,asset,q,n,links=(),**kw):return req(h,asset,"EXIT",q,n,links=links,**kw)
+    def check(i,label,h,r,expected,*,op="TRY",parent_digest=None,allow=True):
+        if i in requests:raise Reserve84Blocked("Duplicate fixture check")
+        requests[i]=r
+        plan.append(dict(check_id=i,label=label,history=h,op=op,parent_digest=pd if parent_digest is None else parent_digest,
+            request_key=i,expected=expected,allow=allow))
+    expected_rows={}
+    def accepted(i,label,h,r,qty,debit,total,links=()):
+        check(i,label,h,r,"RECORDED")
+        proof=reserve83_fixture_proof(contexts[h],histories[h])
+        result=reserve83_review(contexts[h],histories[h],proof,r,contexts[h]["tick"]+1)
+        # Independent expected quantities are specified here, not taken from
+        # the evaluator. Verify the full projection again on database readback.
+        actual=reserve83_result(result)
+        if (actual["code"],actual["qty"],actual["debit"],actual["total"],actual["links"])!=("RESERVED_FIXTURE",qty,debit,total,tuple(links)):
+            raise Reserve84Blocked("Fixed Step84 candidate differs from expected Step83 result")
+        if result["new_actual_orders"] or result["new_actual_claims"] or result["new_actual_reservations"]:
+            raise Reserve84Blocked("Unexpected actual authority")
+        histories[h].append(r)
+        expected_rows.setdefault(h,[]).append(dict(qty=qty,debit=debit,total=total,links=[list(x) for x in links]))
+        return r
+    def probe(i,label,h,r,expected):check(i,label,h,r,expected,op="PROBE",allow=False)
+    h="SIM-H01"
+    a=accepted("first","Append first ETH reservation with rounded fictional cash debit",h,buy(h,"ETH/USD","250",1),"1.23","248.46","248.46")
+    check("retry","Exact first request retry is idempotent",h,a,"ALREADY_RECORDED",allow=False)
+    probe("first_head","Read first exact reservation head",h,a,"CONFIRMED_HEAD")
+    check("id_conflict","Changed amount under identical reservation identity",h,reserve83_reseal(a,amount="200"),"RESERVATION_ID_CONFLICT",allow=False)
+    b=buy(h,"DIS","250",2,target="SIM-T01")
+    check("stale_revision","Reject competing stale registry revision",h,buy(h,"DIS","250",2,history=[]),"STALE_REGISTRY_HEAD",allow=False)
+    check("stale_digest","Reject incorrect expected registry head",h,reserve83_reseal(b,expected_head="f"*64),"STALE_REGISTRY_HEAD",allow=False)
+    check("parent","Reject unrelated Step 81 historical manifest",h,b,"PARENT_MANIFEST_MISMATCH",parent_digest="f"*64,allow=False)
+    check("nonfixture","Reject changed request at otherwise current CAS",h,reserve83_reseal(b,amount="249"),"FIXTURE_NOT_ALLOWED",allow=False)
+    check("review_unique","Database unique review ID across assets",h,buy(h,"DIS","101",8,review="SIM-R01"),"REVIEW_ID_ALREADY_USED")
+    check("target_unique","Database unique target identity within scope",h,buy(h,"ETH/USD","50",8,target="SIM-T01"),"TARGET_ALREADY_USED")
+    check("asset_unique","Database unique unresolved reservation per asset",h,buy(h,"ETH/USD","50",8),"ASSET_ALREADY_RESERVED")
+    probe("first_unchanged","Rejected attempts leave first reservation exact head",h,a,"CONFIRMED_HEAD")
+    b=accepted("second","Distinct scope shares cash and may reuse target label",h,b,"2","202","450.46")
+    probe("first_old","First reservation becomes historical, not a release",h,a,"CONFIRMED_HISTORICAL")
+    probe("second_head","Read second reservation as exact head",h,b,"CONFIRMED_HEAD")
+    d=accepted("third","Third scope fits exact shared capital ceiling",h,buy(h,"BTC/USD","250",3,target="SIM-T01"),"0.0123","248.46","698.92")
+    probe("third_head","Read third reservation as exact head",h,d,"CONFIRMED_HEAD")
+    check("historic_retry","Historical retry cannot add a new reservation",h,a,"ALREADY_RECORDED",allow=False)
+    probe("missing","Probe absent reservation identity",h,reserve83_reseal(d,reservation_id="SIM-Z99"),"NOT_RECORDED")
+    probe("identity_probe","Probe changed payload under exact reservation identity",h,reserve83_reseal(d,amount="200"),"IDENTITY_CONFLICT")
+    h="SIM-H02"
+    check("owned_excess","Reject fictional exit larger than verified owned quantity",h,sell(h,"ETH/USD","1",8,(("SIM-F01","1"),)),"OWNED_QUANTITY_EXCEEDED")
+    check("lot_excess","Reject named-lot overconsumption despite matched aggregate",h,sell(h,"ETH/USD","0.5",8,(("SIM-F01","0.3"),("SIM-F02","0.2"))),"LOT_QUANTITY_EXCEEDED")
+    check("lot_total","Reject incomplete explicit allocation total",h,sell(h,"ETH/USD","0.5",8,(("SIM-F02","0.4"),)),"LOT_TOTAL_MISMATCH")
+    check("lot_scope","Reject allocation to a different asset lot",h,sell(h,"ETH/USD","0.5",8,(("SIM-F03","0.5"),)),"LOT_NOT_IN_SCOPE")
+    check("lot_duplicate","Reject reused named lot in the same request",h,sell(h,"ETH/USD","0.5",8,(("SIM-F02","0.25"),("SIM-F02","0.25"))),"DUPLICATE_LOT_LINK")
+    check("unassigned","Reject exit against unassigned opening BTC",h,sell(h,"BTC/USD","0.01",8),"UNASSIGNED_INVENTORY")
+    a=accepted("exit_first","Reserve exit across two explicit named fictional lots",h,sell(h,"ETH/USD","0.5",1,(("SIM-F01","0.25"),("SIM-F02","0.25"))),
+        "0.5","0","0",(("SIM-F01","0.25","0.046"),("SIM-F02","0.25","0.444")))
+    probe("exit_head","Read exact first lot reservation head",h,a,"CONFIRMED_HEAD")
+    check("reserved_owned_capacity","Prior reserved units reduce remaining scope capacity",h,sell(h,"ETH/USD","0.5",8,(("SIM-F02","0.5"),)),"OWNED_QUANTITY_EXCEEDED")
+    check("reserved_lot_capacity","Prior reservation debits only the exact named lot",h,sell(h,"ETH/USD","0.1",8,(("SIM-F01","0.1"),)),"LOT_QUANTITY_EXCEEDED")
+    check("exit_asset_unique","Database unique asset blocks another exit even when lots fit",h,sell(h,"ETH/USD","0.2",8,(("SIM-F02","0.2"),)),"ASSET_ALREADY_RESERVED")
+    b=accepted("exit_second","Reserve distinct equity exit without crediting proceeds",h,sell(h,"DIS","3",2,(("SIM-F03","3"),)),
+        "3","0","0",(("SIM-F03","3","0"),))
+    probe("exit_old","First lot reservation remains historical and unresolved",h,a,"CONFIRMED_HISTORICAL")
+    probe("exit_second_head","Distinct equity reservation exact head",h,b,"CONFIRMED_HEAD")
+    h="SIM-H03"
+    a=accepted("cash_first","Low cash history: reserve first ETH cash debit",h,buy(h,"ETH/USD","250",1),"1.23","248.46","248.46")
+    check("cash_reject","Database sum of reserved cash rejects larger second scope",h,buy(h,"DIS","250",8),"CASH_CAPACITY_EXCEEDED")
+    b=accepted("cash_smaller","Smaller equity debit fits residual cash",h,buy(h,"DIS","101",2),"1","101","349.46")
+    check("cash_third","Residual cash cannot fund third distinct scope",h,buy(h,"BTC/USD","100",8),"CASH_CAPACITY_EXCEEDED")
+    probe("cash_head","Rejected cash attempts leave smaller reservation head unchanged",h,b,"CONFIRMED_HEAD")
+    h="SIM-H04"
+    a=accepted("sleeve_first","Swing cap history: reserve first large ETH debit",h,buy(h,"ETH/USD","400",1),"1.98","399.96","399.96")
+    check("sleeve_reject","Shared Swing cap rejects another individually affordable entry",h,buy(h,"DIS","250",8),"SLEEVE_CAPACITY_EXCEEDED")
+    b=accepted("sleeve_distinct","Macro sleeve still fits shared cash and portfolio ceiling",h,buy(h,"BTC/USD","250",2),"0.0123","248.46","648.42")
+    check("sleeve_reject_again","Even smallest equity entry exceeds residual Swing capacity",h,buy(h,"DIS","101",8),"SLEEVE_CAPACITY_EXCEEDED")
+    probe("sleeve_head","Rejected sleeve attempt leaves exact head unchanged",h,b,"CONFIRMED_HEAD")
+    h="SIM-H05"
+    a=accepted("portfolio_first","Portfolio history: reserve ETH cash debit",h,buy(h,"ETH/USD","300",1),"1.48","298.96","298.96")
+    b=accepted("portfolio_second","Reserve equity without exceeding individual sleeve",h,buy(h,"DIS","200",2),"1","101","399.96")
+    check("portfolio_reject","Combined capital ceiling rejects third entry despite cash and sleeve capacity",h,buy(h,"BTC/USD","400",8),"PORTFOLIO_CAPACITY_EXCEEDED")
+    d=accepted("portfolio_smaller","Smaller Macro entry fits combined capacity",h,buy(h,"BTC/USD","250",3),"0.0123","248.46","648.42")
+    probe("portfolio_head","Read exact final portfolio reservation head",h,d,"CONFIRMED_HEAD")
+    for h,es in histories.items():probe("final_"+h[-2:],"Independent final registry head "+h,h,es[-1],"CONFIRMED_HEAD")
+    return dict(parent_manifest=parent,parent_digest=pd,parent_checks=inventory81_expected_checks(),
+        contexts=contexts,specs=specs,genesis=genesis,histories=histories,requests=requests,plan=plan,expected_rows=expected_rows)
+
+
+# Counts are independently asserted in SQL and validation, not inferred from a receipt.
+RESERVE84_CHECK_COUNT=54
+RESERVE84_CONTEXT_COUNT=5
+RESERVE84_EVENT_COUNT=12
+
+
+def reserve84_expected_checks(f=None):
+    f=reserve84_fixture() if f is None else f
+    return [dict(check_id=p["check_id"],result=p["expected"]) for p in f["plan"]]
+
+
+def reserve84_validate(raw,ref):
+    """Reconstruct every saved fictional request from exactly retained source
+    context. Independently compare the DB-calculated sizing and lot allocations
+    with Step83, not merely with a success receipt."""
+    if (not isinstance(ref,str) or not JOURNAL_REF.fullmatch(ref) or not isinstance(raw,dict)
+        or set(raw)!={"account_ref","server_now","receipt","contexts","events"} or raw["account_ref"]!=ref):
+        raise Reserve84Blocked("Invalid reservation account scope")
+    now=utc_stamp(raw["server_now"]);receipt=raw["receipt"];contexts=raw["contexts"];events=raw["events"]
+    if now is None or not isinstance(contexts,list) or len(contexts)>RESERVE84_CONTEXT_COUNT or not isinstance(events,list) or len(events)>RESERVE84_EVENT_COUNT:
+        raise Reserve84Blocked("Invalid synthetic reservation history bound")
+    if receipt is None:
+        if contexts or events:raise Reserve84Blocked("Reservation history exists without immutable receipt")
+        return None
+    f=reserve84_fixture();checks=reserve84_expected_checks(f)
+    if (not isinstance(receipt,dict) or set(receipt)!={"version","inventory_recorded_at","parent_digest","recorded_at","checks","heads"}
+        or receipt["version"]!=RESERVE84_VERSION or len(checks)!=RESERVE84_CHECK_COUNT or receipt["checks"]!=checks
+        or receipt["parent_digest"]!=f["parent_digest"] or len(contexts)!=RESERVE84_CONTEXT_COUNT or len(events)!=RESERVE84_EVENT_COUNT):
+        raise Reserve84Blocked("Synthetic reservation receipt differs from fixed suite")
+    parent=utc_stamp(receipt["inventory_recorded_at"]);recorded=utc_stamp(receipt["recorded_at"])
+    if parent is None or recorded is None or not parent<=recorded<=now:raise Reserve84Blocked("Invalid reservation receipt chronology")
+    expected_heads=[dict(history_id=h,revision=len(es),digest=es[-1]["digest"]) for h,es in f["histories"].items()]
+    if receipt["heads"]!=expected_heads or any(type(h["revision"]) is not int for h in receipt["heads"]):
+        raise Reserve84Blocked("Reservation receipt head manifest differs")
+    offsets=0;heads=[];saved_contexts=[];saved_rows=[];last_capture=parent;last_event=None
+    for n,(h,expected) in enumerate(f["histories"].items()):
+        c=contexts[n];context=f["contexts"][h];cd=f["specs"][h]["context_digest"]
+        if (not isinstance(c,dict) or set(c)!={"history_id","parent_digest","context_digest","context","captured_at"}
+            or c["history_id"]!=h or c["parent_digest"]!=f["parent_digest"] or c["context_digest"]!=cd
+            or recovery60_digest(c["context"])!=cd):raise Reserve84Blocked("Stored fictional sizing context changed")
+        stamp=utc_stamp(c["captured_at"])
+        if stamp is None or not last_capture<=stamp<=recorded:raise Reserve84Blocked("Invalid sizing context chronology")
+        last_capture=stamp;saved_contexts.append({**c,"captured_at":stamp})
+        prior=[];projections=[];group=[]
+        for i,request in enumerate(expected,1):
+            row=events[offsets];offsets+=1
+            fields=dict(history_id=h,revision=i,reservation_id=request["reservation_id"],request_digest=request["digest"],
+                context_digest=cd,parent_digest=f["parent_digest"],review_id=request["review_id"],target_id=request["target_id"],
+                sleeve=request["sleeve"],asset=request["asset"],side=request["side"])
+            if (not isinstance(row,dict) or set(row)!=set(fields)|{"request","projection","captured_at"} or type(row["revision"]) is not int
+                or any(row[k]!=v for k,v in fields.items()) or recovery60_digest(row["request"])!=recovery60_digest(request)):
+                raise Reserve84Blocked("Stored fictional reservation identity changed")
+            at=utc_stamp(row["captured_at"])
+            if at is None or not stamp<=at<=recorded or last_event is not None and at<last_event:
+                raise Reserve84Blocked("Invalid reservation event chronology")
+            proof=reserve83_fixture_proof(c["context"],prior)
+            result=reserve83_review(c["context"],prior,proof,row["request"],c["context"]["tick"]+1)
+            p=result["proposal"];spec=f["expected_rows"][h][i-1]
+            if (result["code"]!="RESERVED_FIXTURE" or result["head"]!=row["request_digest"] or result["revision"]!=i
+                or p is None or recovery60_digest(row["projection"])!=recovery60_digest(p)
+                or (p["qty"],p["cash_debit"],p["cash_reserved"],[[a["lot"],a["qty"],a["after"]] for a in p["lot_links"]])!=
+                    (spec["qty"],spec["debit"],spec["total"],spec["links"])
+                or result["actual_authority"]!="DISABLED" or result["new_actual_claims"] or result["new_actual_reservations"] or result["new_actual_orders"]):
+                raise Reserve84Blocked("Database-calculated reservation differs from independent Step83 replay")
+            prior.append(row["request"]);projections.append(p)
+            item={**row,"captured_at":at,"readback":"CONFIRMED_HEAD" if i==len(expected) else "CONFIRMED_HISTORICAL"}
+            group.append(item);saved_rows.append(item);last_event=at
+        p=projections[-1]
+        heads.append(dict(history_id=h,label=RESERVE84_LABELS[h],revision=len(group),head=group[-1]["request_digest"],
+            fixture_tick=context["tick"],reserved_cash=p["cash_reserved"],unreserved_cash=p["cash_unreserved"],
+            entries=sum(r["side"]=="ENTRY" for r in group),exits=sum(r["side"]=="EXIT" for r in group),
+            named_lot_links=sum(len(p["lot_links"]) for p in projections),authority="DISABLED"))
+    return dict(version=RESERVE84_VERSION,inventory_recorded_at=parent,parent_digest=f["parent_digest"],recorded_at=recorded,
+        checks=checks,heads=heads,contexts=saved_contexts,events=saved_rows)
+
+
+class StrategyReserve84DB:
+    def __init__(self):
+        from strategy_shadow_core import Ledger
+        cfg=Ledger(journal_secret("SUPABASE_URL"),journal_secret("STRATEGY_SHADOW_SUPABASE_KEY") or journal_secret("SUPABASE_KEY"))
+        self.base=cfg.base+"rpc/";self.headers=cfg.headers
+
+    def _rpc(self,name,body):
+        if name not in ("strategy_reserve84_read","strategy_reserve84_rehearse"):raise ValueError("Unknown reservation rehearsal RPC")
+        try:
+            url=self.base+name;req=Request(url,headers=self.headers,method="POST",data=json.dumps(body,allow_nan=False,separators=(",",":")).encode())
+            with build_opener(NoRedirect()).open(req,timeout=15) as response:
+                if response.geturl()!=url:raise ValueError("Unexpected reservation rehearsal RPC URL")
+                raw=response.read(MAX_RESPONSE_BYTES+1)
+            if len(raw)>MAX_RESPONSE_BYTES:raise ValueError("Oversized synthetic reservation response")
+            value=json.loads(raw)
+            if not isinstance(value,dict):raise ValueError("Invalid synthetic reservation RPC result")
+            return value
+        except Exception:raise RuntimeError("Synthetic reservation outcome unavailable or unconfirmed. Reload; no broker order sent.") from None
+
+    def read(self,ref):
+        if not isinstance(ref,str) or not JOURNAL_REF.fullmatch(ref):raise Reserve84Blocked("Invalid account scope")
+        return reserve84_validate(self._rpc("strategy_reserve84_read",dict(p_account_ref=ref)),ref)
+
+    def rehearse(self,ref,inventory,revisions,finished):
+        now=datetime.now(timezone.utc)
+        if (not isinstance(ref,str) or not JOURNAL_REF.fullmatch(ref) or not baseline61_revisions(revisions)
+            or not isinstance(inventory,datetime) or inventory.tzinfo is None or not isinstance(finished,datetime)
+            or finished.tzinfo is None or not inventory<=finished<=now or now-finished>=timedelta(seconds=120)):
+            raise Reserve84Blocked("Synthetic reservation context expired or invalid")
+        c,g,s=revisions
+        r=self._rpc("strategy_reserve84_rehearse",dict(p_account_ref=ref,p_inventory_recorded_at=inventory.isoformat(),
+            p_control_revision=c,p_gateway_revision=g,p_supervised_revision=s,p_read_finished=finished.isoformat()))
+        if set(r)!={"code"} or r["code"] not in ("RECORDED","ALREADY_RECORDED","BLOCKED_CONTROLS","INVENTORY_REQUIRED","EXPIRED","INCONSISTENT"):
+            raise RuntimeError("Synthetic reservation rehearsal response unconfirmed")
+        return r["code"]
+
+
+def reserve84_load(credentials,db=None):
+    if not journal_access(credentials):raise Reserve84Blocked("Unlock the desk first")
+    h=inventory81_load(credentials);db=db if db is not None else StrategyReserve84DB()
+    r=h["saved"];inventory=r["recorded_at"] if r else None;pd=reserve84_parent_readback(r) if r else None
+    saved=db.read(h["ref"]);finished=datetime.now(timezone.utc)
+    if (read_paper("journal_identity",*credentials)!=h["ref"] or not journal_access(credentials)
+        or account_binding(credentials)!=h["binding"] or not risk_snapshot_fresh(h["started"],finished,finished)):
+        raise Reserve84Blocked("Reservation rehearsal account or review expired")
+    if saved is not None and (saved["inventory_recorded_at"]!=inventory or saved["parent_digest"]!=pd):
+        raise Reserve84Blocked("Saved fictional reservations do not match independently verified Step 81 receipt")
+    eligible=bool(inventory is not None and inventory<=h["finished"] and baseline61_revisions(h["revisions"])
+        and handoff73_hash(h["inventory_fingerprint"]) and handoff73_hash(h["receipt_fingerprint"]) and fill_audit_flags_off())
+    return dict(ref=h["ref"],binding=h["binding"],started=h["started"],finished=finished,context_finished=h["finished"],
+        inventory=inventory,parent_digest=pd,inventory_fingerprint=h["inventory_fingerprint"] if eligible else None,
+        receipt_fingerprint=h["receipt_fingerprint"] if eligible else None,revisions=h["revisions"] if eligible else None,
+        saved=saved,ready=eligible and saved is None)
+
+
+def reserve84_confirm(preview,credentials,confirmed,db=None):
+    if (confirmed is not True or not isinstance(preview,dict) or preview.get("ready") is not True
+        or preview.get("saved") is not None or preview.get("binding")!=account_binding(credentials)
+        or not journal_access(credentials) or not fill_audit_flags_off()
+        or not risk_snapshot_fresh(preview.get("started"),preview.get("finished"),datetime.now(timezone.utc))):
+        raise Reserve84Blocked("Load and explicitly confirm a fresh eligible synthetic reservation review")
+    db=db if db is not None else StrategyReserve84DB();fresh=reserve84_load(credentials,db)
+    if (any(fresh[k]!=preview[k] for k in ("ref","binding","inventory","parent_digest","inventory_fingerprint","receipt_fingerprint","revisions"))
+        or fresh["inventory_fingerprint"] is None or not journal_access(credentials) or not fill_audit_flags_off()):
+        raise Reserve84Blocked("Account evidence, exact parent, controls or access changed. Reload; no rehearsal recorded.")
+    if fresh["saved"] is not None:return {**fresh,"ready":False,"capture_code":"ALREADY_RECORDED"}
+    if not fresh["ready"] or not risk_snapshot_fresh(fresh["started"],fresh["finished"],datetime.now(timezone.utc)):
+        raise Reserve84Blocked("Synthetic reservation review expired")
+    code=db.rehearse(fresh["ref"],fresh["inventory"],fresh["revisions"],fresh["context_finished"])
+    if code not in ("RECORDED","ALREADY_RECORDED"):
+        raise Reserve84Blocked("Database blocked synthetic reservation rehearsal: "+code+". Reload.")
+    saved=db.read(fresh["ref"])
+    if (saved is None or saved["inventory_recorded_at"]!=fresh["inventory"] or saved["parent_digest"]!=fresh["parent_digest"]
+        or (code=="RECORDED" and saved["recorded_at"]<fresh["context_finished"])
+        or read_paper("journal_identity",*credentials)!=fresh["ref"] or not journal_access(credentials)
+        or account_binding(credentials)!=fresh["binding"]):
+        raise RuntimeError("Synthetic reservation readback unconfirmed. Reload; do not assume success or retry blindly.")
+    return {**fresh,"saved":saved,"ready":False,"capture_code":code}
+
+
+def show_durable_reserve84(credentials):
+    with st.expander("Step 84 · Durable synthetic reservation registry (SYNTHETIC ONLY · NO ORDERS)",expanded=True):
+        st.caption("One fixed append-only database suite bound to the exact Step 81 historical inventory receipt. "
+            "Under a locked account transaction, SQL computes fictional capacity and named-lot debits; independent Step 83 replay verifies stored results. "
+            "No actual claim, ownership, quantity, reservation, release or order.")
+        if st.button("Load / refresh durable synthetic reservation registry",key="reserve84_load",use_container_width=True):
+            st.session_state.pop(RESERVE84_STATE,None)
+            try:
+                with st.spinner("Reverifying Step 81 receipt and reading synthetic reservation histories…"):
+                    st.session_state[RESERVE84_STATE]=reserve84_load(credentials)
+            except Exception:st.error("Synthetic reservation review unavailable or inconsistent. Verify Step 84 SQL and Step 81 receipt. No write attempted.")
+        h=st.session_state.get(RESERVE84_STATE);now=datetime.now(timezone.utc)
+        if (not isinstance(h,dict) or h.get("binding")!=account_binding(credentials) or not journal_access(credentials)
+            or not risk_snapshot_fresh(h.get("started"),h.get("finished"),now)):
+            st.session_state.pop(RESERVE84_STATE,None);st.info("Load the synthetic reservation review. No new records on refresh.");return
+        saved=h["saved"];ready=h["ready"] and fill_audit_flags_off();f=reserve84_fixture()
+        a,b,c,d=st.columns(4)
+        card(a,"Durable synthetic reservations","RECORDED" if saved else "READY TO REHEARSE" if ready else "NOT VERIFIED",
+            GREEN if saved or ready else AMBER,"Independent exact history replay" if saved else "Explicit one-time confirmation")
+        card(b,"Database reservation checks",f"{RESERVE84_CHECK_COUNT} / {RESERVE84_CHECK_COUNT}" if saved else "—",
+            GREEN if saved else GRAY,"Immutable receipt independently verified" if saved else "No saved results inferred")
+        card(c,"Independent fictional histories",str(RESERVE84_CONTEXT_COUNT) if saved else "—",BLUE if saved else GRAY,
+            f"{RESERVE84_EVENT_COUNT} reservations · {RESERVE84_CONTEXT_COUNT} source contexts" if saved else "No saved histories inferred")
+        card(d,"Actual strategy execution","DISABLED",RED,"No actual sized quantity, reservation or orders")
+        if h.get("capture_code") in ("RECORDED","ALREADY_RECORDED"):
+            st.success("Fixed synthetic reservation suite independently read back. No actual action, intent, inventory or reservation changed.")
+        st.caption(f"Latest read {history27_display_time(h['started'],True)} – {history27_display_time(h['finished'],True)} · five-minute expiry.")
+        if saved:
+            st.caption(f"Permanent rehearsal receipt recorded {history27_display_time(saved['recorded_at'],True)}. Historical proof only.")
+            st.markdown("**Reconstructed fictional reservation heads · independent alternatives**")
+            analytics_table([{"History":x["history_id"],"Scenario":x["label"],"Revision":x["revision"],"Exact head":x["head"],
+                "Invented tick":x["fixture_tick"],"Entry reserves":x["entries"],"Exit reserves":x["exits"],
+                "Fictional cash reserved":x["reserved_cash"],"Fictional cash unreserved":x["unreserved_cash"],
+                "Named lot links":x["named_lot_links"],"Actual authority":x["authority"]} for x in saved["heads"]])
+            st.info("All recorded reservations remain unresolved fictional markers. Historical readback is not release or execution authority. "
+                "The five alternative contexts are never combined; reserved sale units credit no proceeds.")
+            name=st.selectbox("Inspect independently reconstructed reservation history",[x["history_id"] for x in saved["heads"]],key="reserve84_history")
+            group=[x for x in saved["events"] if x["history_id"]==name]
+            st.markdown("**Exact fictional reservation events and computed debits**")
+            analytics_table([{"Revision":x["revision"],"Reservation":x["reservation_id"],"Review":x["review_id"],"Target":x["target_id"],
+                "Sleeve":x["sleeve"],"Asset":x["asset"],"Action":x["side"],"Proposed fictional units":x["projection"]["qty"],
+                "Fictional notional":x["projection"]["notional"],"Fictional cash debit":x["projection"]["cash_debit"],
+                "Total fictional cash reserved":x["projection"]["cash_reserved"],"Readback":x["readback"],
+                "Actual authority":"DISABLED"} for x in group])
+            links=[{"Reservation":x["reservation_id"],"Asset":x["asset"],"Acquisition lot":a["lot"],"Before (fictional)":a["before"],
+                "Reserved units (fictional)":a["qty"],"Unreserved (fictional)":a["after"],"Actual authority":"DISABLED"}
+                for x in group for a in x["projection"]["lot_links"]]
+            if links:
+                st.markdown("**Exact named-lot reservations · no ownership change**");analytics_table(links)
+        analytics_table([{"Database check":p["label"],"Expected":p["expected"],"Saved result":saved["checks"][i]["result"] if saved else "—"}
+            for i,p in enumerate(f["plan"])])
+        if saved:
+            st.markdown("**Immutable fictional context and reservation evidence**")
+            analytics_table([{"History":x["history_id"],"Context digest":x["context_digest"],"Invented read":x["context"]["read_id"],
+                "Invented tick":x["context"]["tick"],"Captured (LA)":history27_display_time(x["captured_at"],True)} for x in saved["contexts"]])
+            analytics_table([{"History":x["history_id"],"Revision":x["revision"],"Reservation":x["reservation_id"],"Asset":x["asset"],
+                "Digest":x["request_digest"],"Readback":x["readback"],"Recorded (LA)":history27_display_time(x["captured_at"],True)} for x in saved["events"]])
+        elif ready:
+            st.warning("Permanent bounded suite. DEV and PROD may share the paper account and database; run once only.")
+            suffix=hashlib.sha256((h["ref"]+h["finished"].isoformat()+h["inventory_fingerprint"]).encode()).hexdigest()
+            confirmed=st.checkbox("I confirm recording the fixed SYNTHETIC reservation rehearsal only.",key="reserve84_confirm_"+suffix)
+            if st.button("Record confirmed synthetic reservation rehearsal (no orders)",key="reserve84_record",use_container_width=True,disabled=not confirmed):
+                try:
+                    with st.spinner("Rechecking exact evidence and controls; recording and independently replaying fictional reservations…"):
+                        st.session_state[RESERVE84_STATE]=reserve84_confirm(h,credentials,confirmed)
+                except (Reserve84Blocked,Inventory81Blocked,Release78Blocked,Claim76Blocked) as exc:
+                    st.session_state.pop(RESERVE84_STATE,None);st.warning(str(exc));return
+                except Exception:
+                    st.session_state.pop(RESERVE84_STATE,None);st.error("Reservation rehearsal outcome unconfirmed. Reload to independently read it; do not blindly retry.");return
+                else:st.rerun()
+        else:st.info("A fresh verified paper-account observation, exact Step 81 receipt chain and stopped controls are required.")
+        st.caption("The fixed transaction checks compare-and-append, real database unique constraints and capacity arithmetic over its own fictional records. "
+            "A committed receipt is historical proof of this bounded rehearsal only; no live broker observations are atomic with the database. "
+            "No actual reservation, sizing policy, release, fill, scheduler or order path is implemented.")
+
+
 # Phase 11 Step 41 — deterministic, synthetic-only position lifecycle.
 LIFE41_STATE="_alpaca_lifecycle_rehearsal"
 LIFE41_VERSION="STEP41_SYNTHETIC_LIFECYCLE_V1"
@@ -20289,6 +20662,7 @@ def show_snapshot(snapshot, credentials=None):
         show_durable_inventory81(credentials)
         show_inventory_safety82(credentials)
         show_synthetic_reservation83()
+        show_durable_reserve84(credentials)
         show_strategy_scanner(credentials)
         show_strategy_backtest(credentials)
         show_adaptive_research(credentials)
@@ -20465,6 +20839,7 @@ def main():
         st.session_state.pop(SAFETY79_STATE, None)
         st.session_state.pop(INVENTORY81_STATE, None)
         st.session_state.pop(SAFETY82_STATE, None)
+        st.session_state.pop(RESERVE84_STATE, None)
         st.session_state.pop(COMPAT67_STATE, None)
         st.session_state.pop(LIFE41_STATE, None)
         st.session_state.pop(REPLAY42_STATE, None)
