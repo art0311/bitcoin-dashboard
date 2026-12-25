@@ -18009,6 +18009,604 @@ def show_durable_reserve84(credentials):
             "No actual reservation, sizing policy, release, fill, scheduler or order path is implemented.")
 
 
+# Phase 11 Step 85 — pure synthetic reservation lifecycle and controlled release.
+# Independent invented alternatives. No DB, account, provider, dispatch or scheduler.
+RESLIFE85_VERSION="STEP85_SYNTHETIC_RESERVATION_LIFECYCLE_V1"
+RESLIFE85_MAX_AGE=5
+RESLIFE85_MAX_EVENTS=12
+RESLIFE85_TERMINAL=("FILLED","CANCELED","REJECTED","EXPIRED")
+
+
+class Reslife85Blocked(ValueError):
+    pass
+
+
+def reslife85_need(ok,code):
+    if not ok:raise Reslife85Blocked(code)
+
+
+def reslife85_parent_fixtures():
+    """Rebuild the fixed Step84 specification through independent Step83 sizing.
+    Never read a persisted Step84 receipt or actual account."""
+    f=reserve84_fixture();parents={}
+    for h,history in f["histories"].items():
+        c=f["contexts"][h];prior=[];rows=[]
+        for i,r in enumerate(history):
+            result=reserve83_review(c,prior,reserve83_fixture_proof(c,prior),r,c["tick"]+1)
+            p=result["proposal"];expected=f["expected_rows"][h][i]
+            reslife85_need(result["code"]=="RESERVED_FIXTURE" and p is not None
+                and p["authority"]=="DISABLED" and result["revision"]==i+1 and result["head"]==r["digest"]
+                and (p["qty"],p["cash_debit"],p["cash_reserved"],[[a["lot"],a["qty"],a["after"]] for a in p["lot_links"]])
+                ==(expected["qty"],expected["debit"],expected["total"],expected["links"]),"INVALID_PARENT_RESERVATION")
+            rows.append(dict(request=r,projection=p));prior.append(r)
+        parents[h]=handoff73_seal(dict(version=RESLIFE85_VERSION,history_id=h,account=c["account"],
+            context_digest=recovery60_digest(c),parent_manifest=f["parent_digest"],registry_revision=len(rows),
+            registry_head=history[-1]["digest"],fixture_tick=c["tick"],cash=c["cash"],reservations=rows))
+    return parents
+
+
+def reslife85_genesis(parent):
+    return recovery60_digest(dict(version=RESLIFE85_VERSION,history_id=parent["history_id"],parent_digest=parent["digest"]))
+
+
+def reslife85_parent_valid(parent,canonical):
+    reslife85_need(isinstance(parent,dict) and parent.get("history_id") in canonical
+        and recovery60_digest(parent)==recovery60_digest(canonical[parent["history_id"]]),"PARENT_MANIFEST_MISMATCH")
+
+
+def reslife85_initial(parent):
+    return {r["request"]["reservation_id"]:dict(request=r["request"],projection=r["projection"],
+        observation=None,assessment=None,known_fills={},known_fees={},order_id=None,tainted=False,
+        released=None,release_assessment=None,terminal_status=None) for r in parent["reservations"]}
+
+
+def reslife85_fact_assess(o,marker,markers):
+    """Validate exact invented complete cumulative fills, explicit named-lot
+    debits and posted USD fees; compare an independently asserted effect.
+    No real fee, fill, price, sale proceeds or lot creation is inferred."""
+    zero=Decimal(0);r=marker["request"];p=marker["projection"];side=r["side"]
+    def blocked(code,tainted=False):
+        return dict(code=code,valid=False,terminal=False,tainted=tainted,fills={},fees={},cash=None,consumed=None,qty=None)
+    try:
+        reslife85_need(isinstance(o,dict) and set(o)=={"account","sleeve","asset","side","reservation_id","reservation_digest",
+            "order_id","read_id","tick","status","complete","fees_complete","pending","flags_off","control_revisions",
+            "fills","fees","effect"},"INVALID_OBSERVATION")
+        reslife85_need(all(o[k]==r[k] for k in ("account","sleeve","asset","side","reservation_id"))
+            and o["reservation_digest"]==r["digest"] and correlation66_token(o["order_id"],"B")
+            and correlation66_token(o["read_id"],"Q") and handoff73_tick(o["tick"]),"OBSERVATION_SCOPE_MISMATCH")
+        reslife85_need(all(type(o[k]) is bool for k in ("complete","fees_complete","pending","flags_off"))
+            and baseline61_revisions(o["control_revisions"]),"INVALID_OBSERVATION")
+        if marker["tainted"]:return blocked("CUMULATIVE_EVIDENCE_CONFLICT",True)
+        if marker["order_id"] is not None and marker["order_id"]!=o["order_id"]:return blocked("ORDER_ID_CONFLICT",True)
+        if any(m is not marker and m["order_id"]==o["order_id"] for m in markers.values()):return blocked("ORDER_ID_ALREADY_USED",True)
+        if not o["flags_off"] or o["control_revisions"]!=[4,7,3]:return blocked("CONTROLS_CHANGED")
+        if not o["complete"]:return blocked("SOURCE_INCOMPLETE")
+        if o["status"]=="UNKNOWN":return blocked("OUTCOME_UNKNOWN")
+        if not o["fees_complete"]:return blocked("FEES_INCOMPLETE")
+        reslife85_need(o["status"] in ("OPEN","PARTIAL",*RESLIFE85_TERMINAL),"INVALID_OUTCOME")
+        terminal=o["status"] in RESLIFE85_TERMINAL
+        if marker["terminal_status"] is not None and marker["terminal_status"]!=o["status"]:
+            return blocked("TERMINAL_STATUS_CONFLICT",True)
+        reslife85_need(o["pending"] is not terminal,"PENDING_STATUS_MISMATCH")
+        reslife85_need(isinstance(o["fills"],list) and len(o["fills"])<=8 and isinstance(o["fees"],list) and len(o["fees"])<=16,"INVALID_FILL_MANIFEST")
+        qty=zero;cash=zero;fills={};fees={};consumed={};caps={l["lot"]:Decimal(l["qty"]) for l in p["lot_links"]}
+        inc=Decimal(RESERVE83_RULES[r["asset"]][0])
+        for fill in o["fills"]:
+            reslife85_need(isinstance(fill,dict) and set(fill)=={"id","order_id","qty","price","lots"}
+                and correlation66_token(fill["id"],"F") and fill["order_id"]==o["order_id"]
+                and isinstance(fill["lots"],list) and len(fill["lots"])<=8,"INVALID_FILL")
+            fid=fill["id"]
+            if fid in fills:
+                if fills[fid]!=fill:return blocked("FILL_ID_CONFLICT",True)
+                continue
+            if any(m is not marker and fid in m["known_fills"] for m in markers.values()):return blocked("FILL_ID_ALREADY_USED",True)
+            q=correlation66_quantity(fill["qty"],True);price=correlation66_quantity(fill["price"],True)
+            reslife85_need(q%inc==zero,"FILL_INCREMENT_MISMATCH")
+            fills[fid]=fill;qty+=q
+            if side=="ENTRY":
+                reslife85_need(not fill["lots"],"ENTRY_LOT_DEBIT_NOT_ALLOWED")
+                cash+=q*price
+            else:
+                allocation=zero;seen=set()
+                for link in fill["lots"]:
+                    reslife85_need(isinstance(link,dict) and set(link)=={"lot","qty"} and isinstance(link["lot"],str)
+                        and link["lot"] in caps and link["lot"] not in seen,"UNRESERVED_LOT_DEBIT")
+                    lot=link["lot"];seen.add(lot);used=correlation66_quantity(link["qty"],True)
+                    reslife85_need(used%inc==zero,"LOT_INCREMENT_MISMATCH")
+                    consumed[lot]=consumed.get(lot,zero)+used;allocation+=used
+                    reslife85_need(consumed[lot]<=caps[lot],"LOT_RESERVATION_EXCEEDED")
+                reslife85_need(allocation==q,"FILL_LOT_TOTAL_MISMATCH")
+        for fee in o["fees"]:
+            reslife85_need(isinstance(fee,dict) and set(fee)=={"id","fill_id","currency","amount"}
+                and correlation66_token(fee["id"],"V") and fee["fill_id"] in fills,"UNLINKED_FEE")
+            fid=fee["id"]
+            if fid in fees:
+                if fees[fid]!=fee:return blocked("FEE_ID_CONFLICT",True)
+                continue
+            if any(m is not marker and fid in m["known_fees"] for m in markers.values()):return blocked("FEE_ID_ALREADY_USED",True)
+            reslife85_need(fee["currency"]=="USD","COIN_OR_UNKNOWN_FEE")
+            amount=reserve83_money(fee["amount"],True);fees[fid]=fee
+            if side=="ENTRY":cash+=amount
+            # Exit fees are observed but no sale proceeds or net cash credit
+            # is inferred. Exit costs also cannot debit the entry cash basis.
+            elif amount>0:return blocked("EXIT_CASH_EFFECT_UNMODELED")
+        if any(fills.get(k)!=v for k,v in marker["known_fills"].items()) or any(fees.get(k)!=v for k,v in marker["known_fees"].items()):
+            return blocked("CUMULATIVE_EVIDENCE_CONFLICT",True)
+        limit=Decimal(p["qty"])
+        reslife85_need(qty<=limit,"FILL_RESERVATION_EXCEEDED")
+        reslife85_need(cash<=Decimal(p["cash_debit"]),"CASH_RESERVATION_EXCEEDED")
+        reslife85_need(cash==cash.quantize(Decimal("0.01")),"CASH_EFFECT_PRECISION")
+        reslife85_need((o["status"]=="FILLED" and qty==limit) or (o["status"]=="PARTIAL" and zero<qty<limit)
+            or (o["status"] in ("OPEN","REJECTED") and qty==zero)
+            or (o["status"] in ("CANCELED","EXPIRED") and qty<limit),"OUTCOME_QUANTITY_MISMATCH")
+        effect=dict(entry_cash_debit=dec_text(cash),entry_acquired_units=dec_text(qty if side=="ENTRY" else zero),
+            named_lot_debits=[dict(lot=k,qty=dec_text(v)) for k,v in sorted(consumed.items())])
+        reslife85_need(o["effect"]==effect,"INDEPENDENT_EFFECT_MISMATCH")
+        # Delivery order and exact duplicates do not change normalized facts.
+        facts=dict(status=o["status"],order_id=o["order_id"],fills=[fills[k] for k in sorted(fills)],
+            fees=[fees[k] for k in sorted(fees)],effect=effect)
+        return dict(code="TERMINAL_EXACT" if terminal else "NONTERMINAL_EXACT",valid=True,terminal=terminal,
+            tainted=False,fills=fills,fees=fees,cash=cash,consumed=consumed,qty=qty,fact_digest=recovery60_digest(facts))
+    except Reslife85Blocked as exc:return blocked(str(exc))
+    except (ValueError,TypeError,KeyError,IndexError,AttributeError,DecimalException,OverflowError):return blocked("INVALID_EVIDENCE")
+
+
+def reslife85_event_check(e,parent,history,markers,read_ids):
+    required={"version","history_id","parent_digest","event_id","reservation_id","reservation_digest","expected_revision",
+        "expected_head","registry_read_id","registry_read_tick","kind","tick","observation","bound_observation","digest"}
+    reslife85_need(isinstance(e,dict) and set(e)==required and e["version"]==RESLIFE85_VERSION
+        and correlation66_token(e["event_id"],"E") and correlation66_token(e["reservation_id"],"Z")
+        and type(e["expected_revision"]) is int and handoff73_hash(e["expected_head"]) and handoff73_hash(e["digest"])
+        and handoff73_hash(e["reservation_digest"]) and handoff73_tick(e["tick"])
+        and e["digest"]==recovery60_digest({k:v for k,v in e.items() if k!="digest"}),"INVALID_EVENT")
+    reslife85_need(e["history_id"]==parent["history_id"] and e["parent_digest"]==parent["digest"],"PARENT_MANIFEST_MISMATCH")
+    m=markers.get(e["reservation_id"])
+    reslife85_need(m is not None and e["reservation_digest"]==m["request"]["digest"],"RESERVATION_IDENTITY_MISMATCH")
+    head=history[-1]["digest"] if history else reslife85_genesis(parent)
+    reslife85_need(e["expected_revision"]==len(history) and e["expected_head"]==head,"STALE_LIFECYCLE_HEAD")
+    reslife85_need(len(history)<RESLIFE85_MAX_EVENTS,"HISTORY_LIMIT")
+    previous=history[-1]["tick"] if history else parent["fixture_tick"]
+    reslife85_need(e["tick"]>previous,"EVENT_TICK_NOT_ADVANCING")
+    o=e["observation"];r=m["request"]
+    reslife85_need(isinstance(o,dict) and all(o.get(k)==r[k] for k in ("account","sleeve","asset","side","reservation_id"))
+        and o.get("reservation_digest")==r["digest"] and correlation66_token(o.get("read_id"),"Q")
+        and correlation66_token(o.get("order_id"),"B") and handoff73_tick(o.get("tick")),"OBSERVATION_SCOPE_MISMATCH")
+    reslife85_need(correlation66_token(e["registry_read_id"],"Q") and handoff73_tick(e["registry_read_tick"])
+        and previous<=e["registry_read_tick"]<o["tick"] and e["tick"]-e["registry_read_tick"]<=RESLIFE85_MAX_AGE,"READ_NOT_INDEPENDENT")
+    reslife85_need(e["registry_read_id"] not in read_ids and e["registry_read_id"]!=o["read_id"],"READ_NOT_INDEPENDENT")
+    reslife85_need(previous<o["tick"]<=e["tick"] and e["tick"]-o["tick"]<=2,"OBSERVATION_NOT_FRESH")
+    reslife85_need(o["read_id"] not in read_ids,"OBSERVATION_ID_ALREADY_USED")
+    a=reslife85_fact_assess(o,m,markers)
+    if e["kind"]=="OBSERVATION":
+        reslife85_need(e["bound_observation"] is None,"UNEXPECTED_OBSERVATION_LINK")
+    elif e["kind"]=="RELEASE":
+        reslife85_need(m["released"] is None,"RESERVATION_ALREADY_RELEASED")
+        prior=m["observation"];pa=m["assessment"]
+        reslife85_need(prior is not None and pa is not None and pa["valid"] and pa["terminal"],"TERMINAL_PROOF_REQUIRED")
+        reslife85_need(e["bound_observation"]==prior["event_id"],"OBSERVATION_LINK_MISMATCH")
+        reslife85_need(e["tick"]-prior["observation"]["tick"]<=RESLIFE85_MAX_AGE,"TERMINAL_PROOF_EXPIRED")
+        reslife85_need(a["valid"] and a["terminal"],a["code"] if not a["valid"] else "TERMINAL_PROOF_REQUIRED")
+        reslife85_need(a["fact_digest"]==pa["fact_digest"],"TERMINAL_EVIDENCE_CHANGED")
+    else:raise Reslife85Blocked("INVALID_EVENT_KIND")
+    return m,a
+
+
+def reslife85_apply(e,parent,history,markers,read_ids):
+    m,a=reslife85_event_check(e,parent,history,markers,read_ids)
+    o=e["observation"];read_ids.update((o["read_id"],e["registry_read_id"]))
+    m["observation"]=e;m["assessment"]=a
+    if a["tainted"]:m["tainted"]=True
+    if a["valid"]:
+        m["known_fills"]=a["fills"];m["known_fees"]=a["fees"];m["order_id"]=o["order_id"]
+        if a["terminal"]:m["terminal_status"]=o["status"]
+    if e["kind"]=="RELEASE":m["released"]=e;m["release_assessment"]=a
+
+
+def reslife85_replay(parent,history):
+    reslife85_need(isinstance(history,list) and len(history)<=RESLIFE85_MAX_EVENTS,"INVALID_HISTORY")
+    markers=reslife85_initial(parent);seen=set();reads=set();prior=[]
+    for e in history:
+        reslife85_need(isinstance(e,dict) and e.get("event_id") not in seen,"INVALID_HISTORY")
+        reslife85_apply(e,parent,prior,markers,reads)
+        seen.add(e["event_id"]);prior.append(e)
+    return markers,reads
+
+
+def reslife85_projection(parent,markers,clock):
+    """Only terminal current exact release proof restores unused original
+    capacity. A recorded historical release is never reversed or double counted.
+    Other unresolved markers retain their original hold. No proceeds credit or
+    new ownership; this is original fixture capacity accounting, not new sizing."""
+    zero=Decimal(0);held=zero;spent=zero;restored=zero;rows=[];lots=[];blocked=False
+    for rid,m in markers.items():
+        r=m["request"];p=m["projection"];a=m["assessment"];released=m["released"] is not None
+        if released:
+            current=bool(a and a["valid"] and a["terminal"] and a["fact_digest"]==m["release_assessment"]["fact_digest"]
+                and 0<=clock-m["observation"]["observation"]["tick"]<=RESLIFE85_MAX_AGE)
+            phase="RELEASED_REVIEW_ONLY" if current else "RELEASED_REVIEW_WITHHELD"
+            if not current:blocked=True
+        else:
+            current=False
+            phase=("TERMINAL_READY_UNRELEASED" if clock-m["observation"]["observation"]["tick"]<=RESLIFE85_MAX_AGE else "TERMINAL_PROOF_EXPIRED") if a and a["valid"] and a["terminal"] else "UNRESOLVED_RESERVATION"
+            if a is not None and not a["valid"]:blocked=True
+        debit=Decimal(p["cash_debit"]);used=a["cash"] if current else None
+        row_held=zero if released else debit
+        row_restored=debit-used if current else None
+        held+=row_held
+        if current:spent+=used;restored+=row_restored
+        rows.append(dict(reservation_id=rid,asset=r["asset"],side=r["side"],phase=phase,released=released,
+            evidence=a["code"] if a else "NOT_OBSERVED",original_cash=p["cash_debit"],held_cash=dec_text(row_held) if not released or current else None,
+            consumed_cash=dec_text(used) if current else None,restored_cash=dec_text(row_restored) if current else None,
+            confirmed_filled_qty=dec_text(a["qty"]) if current else None,authority="DISABLED"))
+        for l in p["lot_links"]:
+            q=Decimal(l["qty"]);used_lot=a["consumed"].get(l["lot"],zero) if current else None
+            lots.append(dict(reservation_id=rid,asset=r["asset"],lot=l["lot"],original_reserved=l["qty"],
+                held_qty=dec_text(q) if not released else "0" if current else None,
+                consumed_qty=dec_text(used_lot) if current else None,restored_qty=dec_text(q-used_lot) if current else None,
+                authority="DISABLED"))
+    # Never show apparent available capacity if any scope has unverified
+    # observations or a historical release no longer has current support.
+    return dict(markers=rows,lots=lots,capacity="WITHHELD" if blocked else "FIXTURE_ONLY",
+        held_cash=None if blocked else dec_text(held),consumed_cash=None if blocked else dec_text(spent),
+        restored_cash=None if blocked else dec_text(restored),unreserved_cash=None if blocked else dec_text(Decimal(parent["cash"])-held-spent),
+        released_count=sum(x["released"] for x in rows),restored_lots=None if blocked else
+            [[l["lot"],l["restored_qty"]] for l in lots if l["restored_qty"] is not None],authority="DISABLED")
+
+
+def reslife85_proof(parent,history,read_id=None,tick=None):
+    return dict(version=RESLIFE85_VERSION,history_id=parent["history_id"],parent_digest=parent["digest"],
+        revision=len(history),head=history[-1]["digest"] if history else reslife85_genesis(parent),
+        read_id=read_id or f"SIM-Q{80+len(history):02}",tick=(history[-1]["tick"] if history else parent["fixture_tick"]) if tick is None else tick)
+
+
+def reslife85_confirm_history(parent,history,proof,clock):
+    reslife85_need(isinstance(proof,dict) and set(proof)=={"version","history_id","parent_digest","revision","head","read_id","tick"}
+        and proof["version"]==RESLIFE85_VERSION and type(proof["revision"]) is int and handoff73_hash(proof["head"])
+        and correlation66_token(proof["read_id"],"Q") and handoff73_tick(proof["tick"]) and handoff73_tick(clock),"INVALID_REGISTRY_PROOF")
+    reslife85_need(proof["history_id"]==parent["history_id"] and proof["parent_digest"]==parent["digest"],"PARENT_MANIFEST_MISMATCH")
+    expected=reslife85_proof(parent,history)
+    reslife85_need(proof["revision"]==expected["revision"] and proof["head"]==expected["head"],"REGISTRY_PROOF_MISMATCH")
+    markers,reads=reslife85_replay(parent,history)
+    reslife85_need(proof["read_id"] not in reads and expected["tick"]<=proof["tick"]<=clock
+        and clock-proof["tick"]<=RESLIFE85_MAX_AGE,"REGISTRY_READ_NOT_FRESH")
+    return markers,reads
+
+
+def reslife85_attempt(parent,canonical,history,proof,event,clock,*,fault="NORMAL",restart="NORMAL"):
+    """In-memory append and independent serialized restart. No implicit retry.
+    Status of an acknowledgement is not current proof; the restart replays all
+    evidence and can independently withhold results."""
+    def out(code,readback="NOT_CONFIRMED",new=0,revision=None,projection=None,stored=None):
+        return dict(code=code,readback=readback,new_events=new,revision=revision,projection=projection,
+            stored=stored,actual_authority="DISABLED",new_actual_claims=0,new_actual_reservations=0,new_actual_orders=0)
+    try:
+        reslife85_parent_valid(parent,canonical)
+        markers,reads=reslife85_confirm_history(parent,history,proof,clock)
+        reslife85_need(isinstance(event,dict),"INVALID_EVENT")
+        old=next((e for e in history if e["event_id"]==event.get("event_id")),None)
+        if old is not None:
+            reslife85_need(recovery60_digest(old)==recovery60_digest(event),"EVENT_ID_CONFLICT")
+            code="ALREADY_RECORDED";new=0;stored=recovery60_copy(history)
+        else:
+            reslife85_need(handoff73_tick(event.get("tick")) and proof["tick"]<event["tick"]<=clock
+                and clock-event["tick"]<=RESLIFE85_MAX_AGE,"APPEND_NOT_FRESH")
+            reslife85_need(isinstance(event.get("observation"),dict) and event["observation"].get("read_id")!=proof["read_id"]
+                and handoff73_tick(event["observation"].get("tick")) and proof["tick"]<event["observation"]["tick"],"READ_NOT_INDEPENDENT")
+            reslife85_need(event.get("registry_read_id")==proof["read_id"] and event.get("registry_read_tick")==proof["tick"],"REGISTRY_READ_BINDING_MISMATCH")
+            reslife85_apply(event,parent,history,markers,reads)
+            if fault=="LOST_BEFORE":code="ACK_LOST";new=0;stored=recovery60_copy(history)
+            else:
+                code="ACK_LOST" if fault=="LOST_AFTER" else "RECORDED";new=1;stored=recovery60_copy(history+[event])
+        if restart=="UNAVAILABLE":return out(code,"READBACK_UNAVAILABLE",new,stored=stored)
+        # Serialize and independently read complete history. The final head
+        # proof is separate from all observation/read identities.
+        rebuilt=recovery60_copy(stored);read=reslife85_proof(parent,rebuilt,"SIM-Q99",clock)
+        if restart=="TRUNCATED":rebuilt=rebuilt[:-1]
+        if restart=="CORRUPT" and rebuilt:rebuilt[-1]["observation"]["effect"]=None
+        if restart=="REUSED_READ":read["read_id"]=proof["read_id"]
+        try:
+            reslife85_need(read["read_id"]!=proof["read_id"],"REGISTRY_READ_NOT_FRESH")
+            confirmed,_=reslife85_confirm_history(parent,rebuilt,read,clock)
+        except (Reslife85Blocked,ValueError,KeyError,TypeError):return out(code,"INVALID_HISTORY",new,stored=stored)
+        found=next((e for e in rebuilt if e["event_id"]==event["event_id"] and e==event),None)
+        if found is None:return out(code,"NOT_CONFIRMED",new,len(rebuilt),stored=stored)
+        readback="CONFIRMED_HEAD" if rebuilt[-1]==found else "CONFIRMED_HISTORICAL"
+        # Historical retries prove identity only, not present release capacity.
+        projection=reslife85_projection(parent,confirmed,clock) if readback=="CONFIRMED_HEAD" else None
+        return out(code,readback,new,len(rebuilt),projection,stored)
+    except Reslife85Blocked as exc:return out(str(exc))
+    except (ValueError,TypeError,KeyError,IndexError,AttributeError,DecimalException,OverflowError):return out("INVALID_HISTORY_OR_EVIDENCE")
+
+
+def reslife85_observation(parent,rid,read_id,tick,status,*,fills=(),fees=(),effect=None,**changes):
+    r=next(x["request"] for x in parent["reservations"] if x["request"]["reservation_id"]==rid)
+    order_id="SIM-B"+rid[-2:]
+    return {**dict(account=r["account"],sleeve=r["sleeve"],asset=r["asset"],side=r["side"],reservation_id=rid,
+        reservation_digest=r["digest"],order_id=order_id,read_id=read_id,tick=tick,status=status,
+        complete=True,fees_complete=True,pending=status in ("OPEN","PARTIAL"),flags_off=True,control_revisions=[4,7,3],
+        fills=[dict(id=fid,order_id=order_id,qty=q,price=price,lots=[dict(lot=l,qty=u) for l,u in links])
+            for fid,q,price,links in fills],fees=[dict(id=fid,fill_id=fill,currency=currency,amount=amt) for fid,fill,currency,amt in fees],
+        effect=effect if effect is not None else dict(entry_cash_debit="0",entry_acquired_units="0",named_lot_debits=[])),**changes}
+
+
+def reslife85_event(parent,history,rid,observation,*,kind="OBSERVATION",bound=None,event_id=None,tick=None):
+    r=next(x["request"] for x in parent["reservations"] if x["request"]["reservation_id"]==rid)
+    return handoff73_seal(dict(version=RESLIFE85_VERSION,history_id=parent["history_id"],parent_digest=parent["digest"],
+        event_id=event_id or f"SIM-E{60+len(history):02}",reservation_id=rid,reservation_digest=r["digest"],
+        expected_revision=len(history),expected_head=history[-1]["digest"] if history else reslife85_genesis(parent),
+        registry_read_id=f"SIM-Q{80+len(history):02}",registry_read_tick=history[-1]["tick"] if history else parent["fixture_tick"],
+        kind=kind,tick=observation["tick"]+1 if tick is None else tick,observation=observation,bound_observation=bound))
+
+
+def reslife85_reseal(e,**changes):
+    return handoff73_seal({**{k:recovery60_copy(v) for k,v in e.items() if k!="digest"},**changes})
+
+
+def reslife85_cases(parents):
+    """Fixed scenarios and explicit independent expectations; no values from
+    the lifecycle evaluator are used to manufacture expected outcomes."""
+    a=parents["SIM-H01"];b=parents["SIM-H02"];c=parents["SIM-H03"]
+    z="SIM-Z01";z2="SIM-Z02";cases=[]
+    def obs(p,history,rid,status,**kw):
+        previous=history[-1]["tick"] if history else p["fixture_tick"]
+        return reslife85_observation(p,rid,f"SIM-Q{60+len(history):02}",previous+1,status,**kw)
+    def add(p,history,rid,status,**kw):
+        return reslife85_event(p,history,rid,obs(p,history,rid,status,**kw))
+    def release(p,history,*,observation=None,**changes):
+        orig=history[-1];o=recovery60_copy(orig["observation"])
+        o.update(read_id=f"SIM-Q{60+len(history):02}",tick=orig["tick"]+1)
+        if observation:o.update(observation)
+        return reslife85_event(p,history,orig["reservation_id"],o,kind="RELEASE",bound=orig["event_id"],**changes)
+    def effect(cash="0",qty="0",lots=()):
+        return dict(entry_cash_debit=cash,entry_acquired_units=qty,named_lot_debits=[dict(lot=l,qty=q) for l,q in lots])
+    cash_partial=dict(fills=(("SIM-F60","0.5","200",()),),fees=(("SIM-V60","SIM-F60","USD","1"),),effect=effect("101","0.5"))
+    cash_full=dict(fills=(("SIM-F60","1.23","200",()),),fees=(("SIM-V60","SIM-F60","USD","2.46"),),effect=effect("248.46","1.23"))
+    lot_partial=dict(fills=(("SIM-F60","0.25","200",(("SIM-F01","0.1"),("SIM-F02","0.15"))),),
+        effect=effect(lots=(("SIM-F01","0.1"),("SIM-F02","0.15"))))
+    lot_full=dict(fills=(("SIM-F60","0.5","200",(("SIM-F01","0.25"),("SIM-F02","0.25"))),),
+        effect=effect(lots=(("SIM-F01","0.25"),("SIM-F02","0.25"))))
+    def case(name,p,h,e,code="RECORDED",readback="CONFIRMED_HEAD",new=1,*,phase=None,reason=None,released=None,
+             capacity=None,restored=None,available=None,lots=None,held=None,spent=None,proof=None,clock=None,fault="NORMAL",restart="NORMAL"):
+        expected=dict(code=code,readback=readback,new_events=new,phase=phase,reason=reason,released_count=released,
+            capacity=capacity,restored_cash=restored,unreserved_cash=available,restored_lots=lots,held_cash=held,consumed_cash=spent)
+        cases.append(dict(name=name,parent=p,history=h,event=e,proof=proof if proof is not None else reslife85_proof(p,h),
+            clock=e["tick"] if clock is None else clock,fault=fault,restart=restart,expected=expected))
+    def good(name,p,h,e,phase,reason,released,restored,available,lots,held,spent,**kw):
+        case(name,p,h,e,phase=phase,reason=reason,released=released,capacity="FIXTURE_ONLY",restored=restored,
+             available=available,lots=lots,held=held,spent=spent,**kw)
+    def blocked(name,p,h,e,reason,phase="UNRESOLVED_RESERVATION",released=0):
+        case(name,p,h,e,phase=phase,reason=reason,released=released,capacity="WITHHELD")
+    def rejected(name,p,h,e,code,**kw):case(name,p,h,e,code,"NOT_CONFIRMED",0,**kw)
+
+    a0=add(a,[],z,"CANCELED");acl=release(a,[a0])
+    ap=add(a,[],z,"PARTIAL",**cash_partial);apt=add(a,[ap],z,"CANCELED",**cash_partial);apr=release(a,[ap,apt])
+    af=add(a,[],z,"FILLED",**cash_full);afr=release(a,[af])
+    b0=add(b,[],z,"CANCELED");bcl=release(b,[b0])
+    bp=add(b,[],z,"CANCELED",**lot_partial);bpr=release(b,[bp])
+    bf=add(b,[],z,"FILLED",**lot_full);bfr=release(b,[bf])
+    good("Entry cancellation: explicit release restores only unused cash",a,[a0],acl,"RELEASED_REVIEW_ONLY","TERMINAL_EXACT",1,"248.46","299.54",[],"450.46","0")
+    good("Partial entry stays fully reserved before terminal proof",a,[],ap,"UNRESOLVED_RESERVATION","NONTERMINAL_EXACT",0,"0","51.08",[],"698.92","0")
+    good("Terminal partial cancellation observed; no implicit release",a,[ap],apt,"TERMINAL_READY_UNRELEASED","TERMINAL_EXACT",0,"0","51.08",[],"698.92","0")
+    good("Partial entry: exact spend + fee retained, only unused cash restored",a,[ap,apt],apr,"RELEASED_REVIEW_ONLY","TERMINAL_EXACT",1,"147.46","198.54",[],"450.46","101")
+    good("Full entry: no unused cash restored at exact cap",a,[af],afr,"RELEASED_REVIEW_ONLY","TERMINAL_EXACT",1,"0","51.08",[],"450.46","248.46")
+    good("Zero-fill exit restores both explicitly reserved lots",b,[b0],bcl,"RELEASED_REVIEW_ONLY","TERMINAL_EXACT",1,"0","750",[["SIM-F01","0.25"],["SIM-F02","0.25"]],"0","0")
+    good("Partial exit consumes exact named units, restores residual only",b,[bp],bpr,"RELEASED_REVIEW_ONLY","TERMINAL_EXACT",1,"0","750",[["SIM-F01","0.15"],["SIM-F02","0.1"]],"0","0")
+    good("Full exit restores zero units; no proceeds credit",b,[bf],bfr,"RELEASED_REVIEW_ONLY","TERMINAL_EXACT",1,"0","750",[["SIM-F01","0"],["SIM-F02","0"]],"0","0")
+    dh=[bp,bpr];d=add(b,dh,z2,"CANCELED");dr=release(b,dh+[d])
+    good("Second asset release preserves first consumed lots and restores only its lot",b,dh+[d],dr,"RELEASED_REVIEW_ONLY","TERMINAL_EXACT",2,"0","750",
+        [["SIM-F01","0.15"],["SIM-F02","0.1"],["SIM-F03","3"]],"0","0")
+    ch=add(c,[],z,"REJECTED");cr=release(c,[ch])
+    good("Rejected zero-fill entry restores cash in separate low-cash alternative",c,[ch],cr,"RELEASED_REVIEW_ONLY","TERMINAL_EXACT",1,"248.46","299",[],"101","0")
+    expiry=add(a,[],z,"EXPIRED",**cash_partial);er=release(a,[expiry])
+    good("Terminal partial expiration restores only residual cash",a,[expiry],er,"RELEASED_REVIEW_ONLY","TERMINAL_EXACT",1,"147.46","198.54",[],"450.46","101")
+    sh=parents["SIM-H04"];ph=parents["SIM-H05"]
+    sh0=add(sh,[],z,"CANCELED");shr=release(sh,[sh0])
+    good("Swing ceiling history: restore original ETH hold, keep Macro held",sh,[sh0],shr,
+        "RELEASED_REVIEW_ONLY","TERMINAL_EXACT",1,"399.96","501.54",[],"248.46","0")
+    ph0=add(ph,[],z2,"CANCELED");phr=release(ph,[ph0])
+    good("Portfolio ceiling history: restore only equity cash, retain other holds",ph,[ph0],phr,
+        "RELEASED_REVIEW_ONLY","TERMINAL_EXACT",1,"101","452.58",[],"547.42","0")
+    # No automatic release, even zero-fill cancellation or open.
+    good("Zero-fill terminal observation alone retains the entire hold",a,[],a0,"TERMINAL_READY_UNRELEASED","TERMINAL_EXACT",0,"0","51.08",[],"698.92","0")
+    op=add(a,[],z,"OPEN")
+    good("Open outcome keeps full original cash reservation",a,[],op,"UNRESOLVED_RESERVATION","NONTERMINAL_EXACT",0,"0","51.08",[],"698.92","0")
+    unknown=add(a,[],z,"UNKNOWN",complete=False)
+    blocked("Incomplete uncertain outcome withholds capacity",a,[],unknown,"SOURCE_INCOMPLETE")
+    blocked("Explicit unknown outcome withholds capacity",a,[],add(a,[],z,"UNKNOWN"),"OUTCOME_UNKNOWN")
+    resolved=add(a,[unknown],z,"CANCELED");rr=release(a,[unknown,resolved])
+    good("Fresh exact terminal evidence can resolve an earlier incomplete read",a,[unknown,resolved],rr,"RELEASED_REVIEW_ONLY","TERMINAL_EXACT",1,"248.46","299.54",[],"450.46","0")
+    rejected("Unknown outcome cannot release",a,[unknown],release(a,[unknown]),"TERMINAL_PROOF_REQUIRED")
+    rejected("Open outcome cannot release",a,[op],release(a,[op]),"TERMINAL_PROOF_REQUIRED")
+    rejected("Partial nonterminal outcome cannot release",a,[ap],release(a,[ap]),"TERMINAL_PROOF_REQUIRED")
+    rejected("Release without first observation is blocked",a,[],reslife85_event(a,[],z,a0["observation"],kind="RELEASE"),"TERMINAL_PROOF_REQUIRED")
+    # Complete evidence and identity checks on observations.
+    for name,changes,reason in (
+        ("Unconfirmed fee manifest",dict(fees_complete=False),"FEES_INCOMPLETE"),
+        ("Changed execution flags",dict(flags_off=False),"CONTROLS_CHANGED"),
+        ("Changed control revisions",dict(control_revisions=[4,8,3]),"CONTROLS_CHANGED"),
+        ("Terminal status with pending evidence",dict(pending=True),"PENDING_STATUS_MISMATCH"),
+        ("Independent cash effect differs",dict(effect=effect("1")),"INDEPENDENT_EFFECT_MISMATCH"),
+    ):
+        blocked(name,a,[],add(a,[],z,"CANCELED",**changes),reason)
+    blocked("Unlinked posted fee cannot be assigned",a,[],add(a,[],z,"CANCELED",fees=(("SIM-V60","SIM-F99","USD","1"),)),"UNLINKED_FEE")
+    blocked("A coin-denominated fee prevents cash release",a,[],add(a,[],z,"CANCELED",
+        fills=cash_partial["fills"],fees=(("SIM-V60","SIM-F60","ETH","0.01"),),effect=cash_partial["effect"]),"COIN_OR_UNKNOWN_FEE")
+    blocked("Exit fee with cash debit has no supported capacity model",b,[],add(b,[],z,"CANCELED",
+        **lot_partial,fees=(("SIM-V60","SIM-F60","USD","1"),)),"EXIT_CASH_EFFECT_UNMODELED")
+    blocked("Fill exceeds reserved unit amount",a,[],add(a,[],z,"FILLED",
+        fills=(("SIM-F60","1.24","200",()),),effect=effect("248","1.24")),"FILL_RESERVATION_EXCEEDED")
+    blocked("Actual fictional fill cash exceeds original reservation",a,[],add(a,[],z,"FILLED",
+        fills=(("SIM-F60","1.23","210",()),),effect=effect("258.3","1.23")),"CASH_RESERVATION_EXCEEDED")
+    blocked("Filled terminal status with less than reserved units",a,[],add(a,[],z,"FILLED",**cash_partial),"OUTCOME_QUANTITY_MISMATCH")
+    blocked("Rejected status with partial fill cannot be zero-fill proof",a,[],add(a,[],z,"REJECTED",**cash_partial),"OUTCOME_QUANTITY_MISMATCH")
+    blocked("Exit attempts to consume more than one named lot reservation",b,[],add(b,[],z,"CANCELED",
+        fills=(("SIM-F60","0.3","200",(("SIM-F01","0.3"),)),),effect=effect(lots=(("SIM-F01","0.3"),))),"LOT_RESERVATION_EXCEEDED")
+    blocked("Exit cannot consume a lot reserved to another asset",b,[],add(b,[],z,"CANCELED",
+        fills=(("SIM-F60","0.1","200",(("SIM-F03","0.1"),)),),effect=effect(lots=(("SIM-F03","0.1"),))),"UNRESERVED_LOT_DEBIT")
+    blocked("Exit fill requires explicit allocations that total its quantity",b,[],add(b,[],z,"CANCELED",
+        fills=(("SIM-F60","0.2","200",(("SIM-F01","0.1"),)),)),"FILL_LOT_TOTAL_MISMATCH")
+    blocked("Exit fill with repeated allocation identity is withheld",b,[],add(b,[],z,"CANCELED",
+        fills=(("SIM-F60","0.2","200",(("SIM-F01","0.1"),("SIM-F01","0.1"))),)),"UNRESERVED_LOT_DEBIT")
+    blocked("Entry may not infer acquisition lot debits",a,[],add(a,[],z,"CANCELED",
+        fills=(("SIM-F60","0.1","200",(("SIM-F01","0.1"),)),)),"ENTRY_LOT_DEBIT_NOT_ALLOWED")
+    duplicate=add(a,[],z,"CANCELED",fills=cash_partial["fills"]*2,fees=cash_partial["fees"]*2,effect=cash_partial["effect"])
+    duprelease=release(a,[duplicate],observation={"fills":duplicate["observation"]["fills"][:1],"fees":duplicate["observation"]["fees"][:1]})
+    good("Identical duplicate fill and fee deliveries count once across independent reads",a,[duplicate],duprelease,
+        "RELEASED_REVIEW_ONLY","TERMINAL_EXACT",1,"147.46","198.54",[],"450.46","101")
+    conflicting=add(a,[],z,"CANCELED",fills=cash_partial["fills"]+(("SIM-F60","0.6","200",()),),effect=cash_partial["effect"])
+    blocked("Changed payload under same fill identity is withheld",a,[],conflicting,"FILL_ID_CONFLICT")
+    conflictingfee=add(a,[],z,"CANCELED",fills=cash_partial["fills"],
+        fees=cash_partial["fees"]+(("SIM-V60","SIM-F60","USD","2"),),effect=cash_partial["effect"])
+    blocked("Changed payload under same fee identity is withheld",a,[],conflictingfee,"FEE_ID_CONFLICT")
+    blocked("A later complete observation cannot remove a known partial fill",a,[ap],add(a,[ap],z,"CANCELED"),"CUMULATIVE_EVIDENCE_CONFLICT")
+    blocked("A later terminal read cannot revert an established terminal status",a,[a0],add(a,[a0],z,"OPEN"),"TERMINAL_STATUS_CONFLICT")
+    changed=add(a,[ap],z,"CANCELED",fills=(("SIM-F60","0.6","200",()),),fees=cash_partial["fees"],effect=effect("121","0.6"))
+    blocked("Changed cumulative fill under same identity invalidates evidence",a,[ap],changed,"CUMULATIVE_EVIDENCE_CONFLICT")
+    blocked("Competing reservation cannot reuse another fictional order identity",a,[ap],
+        add(a,[ap],z2,"CANCELED",order_id="SIM-B01"),"ORDER_ID_ALREADY_USED")
+    blocked("Competing reservation cannot reuse another fictional fill identity",a,[ap],
+        add(a,[ap],z2,"CANCELED",fills=(("SIM-F60","1","100",()),),effect=effect("100","1")),"FILL_ID_ALREADY_USED")
+    # Both terminal reads must be the same, fresh and independent.
+    rejected("Wrong bound terminal observation rejected",a,[a0],reslife85_reseal(acl,bound_observation="SIM-E98"),"OBSERVATION_LINK_MISMATCH")
+    rejected("Reused observation read ID cannot prove release",a,[a0],release(a,[a0],observation={"read_id":a0["observation"]["read_id"]}),"OBSERVATION_ID_ALREADY_USED")
+    rejected("Final read cannot be same as registry read",a,[a0],release(a,[a0],observation={"read_id":"SIM-Q81"}),"READ_NOT_INDEPENDENT")
+    staleobs={**acl["observation"],"tick":a0["tick"]+6}
+    stale=reslife85_reseal(acl,tick=staleobs["tick"]+1,observation=staleobs,registry_read_tick=a0["tick"]+3)
+    rejected("Initial terminal observation expires before release",a,[a0],stale,"TERMINAL_PROOF_EXPIRED",proof=reslife85_proof(a,[a0],tick=a0["tick"]+3))
+    rejected("New evidence at release boundary must be reobserved",a,[ap,apt],
+        release(a,[ap,apt],observation={"fees":apr["observation"]["fees"]+[dict(id="SIM-V61",fill_id="SIM-F60",currency="USD",amount="1")],
+            "effect":effect("102","0.5")}),"TERMINAL_EVIDENCE_CHANGED")
+    rejected("Incomplete final fee read does not release",a,[a0],release(a,[a0],observation={"fees_complete":False}),"FEES_INCOMPLETE")
+    rejected("Changed final control state does not release",a,[a0],release(a,[a0],observation={"flags_off":False}),"CONTROLS_CHANGED")
+    rejected("Different order identity at release boundary",a,[a0],release(a,[a0],observation={"order_id":"SIM-B99"}),"ORDER_ID_CONFLICT")
+    rejected("Wrong reservation digest is blocked",a,[a0],reslife85_reseal(acl,reservation_digest="0"*64),"RESERVATION_IDENTITY_MISMATCH")
+    rejected("Wrong history parent digest is blocked",a,[a0],reslife85_reseal(acl,parent_digest="0"*64),"PARENT_MANIFEST_MISMATCH")
+    rejected("Wrong account evidence is blocked",a,[a0],release(a,[a0],observation={"account":"SIM-A99"}),"OBSERVATION_SCOPE_MISMATCH")
+    rejected("Wrong scope evidence is blocked",a,[a0],release(a,[a0],observation={"asset":"DIS"}),"OBSERVATION_SCOPE_MISMATCH")
+    rejected("Competing stale lifecycle revision does not append",a,[a0],reslife85_reseal(acl,expected_revision=0),"STALE_LIFECYCLE_HEAD")
+    rejected("Wrong lifecycle head digest does not append",a,[a0],reslife85_reseal(acl,expected_head="0"*64),"STALE_LIFECYCLE_HEAD")
+    rejected("Incomplete independent history cannot authorize append",a,[],acl,"REGISTRY_PROOF_MISMATCH",proof=reslife85_proof(a,[a0]))
+    rejected("Wrong independent registry head cannot authorize append",a,[a0],acl,"REGISTRY_PROOF_MISMATCH",
+        proof={**reslife85_proof(a,[a0]),"head":"0"*64})
+    rejected("Registry read reuses earlier observation",a,[a0],acl,"REGISTRY_READ_NOT_FRESH",
+        proof=reslife85_proof(a,[a0],a0["observation"]["read_id"]))
+    rejected("Stale independent registry read",a,[a0],stale,"REGISTRY_READ_NOT_FRESH",clock=stale["tick"])
+    rejected("Append must bind the exact independent registry read",a,[a0],reslife85_reseal(acl,registry_read_id="SIM-Q98"),"REGISTRY_READ_BINDING_MISMATCH")
+    rejected("Append cannot reuse prior independent registry read identity",a,[a0],reslife85_reseal(acl,registry_read_id="SIM-Q80"),
+        "REGISTRY_READ_NOT_FRESH",proof=reslife85_proof(a,[a0],"SIM-Q80"))
+    rejected("Tampered event payload without new digest",a,[a0],{**acl,"kind":"OBSERVATION"},"INVALID_EVENT")
+    # Historical release survives; later evidence can only withhold its current capacity.
+    late=add(a,[ap,apt,apr],z,"CANCELED",fills=cash_partial["fills"],fees=cash_partial["fees"]+(("SIM-V61","SIM-F60","USD","1"),),effect=effect("102","0.5"))
+    blocked("Later posted fee preserves historical release but withholds current capacity",a,[ap,apt,apr],late,
+        "TERMINAL_EXACT","RELEASED_REVIEW_WITHHELD",1)
+    latecoin=add(a,[ap,apt,apr],z,"CANCELED",fills=cash_partial["fills"],fees=cash_partial["fees"]+(("SIM-V61","SIM-F60","ETH","0.01"),),effect=cash_partial["effect"])
+    blocked("Later coin fee withholds earlier released capacity",a,[ap,apt,apr],latecoin,"COIN_OR_UNKNOWN_FEE","RELEASED_REVIEW_WITHHELD",1)
+    laterunknown=add(a,[a0,acl],z,"UNKNOWN",complete=False)
+    blocked("Later incomplete observation preserves historical release but withholds capacity",a,[a0,acl],laterunknown,
+        "SOURCE_INCOMPLETE","RELEASED_REVIEW_WITHHELD",1)
+    laterexact=add(a,[a0,acl],z,"CANCELED")
+    good("Later exact unchanged evidence preserves released residual without second release",a,[a0,acl],laterexact,
+         "RELEASED_REVIEW_ONLY","TERMINAL_EXACT",1,"248.46","299.54",[],"450.46","0")
+    rejected("Second distinct release event cannot release twice",a,[a0,acl],release(a,[a0,acl]),"RESERVATION_ALREADY_RELEASED")
+    good("Exact release retry is idempotent, no new release event",a,[a0,acl],acl,"RELEASED_REVIEW_ONLY","TERMINAL_EXACT",1,"248.46","299.54",[],"450.46","0",
+        code="ALREADY_RECORDED",new=0)
+    case("Historical release retry after later read is identity proof only",a,[a0,acl,laterexact],acl,
+        "ALREADY_RECORDED","CONFIRMED_HISTORICAL",0,clock=laterexact["tick"])
+    rejected("Same event ID with changed payload conflicts",a,[a0,acl],reslife85_reseal(acl,kind="OBSERVATION"),"EVENT_ID_CONFLICT",clock=acl["tick"])
+    # Fault boundaries and exact restart. No retries automatically.
+    good("Lost acknowledgement after commit: exact release reconstructed",a,[a0],acl,"RELEASED_REVIEW_ONLY","TERMINAL_EXACT",1,"248.46","299.54",[],"450.46","0",
+        code="ACK_LOST",fault="LOST_AFTER")
+    case("Lost acknowledgement before commit: no release confirmed",a,[a0],acl,"ACK_LOST","NOT_CONFIRMED",0,fault="LOST_BEFORE")
+    case("Acknowledged release without independent restart proof",a,[a0],acl,"RECORDED","READBACK_UNAVAILABLE",1,restart="UNAVAILABLE")
+    case("Lost acknowledgement and unavailable restart",a,[a0],acl,"ACK_LOST","READBACK_UNAVAILABLE",1,fault="LOST_AFTER",restart="UNAVAILABLE")
+    for mode in ("CORRUPT","TRUNCATED","REUSED_READ"):
+        case("Restart evidence "+mode.lower().replace("_"," ")+" withholds capacity",a,[a0],acl,"RECORDED","INVALID_HISTORY",1,restart=mode)
+    case("Exact current release retry after proof expiry shows historical release only",a,[a0,acl],acl,"ALREADY_RECORDED","CONFIRMED_HEAD",0,
+        phase="RELEASED_REVIEW_WITHHELD",reason="TERMINAL_EXACT",released=1,capacity="WITHHELD",
+        proof=reslife85_proof(a,[a0,acl],tick=acl["tick"]+7),clock=acl["tick"]+7)
+    return cases
+
+
+def reslife85_result(r,rid):
+    p=r["projection"];m=next((x for x in p["markers"] if x["reservation_id"]==rid),None) if p else None
+    return dict(code=r["code"],readback=r["readback"],new_events=r["new_events"],phase=m["phase"] if m else None,
+        reason=m["evidence"] if m else None,released_count=p["released_count"] if p else None,
+        capacity=p["capacity"] if p else None,restored_cash=p["restored_cash"] if p else None,
+        unreserved_cash=p["unreserved_cash"] if p else None,restored_lots=p["restored_lots"] if p else None,
+        held_cash=p["held_cash"] if p else None,consumed_cash=p["consumed_cash"] if p else None)
+
+
+def reslife85_run():
+    with localcontext() as precision:
+        precision.prec=60
+        parents=reslife85_parent_fixtures();rows=[]
+        for c in reslife85_cases(parents):
+            result=reslife85_attempt(c["parent"],parents,c["history"],c["proof"],c["event"],c["clock"],fault=c["fault"],restart=c["restart"])
+            actual=reslife85_result(result,c["event"]["reservation_id"])
+            rows.append({**c,"actual":result,"summary":actual,"passed":actual==c["expected"]
+                and result["actual_authority"]=="DISABLED" and result["new_actual_claims"]==result["new_actual_reservations"]==result["new_actual_orders"]==0})
+        return rows
+
+
+def show_synthetic_reservation_lifecycle85():
+    with st.expander("Step 85 · Synthetic reservation lifecycle and controlled release (SYNTHETIC ONLY · NO ORDERS)",expanded=True):
+        st.caption("Fixed invented Step 84 reservation alternatives rebuilt through Step 83. Cumulative fictional fills and posted fees, explicit named-lot debits, "
+            "and two separate exact terminal observations precede any release. No actual account, stored Step 84 row, ownership, reservation, order or database write.")
+        try:rows=reslife85_run()
+        except (ValueError,TypeError,KeyError,AttributeError,DecimalException,OverflowError):
+            st.error("Synthetic lifecycle suite unavailable. Actual strategy execution remains disabled.");return
+        n=len(rows);passed=sum(x["passed"] for x in rows)
+        current=sum(x["summary"]["phase"]=="RELEASED_REVIEW_ONLY" and x["summary"]["capacity"]=="FIXTURE_ONLY" for x in rows)
+        a,b,c,d=st.columns(4)
+        card(a,"Reservation lifecycle checks",f"{passed} / {n}",GREEN if passed==n else RED,"Independent expected outcomes")
+        card(b,"Current fictional release reviews",str(current),BLUE,"Independent alternatives only")
+        card(c,"No current release review",str(n-current),GRAY,"Held, withheld or unconfirmed")
+        card(d,"Actual strategy execution","DISABLED",RED,"No actual release, capacity or orders")
+        if passed==n:st.success("All fixed fictional lifecycle, fill, fee, capacity, duplicate and restart outcomes match expectations.")
+        else:st.error("At least one synthetic lifecycle result differs from its independent expectation.")
+        analytics_table([{"Scenario":x["name"],"Append response":x["summary"]["code"],"New events":x["summary"]["new_events"],
+            "Restart":x["summary"]["readback"],"Fictional phase":x["summary"]["phase"],"Capacity":x["summary"]["capacity"],
+            "Restored cash (fixture)":x["summary"]["restored_cash"],"Test":"PASS" if x["passed"] else "FAIL"} for x in rows])
+        name=st.selectbox("Inspect synthetic reservation lifecycle evidence",[x["name"] for x in rows],key="reslife85_case")
+        x=next((row for row in rows if row["name"]==name),rows[0]);p=x["parent"];e=x["event"];r=x["actual"];projection=r["projection"]
+        st.markdown("**Original immutable fictional reservation registry**")
+        st.caption(f"{p['history_id']} · original revision {p['registry_revision']} · exact parent head {p['registry_head']}")
+        analytics_table([{"Reservation":v["request"]["reservation_id"],"Sleeve":v["request"]["sleeve"],"Asset":v["request"]["asset"],
+            "Action":v["request"]["side"],"Original reserved qty":v["projection"]["qty"],"Original cash hold":v["projection"]["cash_debit"],
+            "Original digest":v["request"]["digest"]} for v in p["reservations"]])
+        st.markdown("**Prior fictional observations and attempted event**")
+        analytics_table([{"Role":role,"Event":v["event_id"],"Kind":v["kind"],"Reservation":v["reservation_id"],"Read ID":v["observation"].get("read_id"),
+            "Read tick":v["observation"].get("tick"),"Registry read":v["registry_read_id"],"Registry tick":v["registry_read_tick"],"Event tick":v["tick"],"Outcome":v["observation"].get("status"),
+            "Complete":v["observation"].get("complete"),"Fees complete":v["observation"].get("fees_complete"),
+            "Bound first observation":v["bound_observation"],"Digest":v["digest"]} for role,v in
+            [("PRIOR",v) for v in x["history"]]+[("ATTEMPT",e)]])
+        o=e["observation"];st.caption(f"Simulated append tick {x['clock']} · independent registry read {x['proof']['read_id']} · fault {x['fault']} · restart {x['restart']} · no automatic retry.")
+        if o.get("fills"):
+            st.markdown("**Attempted cumulative fictional fills · not accepted capacity**")
+            analytics_table([{"Fill":v["id"],"Order":v["order_id"],"Qty":v["qty"],"Invented price":v["price"],
+                "Named lot links":", ".join(l["lot"]+":"+l["qty"] for l in v["lots"])} for v in o["fills"]])
+        if o.get("fees"):
+            analytics_table([{"Fee":v["id"],"Fill":v["fill_id"],"Currency":v["currency"],"Amount":v["amount"]} for v in o["fees"]])
+        st.markdown("**Independent restart · original-fixture review only**")
+        analytics_table([{"Append":r["code"],"Readback":r["readback"],"Revision":r["revision"],"New events (fixture truth)":r["new_events"],
+            "Released markers":projection["released_count"] if projection else None,"Capacity":projection["capacity"] if projection else "WITHHELD",
+            "Cash still held":projection["held_cash"] if projection else None,"Cash consumed":projection["consumed_cash"] if projection else None,
+            "Unused cash restored":projection["restored_cash"] if projection else None,"Original-basis cash unreserved":projection["unreserved_cash"] if projection else None,
+            "Actual authority":"DISABLED"}])
+        if projection:
+            analytics_table([{"Reservation":v["reservation_id"],"Asset":v["asset"],"Phase":v["phase"],"Evidence":v["evidence"],"Historical release":v["released"],
+                "Original cash hold":v["original_cash"],"Still held":v["held_cash"],"Consumed cash":v["consumed_cash"],"Unused cash restored":v["restored_cash"],
+                "Confirmed filled qty (fictional)":v["confirmed_filled_qty"],"Actual authority":v["authority"]} for v in projection["markers"]])
+            if projection["lots"]:
+                analytics_table([{"Reservation":v["reservation_id"],"Asset":v["asset"],"Named lot":v["lot"],"Originally reserved":v["original_reserved"],
+                    "Still held":v["held_qty"],"Consumed":v["consumed_qty"],"Unused restored":v["restored_qty"],"Actual authority":v["authority"]} for v in projection["lots"]])
+        if projection and projection["capacity"]=="FIXTURE_ONLY":st.info("Current exact fixture proof retains unresolved holds and restores only confirmed unused capacity. "
+            "No new reservation, portfolio-cap refresh, acquired lot, proceeds credit or execution permission.")
+        else:st.warning("Current aggregate capacity withheld. A historical release is never erased, and missing or conflicting evidence cannot authorize another reservation.")
+        st.caption("The in-memory append analogue is not real transaction isolation. Exact original-basis cash debit and named lot consumption are modeled only for these invented fixtures. "
+            "Unsupported exit cash debits, coin fees and unsettled evidence withhold capacity. No database mutation, scheduler, conversion to actual inventory or broker route.")
+
+
 # Phase 11 Step 41 — deterministic, synthetic-only position lifecycle.
 LIFE41_STATE="_alpaca_lifecycle_rehearsal"
 LIFE41_VERSION="STEP41_SYNTHETIC_LIFECYCLE_V1"
@@ -20663,6 +21261,7 @@ def show_snapshot(snapshot, credentials=None):
         show_inventory_safety82(credentials)
         show_synthetic_reservation83()
         show_durable_reserve84(credentials)
+        show_synthetic_reservation_lifecycle85()
         show_strategy_scanner(credentials)
         show_strategy_backtest(credentials)
         show_adaptive_research(credentials)
