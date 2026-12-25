@@ -327,6 +327,7 @@ def clear_desk():
     st.session_state.pop(RELEASE78_STATE, None)
     st.session_state.pop(SAFETY79_STATE, None)
     st.session_state.pop(INVENTORY81_STATE, None)
+    st.session_state.pop(SAFETY82_STATE, None)
     st.session_state.pop(COMPAT67_STATE, None)
     st.session_state.pop(LIFE41_STATE, None)
     st.session_state.pop(REPLAY42_STATE, None)
@@ -14084,7 +14085,7 @@ def safety72_build(context,final_controls,flags_end,records,finished):
         fee_counts=fee if account_verified else None)
 
 
-def safety72_load(credentials,*,review74=False,lifecycle79=False):
+def safety72_load(credentials,*,review74=False,lifecycle79=False,lifecycle82=False):
     """One explicit paper evidence scan; read-only RPCs; independent final
     control observation, identity and five-minute expiration. No writes."""
     if not journal_access(credentials):raise Safety72Blocked("Unlock the desk first.")
@@ -14094,7 +14095,8 @@ def safety72_load(credentials,*,review74=False,lifecycle79=False):
         or not journal_access(credentials)):raise Safety72Blocked("Account scope changed.")
     records={}
     factories=(("64",IntentRegistry64DB),("65",IntentLifecycle65DB),("71",ExecutionRecovery71DB))
-    if lifecycle79:factories+=(("76",StrategyClaim76DB),("78",StrategyRelease78DB))
+    if lifecycle79 or lifecycle82:factories+=(("76",StrategyClaim76DB),("78",StrategyRelease78DB))
+    if lifecycle82:factories+=(("81",StrategyInventory81DB),)
     for step,factory in factories:
         try:records[step]=(True,factory().read(ref))
         except Exception:records[step]=(False,None)
@@ -14108,7 +14110,8 @@ def safety72_load(credentials,*,review74=False,lifecycle79=False):
         or not risk_snapshot_fresh(context["started"],finished,finished)):
         raise Safety72Blocked("Review scope or observation expired. Refresh.")
     report=safety72_build(context,final,flags_end,records,finished)
-    if lifecycle79:report=safety79_build(report,records,finished)
+    if lifecycle79 or lifecycle82:report=safety79_build(report,records,finished)
+    if lifecycle82:report=safety82_build(report,records,finished,ref)
     out=dict(binding=binding,started=context["started"],finished=finished,report=report)
     if review74:
         verified=report["account_status"]=="VERIFIED OBSERVATION" and context["current"] is not None
@@ -16248,28 +16251,32 @@ def safety79_load(credentials):
     return safety72_load(credentials,lifecycle79=True)
 
 
-def show_lifecycle_safety79(credentials):
-    with st.expander("Step 79 · Integrated strategy lifecycle and execution safety review (READ ONLY)",expanded=True):
-        st.caption("One explicit current paper-account scan and five independently replayed durable synthetic receipts. "
+def show_lifecycle_safety79(credentials,*,inventory82=False):
+    state=SAFETY82_STATE if inventory82 else SAFETY79_STATE
+    key="safety82_load" if inventory82 else "safety79_load"
+    total=6 if inventory82 else 5
+    load=safety82_load if inventory82 else safety79_load
+    with st.expander("Step 82 · Integrated strategy lifecycle and inventory safety review (READ ONLY)" if inventory82 else "Step 79 · Integrated strategy lifecycle and execution safety review (READ ONLY)",expanded=True):
+        st.caption(f"One explicit current paper-account scan and {total} independently replayed durable synthetic receipts. "
             "No new record, actual claim, ownership transfer, release, order or scheduler action.")
-        if st.button("Load / refresh integrated lifecycle safety review",key="safety79_load",use_container_width=True):
-            st.session_state.pop(SAFETY79_STATE,None)
+        if st.button("Load / refresh integrated lifecycle and inventory safety review" if inventory82 else "Load / refresh integrated lifecycle safety review",key=key,use_container_width=True):
+            st.session_state.pop(state,None)
             try:
-                with st.spinner("Reverifying current paper evidence, all five synthetic receipts and control states…"):
-                    st.session_state[SAFETY79_STATE]=safety79_load(credentials)
+                with st.spinner(f"Reverifying current paper evidence, all {total} synthetic receipts and control states…"):
+                    st.session_state[state]=load(credentials)
             except Exception:
                 st.error("Integrated lifecycle review unavailable or expired. Reload; no writes or orders attempted.")
-        h=st.session_state.get(SAFETY79_STATE);now=datetime.now(timezone.utc)
+        h=st.session_state.get(state);now=datetime.now(timezone.utc)
         if (not isinstance(h,dict) or h.get("binding")!=account_binding(credentials) or not journal_access(credentials)
             or not risk_snapshot_fresh(h.get("started"),h.get("finished"),now)):
-            st.session_state.pop(SAFETY79_STATE,None);st.info("Load the integrated lifecycle review. No current or historical checks inferred.");return
+            st.session_state.pop(state,None);st.info("Load the integrated lifecycle review. No current or historical checks inferred.");return
         r=h["report"];flags_now=fill_audit_flags_off()
         verified=r["account_status"]=="VERIFIED OBSERVATION" and flags_now
         history=r["history"];count=r["historical_count"]
         a,b,c,d=st.columns(4)
         card(a,"Current account evidence","VERIFIED OBSERVATION" if verified else "REVIEW REQUIRED",GREEN if verified else AMBER,
             "Bounded non-atomic observation" if verified else "Current evidence incomplete or flags changed")
-        card(b,"Durable synthetic receipt chain",f"{count} / 5",GREEN if count==5 else AMBER,
+        card(b,"Durable synthetic receipt chain",f"{count} / {total}",GREEN if count==total else AMBER,
             f"{sum(x['checks'] or 0 for x in history)} checks · {sum(x['records'] or 0 for x in history)} fixed records" if count else "No verified receipt chain")
         card(c,"Actual strategy ownership","NOT ESTABLISHED",AMBER,"All observed actual holdings unassigned")
         card(d,"Actual strategy execution","DISABLED",RED,"No actual claim, release, quantity or orders")
@@ -16278,7 +16285,7 @@ def show_lifecycle_safety79(credentials):
         if not flags_now:st.warning("Execution flags are no longer verified OFF. Earlier current account evidence is withheld; refresh.")
         elif not verified:st.warning("Current account evidence is incomplete or changed. No current inventory quantity inferred.")
         else:st.info("Current account-level evidence is reconciled. This does not establish strategy ownership, fee attribution or permission to trade.")
-        if count!=5:st.warning("Synthetic receipt chain incomplete. Dependent histories are withheld; verified current account evidence is evaluated separately.")
+        if count!=total:st.warning("Synthetic receipt chain incomplete. Dependent histories are withheld; verified current account evidence is evaluated separately.")
         st.markdown("**Current paper-account evidence and boundaries**")
         rows=r["rows"] if flags_now else [({**x,"status":"REFRESH REQUIRED","detail":"Current flag state no longer verifies the earlier observation."}
             if x["area"] not in ("Actual strategy ownership","Actual strategy intent / execution","Research handoff") else x) for x in r["rows"]]
@@ -16293,7 +16300,7 @@ def show_lifecycle_safety79(credentials):
                 analytics_table([{"Asset":x["symbol"],"Observed unassigned qty":x["qty"],"Actual strategy sell authority":"DISABLED"} for x in r["positions"]])
             else:st.info("No open holdings in the verified bounded observation.")
         st.markdown("**Durable synthetic receipt chain · historical proof only**")
-        parents={"64":"61","65":"64","71":"65","76":"71","78":"76"}
+        parents={"64":"61","65":"64","71":"65","76":"71","78":"76","81":"78"}
         analytics_table([{"Step":x["step"],"Parent step":parents[x["step"]],"Historical evidence":x["label"],"Readback":x["status"],
             "Checks":x["checks"],"Fixed records":x["records"],"Recorded (LA)":history27_display_time(x["recorded"],True) if x["recorded"] else None} for x in history])
         if r["heads"]:
@@ -16315,6 +16322,7 @@ def show_lifecycle_safety79(credentials):
             st.markdown("**Per-alternative fictional marker dispositions**")
             analytics_table([{"History":x["history"],"Marker":x["marker"],"Asset":x["asset"],"Fictional disposition":x["state"],
                 "Actual authority":x["authority"]} for x in r["release_markers"]])
+        if inventory82:safety82_show_inventory(r)
         st.info("Historical synthetic success never substitutes for current evidence. No fictional quantity or release can become actual ownership, "
             "authorization or a new intent. Actual fees remain unallocated; model performance and forward collection are separate reviews. "
             "No readiness score or automatic promotion.")
@@ -17012,6 +17020,140 @@ def show_durable_inventory81(credentials):
         st.caption("Fixed transaction exercises compare-and-append, exact idempotency and per-history observation uniqueness. "
             "Independent post-commit replay evaluates every original invented observation, not current actual holdings. "
             "No actual lot allocation or ownership, adoption of opening inventory, sizing, reservation, scheduling or broker dispatch is implemented.")
+
+
+# Phase 11 Step 82 — integrated lifecycle and inventory safety, read-only.
+SAFETY82_STATE="_alpaca_inventory_safety82"
+
+
+def safety82_inventory_projection(receipt,ref,finished):
+    """Independent second boundary validation of the normalized adapter result.
+    Replay only the nine stored fictional observations, never a current broker
+    quantity or a saved UI card. Keep only the latest per-alternative summaries."""
+    if not isinstance(receipt,dict) or set(receipt)!={"version","release_recorded_at","parent_digest","recorded_at","checks","heads","observations"}:
+        raise ValueError("Invalid inventory receipt fields")
+    heads=receipt["heads"];rows=receipt["observations"]
+    if not isinstance(heads,list) or len(heads)!=3 or not isinstance(rows,list) or len(rows)!=9:
+        raise ValueError("Invalid fictional inventory history bounds")
+    # Convert the parsed receipt back to the exact readback envelope for the
+    # existing Step81 independent replay. Derived fields are not replay inputs.
+    meta={k:receipt[k] for k in ("version","parent_digest","checks")}
+    for k in ("release_recorded_at","recorded_at"):
+        stamp=receipt[k]
+        if not isinstance(stamp,datetime) or stamp.tzinfo is None or stamp>finished:
+            raise ValueError("Invalid lot receipt chronology")
+        meta[k]=stamp.isoformat()
+    meta["heads"]=[{k:h[k] for k in ("history_id","revision","digest")} for h in heads]
+    observations=[]
+    for row in rows:
+        stamp=row["captured_at"]
+        if not isinstance(stamp,datetime) or stamp.tzinfo is None:
+            raise ValueError("Invalid lot observation chronology")
+        observations.append({**{k:row[k] for k in ("history_id","revision","event_id","event_digest","parent_digest","read_id","event")},
+            "captured_at":stamp.isoformat()})
+    rebuilt=inventory81_validate(dict(account_ref=ref,server_now=finished.isoformat(),receipt=meta,observations=observations),ref)
+    if rebuilt is None or rebuilt!=receipt or recovery60_digest(rebuilt["heads"])!=recovery60_digest(heads):
+        raise ValueError("Reconstructed inventory differs from independent readback")
+    compact=[];scopes=[];lots=[]
+    for h in rebuilt["heads"]:
+        verified=h["status"]=="VERIFIED_FIXTURE"
+        if h["authority"]!="DISABLED" or h["new_actual_claims"]!=0 or h["new_actual_orders"]!=0:
+            raise ValueError("Invalid synthetic inventory authority")
+        if not verified and any(h[k] is not None for k in ("scopes","lots","consumptions","duplicates")):
+            raise ValueError("Withheld inventory contains quantities")
+        compact.append(dict(history=h["history_id"],label=h["label"],revision=h["revision"],head=h["head_event"],
+            read_id=h["read_id"],tick=h["fixture_tick"],status=h["status"],reason=h["reason"],
+            open_lots=sum(x["state"]=="OPEN_FIXTURE" for x in h["lots"]) if verified else None,
+            closed_lots=sum(x["state"]=="CLOSED_FIXTURE" for x in h["lots"]) if verified else None,
+            consumptions=len(h["consumptions"]) if verified else None,authority="DISABLED"))
+        if verified:
+            scopes.extend(dict(history=h["history_id"],tick=h["fixture_tick"],sleeve=x["sleeve"],asset=x["asset"],
+                state=x["state"],owned=x["owned"],unassigned=x["unassigned"],entry=x["entry"],exit=x["exit"],
+                authority="DISABLED") for x in h["scopes"])
+            lots.extend(dict(history=h["history_id"],asset=x["asset"],sleeve=x["sleeve"],lot=x["lot"],
+                acquired=x["acquired"],remaining=x["remaining"],state=x["state"],authority="DISABLED") for x in h["lots"])
+    return compact,scopes,lots
+
+
+def safety82_build(report,records,finished,ref):
+    """Add Step81 to the *contiguous* Step64/65/71/76/78 chain.
+    Independent actual paper observation remains separate, even if a
+    historical receipt is missing, invalid, or bound to another parent."""
+    history=[dict(x) for x in report["history"]]
+    parent=history[-1]
+    ok,receipt=records["81"];verified=False;stamp=None
+    heads=[];scopes=[];lots=[]
+    if ok is not True:status="READ UNAVAILABLE"
+    elif receipt is None:status="NOT RECORDED"
+    else:
+        try:
+            stamp=receipt["recorded_at"];captured_parent=receipt["release_recorded_at"]
+            if (receipt["version"]!=INVENTORY81_VERSION or not isinstance(stamp,datetime) or stamp.tzinfo is None
+                or stamp>finished or not isinstance(captured_parent,datetime) or captured_parent.tzinfo is None
+                or captured_parent>stamp or receipt["checks"]!=inventory81_expected_checks()
+                or not isinstance(receipt["observations"],list) or len(receipt["observations"])!=9
+                or not handoff73_hash(receipt["parent_digest"])):
+                raise ValueError("Invalid inventory receipt summary")
+            if parent["step"]!="78" or not parent["verified"]:
+                status="PARENT NOT VERIFIED"
+            elif captured_parent!=parent["recorded"]:
+                status="PARENT MISMATCH"
+            else:
+                try:pd=inventory81_parent_readback(records["78"][1])
+                except (ValueError,TypeError,KeyError,IndexError,AttributeError,OverflowError):pd=None
+                if pd is None or receipt["parent_digest"]!=pd:
+                    status="PARENT MISMATCH"
+                else:
+                    heads,scopes,lots=safety82_inventory_projection(receipt,ref,finished)
+                    status="EXACT READBACK";verified=True
+        except (ValueError,TypeError,KeyError,IndexError,AttributeError,OverflowError,DecimalException):
+            status="INCONSISTENT";verified=False;heads=[];scopes=[];lots=[]
+    history.append(dict(step="81",label="Durable synthetic strategy-owned lot ledger",parent_step="78",status=status,
+        verified=verified,recorded=stamp if verified else None,checks=len(INVENTORY81_CHECKS) if verified else None,
+        records=9 if verified else None))
+    rows=[]
+    for x in report["rows"]:
+        y=dict(x)
+        if y["area"]=="Actual strategy ownership":
+            y.update(step="58–81",detail="No actual strategy-owned inventory ledger. Step 80/81 lots are fictional; all observed actual holdings remain unassigned.")
+        elif y["area"]=="Actual strategy intent / execution":
+            y.update(step="63–81",detail="No actual claim, reservation, release, lot allocation, sizing, strategy order or scheduler route.")
+        rows.append(y)
+    return {**report,"rows":rows,"history":history,"historical_count":sum(x["verified"] for x in history),
+        "inventory_heads":heads,"inventory_scopes":scopes,"inventory_lots":lots,
+        "authority":"DISABLED","ownership":"NOT ESTABLISHED"}
+
+
+def safety82_load(credentials):
+    """Exactly one current Step72 scan, six independent read-only receipt
+    reads, and final control / identity observations spanning all six."""
+    return safety72_load(credentials,lifecycle82=True)
+
+
+def show_inventory_safety82(credentials):
+    show_lifecycle_safety79(credentials,inventory82=True)
+
+
+def safety82_show_inventory(report):
+    if not report["inventory_heads"]:return
+    st.markdown("**Step 81 lot ledger heads · independent fictional alternatives**")
+    analytics_table([{"History":x["history"],"Scenario":x["label"],"Revision":x["revision"],"Exact head":x["head"],
+        "Read ID":x["read_id"],"Invented tick":x["tick"],"Fictional ledger":x["status"],"Reason":x["reason"],
+        "Open lots":x["open_lots"],"Closed lots":x["closed_lots"],"Explicit consumptions":x["consumptions"],
+        "Actual authority":x["authority"]} for x in report["inventory_heads"]])
+    st.info("Only History 1 has a verified latest fictional ledger. History 2 has a later unallocated fee; History 3 has a named-lot overconsumption "
+        "despite matched account totals. The latter two withhold the entire latest allocation and quantity projection. Earlier verified observations "
+        "cannot restore those quantities. Step 71, 78 and 81 alternatives are separate rehearsals, never joined into positions.")
+    if report["inventory_scopes"]:
+        st.markdown("**Verified fictional scope quantities · at the invented head only**")
+        analytics_table([{"History":x["history"],"Invented tick":x["tick"],"Sleeve":x["sleeve"],"Asset":x["asset"],
+            "Fictional state":x["state"],"Fictional owned qty at fixture":x["owned"],"Fictional unassigned qty at fixture":x["unassigned"],
+            "Hypothetical entry":x["entry"],"Hypothetical exit":x["exit"],"Actual authority":x["authority"]} for x in report["inventory_scopes"]])
+        st.markdown("**Verified fictional lot identities · closed lots retained**")
+        analytics_table([{"History":x["history"],"Sleeve":x["sleeve"],"Asset":x["asset"],"Acquisition lot":x["lot"],
+            "Net acquired units (fictional)":x["acquired"],"Remaining units (fictional)":x["remaining"],
+            "Fictional state":x["state"],"Actual authority":x["authority"]} for x in report["inventory_lots"]])
+    st.caption("Historical proof of fixed lot replay only. No real allocation policy, current actual lot, ownership, sizing or sell authorization is established.")
 
 
 # Phase 11 Step 41 — deterministic, synthetic-only position lifecycle.
@@ -19665,6 +19807,7 @@ def show_snapshot(snapshot, credentials=None):
         show_lifecycle_safety79(credentials)
         show_synthetic_inventory80()
         show_durable_inventory81(credentials)
+        show_inventory_safety82(credentials)
         show_strategy_scanner(credentials)
         show_strategy_backtest(credentials)
         show_adaptive_research(credentials)
@@ -19840,6 +19983,7 @@ def main():
         st.session_state.pop(RELEASE78_STATE, None)
         st.session_state.pop(SAFETY79_STATE, None)
         st.session_state.pop(INVENTORY81_STATE, None)
+        st.session_state.pop(SAFETY82_STATE, None)
         st.session_state.pop(COMPAT67_STATE, None)
         st.session_state.pop(LIFE41_STATE, None)
         st.session_state.pop(REPLAY42_STATE, None)
