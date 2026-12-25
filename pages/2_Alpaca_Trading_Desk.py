@@ -1,4 +1,4 @@
-"""Phase 11 Steps 6–51 — paper trading desk with optional manual paper LIMIT orders.
+"""Phase 11 Steps 6–52 — paper trading desk with optional manual paper LIMIT orders.
 
 GET-only by default; separately gated POST routes to the fixed PAPER origin.
 No live orders, cancellations or automated submissions. Step 16 explicitly saves
@@ -36,6 +36,7 @@ Step 48 extends the executive overview with aligned durable virtual portfolio ev
 Step 49 measures audited virtual endpoint capital exposure and lot concentration without writes.
 Step 50 pairs audited virtual receipts and attributes closed/open trade outcomes without writes.
 Step 51 explains audited saved Swing decision counts and entry-batch constraints without writes.
+Step 52 matches original audited Swing signal agreements to exact saved directional price outcomes without writes.
 Snapshots are session-local. Except for explicit virtual checkpoint writes, the Step 43 review is read-only. Keep the app private and use a separate desk passphrase.
 """
 from __future__ import annotations
@@ -314,6 +315,7 @@ def clear_desk():
     st.session_state.pop(EXPOSURE49_STATE, None)
     st.session_state.pop(TRADE50_STATE, None)
     st.session_state.pop(FUNNEL51_STATE, None)
+    st.session_state.pop(DIRECTION52_STATE, None)
 
 
 def fingerprint(access_token):
@@ -12301,6 +12303,199 @@ def show_virtual_decision_funnel(credentials):
             "This describes the unchanged retrospective virtual policy and does not imply missed real trades, a validated edge, broker risk acceptance, or current actionable signals. No missing or unsaved intervals inferred.")
 
 
+# Phase 11 Step 52 — exact saved directional agreement outcome review.
+DIRECTION52_STATE="_alpaca_virtual_direction_outcomes"
+DIRECTION52_GROUPS=("BUY/BUY","SELL/SELL","HOLD/HOLD","MODELS DIFFER")
+
+
+def direction52_stats(rows):
+    """Each row is one audited asset-target, not an independent trade."""
+    zero=Decimal(0);n=len(rows)
+    scored=[x for x in rows if x["agreement"] in ("BUY/BUY","SELL/SELL")]
+    matches=sum(x["outcome"]=="MATCH" for x in scored)
+    opposite=sum(x["outcome"]=="OPPOSITE" for x in scored)
+    neutral=sum(x["outcome"]=="FLAT" for x in scored)
+    up=sum(x["move"]=="UP" for x in rows);down=sum(x["move"]=="DOWN" for x in rows)
+    flat=sum(x["move"]=="FLAT" for x in rows)
+    if n!=up+down+flat or len(scored)!=matches+opposite+neutral:
+        raise ValueError("Directional outcome partitions inconsistent")
+    return dict(count=n,targets=len({x["target"] for x in rows}),
+        up=up,down=down,flat=flat,scored=len(scored),matches=matches,opposite=opposite,
+        scored_flat=neutral,unscored=n-len(scored),
+        match_rate=Decimal(matches)/len(scored)*100 if scored else None,
+        mean=sum((x["change"] for x in rows),zero)/n if n else None)
+
+
+def direction52_market(archive):
+    """Join the audited virtual decision identity to the exact immutable marks.
+
+    This is a descriptive direction check, not an order return, a short-sale
+    simulation, or a new strategy. HOLD/HOLD and differing models are unscored.
+    """
+    audit=audit45_reconcile(archive);market=archive["market"];count=audit["count"]
+    base=dict(market=market,status=audit["status"],reason=audit["reason"],count=count,rows=[],groups=[],assets=[],targets=[])
+    if audit["status"]!="RECONCILED":return base
+    assets=REPLAY42_ASSETS[market];events=archive["result"]["events"];items=archive["report"]["items"]
+    expected=count*len(assets)
+    if count<=0 or audit["checked"]!=count or len(events)!=expected or len(items)!=expected:
+        raise ValueError("Incomplete audited directional evidence")
+    by={(x["target"],x["asset"]):x for x in items}
+    if len(by)!=expected:raise ValueError("Duplicate source for direction outcome")
+    seen=set();rows=[];target_rows=[];zero=Decimal(0)
+    with localcontext() as ctx:
+        ctx.prec=60
+        for i,ar in enumerate(audit["rows"]):
+            target=ar["target"];block=events[i*len(assets):(i+1)*len(assets)];detail=[]
+            if {e["asset"] for e in block}!=set(assets) or any(e["target"]!=target for e in block):
+                raise ValueError("Incomplete saved target outcomes")
+            for e in block:
+                key=(target,e["asset"]);x=by.get(key)
+                if key in seen or x is None or x["market"]!=market or x["status"]!="EVALUATED" or x["end"]!=ar["end"]:
+                    raise ValueError("Outcome source identity inconsistent")
+                seen.add(key);ev=x["evaluation"];start,end=ev["start"],ev["end"]
+                if (e["v1"]!=x["v1"] or e["v2"]!=x["v2"] or e["issued"]!=x["issued"]
+                    or any(not isinstance(v,Decimal) or not v.is_finite() or v<=zero for v in (start,end))
+                    or not x["issued"]<target<ar["end"]<x["complete"]<=ev["stamp"]<=ar["captured"]):
+                    raise ValueError("Outcome evidence chronology or price inconsistent")
+                agreement=e["v1"]+"/"+e["v2"] if e["v1"]==e["v2"] else "MODELS DIFFER"
+                if agreement not in DIRECTION52_GROUPS:raise ValueError("Unknown signal agreement")
+                # Compare exact saved marks, never displayed rounded percentages.
+                move="UP" if end>start else "DOWN" if end<start else "FLAT"
+                if agreement in ("BUY/BUY","SELL/SELL"):
+                    outcome="FLAT" if move=="FLAT" else "MATCH" if (agreement=="BUY/BUY" and move=="UP") or (agreement=="SELL/SELL" and move=="DOWN") else "OPPOSITE"
+                else:outcome="NOT SCORED"
+                detail.append(dict(asset=e["asset"],target=target,end=ar["end"],issued=x["issued"],
+                    evaluated=ev["stamp"],v1=e["v1"],v2=e["v2"],agreement=agreement,start=start,mark=end,
+                    change=(end/start-1)*100,move=move,outcome=outcome,decision=e["decision"],action=e["action"]))
+            rows.extend(detail)
+            target_rows.append(dict(target=target,end=ar["end"],captured=ar["captured"],
+                detail=detail,stats=direction52_stats(detail)))
+        if seen!=set(by) or len(rows)!=expected:raise ValueError("Missing exact saved outcomes")
+        totals=direction52_stats(rows)
+        groups=[dict(agreement=g,**direction52_stats([x for x in rows if x["agreement"]==g])) for g in DIRECTION52_GROUPS]
+        by_asset=[dict(asset=a,**direction52_stats([x for x in rows if x["asset"]==a])) for a in assets]
+        if totals["targets"]!=count or any(x["count"]!=count for x in by_asset):
+            raise ValueError("Outcome coverage mismatch")
+        for k in ("count","up","down","flat","scored","matches","opposite","scored_flat","unscored"):
+            if totals[k]!=sum(x[k] for x in groups) or totals[k]!=sum(x[k] for x in by_asset):
+                raise ValueError("Outcome summaries do not reconcile")
+        if sum(x["action"]=="VIRTUAL ENTRY" for x in rows)!=audit["entries"] or sum(x["action"]=="VIRTUAL EXIT" for x in rows)!=audit["exits"]:
+            raise ValueError("Outcome action counts differ from accounting audit")
+        return {**base,"status":"AUDITED","reason":"Original saved signal identities and endpoint marks reconcile.",
+            "anchor":audit["anchor"],"last":audit["last"],"latest_capture":audit["latest_capture"],
+            "rows":rows,"groups":groups,"assets":by_asset,"targets":target_rows,"totals":totals}
+
+
+def direction52_load(credentials,db=None):
+    """On-demand read of each reconciled virtual archive, no new sources."""
+    if not journal_access(credentials):raise ValueError("Desk access expired")
+    started=datetime.now(timezone.utc);binding=account_binding(credentials)
+    ref=read_paper("journal_identity",*credentials)
+    if not isinstance(ref,str) or not JOURNAL_REF.fullmatch(ref):raise ValueError("Unknown paper account")
+    db=db if db is not None else Audit45ReadDB();markets=[]
+    for market in REPLAY42_ASSETS:
+        if read_paper("journal_identity",*credentials)!=ref or not journal_access(credentials):
+            raise ValueError("Direction outcome account or access changed")
+        try:archive=durable43_restore(db,ref,market)
+        except Exception:
+            markets.append(dict(market=market,status="BLOCKED",reason="Durable history unavailable or invalid.",count=None))
+            continue
+        try:q=direction52_market(archive)
+        except Exception:
+            markets.append(dict(market=market,status="BLOCKED",reason="Accounting or exact outcome attribution did not reconcile.",count=archive["count"]))
+            continue
+        try:
+            head=durable43_page(db.read_page(ref,market,0),ref,market,0,datetime.now(timezone.utc))
+            if (head["count"],head["anchor"],head["saved"],head["earliest"])!=(archive["count"],archive["anchor"],archive["anchor_saved"],archive["earliest"]):
+                q=dict(market=market,status="REFRESH REQUIRED",reason="Archive changed during the review; refresh.",count=None)
+        except Exception:
+            q=dict(market=market,status="BLOCKED",reason="Archive head could not be rechecked.",count=None)
+        markets.append(q)
+    if read_paper("journal_identity",*credentials)!=ref or not journal_access(credentials) or account_binding(credentials)!=binding:
+        raise ValueError("Direction outcome account or access changed")
+    finished=datetime.now(timezone.utc)
+    if not risk_snapshot_fresh(started,finished,finished):raise ValueError("Direction outcome review expired")
+    return dict(binding=binding,ref=ref,started=started,finished=finished,markets=markets)
+
+
+def direction52_chart(q):
+    fig=go.Figure();groups=q["groups"]
+    for key,label,color in (("up","Price rose",GREEN),("down","Price fell",RED),("flat","Unchanged",GRAY)):
+        fig.add_trace(go.Bar(x=[x["agreement"] for x in groups],y=[x[key] for x in groups],
+            name=label,marker_color=color,hovertemplate="%{x}<br>"+label+": %{y} saved asset-targets<extra></extra>"))
+    fig.update_layout(height=320,margin=dict(l=8,r=8,t=35,b=35),barmode="stack",
+        legend=dict(orientation="h",y=1.13),yaxis=dict(title="Audited asset-targets",rangemode="tozero",dtick=1 if q["totals"]["count"]<10 else None),
+        xaxis=dict(title="Original V1/V2 agreement",type="category"))
+    return fig
+
+
+def show_direction_outcomes(credentials):
+    with st.expander("Step 52 · Audited directional agreement outcomes (READ ONLY)",expanded=False):
+        st.caption("Original V1/V2 agreement versus saved Step 13 open-to-next-open price movement over the exact audited Step 43 intervals. Not trade returns or current predictions.")
+        if st.button("Load / refresh directional outcomes",key="direction52_load",use_container_width=True):
+            st.session_state.pop(DIRECTION52_STATE,None)
+            try:
+                with st.spinner("Revalidating original signals and exact saved price outcomes…"):
+                    st.session_state[DIRECTION52_STATE]=direction52_load(credentials)
+            except Exception:st.error("Directional outcome review unavailable. Refresh authorized access and retry; no writes attempted.")
+        h=st.session_state.get(DIRECTION52_STATE)
+        if (not isinstance(h,dict) or h.get("binding")!=account_binding(credentials) or not journal_access(credentials)
+            or not risk_snapshot_fresh(h.get("started"),h.get("finished"),datetime.now(timezone.utc))):
+            st.session_state.pop(DIRECTION52_STATE,None);st.info("Load a fresh directional outcome review. No background requests.");return
+        markets=h["markets"];cols=st.columns(3)
+        for i,q in enumerate(markets):
+            status=q["status"]
+            detail=f"{q['totals']['count']} matched asset-targets · {q['count']} distinct targets" if status=="AUDITED" else q["reason"]
+            card(cols[i],q["market"]+" outcomes",status,GREEN if status=="AUDITED" else RED if status=="BLOCKED" else AMBER,detail)
+        card(cols[2],"Strategy execution","DISABLED",RED,"Research evidence only; no order route")
+        stamp=lambda v:history27_display_time(v,True)
+        pct=lambda v:f"{v:.2f}%" if v is not None else "—"
+        signed=lambda v:f"{v:+.2f}%" if v is not None else "—"
+        st.caption(f"Read {stamp(h['started'])} – {stamp(h['finished'])} · separate non-atomic reads · archive heads rechecked · five-minute expiry.")
+        market=st.selectbox("Inspect directional outcomes",list(REPLAY42_ASSETS),key="direction52_market")
+        q=next(x for x in markets if x["market"]==market)
+        if q["status"]!="AUDITED":
+            if q["status"] in ("BLOCKED","REFRESH REQUIRED"):st.warning(q["reason"]+" No partial outcome metrics inferred.")
+            else:st.info("No completed audited interval yet. No directional performance inferred.")
+            return
+        t=q["totals"];buy,sell=q["groups"][:2]
+        a,b,c,d=st.columns(4)
+        card(a,"Audited original targets",str(t["targets"]),BLUE,f"{t['count']} matched asset-targets")
+        card(b,"BUY/BUY direction matches",f"{buy['matches']} / {buy['scored']}" if buy["scored"] else "—",PURPLE,
+            pct(buy["match_rate"])+" rose" if buy["scored"] else "No audited BUY/BUY outcomes")
+        card(c,"SELL/SELL direction matches",f"{sell['matches']} / {sell['scored']}" if sell["scored"] else "—",PURPLE,
+            pct(sell["match_rate"])+" fell" if sell["scored"] else "No audited SELL/SELL outcomes")
+        card(d,"Directional match rate",pct(t["match_rate"]),GRAY,
+            f"{t['matches']} of {t['scored']} directional agreements · {t['scored_flat']} unchanged" if t["scored"] else "No directional agreements to score")
+        st.caption(f"Anchor {stamp(q['anchor'])} · latest saved endpoint {stamp(q['last'])} · checkpoint captured {stamp(q['latest_capture'])}.")
+        if t["targets"]<2:st.info("Only one distinct original target is audited. Multiple assets in this target are not multiple independent observations; no predictive conclusion follows.")
+        elif not t["scored"]:st.info("No BUY/BUY or SELL/SELL agreements are present in saved intervals. Neutral and differing signals have no directional match rate.")
+        st.markdown("**Observed price direction by original agreement**")
+        st.plotly_chart(direction52_chart(q),use_container_width=True,key="direction52_moves")
+        analytics_table([{"Agreement":x["agreement"],"Asset-targets":x["count"],"Distinct targets":x["targets"],
+            "Up":x["up"],"Down":x["down"],"Flat":x["flat"],"Mean raw price change":signed(x["mean"]),
+            "Matches":x["matches"] if x["scored"] else None,"Opposite":x["opposite"] if x["scored"] else None,
+            "Match rate":pct(x["match_rate"])} for x in q["groups"]])
+        st.markdown("**Inspect exact saved target and outcome**")
+        target=st.selectbox("Original target (LA)",[x["target"] for x in reversed(q["targets"])],format_func=stamp,
+            key="direction52_target_"+("crypto" if market=="Crypto" else "equity"))
+        row=next(x for x in q["targets"] if x["target"]==target)
+        st.caption(f"Original interval: {stamp(row['target'])} → {stamp(row['end'])} · captured {stamp(row['captured'])}.")
+        analytics_table([{"Asset":e["asset"],"Original issue (LA)":stamp(e["issued"]),"V1":e["v1"],"V2":e["v2"],
+            "Original research open":e["start"],"Next research open":e["mark"],"Raw price change":signed(e["change"]),
+            "Observed direction":e["move"],"Agreement outcome":e["outcome"],
+            "Audited decision":FUNNEL51_DECISIONS[e["decision"]],"Virtual receipt":e["action"],
+            "Evaluation saved (LA)":stamp(e["evaluated"])} for e in sorted(row["detail"],key=lambda x:x["asset"])])
+        with st.expander("Directional outcomes by asset · all audited intervals",expanded=False):
+            analytics_table([{"Asset":x["asset"],"Asset-targets":x["count"],"Directional agreements":x["scored"],
+                "Matches":x["matches"] if x["scored"] else None,"Opposite":x["opposite"] if x["scored"] else None,
+                "Directional flat":x["scored_flat"] if x["scored"] else None,"Match rate":pct(x["match_rate"]),
+                "Mean raw price change":signed(x["mean"])} for x in q["assets"]])
+        st.caption("BUY/BUY matches a strictly higher next open; SELL/SELL matches a strictly lower next open. Unchanged price is a separate non-match included in the directional denominator. HOLD/HOLD and differing signals are not scored. "
+            "Price changes are raw saved research-mark changes before costs, not actual returns, avoided losses, short trades, unrealized P/L or trading recommendations. "
+            "Asset-targets may be correlated; descriptive matches are not statistical validation. Separate markets, no BTC Macro, unsaved targets, backfill, new storage or execution authority.")
+
+
 def show_snapshot(snapshot, credentials=None):
     account = snapshot["account"]
     currency = text(account.get("currency"), "")
@@ -12374,6 +12569,7 @@ def show_snapshot(snapshot, credentials=None):
         show_virtual_exposure(credentials)
         show_virtual_trade_journal(credentials)
         show_virtual_decision_funnel(credentials)
+        show_direction_outcomes(credentials)
         show_portfolio_analytics(credentials)
         show_order_preview(credentials)
         show_order_status_lookup(credentials)
@@ -12509,6 +12705,7 @@ def main():
         st.session_state.pop(EXPOSURE49_STATE, None)
         st.session_state.pop(TRADE50_STATE, None)
         st.session_state.pop(FUNNEL51_STATE, None)
+        st.session_state.pop(DIRECTION52_STATE, None)
         # Refresh consumes a prepared draft; new preview required.
         st.session_state.pop(DRAFT_STATE, None)
         # Never leave an earlier snapshot visible as though it were the latest one.
