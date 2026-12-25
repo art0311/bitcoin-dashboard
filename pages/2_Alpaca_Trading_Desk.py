@@ -365,6 +365,7 @@ def clear_desk():
     st.session_state.pop(SAFETY92_STATE, None)
     st.session_state.pop(FAST93_STATE, None)
     st.session_state.pop(FAST94_STATE, None)
+    st.session_state.pop(RUNTIME95_STATE, None)
     st.session_state.pop(COMPAT67_STATE, None)
     st.session_state.pop(LIFE41_STATE, None)
     st.session_state.pop(REPLAY42_STATE, None)
@@ -21910,6 +21911,556 @@ def show_fast94(credentials):
 
 
 
+# Phase 11 Step 95 — synthetic runtime orchestration; all times are virtual.
+RUNTIME95_STATE="_alpaca_runtime95"
+RUNTIME95_VERSION="STEP95_SYNTHETIC_RUNTIME_V1"
+RUNTIME95_ISSUED=100
+RUNTIME95_BUDGET=80
+RUNTIME95_RECEIPT_AGE=40
+RUNTIME95_RECOVERY_AGE=25
+RUNTIME95_RECOVERY_GAP=20
+RUNTIME95_LABELS=("OPEN","PARTIAL","FILLED","CANCELED","REJECTED","EXPIRED")
+RUNTIME95_DEFAULTS={"asset":"ETH/USD","budget":RUNTIME95_BUDGET,"background":5000,
+    "initial_delay":2,"boundary_gap":8,"append_delay":3,"ack_delay":12,"receipt_delay":12,
+    "post_delay":2,"post_gap":2,"handoff_delay":2,"response_delay":30,"lookup_delay":10,"lookup_gap":2,
+    "audit":"EXACT","initial_edit":"NONE","boundary_edit":"NONE","truth_edit":"NONE",
+    "seed":"NONE","append_fault":"NONE","receipt":"EXACT","post":"EXACT","post_truth":"EXACT",
+    "advance":"NONE","repeat":False,"race":False,"transport":"ACK_ACCEPTED","lookup":"EXACT_OPEN","recovery_wait":0}
+
+
+def runtime95_case(name,reason,*,append="NOT_ATTEMPTED",new=0,read="NOT_ATTEMPTED",handoff=0,
+                   recovery="NOT_REACHED",label=None,second="NOT_ATTEMPTED",**overrides):
+    if not set(overrides)<=set(RUNTIME95_DEFAULTS):raise ValueError("Unknown runtime fixture")
+    return {"name":name,"inputs":{**RUNTIME95_DEFAULTS,**overrides},
+        "expected":{"reason":reason,"append":append,"new_markers":new,"readback":read,
+            "handoff_reviews":handoff,"recovery":recovery,"label":label,"second":second}}
+
+
+def runtime95_edit_observation(o,mode,original=None):
+    """Only fixed invented mutations, never account or market inputs."""
+    if mode=="NONE" or mode=="EXACT":return
+    if mode=="RISK_REVISION":o["critical"]["revisions"]["risk"]+=1
+    elif mode=="RESERVATION_REVISION":o["critical"]["revisions"]["reservation"]+=1
+    elif mode=="FEED_REVISION":o["critical"]["revisions"]["feed"]+=1
+    elif mode=="CONTROL":o["critical"]["control"]="RUNNING"
+    elif mode=="FLAGS":o["critical"]["flags_off"]=False
+    elif mode=="PENDING":o["critical"]["pending"]=1
+    elif mode=="INCOMPLETE":o["critical"]["complete"]=False
+    elif mode=="OWNERSHIP":o["critical"]["ownership"]="UNKNOWN"
+    elif mode=="RISK":o["critical"]["risk"]="WITHHELD"
+    elif mode=="HOLD":o["critical"]["hold"]="RELEASED_FIXTURE"
+    elif mode=="ASSET":o["critical"]["asset"]="SIM-OTHER"
+    elif mode=="ACCOUNT":o["critical"]["account"]="SIM-OTHER"
+    elif mode=="OUTSIDE":o["quote"]["price"]=1004
+    elif mode=="BELOW":o["quote"]["price"]=996
+    elif mode=="STALE":o["quote"]["tick"]=max(0,o["tick"]-45)
+    elif mode=="FUTURE":o["quote"]["tick"]=o["tick"]+1
+    elif mode=="QUOTE_INCOMPLETE":o["quote"]["complete"]=False
+    elif mode=="REGRESSION":o["quote"]["sequence"]=max(0,original["quote"]["sequence"]-1)
+    elif mode=="CONFLICT":o["quote"]["sequence"]=original["quote"]["sequence"]
+    elif mode=="REUSED":o["id"]=original["id"]
+    elif mode=="UNCHANGED":o["quote"]=deepcopy(original["quote"])
+    elif mode=="LOW_INSIDE":o["quote"]["price"]=997
+    else:raise ValueError("Unknown invented observation mutation")
+
+
+def runtime95_request(p):
+    r=fast93_fixture(p["asset"])
+    start=RUNTIME95_ISSUED
+    initial_tick=start+p["initial_delay"];boundary_tick=initial_tick+p["boundary_gap"]
+    c=fast93_critical(p["asset"])
+    r["initial"]=fast93_observation("SIM-R95-A",initial_tick,c,fast93_quote(p["asset"],7,max(start,initial_tick-2),1000))
+    r["boundary"]=fast93_observation("SIM-R95-B",boundary_tick,c,fast93_quote(p["asset"],8,max(start,boundary_tick-1),1002))
+    r["decision"]["issued"]=start
+    if p["audit"]=="WRONG":r["audit"]["policy"]=FAST93_ZERO
+    elif p["audit"]=="MISSING":r["audit"]["qualified"]=False
+    elif p["audit"]!="EXACT":raise ValueError("Unknown qualification")
+    runtime95_edit_observation(r["initial"],p["initial_edit"])
+    runtime95_edit_observation(r["boundary"],p["boundary_edit"],r["initial"])
+    return r
+
+
+def runtime95_advance(store,request,tick):
+    """Distinct fictional scope advances a competing local head, never a real registry."""
+    asset="DIS" if request["boundary"]["critical"]["asset"]!="DIS" else "ETH/USD"
+    competing=fast93_fixture(asset,"SIM-D95-COMP")
+    c=fast93_critical(asset)
+    competing["initial"]=fast93_observation("SIM-R95-X",tick-2,c,fast93_quote(asset,1,tick-3,1000))
+    competing["boundary"]=fast93_observation("SIM-R95-Y",tick,c,fast93_quote(asset,2,tick-1,1001))
+    competing["decision"]["issued"]=tick-4
+    s=store.snapshot();competing.update(expected_revision=s["revision"],expected_head=s["head"])
+    store.replace_fixture_truth(competing["boundary"])
+    if store.mark(competing,tick)!="RECORDED":raise ValueError("Competing fixture setup failed")
+
+
+def runtime95_post_gate(request,post,truth,now,receipt_id):
+    """Recheck exact original decision and state; refresh only independent quote evidence."""
+    try:
+        a,b=post
+        old_a=request["initial"];old_b=request["boundary"]
+        if any(not isinstance(x,dict) or not fast93_id(x.get("id")) for x in (a,b)):
+            return "POST_READ_INVALID"
+        ids=(old_a["id"],old_b["id"],receipt_id,a["id"],b["id"])
+        if len(set(ids))!=5:return "POST_READ_NOT_INDEPENDENT"
+        if not old_b["tick"]<a["tick"]<b["tick"]<=now:return "POST_TIME_INVALID"
+        # This re-evaluation neither edits the marker nor renews its decision.
+        recheck={**deepcopy(request),"initial":deepcopy(a),"boundary":deepcopy(b)}
+        reason=fast93_gate(recheck,truth,now)
+        if reason!="GATE_CONFIRMED_FIXTURE":return reason
+        if a["critical"]!=old_b["critical"] or b["critical"]!=old_b["critical"]:
+            return "ORIGINAL_CRITICAL_CHANGED"
+        old=old_b["quote"]
+        for o in (a,b):
+            q=o["quote"]
+            if q["sequence"]<old["sequence"] or q["tick"]<old["tick"]:return "QUOTE_REGRESSION"
+            if q["sequence"]==old["sequence"] and q!=old:return "QUOTE_ID_CONFLICT"
+            if abs(q["price"]-old["price"])>FAST93_POLICY["max_quote_move"]:return "QUOTE_OUTSIDE_FIXTURE_BAND"
+        return "POST_GATE_CONFIRMED_FIXTURE"
+    except (KeyError,TypeError,ValueError,OverflowError):
+        return "POST_READ_INVALID"
+
+
+class Runtime95Handoff:
+    """Volatile review-only one-shot consumption under the simulated marker lock."""
+    def __init__(self,store):
+        self.store=store
+        self.reviewed=set()
+    def review(self,request,proof,receipt_id,receipt_capture,receipt_arrival,post,truth,tick,deadline):
+        with self.store.lock:
+            if tick>deadline:return "CANDIDATE_BUDGET_EXPIRED"
+            # A previous review is never authority for a second review, even with exact evidence.
+            identity=request["marker"]
+            if identity in self.reviewed:return "HANDOFF_ALREADY_REVIEWED"
+            if fast93_readback(proof,request,receipt_id)!="CONFIRMED_HEAD":return "HANDOFF_RECEIPT_UNCONFIRMED"
+            if not (fast93_uint(receipt_capture) and fast93_uint(receipt_arrival)
+                    and request["boundary"]["tick"]<=receipt_capture<=receipt_arrival<post[0]["tick"]<=tick):return "POST_TIME_INVALID"
+            current={"events":deepcopy(self.store.events),"revision":self.store.revision,"head":self.store.head}
+            if current!=proof:return "MARKER_HEAD_CHANGED"
+            if self.store.boundary!=truth:return "BOUNDARY_TRUTH_MISMATCH"
+            verdict=runtime95_post_gate(request,post,truth,tick,receipt_id)
+            if verdict!="POST_GATE_CONFIRMED_FIXTURE":return verdict
+            if tick-receipt_capture>RUNTIME95_RECEIPT_AGE:return "RECEIPT_EVIDENCE_EXPIRED"
+            self.reviewed.add(identity)
+            return "HANDOFF_REVIEW_ONLY"
+
+
+def runtime95_outcome_binding(request,proof):
+    c=request["boundary"]["critical"]
+    return {"account":c["account"],"asset":c["asset"],"sleeve":c["sleeve"],"action":c["action"],
+        "reservation":c["reservation"],"marker":request["marker"],"marker_digest":proof["head"],
+        "correlation":"SIM-C95-1"}
+
+
+def runtime95_lookup(binding,read_id,tick,status="OPEN",rev=1,provider="SIM-P95-1"):
+    return {"id":read_id,"tick":tick,"lookup":"FOUND","complete":True,"identity_complete":True,
+        "row":{**binding,"provider":provider,"status":status,"revision":rev}}
+
+
+def runtime95_recovery(binding,used,ack,lookups,clock):
+    """Separate bounded invented outcome correlation; never permission to retry/release."""
+    try:
+        if not lookups:
+            return ("ACK_REVIEW_PENDING" if ack["kind"] in ("ACK_ACCEPTED","ACK_REJECTED") else "SUBMISSION_UNCERTAIN",None)
+        if len(lookups)!=2:return "SUBMISSION_UNCERTAIN",None
+        a,b=lookups;seen=set(used)
+        if ack["kind"] not in ("ACK_ACCEPTED","ACK_REJECTED","TIMEOUT","CONNECTION_UNCERTAIN","NOT_SENT_ASSERTED","ABSENT"):
+            return "CONFLICT_QUARANTINED",None
+        for o in (a,b):
+            if (not isinstance(o,dict) or set(o)!={"id","tick","lookup","complete","identity_complete","row"}
+                    or not fast93_id(o["id"]) or o["id"] in seen):return "CONFLICT_QUARANTINED",None
+            seen.add(o["id"])
+            if not fast93_uint(o["tick"]) or not ack["tick"]<o["tick"]<=clock:
+                return "CONFLICT_QUARANTINED",None
+            if clock-o["tick"]>RUNTIME95_RECOVERY_AGE:return "EVIDENCE_EXPIRED",None
+        if not a["tick"]<b["tick"] or b["tick"]-a["tick"]>RUNTIME95_RECOVERY_GAP:return "EVIDENCE_EXPIRED",None
+        for o in (a,b):
+            if o["complete"] is not True or o["identity_complete"] is not True:
+                return "SOURCE_INCOMPLETE",None
+            if o["lookup"] not in ("FOUND","NOT_FOUND","UNAVAILABLE"):return "CONFLICT_QUARANTINED",None
+            if o["lookup"]!="FOUND":
+                if o["row"] is not None:return "CONFLICT_QUARANTINED",None
+                return "SUBMISSION_UNCERTAIN",None
+            if o["row"] is None:return "SUBMISSION_UNCERTAIN",None
+            r=o["row"]
+            if (not isinstance(r,dict) or set(r)!=set(binding)|{"provider","status","revision"}
+                    or any(r[k]!=v for k,v in binding.items()) or not fast93_id(r["provider"])
+                    or r["status"] not in RUNTIME95_LABELS or not fast93_uint(r["revision"]) or r["revision"]<1):
+                return "CONFLICT_QUARANTINED",None
+        x,y=a["row"],b["row"]
+        if x["provider"]!=y["provider"] or y["revision"]<x["revision"]:
+            return "CONFLICT_QUARANTINED",None
+        if ack["provider"] is not None and ack["provider"]!=x["provider"]:return "CONFLICT_QUARANTINED",None
+        if ack["kind"]=="ACK_ACCEPTED" and y["status"]=="REJECTED":return "CONFLICT_QUARANTINED",None
+        if ack["kind"]=="ACK_REJECTED" and y["status"]!="REJECTED":return "CONFLICT_QUARANTINED",None
+        if y["revision"]==x["revision"] and x!=y:return "CONFLICT_QUARANTINED",None
+        if x["status"] in ("FILLED","CANCELED","REJECTED","EXPIRED") and x["status"]!=y["status"]:
+            return "CONFLICT_QUARANTINED",None
+        if x!=y:return "PAIR_CHANGED_REOBSERVE",None
+        if y["status"] in ("FILLED","CANCELED","REJECTED","EXPIRED"):return "TERMINAL_LABEL_REVIEW_ONLY",y["status"]
+        return "NONTERMINAL_LABEL_REVIEW_ONLY",y["status"]
+    except (KeyError,TypeError,ValueError,OverflowError):
+        return "CONFLICT_QUARANTINED",None
+
+
+def runtime95_make_lookups(binding,mode,t0,gap):
+    if mode=="NONE":return []
+    label={"EXACT_PARTIAL":"PARTIAL","EXACT_FILLED":"FILLED","EXACT_CANCELED":"CANCELED","EXACT_REJECTED":"REJECTED",
+        "EXACT_EXPIRED":"EXPIRED"}.get(mode,"OPEN")
+    a=runtime95_lookup(binding,"SIM-R95-L1",t0,label)
+    b=runtime95_lookup(binding,"SIM-R95-L2",t0+gap,label)
+    if mode=="ONE":return [a]
+    if mode=="EMPTY":b.update(lookup="NOT_FOUND",row=None)
+    elif mode=="UNAVAILABLE":b.update(lookup="UNAVAILABLE",row=None)
+    elif mode=="EMPTY_FOUND":b["row"]=None
+    elif mode=="INCOMPLETE":b["complete"]=False
+    elif mode=="IDENTITY_INCOMPLETE":b["identity_complete"]=False
+    elif mode=="WRONG_PROVIDER":b["row"]["provider"]="SIM-P95-2"
+    elif mode=="WRONG_CORRELATION":b["row"]["correlation"]="SIM-C95-OTHER"
+    elif mode=="WRONG_MARKER":b["row"]["marker_digest"]=FAST93_ZERO
+    elif mode=="WRONG_SCOPE":b["row"]["asset"]="SIM-OTHER"
+    elif mode=="READ_REUSED":b["id"]=a["id"]
+    elif mode=="BOUNDARY_REUSED":a["id"]="SIM-R95-B"
+    elif mode=="CHANGED_LABEL":b["row"].update(status="PARTIAL",revision=2)
+    elif mode=="CONFLICT_LABEL":b["row"]["status"]="PARTIAL"
+    elif mode=="REGRESSION":a["row"]["revision"]=2
+    elif mode=="TERMINAL_REOPEN":a["row"].update(status="FILLED",revision=1);b["row"].update(status="OPEN",revision=2)
+    elif mode=="FUTURE":b["tick"]+=100
+    elif mode not in ("EXACT_OPEN","EXACT_PARTIAL","EXACT_FILLED","EXACT_CANCELED","EXACT_REJECTED","EXACT_EXPIRED"):
+        raise ValueError("Unknown lookup fixture")
+    return [a,b]
+
+
+def runtime95_run_case(case):
+    p=case["inputs"];start=RUNTIME95_ISSUED;deadline=start+p["budget"]
+    r=runtime95_request(p);rows=[]
+    result={"reason":"NOT_REACHED","append":"NOT_ATTEMPTED","new_markers":0,"readback":"NOT_ATTEMPTED",
+        "handoff_reviews":0,"recovery":"NOT_REACHED","label":None,"second":"NOT_ATTEMPTED"}
+    def stage(name,a,b,code,phase="CANDIDATE"):
+        if b<a:raise ValueError("Invalid fixture timeline")
+        rows.append({"Stage":name,"Path":phase,"Start tick":a,"End tick":b,"Virtual ms":b-a,"Result":code,
+            "Budget remaining ms":deadline-b if phase=="CANDIDATE" else None})
+    def finish(reason,tick,reviewed=None,outcome_tick=None,receipt_recovery_ms=0):
+        result["reason"]=reason
+        if reviewed is not None:result["handoff_reviews"]=reviewed
+        expected=case["expected"]
+        return {"name":case["name"],"inputs":p,"expected":expected,"result":dict(result),"trace":rows,
+            "budget_ms":p["budget"],"candidate_elapsed_ms":tick-start,"remaining_ms":deadline-tick,
+            "outcome_elapsed_ms":None if outcome_tick is None else outcome_tick-tick,"receipt_recovery_ms":receipt_recovery_ms,
+            "hold":"RETAINED_FIXTURE","retry":"DISABLED","release":"DISABLED","authority":"DISABLED",
+            "actual_orders":0,"actual_dispatches":0,"actual_retries":0,"actual_releases":0,"passed":result==expected}
+    # Qualification completes before candidate clock starts; cost is invented and not a measured audit.
+    stage("Background qualification · invented",start-p["background"],start,
+        "EXACT_FIXTURE_POLICY" if p["audit"]=="EXACT" else "AUDIT_VERSION_MISMATCH","OUTSIDE CANDIDATE")
+    if p["audit"]!="EXACT":return finish("AUDIT_VERSION_MISMATCH",start)
+    initial=r["initial"];boundary=r["boundary"]
+    stage("Initial evidence",start,initial["tick"],"OBSERVED_FIXTURE")
+    if initial["tick"]>deadline:return finish("CANDIDATE_BUDGET_EXPIRED",initial["tick"])
+    stage("Independent boundary observation",initial["tick"],boundary["tick"],"OBSERVED_FIXTURE")
+    mark_tick=boundary["tick"]+p["append_delay"]
+    if mark_tick>deadline:
+        stage("Append arrival · deadline",boundary["tick"],mark_tick,"CANDIDATE_BUDGET_EXPIRED")
+        return finish("CANDIDATE_BUDGET_EXPIRED",mark_tick)
+    truth=deepcopy(boundary);runtime95_edit_observation(truth,p["truth_edit"],initial)
+    store=Fast93Store(truth)
+    if p["seed"]=="EXACT":
+        if store.mark(r,mark_tick)!="RECORDED":raise ValueError("Existing marker setup failed")
+    elif p["seed"]=="COMPETING":
+        runtime95_advance(store,r,mark_tick);store.replace_fixture_truth(truth)
+    elif p["seed"]!="NONE":raise ValueError("Unknown seed")
+    before=store.snapshot()
+    # Single compare-and-append; Step 93 runs all final safety checks under its lock.
+    fault=None if p["append_fault"]=="NONE" else p["append_fault"]
+    result["append"]=store.mark(r,mark_tick,fault)
+    after=store.snapshot()
+    result["new_markers"]=after["revision"]-before["revision"]
+    if result["append"]=="RECORDED":
+        if result["new_markers"]!=1 or after["events"][-1]!=fast94_event(r):raise ValueError("Independent Step94 event mismatch")
+    elif result["new_markers"] and not (result["append"]=="ACK_LOST" and result["new_markers"]==1 and after["events"][-1]==fast94_event(r)):
+        raise ValueError("Unexpected mutation after failed append")
+    if result["new_markers"]==0 and before!=after:raise ValueError("Rejected append changed registry")
+    stage("Locked final gate + fictional append",boundary["tick"],mark_tick,result["append"])
+    if result["append"] not in ("RECORDED","ACK_LOST","ALREADY_RECORDED"):
+        return finish(result["append"],mark_tick)
+    ack_tick=mark_tick+p["ack_delay"]
+    stage("Append response window",mark_tick,ack_tick,result["append"])
+    # Read even after ambiguous acknowledgement or expiry, as receipt recovery only.
+    receipt_tick=ack_tick+p["receipt_delay"]
+    if p["receipt"]=="HISTORICAL":
+        runtime95_advance(store,r,receipt_tick)
+    proof=store.snapshot()
+    receipt_id="SIM-R95-RECEIPT";receipt_capture=receipt_tick
+    if p["receipt"]=="UNAVAILABLE":proof=None
+    elif p["receipt"]=="CORRUPT":proof["head"]=FAST93_ZERO
+    elif p["receipt"]=="TRUNCATED":proof["events"]=[]
+    elif p["receipt"]=="REUSED":receipt_id=initial["id"]
+    elif p["receipt"]=="WRONG_DIGEST" and proof["events"]:proof["events"][0]["request_digest"]=FAST93_ZERO
+    elif p["receipt"]=="BEFORE_APPEND":receipt_capture=mark_tick-1
+    elif p["receipt"]=="FUTURE_TIME":receipt_capture=receipt_tick+1
+    elif p["receipt"] not in ("EXACT","HISTORICAL","WRONG_DIGEST"):raise ValueError("Unknown receipt fixture")
+    result["readback"]=fast93_readback(proof,r,receipt_id)
+    if result["readback"] in ("CONFIRMED_HEAD","CONFIRMED_HISTORICAL") and not mark_tick<=receipt_capture<=receipt_tick:
+        result["readback"]="RECEIPT_TIME_INVALID"
+    recovery_only=result["append"]!="RECORDED" or ack_tick>deadline
+    stage("Independent immutable receipt read",ack_tick,receipt_tick,result["readback"],
+        "RECEIPT RECOVERY" if recovery_only else "CANDIDATE")
+    if result["append"]=="ACK_LOST":return finish("APPEND_OUTCOME_UNCERTAIN",ack_tick,receipt_recovery_ms=p["receipt_delay"])
+    if result["append"]=="ALREADY_RECORDED":return finish("EXISTING_MARKER_REVIEW_ONLY",ack_tick,receipt_recovery_ms=p["receipt_delay"])
+    if ack_tick>deadline:return finish("CANDIDATE_BUDGET_EXPIRED",ack_tick,receipt_recovery_ms=p["receipt_delay"])
+    if result["readback"]!="CONFIRMED_HEAD":return finish("RECEIPT_UNCONFIRMED",receipt_tick)
+    if receipt_tick>deadline:return finish("CANDIDATE_BUDGET_EXPIRED",receipt_tick)
+    if receipt_tick-r["decision"]["issued"]>FAST93_POLICY["decision_max_age"]:
+        return finish("DECISION_EXPIRED",receipt_tick)
+    if p["post"]=="UNAVAILABLE":
+        stage("Post-marker evidence",receipt_tick,receipt_tick,"POST_READ_UNAVAILABLE")
+        return finish("POST_READ_UNAVAILABLE",receipt_tick)
+    # Two genuinely new observations at the invented post-marker boundary;
+    # the original decision, scope, price band and immutable marker cannot change.
+    t1=receipt_tick+p["post_delay"];t2=t1+p["post_gap"];handoff_tick=t2+p["handoff_delay"]
+    c=deepcopy(boundary["critical"])
+    a=fast93_observation("SIM-R95-P1",t1,c,fast93_quote(p["asset"],9,max(start,t1-1),1002))
+    b=fast93_observation("SIM-R95-P2",t2,c,fast93_quote(p["asset"],10,max(start,t2-1),1003))
+    if p["post"]=="BOTH_REVISION":
+        runtime95_edit_observation(a,"RISK_REVISION");runtime95_edit_observation(b,"RISK_REVISION")
+    elif p["post"]=="RECEIPT_REUSED":b["id"]=receipt_id
+    elif p["post"]=="ORIGINAL_REUSED":a["id"]=initial["id"]
+    elif p["post"]=="PAIR_REUSED":b["id"]=a["id"]
+    elif p["post"]=="PAIR_OLD_SEQUENCE":
+        a["quote"]["sequence"]=6;b["quote"]["sequence"]=7
+    elif p["post"]=="PAIR_OLD_PRICE":
+        a["quote"]["price"]=997;b["quote"]["price"]=997
+    elif p["post"]=="PAIR_UNCHANGED":
+        a["quote"]=deepcopy(boundary["quote"]);b["quote"]=deepcopy(boundary["quote"])
+    elif p["post"]=="EXACT":pass
+    else:runtime95_edit_observation(b,p["post"],a)
+    store.replace_fixture_truth(b)
+    locked_truth=deepcopy(b)
+    if p["post_truth"]=="CHANGED":runtime95_edit_observation(locked_truth,"RISK_REVISION")
+    elif p["post_truth"]!="EXACT":raise ValueError("Unknown post truth")
+    stage("Fresh post-marker evidence pair",receipt_tick,t2,"OBSERVED_FIXTURE")
+    if p["advance"]=="HEAD":
+        runtime95_advance(store,r,handoff_tick);store.replace_fixture_truth(b)
+    elif p["advance"]=="LOCKED_TRUTH":
+        store.replace_fixture_truth(locked_truth if p["post_truth"]=="CHANGED" else {**b,"tick":b["tick"]+1})
+    elif p["advance"]!="NONE":raise ValueError("Unknown competing fixture")
+    guard=Runtime95Handoff(store)
+    def review():
+        return guard.review(r,proof,receipt_id,receipt_capture,receipt_tick,(a,b),locked_truth,handoff_tick,deadline)
+    if p["race"]:
+        barrier=threading.Barrier(3);out=[]
+        def compete():
+            barrier.wait();out.append(review())
+        threads=[threading.Thread(target=compete) for _ in range(2)]
+        for thread in threads:thread.start()
+        barrier.wait()
+        for thread in threads:thread.join()
+        if sorted(out)!=["HANDOFF_ALREADY_REVIEWED","HANDOFF_REVIEW_ONLY"]:raise ValueError("Review race fixture differs")
+        verdict="HANDOFF_REVIEW_ONLY";result["second"]="HANDOFF_ALREADY_REVIEWED"
+    else:
+        verdict=review()
+        if p["repeat"]:result["second"]=review()
+    result["handoff_reviews"]=len(guard.reviewed)
+    stage("One-shot final handoff review · not dispatch",t2,handoff_tick,verdict)
+    if p["repeat"] or p["race"]:stage("Competing / duplicate review",handoff_tick,handoff_tick,result["second"])
+    if verdict!="HANDOFF_REVIEW_ONLY":return finish(verdict,handoff_tick)
+    # Candidate SLA ends here. All subsequent timings are hypothetical asynchronous
+    # outcome evidence; they cannot create a second handoff or alter ownership.
+    response_tick=handoff_tick+p["response_delay"]
+    provider="SIM-P95-1" if p["transport"] in ("ACK_ACCEPTED","ACK_REJECTED") else None
+    ack={"kind":p["transport"],"provider":provider,"tick":response_tick}
+    stage("Invented transport label (no call)",handoff_tick,response_tick,p["transport"],"OUTCOME RECOVERY")
+    binding=runtime95_outcome_binding(r,proof)
+    l0=response_tick+p["lookup_delay"];lookups=runtime95_make_lookups(binding,p["lookup"],l0,p["lookup_gap"])
+    clock=(l0+(p["lookup_gap"] if len(lookups)==2 else 0)+p["recovery_wait"]) if lookups else response_tick
+    used={initial["id"],boundary["id"],receipt_id,a["id"],b["id"]}
+    phase,label=runtime95_recovery(binding,used,ack,lookups,clock)
+    result["recovery"]=phase;result["label"]=label
+    stage("Independent invented outcome observations",response_tick,clock,phase,"OUTCOME RECOVERY")
+    return finish(verdict,handoff_tick,reviewed=len(guard.reviewed),outcome_tick=clock)
+
+
+def runtime95_cases():
+    rows=[];add=lambda *a,**k:rows.append(runtime95_case(*a,**k))
+    def good(name,**kw):
+        add(name,"HANDOFF_REVIEW_ONLY",append="RECORDED",new=1,read="CONFIRMED_HEAD",handoff=1,
+            recovery=kw.pop("recovery","NONTERMINAL_LABEL_REVIEW_ONLY"),label=kw.pop("label","OPEN"),**kw)
+    def before(name,reason,**kw):
+        add(name,reason,append=kw.pop("append",reason),**kw)
+    def after(name,reason,**kw):
+        add(name,reason,append="RECORDED",new=1,read=kw.pop("read","CONFIRMED_HEAD"),**kw)
+    good("Nominal entry · fresh re-observation, exact open label")
+    good("Independent equity exit review",asset="DIS")
+    good("Independent Macro BTC entry review",asset="BTC/USD")
+    good("Long background audit is outside candidate budget",background=200000)
+    good("Quote unchanged through both post-marker reads",post="PAIR_UNCHANGED")
+    good("Older boundary quote expires; fresh pair still satisfies original decision",receipt_delay=45)
+    good("Exact candidate deadline still valid",budget=43)
+    good("Long outcome delay does not extend or repeat handoff",response_delay=500)
+    good("Explicit local duplicate review cannot consume twice",repeat=True,second="HANDOFF_ALREADY_REVIEWED")
+    good("Two competing local review workers consume once",race=True,second="HANDOFF_ALREADY_REVIEWED")
+    add("Missing background qualification","AUDIT_VERSION_MISMATCH",audit="MISSING")
+    add("Wrong deployment policy qualification","AUDIT_VERSION_MISMATCH",audit="WRONG")
+    add("Initial evidence arrives after candidate deadline","CANDIDATE_BUDGET_EXPIRED",budget=1)
+    add("Append arrival exceeds candidate budget; no marker","CANDIDATE_BUDGET_EXPIRED",budget=12)
+    before("Expired initial/final observation separation","BOUNDARY_WINDOW_EXPIRED",boundary_gap=21)
+    before("Transport to lock makes both state observations stale","STATE_EXPIRED",budget=100,append_delay=50)
+    before("Quote expires before lock despite state fresh","QUOTE_EXPIRED",budget=100,append_delay=32)
+    before("Control changes before append","CONTROL_NOT_SAFE",boundary_edit="CONTROL")
+    before("Risk revision advances before append","CRITICAL_STATE_CHANGED",boundary_edit="RISK_REVISION")
+    before("Reservation revision advances before append","CRITICAL_STATE_CHANGED",boundary_edit="RESERVATION_REVISION")
+    before("Quote outside band before append","QUOTE_OUTSIDE_FIXTURE_BAND",boundary_edit="OUTSIDE")
+    before("Quote source incomplete before append","QUOTE_INVALID",boundary_edit="QUOTE_INCOMPLETE")
+    before("Boundary truth changed while request in flight","BOUNDARY_TRUTH_MISMATCH",truth_edit="RISK_REVISION")
+    before("Competing marker wins expected head","STALE_MARKER_HEAD",seed="COMPETING")
+    add("Existing exact marker is historical review only","EXISTING_MARKER_REVIEW_ONLY",append="ALREADY_RECORDED",read="CONFIRMED_HEAD",seed="EXACT")
+    add("Lost append response before commit remains uncertain","APPEND_OUTCOME_UNCERTAIN",append="ACK_LOST",read="NOT_CONFIRMED",append_fault="LOST_BEFORE")
+    add("Lost append response after commit remains uncertain","APPEND_OUTCOME_UNCERTAIN",append="ACK_LOST",new=1,read="CONFIRMED_HEAD",append_fault="LOST_AFTER")
+    add("Lost response and unavailable independent receipt","APPEND_OUTCOME_UNCERTAIN",append="ACK_LOST",new=1,read="READBACK_UNAVAILABLE",append_fault="LOST_AFTER",receipt="UNAVAILABLE")
+    after("Recorded marker; receipt unavailable","RECEIPT_UNCONFIRMED",read="READBACK_UNAVAILABLE",receipt="UNAVAILABLE")
+    after("Recorded marker; corrupt receipt head","RECEIPT_UNCONFIRMED",read="INVALID_HISTORY",receipt="CORRUPT")
+    after("Recorded marker; incomplete receipt history","RECEIPT_UNCONFIRMED",read="INVALID_HISTORY",receipt="TRUNCATED")
+    after("Recorded marker; reused proof identity","RECEIPT_UNCONFIRMED",read="INVALID_HISTORY",receipt="REUSED")
+    after("Recorded marker; altered request digest","RECEIPT_UNCONFIRMED",read="INVALID_HISTORY",receipt="WRONG_DIGEST")
+    after("Recorded marker; receipt observation precedes append","RECEIPT_UNCONFIRMED",read="RECEIPT_TIME_INVALID",receipt="BEFORE_APPEND")
+    after("Recorded marker; receipt observation in future","RECEIPT_UNCONFIRMED",read="RECEIPT_TIME_INVALID",receipt="FUTURE_TIME")
+    after("Recorded marker becomes historical before readback","RECEIPT_UNCONFIRMED",read="CONFIRMED_HISTORICAL",receipt="HISTORICAL")
+    after("Modeled 100 ms response delay exceeds short candidate budget","CANDIDATE_BUDGET_EXPIRED",ack_delay=100)
+    after("Modeled 480 ms receipt spike exceeds larger budget","CANDIDATE_BUDGET_EXPIRED",budget=300,receipt_delay=480)
+    after("Wider budget cannot renew expired original decision","DECISION_EXPIRED",budget=300,receipt_delay=100)
+    after("Candidate expires after exact receipt before handoff","CANDIDATE_BUDGET_EXPIRED",budget=40)
+    after("Fresh later observations cannot renew expired decision","DECISION_EXPIRED",budget=200,post_delay=65)
+    after("Missing post-marker observation","POST_READ_UNAVAILABLE",post="UNAVAILABLE")
+    after("Post-marker evidence timestamp does not follow receipt","POST_TIME_INVALID",post_delay=0)
+    after("Old receipt cannot authorize handoff despite fresh quotes","RECEIPT_EVIDENCE_EXPIRED",budget=100,post_delay=42)
+    after("Delay after fresh post pair ages the quote","QUOTE_EXPIRED",budget=150,handoff_delay=42)
+    after("Post-marker risk revision changed","CRITICAL_STATE_CHANGED",post="RISK_REVISION")
+    after("Post-marker pair matches internally but original state changed","DECISION_BINDING_MISMATCH",post="BOTH_REVISION")
+    after("Post-marker control changed","CONTROL_NOT_SAFE",post="CONTROL")
+    after("Post-marker flags no longer off","CONTROL_NOT_SAFE",post="FLAGS")
+    after("Post-marker pending order appears","PENDING_NOT_CLEAR",post="PENDING")
+    after("Post-marker ownership unknown","INVENTORY_WITHHELD",post="OWNERSHIP")
+    after("Post-marker hold no longer retained","HOLD_NOT_RETAINED",post="HOLD")
+    after("Post-marker evidence incomplete","STATE_INCOMPLETE",post="INCOMPLETE")
+    after("Post-marker quote outside band","QUOTE_OUTSIDE_FIXTURE_BAND",post="OUTSIDE")
+    after("Each post quote inside band but drift from original too large","QUOTE_OUTSIDE_FIXTURE_BAND",post="PAIR_OLD_PRICE")
+    after("Post-marker quote sequence regresses against original","QUOTE_REGRESSION",post="PAIR_OLD_SEQUENCE")
+    after("Post-marker quote sequence regresses in pair","QUOTE_REGRESSION",post="REGRESSION")
+    after("Post-marker same sequence with different content","QUOTE_ID_CONFLICT",post="CONFLICT")
+    after("Post-marker quote stale despite fresh observations","QUOTE_EXPIRED",post="STALE")
+    after("Post-marker quote timestamp in future","QUOTE_TIME_INVALID",post="FUTURE")
+    after("Post-marker reuses original observation","POST_READ_NOT_INDEPENDENT",post="ORIGINAL_REUSED")
+    after("Post-marker reuses receipt read identity","POST_READ_NOT_INDEPENDENT",post="RECEIPT_REUSED")
+    after("Post-marker pair reuses same identity","POST_READ_NOT_INDEPENDENT",post="PAIR_REUSED")
+    after("Post-marker independent pair exceeds observation gap","BOUNDARY_WINDOW_EXPIRED",post_gap=21,budget=120)
+    after("Final lock sees competing registry head","MARKER_HEAD_CHANGED",advance="HEAD")
+    after("Final lock sees changed current truth","BOUNDARY_TRUTH_MISMATCH",advance="LOCKED_TRUTH")
+    after("Supplied final truth differs from observed boundary","BOUNDARY_TRUTH_MISMATCH",post_truth="CHANGED")
+    good("Accepted response alone is unproven",lookup="NONE",recovery="ACK_REVIEW_PENDING",label=None)
+    good("Rejected response alone never releases hold",transport="ACK_REJECTED",lookup="NONE",recovery="ACK_REVIEW_PENDING",label=None)
+    good("Timeout and no lookup leave outcome uncertain",transport="TIMEOUT",lookup="NONE",recovery="SUBMISSION_UNCERTAIN",label=None)
+    good("Connection uncertain and empty later lookup",transport="CONNECTION_UNCERTAIN",lookup="EMPTY",recovery="SUBMISSION_UNCERTAIN",label=None)
+    good("Asserted no-send and empty lookup never authorize retry",transport="NOT_SENT_ASSERTED",lookup="EMPTY",recovery="SUBMISSION_UNCERTAIN",label=None)
+    good("Timeout followed by independent exact partial label",transport="TIMEOUT",lookup="EXACT_PARTIAL",label="PARTIAL")
+    good("Missing response followed by exact open pair",transport="ABSENT")
+    good("Exact filled label is review only",lookup="EXACT_FILLED",recovery="TERMINAL_LABEL_REVIEW_ONLY",label="FILLED")
+    good("Exact canceled label is review only",lookup="EXACT_CANCELED",recovery="TERMINAL_LABEL_REVIEW_ONLY",label="CANCELED")
+    good("Exact rejected label is review only",transport="ACK_REJECTED",lookup="EXACT_REJECTED",recovery="TERMINAL_LABEL_REVIEW_ONLY",label="REJECTED")
+    good("Exact expired label is review only",lookup="EXACT_EXPIRED",recovery="TERMINAL_LABEL_REVIEW_ONLY",label="EXPIRED")
+    for mode,why in (("ONE","SUBMISSION_UNCERTAIN"),("EMPTY_FOUND","SUBMISSION_UNCERTAIN"),
+        ("UNAVAILABLE","SUBMISSION_UNCERTAIN"),("INCOMPLETE","SOURCE_INCOMPLETE"),("IDENTITY_INCOMPLETE","SOURCE_INCOMPLETE"),
+        ("WRONG_PROVIDER","CONFLICT_QUARANTINED"),("WRONG_CORRELATION","CONFLICT_QUARANTINED"),("WRONG_MARKER","CONFLICT_QUARANTINED"),
+        ("WRONG_SCOPE","CONFLICT_QUARANTINED"),("READ_REUSED","CONFLICT_QUARANTINED"),("BOUNDARY_REUSED","CONFLICT_QUARANTINED"),
+        ("CHANGED_LABEL","PAIR_CHANGED_REOBSERVE"),("CONFLICT_LABEL","CONFLICT_QUARANTINED"),("REGRESSION","CONFLICT_QUARANTINED"),
+        ("TERMINAL_REOPEN","CONFLICT_QUARANTINED"),("FUTURE","CONFLICT_QUARANTINED")):
+        good("Outcome lookup: "+mode.replace("_"," ").lower(),lookup=mode,recovery=why,label=None)
+    good("Acknowledgement conflicts with exact terminal label",lookup="EXACT_REJECTED",recovery="CONFLICT_QUARANTINED",label=None)
+    good("Independent outcome pair too widely separated",lookup_gap=21,recovery="EVIDENCE_EXPIRED",label=None)
+    good("Outcome evidence expires while original hold retained",recovery_wait=30,recovery="EVIDENCE_EXPIRED",label=None)
+    return rows
+
+
+def runtime95_run():
+    return [runtime95_run_case(c) for c in runtime95_cases()]
+
+
+def runtime95_benchmark(samples=100):
+    """Measured CPU/lock work only; virtual timestamps do not cause sleeps."""
+    if type(samples) is not int or not 10<=samples<=300:raise ValueError("Invalid fixed sample count")
+    cases=runtime95_cases()
+    baseline=cases[0];delayed=next(x for x in cases if x["inputs"]["receipt_delay"]==480)
+    out=[]
+    for name,case in (("Nominal orchestration · local",baseline),("Latency-spike block · local",delayed)):
+        values=[]
+        for _ in range(samples):
+            t=time.perf_counter_ns();r=runtime95_run_case(case);elapsed=(time.perf_counter_ns()-t)/1e6
+            if not r["passed"]:raise ValueError("Measurement fixture failed")
+            values.append(elapsed)
+        v=sorted(values);n=len(v)
+        out.append({"Measured local path":name,"Samples":n,"p50 ms":round(v[(n*50+99)//100-1],6),
+            "p95 ms":round(v[(n*95+99)//100-1],6),"p99 ms":round(v[(n*99+99)//100-1],6),"Max ms":round(v[-1],6)})
+    return out
+
+
+def show_runtime95(credentials):
+    with st.expander("Step 95 · Synthetic runtime orchestration and end-to-end latency budget (SYNTHETIC ONLY · NO ORDERS)",expanded=True):
+        st.caption("Fixed Step 93 local marker and final gate; independent Step 94 event reconstruction; new fictional handoff and outcome evidence. "
+            "No saved Step 94 rows, live account/quote, broker call, database write or scheduler. Virtual milliseconds are invented, not production limits.")
+        if not journal_access(credentials):
+            st.session_state.pop(RUNTIME95_STATE,None);return
+        binding=account_binding(credentials);saved=st.session_state.get(RUNTIME95_STATE)
+        if not isinstance(saved,dict) or saved.get("binding")!=binding or saved.get("version")!=RUNTIME95_VERSION:
+            st.session_state.pop(RUNTIME95_STATE,None);saved=None
+        if st.button("Run / refresh synthetic runtime and latency-budget rehearsal",key="runtime95_run",use_container_width=True):
+            st.session_state.pop(RUNTIME95_STATE,None);saved=None
+            try:
+                with st.spinner("Running fixed independent orchestration alternatives and local timing samples…"):
+                    rows=runtime95_run();timing=runtime95_benchmark()
+                if journal_access(credentials) and account_binding(credentials)==binding:
+                    saved={"binding":binding,"version":RUNTIME95_VERSION,"rows":rows,"timing":timing,"at":datetime.now(timezone.utc)}
+                    st.session_state[RUNTIME95_STATE]=saved
+            except Exception:
+                st.error("Synthetic orchestration unavailable. No handoff or authority inferred.");return
+        if not saved:
+            st.info("Run the local rehearsal explicitly. No background or live reads are started by this panel.");return
+        rows=saved["rows"];passed=sum(x["passed"] for x in rows);reviewed=sum(x["result"]["handoff_reviews"]==1 for x in rows)
+        a,b,c,d=st.columns(4)
+        card(a,"Runtime orchestration checks",f"{passed} / {len(rows)}",GREEN if passed==len(rows) else RED,"Independent expected outcomes")
+        card(b,"Fictional handoff reviews",str(reviewed),BLUE,"One review maximum per alternative")
+        card(c,"No fictional handoff",str(len(rows)-reviewed),GRAY,"Blocked, expired or unconfirmed")
+        card(d,"Actual strategy execution","DISABLED",RED,"No actual dispatch, retry or release")
+        if passed==len(rows):st.success("All fixed orchestration, deadline, marker, fresh-evidence and outcome-recovery expectations match. No actual action.")
+        else:st.error("One or more expected outcomes differ. No actual authority.")
+        st.caption("Local sample completed "+history27_display_time(saved["at"],True)+". Independent invented alternatives; timing varies by host.")
+        st.markdown("**Virtual timeline examples · invented milliseconds**")
+        examples=[rows[0],next(x for x in rows if x["inputs"]["receipt_delay"]==45),next(x for x in rows if x["inputs"]["background"]==200000),
+            next(x for x in rows if x["inputs"]["ack_delay"]==100),next(x for x in rows if x["inputs"]["receipt_delay"]==480),
+            next(x for x in rows if x["inputs"]["receipt_delay"]==100),
+            next(x for x in rows if x["inputs"]["response_delay"]==500)]
+        analytics_table([{"Scenario":x["name"],"Candidate budget ms":x["budget_ms"],"Elapsed through decision / block ms":x["candidate_elapsed_ms"],
+            "Budget remaining ms":x["remaining_ms"],"Fictional handoff":x["result"]["handoff_reviews"],"Reason":x["result"]["reason"],
+            "Receipt recovery outside candidate ms":x["receipt_recovery_ms"],"Later outcome evidence ms":x["outcome_elapsed_ms"]} for x in examples])
+        st.info("Historical qualification finishes before the candidate clock starts. Unknown or delayed marker readback cannot authorize a retry. "
+            "A recorded marker is not dispatch authority: two fresh post-marker observations must still match the original decision and exact head. "
+            "A wider candidate budget does not renew an expired original decision. A late response is detected at the modeled stage boundary; any later receipt recovery is separate. Outcome monitoring is separate from the candidate deadline.")
+        st.markdown("**Actual measured in-process work · milliseconds (not virtual delays)**")
+        analytics_table(saved["timing"])
+        st.caption("No sleeping, network, database or broker simulation service; CPU/lock work only. Virtual examples are not observed order latency or production timeouts.")
+        st.markdown("**Independent fictional orchestration scenarios**")
+        analytics_table([{"Scenario":x["name"],"Append":x["result"]["append"],"New markers (fixture truth)":x["result"]["new_markers"],
+            "Receipt":x["result"]["readback"],"Candidate outcome":x["result"]["reason"],"Virtual elapsed ms":x["candidate_elapsed_ms"],
+            "Handoff reviews":x["result"]["handoff_reviews"],"Recovery":x["result"]["recovery"],"Provider label at fixture":x["result"]["label"],
+            "Test":"PASS" if x["passed"] else "FAIL"} for x in rows])
+        selected=st.selectbox("Inspect virtual runtime timeline",[x["name"] for x in rows],key="runtime95_case")
+        x=next(x for x in rows if x["name"]==selected)
+        st.markdown("**Selected scenario · stage-by-stage virtual timeline**")
+        analytics_table(x["trace"])
+        analytics_table([{"Candidate budget ms":x["budget_ms"],"Inherited Step93 decision age ms":FAST93_POLICY["decision_max_age"],
+            "Inherited quote age ms":FAST93_POLICY["quote_max_age"],"Invented receipt age ms":RUNTIME95_RECEIPT_AGE,"Review count":x["result"]["handoff_reviews"],
+            "Repeated review":x["result"]["second"],"Hold":x["hold"],"Actual retry":x["retry"],"Actual release":x["release"],"Actual authority":x["authority"]}])
+        st.caption("Negative virtual ticks represent pre-candidate qualification; no simulated time is slept. The simulated append and one-shot review are process-local. Step 94 SQL and all earlier receipts are unchanged. "
+            "No production timeout, worker, stream subscription, execution payload, actual recovery or broker dispatch has been implemented.")
+
+
+
 # Phase 11 Step 41 — deterministic, synthetic-only position lifecycle.
 LIFE41_STATE="_alpaca_lifecycle_rehearsal"
 LIFE41_VERSION="STEP41_SYNTHETIC_LIFECYCLE_V1"
@@ -24574,6 +25125,7 @@ def show_snapshot(snapshot, credentials=None):
         show_execution_safety92(credentials)
         show_fast93(credentials)
         show_fast94(credentials)
+        show_runtime95(credentials)
         show_strategy_scanner(credentials)
         show_strategy_backtest(credentials)
         show_adaptive_research(credentials)
@@ -24758,6 +25310,7 @@ def main():
         st.session_state.pop(SAFETY92_STATE, None)
         st.session_state.pop(FAST93_STATE, None)
         st.session_state.pop(FAST94_STATE, None)
+        st.session_state.pop(RUNTIME95_STATE, None)
         st.session_state.pop(COMPAT67_STATE, None)
         st.session_state.pop(LIFE41_STATE, None)
         st.session_state.pop(REPLAY42_STATE, None)
