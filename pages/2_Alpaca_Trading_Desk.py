@@ -1,4 +1,4 @@
-"""Phase 11 Steps 6–60 — paper trading desk with optional manual paper LIMIT orders.
+"""Phase 11 Steps 6–61 — paper trading desk with optional manual paper LIMIT orders.
 
 GET-only by default; separately gated POST routes to the fixed PAPER origin.
 No live orders, cancellations or automated submissions. Step 16 explicitly saves
@@ -42,6 +42,7 @@ Step 54 consolidates existing executive evidence milestones and external receipt
 Step 58 isolates current unassigned paper inventory from independently audited saved virtual lots without new reads or writes.
 Step 59 rehearses independent synthetic ownership reconciliation, with no real inventory assignment, new reads or writes.
 Step 60 rehearses append-once ownership checkpoint recovery and independent readback using a simulated store only.
+Step 61 permits one explicitly confirmed immutable unassigned paper inventory baseline per account; no strategy ownership.
 Snapshots are session-local. Except for explicit virtual checkpoint writes, the Step 43 review is read-only. Keep the app private and use a separate desk passphrase.
 """
 from __future__ import annotations
@@ -311,6 +312,7 @@ def clear_desk():
     st.session_state.pop(STAB38_STATE, None)
     st.session_state.pop(FWD39_STATE, None)
     st.session_state.pop(EXEC40_STATE, None)
+    st.session_state.pop(BASELINE61_STATE, None)
     st.session_state.pop(LIFE41_STATE, None)
     st.session_state.pop(REPLAY42_STATE, None)
     st.session_state.pop(DURABLE43_STATE, None)
@@ -10810,6 +10812,311 @@ def show_ownership_recovery60():
             "Existing paper holdings remain unassigned; actual strategy execution is disabled.")
 
 
+# Phase 11 Step 61 — permanent unassigned PAPER opening inventory, not lots.
+BASELINE61_VERSION="STEP61_UNASSIGNED_BASELINE_V1"
+BASELINE61_STATE="_alpaca_ownership_baseline61"
+BASELINE61_CODES={"RECORDED","ALREADY_RECORDED","BLOCKED_CONTROLS","REHEARSAL_REQUIRED",
+    "EXPIRED","STALE_EVIDENCE","POSITION_MISMATCH","BASELINE_CONFLICT"}
+
+
+class Baseline61Blocked(ValueError):
+    pass
+
+
+def baseline61_positions_valid(rows):
+    if not isinstance(rows,list) or len(rows)>50:raise Baseline61Blocked("Invalid baseline position bound")
+    prev=None
+    for row in rows:
+        if not isinstance(row,dict) or set(row)!={"symbol","asset_class","qty"}:
+            raise Baseline61Blocked("Invalid baseline position")
+        sym,kind,q=row["symbol"],row["asset_class"],row["qty"]
+        if (not isinstance(sym,str) or activity_symbol(sym)!=sym or kind not in ("crypto","us_equity")
+            or (kind=="crypto")!=sym.endswith("/USD") or (prev is not None and prev>=sym)
+            or not isinstance(q,str) or fill_audit_num(q,True)!=q):
+            raise Baseline61Blocked("Invalid normalized position identity or quantity")
+        prev=sym
+    return rows
+
+
+def baseline61_positions(positions):
+    """Only positive observed quantities; no value, cash or ownership fields."""
+    if not isinstance(positions,list) or len(positions)>50:raise Baseline61Blocked("Incomplete position list")
+    rows=[]
+    for p in positions:
+        if not isinstance(p,dict) or p.get("side")!="long":raise Baseline61Blocked("Unverified long-only position")
+        sym=activity_symbol(p.get("symbol"));kind=p.get("asset_class")
+        if sym is None:raise Baseline61Blocked("Unrecognized held asset")
+        rows.append(dict(symbol=sym,asset_class=kind,qty=fill_audit_num(p.get("qty"),True)))
+    return baseline61_positions_valid(sorted(rows,key=lambda r:r["symbol"]))
+
+
+def baseline61_manifest_valid(manifest):
+    if not isinstance(manifest,dict) or set(manifest)!={"orders","fills","fees"}:
+        raise Baseline61Blocked("Invalid evidence identity manifest")
+    for key,max_n in (("orders",50),("fills",500),("fees",500)):
+        rows=manifest[key]
+        if (not isinstance(rows,list) or len(rows)>max_n or
+            not all(isinstance(s,str) and (journal_uuid(s)==s if key=="orders" else valid_activity_token(s)) for s in rows)
+            or rows!=sorted(set(rows))):raise Baseline61Blocked("Invalid immutable source identities")
+    if set(manifest["fills"])&set(manifest["fees"]):raise Baseline61Blocked("Conflicting evidence identity")
+    return manifest
+
+
+def baseline61_manifest(audit):
+    saved=audit["saved"];bundles=saved["bundles"];fees=saved["fees"]
+    return baseline61_manifest_valid(dict(orders=sorted(bundles),
+        fills=sorted(f["activity_id"] for b in bundles.values() for f in b["fills"]),fees=sorted(fees)))
+
+
+def baseline61_counts(manifest):
+    return {k:len(v) for k,v in manifest.items()}
+
+
+def baseline61_revisions(values):
+    return isinstance(values,(list,tuple)) and len(values)==3 and all(type(x) is int and 0<=x<=9223372036854775807 for x in values)
+
+
+def baseline61_validate_db(raw,ref):
+    if (not isinstance(ref,str) or not JOURNAL_REF.fullmatch(ref) or not isinstance(raw,dict)
+        or set(raw)!={"account_ref","server_now","baseline"} or raw["account_ref"]!=ref):
+        raise Baseline61Blocked("Invalid baseline account response")
+    now=utc_stamp(raw["server_now"])
+    if now is None:raise Baseline61Blocked("Invalid database read time")
+    row=raw["baseline"]
+    if row is None:return None
+    if (not isinstance(row,dict) or set(row)!={"version","positions","evidence_manifest","control_revisions",
+        "read_started","read_finished","recorded_at"} or row["version"]!=BASELINE61_VERSION
+        or not baseline61_revisions(row["control_revisions"])):
+        raise Baseline61Blocked("Unexpected baseline record structure")
+    positions=baseline61_positions_valid(row["positions"]);manifest=baseline61_manifest_valid(row["evidence_manifest"])
+    a,b,c=(utc_stamp(row[k]) for k in ("read_started","read_finished","recorded_at"))
+    if (not all(isinstance(x,datetime) for x in (a,b,c)) or not a<=b<=c<=now
+        or c-a>timedelta(minutes=5) or c-b>=timedelta(seconds=120)):
+        raise Baseline61Blocked("Invalid baseline observation and capture timestamps")
+    return dict(version=BASELINE61_VERSION,positions=positions,manifest=manifest,revisions=tuple(row["control_revisions"]),
+        read_started=a,read_finished=b,recorded_at=c)
+
+
+class OwnershipBaseline61DB:
+    def __init__(self):
+        from strategy_shadow_core import Ledger
+        cfg=Ledger(journal_secret("SUPABASE_URL"),journal_secret("STRATEGY_SHADOW_SUPABASE_KEY") or journal_secret("SUPABASE_KEY"))
+        self.base=cfg.base+"rpc/";self.headers=cfg.headers
+
+    def _rpc(self,name,body):
+        if name not in ("strategy_ownership_baseline_read","strategy_ownership_baseline_record"):
+            raise ValueError("Unknown ownership baseline RPC")
+        try:
+            url=self.base+name
+            req=Request(url,headers=self.headers,method="POST",data=json.dumps(body,allow_nan=False,separators=(",",":")).encode())
+            with build_opener(NoRedirect()).open(req,timeout=15) as response:
+                if response.geturl()!=url:raise ValueError("Unexpected baseline RPC response URL")
+                raw=response.read(MAX_RESPONSE_BYTES+1)
+            if len(raw)>MAX_RESPONSE_BYTES:raise ValueError("Oversized baseline response")
+            value=json.loads(raw)
+            if not isinstance(value,dict):raise ValueError("Invalid baseline RPC result")
+            return value
+        except Exception:raise RuntimeError("Baseline database result unavailable or unconfirmed. Refresh; no broker order sent.") from None
+
+    def read(self,ref):
+        if not isinstance(ref,str) or not JOURNAL_REF.fullmatch(ref):raise Baseline61Blocked("Invalid account scope")
+        return baseline61_validate_db(self._rpc("strategy_ownership_baseline_read",{"p_account_ref":ref}),ref)
+
+    def record(self,ref,current,started,finished):
+        if not isinstance(ref,str) or not JOURNAL_REF.fullmatch(ref) or not baseline61_revisions(current["revisions"]):
+            raise Baseline61Blocked("Invalid baseline capture identity")
+        positions=baseline61_positions_valid(current["positions"]);manifest=baseline61_manifest_valid(current["manifest"])
+        now=datetime.now(timezone.utc)
+        if not risk_snapshot_fresh(started,finished,now) or now-finished>=timedelta(seconds=120):
+            raise Baseline61Blocked("Baseline capture observation expired")
+        c,g,s=current["revisions"]
+        r=self._rpc("strategy_ownership_baseline_record",dict(p_account_ref=ref,p_positions=positions,p_manifest=manifest,
+            p_control_revision=c,p_gateway_revision=g,p_supervised_revision=s,
+            p_read_started=started.isoformat(),p_read_finished=finished.isoformat()))
+        if set(r)!={"code"} or r["code"] not in BASELINE61_CODES:raise RuntimeError("Baseline capture response unconfirmed")
+        return r["code"]
+
+
+def baseline61_current(audit,account,ref,binding,started,finished,rehearsal_saved,flags_ok):
+    """Project only Step22 reverified evidence; risk gates unchanged."""
+    if (not isinstance(audit,dict) or audit.get("ref")!=ref or audit.get("binding")!=binding
+        or not risk_snapshot_fresh(started,finished,finished)
+        or not risk_snapshot_fresh(audit.get("started"),audit.get("finished"),finished)
+        or audit["started"]<started):
+        return None,"Account / fill-audit scope or observation freshness not verified."
+    report=fill_audit_report(audit);counts,exact=ownership_actual_summary(audit,report)
+    if not exact or not flags_ok:
+        return None,"Exact saved Step 22 evidence or explicitly disabled execution flags not verified."
+    revs=tuple(audit[k].get("revision") for k in ("parent","gateway","supervised"))
+    if (not baseline61_revisions(revs) or not supervised_parents_ok(audit["parent"],audit["gateway"])
+        or audit["supervised"].get("mode")!="STOPPED" or audit["supervised"].get("active")!=[]):
+        return None,"Stopped and clear controls not verified."
+    if not rehearsal_saved:return None,"Saved Step 23 synthetic rehearsal not verified."
+    snapshot=dict(account=account,positions=audit["positions"],pending=audit["open_orders"],started=started,finished=finished)
+    risk=portfolio_risk_review(snapshot,10,[],finished)
+    if risk["metrics"] is None or not risk["checks"] or not all(ok for _,ok,_ in risk["checks"]):
+        return None,"Current account risk and complete holdings checks not verified."
+    try:
+        positions=baseline61_positions(audit["positions"]);manifest=baseline61_manifest(audit)
+        if counts!=baseline61_counts(manifest):raise Baseline61Blocked("Evidence count mismatch")
+        # Recheck exact quantities against Step22 row identities, including the
+        # existing quantity tolerance (observed quantity, not a reconstructed lot).
+        owners={row["Asset"]:row for row in report["ownership"]}
+        for row in positions:
+            own=owners.get(row["symbol"],{})
+            if (own.get("Quantity check")!="Matched" or own.get("Broker net qty")!=row["qty"]
+                or own.get("Position owner")!="UNASSIGNED" or own.get("Strategy sell-eligible qty")!="0"):
+                raise Baseline61Blocked("Unverified position reconciliation")
+        # Client-only binding of immutable evidence contents between preview
+        # and confirmation; never saved as a duplicate ledger.
+        digest=hashlib.sha256(json.dumps({"bundles":audit["saved"]["bundles"],"fees":audit["saved"]["fees"]},
+            sort_keys=True,separators=(",",":"),allow_nan=False).encode()).hexdigest()
+    except (ValueError,TypeError,KeyError,DecimalException):
+        return None,"Normalized inventory or immutable source identities invalid."
+    return dict(positions=positions,manifest=manifest,revisions=revs,digest=digest),"Complete saved and current Step 22 evidence reverified."
+
+
+def baseline61_load(credentials,db=None):
+    """Explicit read only: independent baseline + fresh same-account Step22 audit."""
+    if not journal_access(credentials):raise Baseline61Blocked("Unlock the desk first.")
+    started=datetime.now(timezone.utc);binding=account_binding(credentials);flags_start=fill_audit_flags_off()
+    ref=read_paper("journal_identity",*credentials)
+    if not isinstance(ref,str) or not JOURNAL_REF.fullmatch(ref):raise Baseline61Blocked("Invalid account scope")
+    db=db if db is not None else OwnershipBaseline61DB()
+    saved=db.read(ref);current=None;reason="Current account evidence could not be reverified."
+    try:
+        audit=fill_audit_load(credentials)
+        account=read_paper("account",*credentials)
+        rehearsal_saved=OwnershipRehearsalDB().read(ref) is not None
+    except Exception:
+        audit=None;account=None;rehearsal_saved=False
+    if read_paper("journal_identity",*credentials)!=ref or not journal_access(credentials) or account_binding(credentials)!=binding:
+        raise Baseline61Blocked("Account identity or access changed")
+    finished=datetime.now(timezone.utc)
+    if not risk_snapshot_fresh(started,finished,finished):raise Baseline61Blocked("Baseline review expired")
+    if audit is not None:
+        if audit.get("ref")!=ref or audit.get("binding")!=binding:raise Baseline61Blocked("Fill-audit account scope changed")
+        flags_ok=flags_start and fill_audit_flags_off()
+        try:current,reason=baseline61_current(audit,account,ref,binding,started,finished,rehearsal_saved,flags_ok)
+        except (ValueError,TypeError,KeyError,DecimalException):current=None
+    return dict(ref=ref,binding=binding,started=started,finished=finished,saved=saved,
+        current=current,reason=reason,ready=current is not None and saved is None)
+
+
+def baseline61_same(saved,current):
+    return saved is not None and current is not None and saved["positions"]==current["positions"] and saved["manifest"]==current["manifest"]
+
+
+def baseline61_confirm(preview,credentials,confirmed,db=None):
+    """One explicit capture only, then independent readback. Never auto-retry."""
+    now=datetime.now(timezone.utc)
+    if (confirmed is not True or not isinstance(preview,dict) or preview.get("binding")!=account_binding(credentials)
+        or preview.get("ready") is not True or preview.get("saved") is not None or preview.get("current") is None
+        or not journal_access(credentials) or not fill_audit_flags_off()
+        or not risk_snapshot_fresh(preview.get("started"),preview.get("finished"),now)):
+        raise Baseline61Blocked("Load and explicitly confirm a fresh eligible unassigned baseline.")
+    db=db if db is not None else OwnershipBaseline61DB()
+    fresh=baseline61_load(credentials,db)
+    if (fresh["ref"]!=preview["ref"] or fresh["binding"]!=preview["binding"] or fresh["current"]!=preview["current"]
+        or not journal_access(credentials) or not fill_audit_flags_off()):
+        raise Baseline61Blocked("Inventory, evidence, controls or access changed. Reload; no capture.")
+    now=datetime.now(timezone.utc)
+    if not risk_snapshot_fresh(fresh["started"],fresh["finished"],now) or now-fresh["finished"]>=timedelta(seconds=120):
+        raise Baseline61Blocked("Confirmation observations expired; no capture.")
+    if fresh["saved"] is not None:
+        if not baseline61_same(fresh["saved"],fresh["current"]):raise Baseline61Blocked("A different immutable baseline already exists.")
+        code="ALREADY_RECORDED"
+    else:
+        code=db.record(fresh["ref"],fresh["current"],fresh["started"],fresh["finished"])
+        if code not in ("RECORDED","ALREADY_RECORDED"):
+            raise Baseline61Blocked("Database blocked baseline capture: "+code+". Reload.")
+    # Re-read the exact record even if the adapter acknowledged the insert.
+    saved=db.read(fresh["ref"])
+    if (not baseline61_same(saved,fresh["current"]) or read_paper("journal_identity",*credentials)!=fresh["ref"]
+        or not journal_access(credentials) or account_binding(credentials)!=fresh["binding"]):
+        raise RuntimeError("Baseline capture not independently verified. Reload; no automatic retry.")
+    if code=="RECORDED" and (saved["read_started"]!=fresh["started"] or saved["read_finished"]!=fresh["finished"]
+        or saved["revisions"]!=fresh["current"]["revisions"]):
+        raise RuntimeError("Baseline readback observation mismatch. Reload; no automatic retry.")
+    return {**fresh,"saved":saved,"ready":False,"capture_code":code}
+
+
+def baseline61_compare(saved,current):
+    """A historical opening observation is never a current ownership ledger."""
+    if saved is None:return "NOT RECORDED"
+    if current is None:return "CURRENT UNAVAILABLE"
+    if baseline61_same(saved,current):return "UNCHANGED EVIDENCE"
+    return "CHANGED SINCE BASELINE"
+
+
+def show_ownership_baseline61(credentials):
+    with st.expander("Step 61 · Immutable unassigned paper inventory baseline (NO ORDERS)",expanded=True):
+        st.caption("One explicitly confirmed opening observation per paper account. Records observed quantities and exact saved Step 22 source identities only. "
+            "No strategy lots, P/L, cash or actual sell authority. Does not replace or reset an existing baseline.")
+        if st.button("Load / refresh baseline review",key="baseline61_load",use_container_width=True):
+            st.session_state.pop(BASELINE61_STATE,None)
+            try:
+                with st.spinner("Reading baseline and reverifying current paper inventory and saved fills…"):
+                    st.session_state[BASELINE61_STATE]=baseline61_load(credentials)
+            except Exception:st.error("Baseline review unavailable. Verify Step 61 SQL and existing database / paper access. No writes attempted.")
+        h=st.session_state.get(BASELINE61_STATE);now=datetime.now(timezone.utc)
+        if (not isinstance(h,dict) or h.get("binding")!=account_binding(credentials) or not journal_access(credentials)
+            or not risk_snapshot_fresh(h.get("started"),h.get("finished"),now)):
+            st.session_state.pop(BASELINE61_STATE,None);st.info("Load the baseline review. Nothing is written on refresh.");return
+        saved=h["saved"];current=h["current"] if fill_audit_flags_off() else None
+        status=baseline61_compare(saved,current)
+        a,b,c=st.columns(3)
+        card(a,"Permanent opening baseline","RECORDED" if saved is not None else "NOT RECORDED",
+            GREEN if saved is not None else AMBER,
+            f"{len(saved['positions'])} unassigned opening holdings" if saved is not None else "Manual confirmation required")
+        review_status=("READY TO RECORD" if current is not None and h["ready"] else "NOT VERIFIED") if saved is None else status
+        card(b,"Current comparison",review_status,
+            GREEN if review_status in ("UNCHANGED EVIDENCE","READY TO RECORD") else AMBER,
+            "Complete reconciliation required; no automatic capture" if saved is None else "Historical opening observation vs current verified evidence")
+        card(c,"Actual strategy sell authority","DISABLED",RED,"No strategy-owned quantities")
+        if h.get("capture_code") in ("RECORDED","ALREADY_RECORDED"):
+            st.success("Opening baseline independently read back; all recorded holdings remain unassigned.")
+        if saved is not None:
+            st.caption(f"Original observation {history27_display_time(saved['read_started'],True)} – "
+                f"{history27_display_time(saved['read_finished'],True)} · recorded {history27_display_time(saved['recorded_at'],True)}.")
+        st.caption(f"Latest read {history27_display_time(h['started'],True)} – {history27_display_time(h['finished'],True)} · five-minute expiry.")
+        if current is None:st.warning("Current evidence not verified. "+(h["reason"] if fill_audit_flags_off() else "Execution flags must both be OFF."))
+        # Compare by exact symbol, never net verified ownership. Missing current
+        # evidence is unavailable, while a verified empty list is a true zero.
+        left={p["symbol"]:p for p in saved["positions"]} if saved is not None else {}
+        right={p["symbol"]:p for p in current["positions"]} if current is not None else {}
+        assets=sorted(set(left)|set(right))
+        if assets:
+            analytics_table([{"Asset":sym,"Opening unassigned qty":left.get(sym,{}).get("qty","0") if saved is not None else "—",
+                "Current unassigned qty":right.get(sym,{}).get("qty","0") if current is not None else "—",
+                "Actual strategy sell authority":"DISABLED"} for sym in assets])
+        elif current is not None and not right:
+            st.info("No open holdings in the verified current paper inventory.")
+        if saved is not None or current is not None:
+            analytics_table([{"Source":label,"Opening source IDs":len(saved["manifest"][k]) if saved is not None else "—",
+                "Current source IDs":len(current["manifest"][k]) if current is not None else "—"}
+                for k,label in (("orders","Terminal orders"),("fills","Individual fills"),("fees","Posted fees"))])
+        if status=="CHANGED SINCE BASELINE":
+            st.warning("Inventory or immutable source identities differ from the original observation. Original baseline retained; no allocations inferred.")
+        if saved is None and current is not None and h["ready"]:
+            st.warning("This is one permanent account-scoped observation. DEV and PROD may share the same database and paper account.")
+            suffix=hashlib.sha256((h["ref"]+h["finished"].isoformat()+current["digest"]).encode()).hexdigest()
+            yes=st.checkbox("I confirm recording this exact opening inventory as UNASSIGNED, not strategy-owned.",key="baseline61_confirm_"+suffix)
+            if st.button("Record confirmed unassigned baseline (no orders)",key="baseline61_record",use_container_width=True,disabled=not yes):
+                try:
+                    with st.spinner("Rechecking exact evidence, controls and permanent baseline readback…"):
+                        st.session_state[BASELINE61_STATE]=baseline61_confirm(h,credentials,yes)
+                except Baseline61Blocked as exc:
+                    st.session_state.pop(BASELINE61_STATE,None);st.warning(str(exc));return
+                except Exception:
+                    st.session_state.pop(BASELINE61_STATE,None);st.error("Baseline outcome unconfirmed. Use Load / refresh to check existing record; do not assume success or retry blindly.");return
+                else:st.rerun()
+        st.info("The opening baseline never grants actual ownership or permission to buy or sell. "
+            "All current paper holdings are unassigned in this version. There is no scheduler capture or replacement path.")
+        st.caption("Non-atomic broker reads and existing Step 22 quantity reconciliation tolerance (0.000000001 units). "
+            "Database transaction rechecks stopped controls and saved source identities/quantities, not external broker state.")
+
+
 # Phase 11 Step 41 — deterministic, synthetic-only position lifecycle.
 LIFE41_STATE="_alpaca_lifecycle_rehearsal"
 LIFE41_VERSION="STEP41_SYNTHETIC_LIFECYCLE_V1"
@@ -13440,6 +13747,7 @@ def show_snapshot(snapshot, credentials=None):
 
     if credentials is not None:
         show_executive_overview(credentials)
+        show_ownership_baseline61(credentials)
         show_strategy_scanner(credentials)
         show_strategy_backtest(credentials)
         show_adaptive_research(credentials)
@@ -13605,6 +13913,7 @@ def main():
         st.session_state.pop(STAB38_STATE, None)
         st.session_state.pop(FWD39_STATE, None)
         st.session_state.pop(EXEC40_STATE, None)
+        st.session_state.pop(BASELINE61_STATE, None)
         st.session_state.pop(LIFE41_STATE, None)
         st.session_state.pop(REPLAY42_STATE, None)
         st.session_state.pop(DURABLE43_STATE, None)
