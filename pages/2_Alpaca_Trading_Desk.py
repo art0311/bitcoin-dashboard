@@ -1,4 +1,4 @@
-"""Phase 11 Steps 6–47 — paper trading desk with optional manual paper LIMIT orders.
+"""Phase 11 Steps 6–48 — paper trading desk with optional manual paper LIMIT orders.
 
 GET-only by default; separately gated POST routes to the fixed PAPER origin.
 No live orders, cancellations or automated submissions. Step 16 explicitly saves
@@ -32,6 +32,7 @@ Step 44 allows the separately enabled scheduled monitor to advance existing virt
 Step 45 independently reconciles saved virtual evidence and arithmetic without writes.
 Step 46 compares audited continuous virtual history to aligned passive and cash baselines.
 Step 47 diagnoses durable checkpoint progression without writes or scheduler attribution.
+Step 48 extends the executive overview with aligned durable virtual portfolio evidence; read-only.
 Snapshots are session-local. Except for explicit virtual checkpoint writes, the Step 43 review is read-only. Keep the app private and use a separate desk passphrase.
 """
 from __future__ import annotations
@@ -9870,7 +9871,7 @@ EXEC40_STATE="_alpaca_executive_overview"
 
 
 def exec40_load(credentials):
-    """One manual refresh of three independent, existing read-only reviews."""
+    """One manual refresh of existing read-only reviews, with shared virtual/source evidence."""
     if not journal_access(credentials):raise ValueError("Unlock desk first")
     started=datetime.now(timezone.utc);flags_start=fill_audit_flags_off()
     ref=read_paper("journal_identity",*credentials)
@@ -9879,10 +9880,33 @@ def exec40_load(credentials):
     for key,loader,label in (
         ("acceptance",accept35_load,"Step 35 operational and paired research review"),
         ("stabilization",stab38_load,"Step 38 post-change monitoring review"),
-        ("collection",fwd39_load,"Step 39 forward collection review"),
+        ("collection",None,"Step 39 forward collection review"),
     ):
+        if key=="collection":
+            # Restore the virtual archives first, read Step39 once, then recheck
+            # the archive headers. The executive collection card uses that SAME
+            # Step39 read, not an earlier independently refreshed panel.
+            try:
+                v=health47_load(credentials,executive=True)
+            except Exception:
+                parts["virtual"]=None
+                issues.append("Steps 43–47 virtual portfolio review unavailable")
+                # No second source read after an uncertain scope or read failure.
+                loader=lambda _:None
+            else:
+                if (v.get("binding")!=binding or v.get("ref")!=ref):
+                    raise ValueError("Inconsistent virtual account scope")
+                if (not risk_snapshot_fresh(v.get("started"),v.get("finished"),datetime.now(timezone.utc))
+                    or v["started"]<started):
+                    parts["virtual"]=None;issues.append("Virtual portfolio review expired or invalid")
+                else:
+                    parts["virtual"]={k:v[k] for k in ("binding","ref","started","finished","markets")}
+                source=v.get("source")
+                loader=lambda _:source
         try:h=loader(credentials)
         except Exception:
+            parts[key]=None;issues.append(label+" unavailable");continue
+        if h is None:
             parts[key]=None;issues.append(label+" unavailable");continue
         # Never combine evidence returned for a different account, even if the
         # credentials or outer identity check happen to match.
@@ -9919,6 +9943,9 @@ def exec40_report(h,now,flags_now):
     if a is not None and a.get("ready") is not None:
         flags_ok=flags_ok and a["ready"].get("flags_off") is True
     accept=stab=forward=None
+    virtual=parts.get("virtual")
+    if virtual is not None and not risk_snapshot_fresh(virtual.get("started"),virtual.get("finished"),now):
+        virtual=None;issues.append("Virtual portfolio evidence needs refresh")
     if a is not None:
         try:accept=accept35_report(a,now,flags_ok)
         except Exception:issues.append("Step 35 evidence needs refresh")
@@ -9942,7 +9969,7 @@ def exec40_report(h,now,flags_now):
     return dict(account=account,policy=policy,source=source,legacy=legacy,
         legacy_rows=ops["rows"] if ops is not None else [],stab=stab,forward=forward,markets=markets,
         flags_ok=flags_ok,issues=list(dict.fromkeys(issues)),execution="DISABLED",
-        effectiveness="NOT ESTABLISHED")
+        effectiveness="NOT ESTABLISHED",virtual=virtual["markets"] if virtual is not None else None)
 
 
 def exec40_tone(state):
@@ -9954,11 +9981,11 @@ def exec40_tone(state):
 
 def show_executive_overview(credentials):
     st.subheader("Executive Trading Desk")
-    st.caption("Step 40 · Paper account and research evidence · no strategy order route")
+    st.caption("Steps 40 / 48 · Paper account, research and audited virtual portfolios · no strategy order route")
     if st.button("Refresh executive overview",use_container_width=True,key="exec40_refresh"):
         st.session_state.pop(EXEC40_STATE,None)
         try:
-            with st.spinner("Reading operational, monitoring and forward research evidence…"):
+            with st.spinner("Reading operational, monitoring, research and virtual portfolio evidence…"):
                 st.session_state[EXEC40_STATE]=exec40_load(credentials)
         except Exception:st.error("Executive review unavailable or account scope changed. No writes attempted.")
     h=st.session_state.get(EXEC40_STATE);now=datetime.now(timezone.utc)
@@ -9987,6 +10014,7 @@ def show_executive_overview(credentials):
         "five-minute interactive expiry; not streaming or a continuous guarantee.")
     if not r["flags_ok"]:st.error("Safety evidence blocked: both paper test flags were not verified OFF at every observed check.")
     if r["issues"]:st.warning("Evidence needs refresh or review: "+" · ".join(r["issues"]))
+    exec48_show_virtual(r["virtual"])
     st.markdown("**Swing forward research · last 90 days**")
     cols=st.columns(2)
     for col,q in zip(cols,r["markets"]):
@@ -10018,6 +10046,7 @@ def show_executive_overview(credentials):
         follow.append("Forward collection: inspect Step 39 eligibility, coverage and original Step 13 job logs.")
     if any(q["status"]=="COLLECTING" for q in r["markets"]):follow.append("Research: continue collecting original targets and matched completed outcomes; pending is not a zero return.")
     if any(q["status"] in ("BLOCKED","UNAVAILABLE") for q in r["markets"]):follow.append("Paired research: review Steps 31–35 before interpreting comparisons.")
+    follow.extend(exec48_follow(r["virtual"]))
     if follow:
         for item in follow:st.caption("• "+item)
     else:st.info("No flagged follow-up in these bounded reviews. Strategy effectiveness remains unestablished.")
@@ -11422,7 +11451,7 @@ def health47_market(archive,current,read_asof,summary=None):
     return status("BLOCKED","Next target did not produce an eligible contiguous checkpoint; inspect exact source evidence.")
 
 
-def health47_load(credentials,db=None):
+def health47_load(credentials,db=None,*,executive=False):
     """Restore/audit both markets, THEN read Step39 once, THEN verify heads.
 
     The extra first-page header read detects concurrent appends across the
@@ -11433,7 +11462,14 @@ def health47_load(credentials,db=None):
     started=datetime.now(timezone.utc);binding=account_binding(credentials)
     ref=read_paper("journal_identity",*credentials)
     if not isinstance(ref,str) or not JOURNAL_REF.fullmatch(ref):raise ValueError("Unknown paper account")
-    db=db if db is not None else Audit45ReadDB();archives={};reports={}
+    if db is None:
+        try:db=Audit45ReadDB()
+        except Exception:
+            if not executive:raise
+            # Missing virtual RPC setup must not prevent the separate Step39
+            # source review. Each archive restore below fails closed.
+            db=None
+    archives={};reports={}
     for market in REPLAY42_ASSETS:
         if read_paper("journal_identity",*credentials)!=ref or not journal_access(credentials):
             raise ValueError("Checkpoint health account or access changed")
@@ -11470,12 +11506,25 @@ def health47_load(credentials,db=None):
         try:reports[market]=health47_market(archive,current,asof,summary)
         except Exception:
             reports[market]={**summary,"status":"BLOCKED","reason":"Exact next-target evidence or checkpoint proposal inconsistent."}
+        if executive:
+            # The comparison is built from the identical revalidated saved
+            # archive used by the diagnostic, never from an unsaved preview.
+            # If the head changed, the early continue above omits comparison.
+            try:comp=compare46_market(archive)
+            except Exception:comp=dict(status="BLOCKED")
+            reports[market]=exec48_market_summary(reports[market],comp)
     if read_paper("journal_identity",*credentials)!=ref or not journal_access(credentials) or account_binding(credentials)!=binding:
         raise ValueError("Checkpoint health account or access changed")
     finished=datetime.now(timezone.utc)
     if not risk_snapshot_fresh(started,finished,finished):raise ValueError("Checkpoint health review expired")
-    return dict(binding=binding,ref=ref,started=started,finished=finished,source_asof=asof if source is not None else None,
-        markets=[reports[market] for market in REPLAY42_ASSETS])
+    markets=[reports[market] for market in REPLAY42_ASSETS]
+    if executive:
+        # Normalize failed/changed heads too, without displaying stale balances.
+        markets=[q if "comparison" in q else exec48_market_summary(q,None) for q in markets]
+    result=dict(binding=binding,ref=ref,started=started,finished=finished,source_asof=asof if source is not None else None,
+        markets=markets)
+    if executive:result["source"]=source
+    return result
 
 
 def show_virtual_checkpoint_health(credentials):
@@ -11529,6 +11578,85 @@ def show_virtual_checkpoint_health(credentials):
         elif q["status"]=="EVALUATION REVIEW DUE":
             st.warning("Review the existing Step 13 writer / Step 39 collection diagnostics before treating this as a checkpoint issue.")
         st.warning("The two-hour eligible checkpoint review threshold is an operator diagnostic, not a scheduler SLA; Step39 separately applies its 24-hour eligible-evaluation review threshold. The latest evaluation save time is not a measured queue delay or proof of when a scheduler could see it. Checkpoint identity and capture time cannot distinguish manual from automated writes. No historical observations inferred or backfilled; no execution authority.")
+
+
+# Phase 11 Step 48 — compact audited virtual evidence on the executive overview.
+# No account totals are combined across markets or with actual paper balances.
+EXEC48_WAITS=frozenset(("WAIT TARGET","WAIT ENDPOINT","WAIT WRITER POLICY","AWAITING EVALUATION"))
+EXEC48_REVIEW=frozenset(("CAPTURE REVIEW DUE","EVALUATION REVIEW DUE","BLOCKED","AUDIT BLOCKED",
+    "ARCHIVE UNAVAILABLE","SOURCE UNAVAILABLE","CAPACITY REVIEW","REFRESH REQUIRED","ANCHOR REQUIRED"))
+
+
+def exec48_market_summary(health,comp):
+    """Project only verified saved metrics into the executive snapshot."""
+    q={k:health.get(k) for k in ("market","count","status","reason","audit","ready","cursor",
+        "policy_eligible","next_complete","last_capture","ready_age")}
+    if health["status"]=="AUDIT BLOCKED":q["audit"]="DISCREPANCY"
+    q.update(comparison="UNAVAILABLE",last=None,equity=None,strategy_ret=None,passive=None,
+        passive_ret=None,gap=None,entries=None,exits=None,drawdown=None)
+    if comp is None:return q
+    q["comparison"]=comp["status"]
+    if comp["status"]!="ALIGNED":return q
+    # Refuse to mix independently inconsistent identities/counts or claim
+    # returns for the empty archive. The comparison itself independently audits.
+    if (q["audit"]!="RECONCILED" or comp["market"]!=q["market"] or comp["count"]!=q["count"]
+        or not q["count"] or comp["last"]!=q["cursor"] or comp["latest_capture"]!=q["last_capture"]
+        or len(comp["points"])!=q["count"]+1 or comp["points"][-1]["stamp"]!=comp["last"]):
+        return {**q,"comparison":"BLOCKED"}
+    p=comp["points"][-1]
+    return {**q,"last":comp["last"],"equity":p["strategy"],"strategy_ret":p["strategy_ret"],
+        "passive":p["passive"],"passive_ret":p["passive_ret"],"gap":p["gap"],
+        "entries":comp["entries"],"exits":comp["exits"],"drawdown":p["strategy_dd"]}
+
+
+def exec48_show_virtual(markets):
+    st.markdown("**Durable Swing virtual portfolios · research only**")
+    if markets is None:
+        st.info("Virtual portfolio review unavailable. Refresh or inspect Steps 43–47; no values inferred.")
+        return
+    cols=st.columns(2)
+    for col,q in zip(cols,markets):
+        audit=q["audit"] or "UNAVAILABLE";comparison=q["comparison"];status=q["status"]
+        flagged=status in EXEC48_REVIEW or comparison=="BLOCKED"
+        aligned=comparison=="ALIGNED"
+        val=money(q["equity"]) if aligned else comparison
+        if aligned:
+            detail=f"{percent(q['strategy_ret'])} modeled · {q['count']} saved intervals · {q['entries']} entries / {q['exits']} exits"
+        else:
+            n=q["count"]
+            detail=f"{n if n is not None else '—'} saved intervals · audit {audit}"
+        card(col,q["market"]+" · virtual equity",val,RED if flagged else BLUE if aligned else AMBER,detail)
+        with col:
+            st.caption(f"Accounting: {audit} · comparison: {comparison} · checkpoint: {status}")
+            if aligned and q["entries"]==0:
+                st.caption("No virtual entries yet; difference from passive reflects cash versus market exposure.")
+    def pp(v):return f"{v:+.2f} pp" if v is not None else "—"
+    def stamp(v):return history27_display_time(v,True)
+    analytics_table([{"Market":q["market"],"Saved endpoint (LA)":stamp(q["last"]),
+        "Passive hold":money(q["passive"]),"Passive return":percent(q["passive_ret"]),
+        "Strategy − passive":pp(q["gap"]),"Strategy endpoint drawdown":percent(q["drawdown"]),
+        "Checkpoint status":q["status"],"Next writer eligible (LA)":stamp(q["policy_eligible"])} for q in markets])
+    st.caption("Separate fictional $1,500 starting accounts; marks at audited saved endpoints only, not live balances. "
+        "Passive and untouched cash use the same anchor and endpoints (cash stays $1,500). No pooled returns or evidence of an established edge.")
+
+
+def exec48_follow(markets):
+    if markets is None:return ["Virtual portfolios: refresh or inspect Steps 43–47."]
+    items=[]
+    for q in markets:
+        market=q["market"];status=q["status"]
+        if q["comparison"]=="BLOCKED":
+            items.append(f"{market}: audited comparison blocked; inspect Steps 45–46.")
+        if status in EXEC48_REVIEW:
+            items.append(f"{market} checkpoint: {status}; inspect Step 47. {q['reason'] or ''}")
+        elif status=="READY TO CAPTURE":
+            items.append(f"{market} checkpoint: eligible prefix awaiting capture; inspect Step 44 workflow receipts if it persists.")
+        elif status=="AWAITING EVALUATION":
+            items.append(f"{market} checkpoint: awaiting original evaluation; inspect Step 39 if it persists.")
+        elif status in EXEC48_WAITS:
+            stamp=history27_display_time(q["policy_eligible"],True)
+            items.append(f"{market} checkpoint: {status}; writer eligibility {stamp}.")
+    return items
 
 
 def show_snapshot(snapshot, credentials=None):
