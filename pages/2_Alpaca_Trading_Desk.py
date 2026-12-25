@@ -1,4 +1,4 @@
-"""Phase 11 Steps 6–65 — paper trading desk with optional manual paper LIMIT orders.
+"""Phase 11 Steps 6–66 — paper trading desk with optional manual paper LIMIT orders.
 
 GET-only by default; separately gated POST routes to the fixed PAPER origin.
 No live orders, cancellations or automated submissions. Step 16 explicitly saves
@@ -47,6 +47,7 @@ Step 62 reconciles opening-to-current unassigned quantities using exact Step61 a
 Step 63 rehearses account, original target, intent identity and current ownership checkpoint isolation using fixed synthetic fixtures only.
 Step 64 records one explicitly confirmed fixed synthetic intent uniqueness suite per account; no actual intent or order.
 Step 65 rehearses append-only synthetic lifecycle transitions, exact revision checks and independent post-commit history readback.
+Step 66 rehearses exact fictional claim/order/fill/fee correlation before synthetic ownership attribution; no real reads or writes.
 Snapshots are session-local. Except for explicit virtual checkpoint writes, the Step 43 review is read-only. Keep the app private and use a separate desk passphrase.
 """
 from __future__ import annotations
@@ -11974,6 +11975,328 @@ def show_intent_lifecycle65(credentials):
             "The unknown outcome is invented, not an observed lost broker response. SQL rechecks stopped controls and the Step 64 receipt; external broker reads remain non-atomic.")
 
 
+# Phase 11 Step 66 — independent fictional order/fill/fee correlation.
+# No Alpaca adapter, actual account records, saved synthetic DB rows or writes.
+CORRELATION66_VERSION="STEP66_SYNTHETIC_BROKER_CORRELATION_V1"
+
+
+def correlation66_token(value,prefix):
+    return isinstance(value,str) and re.fullmatch(r"SIM-"+prefix+r"[0-9]{2}",value) is not None
+
+
+def correlation66_quantity(value,positive=False):
+    if not isinstance(value,str) or fill_audit_num(value,positive=positive)!=value or Decimal(value)<0:
+        raise ValueError("Noncanonical synthetic quantity")
+    return Decimal(value)
+
+
+def correlation66_review(case):
+    """Independently correlate fictional claim, order, fill and posted fee IDs.
+
+    Exact claim-to-order binding is a fixture assertion, NOT inferred from a
+    client ID prefix, symbol, trade time or change in balances. A quantity
+    adjustment requires an explicit fictional fill link and matching tick;
+    actual broker fees may lack this linkage. Step59 then independently
+    applies its unchanged ownership boundary to only the correlated receipts.
+    """
+    def result(reason,correlation="BLOCKED",state="UNKNOWN",owned=None,unassigned=None,counts=None):
+        return dict(correlation=correlation,state=state,reason=reason,owned=owned,unassigned=unassigned,
+            counts=counts,actual_authority="DISABLED")
+    try:
+        if (not isinstance(case,dict) or set(case)!={"version","account","sleeve","asset","baseline","observed","observed_tick",
+            "complete","pending","claims","orders","fills","fees"} or case["version"]!=CORRELATION66_VERSION
+            or not correlation66_token(case["account"],"A") or type(case["complete"]) is not bool or type(case["pending"]) is not bool
+            or type(case["observed_tick"]) is not int or not 1<=case["observed_tick"]<=10000):
+            return result("INVALID_FIXTURE")
+        sleeve,asset,account=case["sleeve"],case["asset"],case["account"]
+        if not isolation63_scope(sleeve,asset):return result("WRONG_SCOPE")
+        if not case["complete"]:return result("INCOMPLETE_EVIDENCE")
+        if case["pending"]:return result("OPEN_ORDER_UNRESOLVED")
+        if case["baseline"] is None or case["observed"] is None:return result("MISSING_POSITION_EVIDENCE")
+        correlation66_quantity(case["baseline"]);correlation66_quantity(case["observed"])
+        if any(not isinstance(case[k],list) or len(case[k])>limit for k,limit in (("claims",30),("orders",30),("fills",60),("fees",60))):
+            return result("INVALID_FIXTURE")
+        with localcontext() as ctx:
+            ctx.prec=60;zero=Decimal(0);claims={};claim_ids=set();client_ids=set()
+            for c in case["claims"]:
+                if (not isinstance(c,dict) or set(c)!={"id","source","account","sleeve","asset","side","qty","client_id","order_id","lifecycle"}
+                    or c["source"] not in ("STRATEGY","MANUAL")
+                    or not correlation66_token(c["id"],"I" if c["source"]=="STRATEGY" else "M")
+                    or not correlation66_token(c["client_id"],"C") or not correlation66_token(c["order_id"],"B")
+                    or c["id"] in claim_ids or c["client_id"] in client_ids or c["order_id"] in claims):
+                    return result("CLAIM_IDENTITY_INVALID")
+                if c["account"]!=account or c["asset"]!=asset or c["sleeve"]!=(sleeve if c["source"]=="STRATEGY" else None):
+                    return result("CLAIM_SCOPE_MISMATCH")
+                if c["side"] not in ("buy","sell"):return result("CLAIM_IDENTITY_INVALID")
+                if c["lifecycle"]!="CONFIRMED_TERMINAL":return result("CLAIM_OUTCOME_UNCONFIRMED")
+                correlation66_quantity(c["qty"],True)
+                claims[c["order_id"]]=c;claim_ids.add(c["id"]);client_ids.add(c["client_id"])
+            orders={};duplicates=0
+            for o in case["orders"]:
+                if (not isinstance(o,dict) or set(o)!={"id","account","asset","side","client_id","qty","filled_qty","status","opened_tick","terminal_tick"}
+                    or not correlation66_token(o["id"],"B") or not correlation66_token(o["client_id"],"C")):
+                    return result("ORDER_IDENTITY_INVALID")
+                if o["id"] in orders:
+                    if o!=orders[o["id"]]:return result("CONFLICTING_ORDER_ID")
+                    duplicates+=1;continue
+                c=claims.get(o["id"])
+                if c is None:return result("UNMATCHED_BROKER_ORDER")
+                if any(c[k]!=o[k] for k in ("account","asset","side","client_id","qty")):
+                    return result("ORDER_CLAIM_BINDING_MISMATCH")
+                q=correlation66_quantity(o["qty"],True);done=correlation66_quantity(o["filled_qty"])
+                if o["status"] not in ("FILLED","CANCELED","EXPIRED","REJECTED"):
+                    return result("ORDER_NOT_TERMINAL")
+                if (done>q or (o["status"]=="FILLED" and done!=q) or (o["status"]=="REJECTED" and done!=zero)):
+                    return result("TERMINAL_QUANTITY_INVALID")
+                if (type(o["opened_tick"]) is not int or type(o["terminal_tick"]) is not int
+                    or not 1<=o["opened_tick"]<=o["terminal_tick"]<=case["observed_tick"]):
+                    return result("ORDER_CHRONOLOGY_INVALID")
+                orders[o["id"]]=o
+            if set(orders)!=set(claims):return result("ORDER_EVIDENCE_MISSING")
+            # Distinct strategy claims for this account/symbol must not
+            # overlap in the independently supplied fictional order ticks.
+            # Equal boundary ticks cannot prove which was resolved first.
+            sequence=sorted((o for oid,o in orders.items() if claims[oid]["source"]=="STRATEGY"),
+                key=lambda o:o["opened_tick"])
+            if any(a["terminal_tick"]>=b["opened_tick"] for a,b in zip(sequence,sequence[1:])):
+                return result("OVERLAPPING_STRATEGY_ORDERS")
+            fills={};totals={oid:zero for oid in orders};ticks=set()
+            for f in case["fills"]:
+                if (not isinstance(f,dict) or set(f)!={"id","account","asset","side","order_id","qty","tick"}
+                    or not correlation66_token(f["id"],"F") or not correlation66_token(f["order_id"],"B")):
+                    return result("FILL_IDENTITY_INVALID")
+                if f["id"] in fills:
+                    if f!=fills[f["id"]]:return result("CONFLICTING_FILL_ID")
+                    duplicates+=1;continue
+                o=orders.get(f["order_id"])
+                if o is None:return result("UNMATCHED_FILL_ORDER")
+                if any(f[k]!=o[k] for k in ("account","asset","side")):
+                    return result("FILL_ORDER_BINDING_MISMATCH")
+                if type(f["tick"]) is not int or not o["opened_tick"]<=f["tick"]<=o["terminal_tick"]:
+                    return result("FILL_CHRONOLOGY_INVALID")
+                if f["tick"] in ticks:return result("AMBIGUOUS_FILL_SEQUENCE")
+                q=correlation66_quantity(f["qty"],True)
+                totals[f["order_id"]]+=q;fills[f["id"]]=f;ticks.add(f["tick"])
+            if any(totals[oid]!=Decimal(o["filled_qty"]) for oid,o in orders.items()):
+                return result("TERMINAL_FILL_TOTAL_MISMATCH")
+            fees={};coin_by_fill={fid:zero for fid in fills}
+            for f in case["fees"]:
+                if (not isinstance(f,dict) or set(f)!={"id","account","asset","order_id","fill_id","kind","currency","qty","posted","tick"}
+                    or not correlation66_token(f["id"],"V") or type(f["posted"]) is not bool):
+                    return result("FEE_IDENTITY_INVALID")
+                if f["id"] in fees:
+                    if f!=fees[f["id"]]:return result("CONFLICTING_FEE_ID")
+                    duplicates+=1;continue
+                if not f["posted"]:return result("FEE_NOT_POSTED")
+                if not correlation66_token(f["fill_id"],"F") or f["fill_id"] not in fills:
+                    return result("FEE_FILL_LINK_MISSING")
+                execution=fills[f["fill_id"]]
+                if any(f[k]!=execution[k] for k in ("account","asset","order_id")):
+                    return result("FEE_FILL_BINDING_MISMATCH")
+                if type(f["tick"]) is not int or not execution["tick"]<=f["tick"]<=case["observed_tick"]:
+                    return result("FEE_CHRONOLOGY_INVALID")
+                q=correlation66_quantity(f["qty"],True)
+                if f["kind"]=="COIN":
+                    if "/" not in asset or f["currency"]!=asset.split("/")[0] or execution["side"]!="buy":
+                        return result("UNSUPPORTED_COIN_FEE")
+                    # Never apply a date-only or delayed quantity fee as if it
+                    # arrived at the fill. This fictional model requires an
+                    # exact link AND same tick before lot attribution.
+                    if f["tick"]!=execution["tick"]:return result("COIN_FEE_TIMING_UNRESOLVED")
+                    coin_by_fill[f["fill_id"]]+=q
+                    if coin_by_fill[f["fill_id"]]>=Decimal(execution["qty"]):
+                        return result("COIN_FEE_EXCEEDS_FILL")
+                elif f["kind"]!="USD" or f["currency"]!="USD":
+                    return result("UNSUPPORTED_FEE_KIND")
+                fees[f["id"]]=f
+            # Correlated gross quantities, exact linked coin fees, independent
+            # manual provenance and terminal fill totals now enter Step59.
+            intents=[boundary59_intent(c["id"],c["side"],c["qty"],asset=asset,sleeve=sleeve,
+                filled=orders[oid]["filled_qty"]) for oid,c in claims.items() if c["source"]=="STRATEGY"]
+            receipts=[]
+            for f in sorted(fills.values(),key=lambda x:x["tick"]):
+                c=claims[f["order_id"]]
+                receipts.append(boundary59_receipt(f["id"],f["side"],f["qty"],asset=asset,source=c["source"],
+                    intent=c["id"] if c["source"]=="STRATEGY" else None,coin=dec_text(coin_by_fill[f["id"]])))
+            tested=boundary59_reconcile(dict(version=BOUNDARY59_VERSION,sleeve=sleeve,asset=asset,
+                baseline=case["baseline"],observed=case["observed"],complete=True,pending=False,intents=intents,receipts=receipts))
+            return result(tested["reason"],"EXACT_LINKS",tested["state"],
+                None if tested["owned"] is None else dec_text(tested["owned"]),
+                None if tested["unassigned"] is None else dec_text(tested["unassigned"]),
+                dict(orders=len(orders),fills=len(fills),fees=len(fees),duplicates=duplicates))
+    except (ValueError,TypeError,KeyError,AttributeError,DecimalException):
+        return result("INVALID_QUANTITY_OR_FIXTURE")
+
+
+def correlation66_cases():
+    """Explicit independent outcomes. No scenario uses any actual account quantity."""
+    cases=[]
+    def claim(n,side,qty,source="STRATEGY",asset="ETH/USD",sleeve="Swing"):
+        return dict(id=f"SIM-{'I' if source=='STRATEGY' else 'M'}{n:02}",source=source,account="SIM-A01",
+            sleeve=sleeve if source=="STRATEGY" else None,asset=asset,side=side,qty=qty,
+            client_id=f"SIM-C{n:02}",order_id=f"SIM-B{n:02}",lifecycle="CONFIRMED_TERMINAL")
+    def order(c,filled,status="FILLED",begin=10,end=20):
+        return dict(id=c["order_id"],account=c["account"],asset=c["asset"],side=c["side"],client_id=c["client_id"],
+            qty=c["qty"],filled_qty=filled,status=status,opened_tick=begin,terminal_tick=end)
+    def fill(n,o,qty,tick):
+        return dict(id=f"SIM-F{n:02}",account=o["account"],asset=o["asset"],side=o["side"],order_id=o["id"],qty=qty,tick=tick)
+    def fee(n,f,qty,kind="COIN",tick=None):
+        return dict(id=f"SIM-V{n:02}",account=f["account"],asset=f["asset"],order_id=f["order_id"],fill_id=f["id"],
+            kind=kind,currency=f["asset"].split("/")[0] if kind=="COIN" else "USD",qty=qty,posted=True,tick=f["tick"] if tick is None else tick)
+    def case(baseline,observed,claims,orders,fills,fees,asset="ETH/USD",sleeve="Swing"):
+        return dict(version=CORRELATION66_VERSION,account="SIM-A01",sleeve=sleeve,asset=asset,baseline=baseline,observed=observed,
+            observed_tick=100,complete=True,pending=False,claims=claims,orders=orders,fills=fills,fees=fees)
+    def add(name,f,reason="EXACT_QUANTITY_MATCH",state="UNKNOWN",owned=None,unassigned=None,counts=None):
+        # Expected correlation/counts are specified rather than inferred in the evaluator.
+        expected=dict(correlation="EXACT_LINKS" if counts is not None else "BLOCKED",state=state,reason=reason,owned=owned,
+            unassigned=unassigned,counts=dict(zip(("orders","fills","fees","duplicates"),counts)) if counts is not None else None,
+            actual_authority="DISABLED")
+        cases.append((name,f,expected))
+    def replace_row(b,key,**changes):return {**b,key:[{**b[key][0],**changes},*b[key][1:]]}
+    def linked(name,f,state,owned,unassigned,counts,reason="EXACT_QUANTITY_MATCH"):
+        add(name,f,reason,state,owned,unassigned,counts)
+    b=claim(1,"buy","2");o=order(b,"2");f=fill(1,o,"2",15);v=fee(1,f,"0.01")
+    base=case("0","1.99",[b],[o],[f],[v])
+    flat=case("0","0",[],[],[],[])
+    linked("Verified empty fictional inventory",flat,"FLAT","0","0",(0,0,0,0))
+    linked("Opening BTC remains unassigned",case("0.25","0.25",[],[],[],[],asset="BTC/USD",sleeve="Macro BTC"),
+        "UNASSIGNED","0","0.25",(0,0,0,0))
+    linked("Exact terminal entry and linked coin fee",base,"OWNED","1.99","0",(1,1,1,0))
+    part=order(b,"0.8","CANCELED");pf=fill(1,part,"0.8",15);pv=fee(1,pf,"0.01")
+    linked("Partial terminal cancellation with actual fills",case("0","0.79",[b],[part],[pf],[pv]),"OWNED","0.79","0",(1,1,1,0))
+    f1=fill(1,o,"0.8",14);f2=fill(2,o,"1.2",15)
+    split=case("0","1.99",[b],[o],[f1,f2],[fee(1,f1,"0.004"),fee(2,f2,"0.006")])
+    linked("Two distinct fills and individually linked coin fees",split,"OWNED","1.99","0",(1,2,2,0))
+    linked("Identical deliveries ignored once across record types",{**base,"orders":[o,dict(o)],"fills":[f,dict(f)],"fees":[v,dict(v)]},
+        "OWNED","1.99","0",(1,1,1,3))
+    linked("Linked USD-only fee does not change inventory",{**base,"fees":[v,fee(2,f,"0.4","USD",tick=21)]},
+        "OWNED","1.99","0",(1,1,2,0))
+    s=claim(2,"sell","1.99");so=order(s,"1.99",begin=25,end=35);sf=fill(2,so,"1.99",30)
+    closed=case("0","0",[b,s],[o,so],[sf,f],[v])
+    linked("Full fictional exit using exact prior owned quantity",closed,"FLAT","0","0",(2,2,1,0))
+    ps=claim(2,"sell","1");pso=order(ps,"1",begin=25,end=35);psf=fill(2,pso,"1",30)
+    linked("Partial fictional exit",case("0","0.99",[b,ps],[o,pso],[f,psf],[v]),"OWNED","0.99","0",(2,2,1,0))
+    m=claim(3,"buy","0.5","MANUAL");mo=order(m,"0.5",begin=25,end=35);mf=fill(3,mo,"0.5",30)
+    linked("Independent manual provenance stays unassigned",case("0","0.5",[m],[mo],[mf],[]),"UNASSIGNED","0","0.5",(1,1,0,0))
+    linked("Manual buy into fictional owned symbol",case("0","2.49",[b,m],[o,mo],[f,mf],[v]),"MIXED","1.99","0.5",(2,2,1,0))
+    ms=claim(4,"sell","0.2","MANUAL");mso=order(ms,"0.2",begin=40,end=50);msf=fill(4,mso,"0.2",45)
+    linked("Ambiguous manual reduction with fictional ownership",case("0","2.29",[b,m,ms],[o,mo,mso],[f,mf,msf],[v]),
+        "UNKNOWN",None,None,(3,3,1,0),"AMBIGUOUS_MANUAL_REDUCTION")
+    linked("Zero-fill terminal cancellation",case("0","0",[b],[order(b,"0","CANCELED")],[],[]),"FLAT","0","0",(1,0,0,0))
+    linked("Matched order does not override opening unassigned holding",{**base,"baseline":"0.5","observed":"2.49"},
+        "UNKNOWN",None,None,(1,1,1,0),"UNASSIGNED_INVENTORY_CONFLICT")
+    add("Claim without exact order readback",{**base,"orders":[]},"ORDER_EVIDENCE_MISSING")
+    add("Broker order with same client label but different ID",replace_row(base,"orders",id="SIM-B09"),"UNMATCHED_BROKER_ORDER")
+    add("Uncertain claim outcome despite present broker record",replace_row(base,"claims",lifecycle="OUTCOME_UNKNOWN"),"CLAIM_OUTCOME_UNCONFIRMED")
+    add("Broker order from different fictional account",replace_row(base,"orders",account="SIM-A02"),"ORDER_CLAIM_BINDING_MISMATCH")
+    add("Exact order ID with wrong client identity",replace_row(base,"orders",client_id="SIM-C09"),"ORDER_CLAIM_BINDING_MISMATCH")
+    add("Broker order asset differs",replace_row(base,"orders",asset="SOL/USD"),"ORDER_CLAIM_BINDING_MISMATCH")
+    add("Broker order side differs",replace_row(base,"orders",side="sell"),"ORDER_CLAIM_BINDING_MISMATCH")
+    add("Broker requested quantity differs",replace_row(base,"orders",qty="3"),"ORDER_CLAIM_BINDING_MISMATCH")
+    add("Nonterminal broker order",replace_row(base,"orders",status="PARTIALLY_FILLED"),"ORDER_NOT_TERMINAL")
+    add("Filled status conflicts with reported quantity",replace_row(base,"orders",filled_qty="1"),"TERMINAL_QUANTITY_INVALID")
+    add("Rejected order claims nonzero fills",replace_row(base,"orders",status="REJECTED"),"TERMINAL_QUANTITY_INVALID")
+    add("Conflicting terminal-order delivery",{**base,"orders":[o,{**o,"filled_qty":"1"}]},"CONFLICTING_ORDER_ID")
+    add("Terminal observation chronology invalid",replace_row(base,"orders",terminal_tick=101),"ORDER_CHRONOLOGY_INVALID")
+    add("Missing individual fill despite matching observed balance",{**base,"fills":[]},"TERMINAL_FILL_TOTAL_MISMATCH")
+    add("Conflicting duplicate fill identity",{**base,"fills":[f,{**f,"qty":"1"}]},"CONFLICTING_FILL_ID")
+    add("Individual fill belongs to unknown order",replace_row(base,"fills",order_id="SIM-B09"),"UNMATCHED_FILL_ORDER")
+    add("Individual fill from wrong account",replace_row(base,"fills",account="SIM-A02"),"FILL_ORDER_BINDING_MISMATCH")
+    add("Individual fill side conflicts with order",replace_row(base,"fills",side="sell"),"FILL_ORDER_BINDING_MISMATCH")
+    add("Individual fill outside terminal chronology",replace_row(base,"fills",tick=21),"FILL_CHRONOLOGY_INVALID")
+    add("Two distinct fills share unsequenced tick",{**split,"fills":[f1,{**f2,"tick":14}]},"AMBIGUOUS_FILL_SEQUENCE")
+    add("Posted fee without exact fill identity",replace_row(base,"fees",fill_id=None),"FEE_FILL_LINK_MISSING")
+    add("Fee order link differs from fill",replace_row(base,"fees",order_id="SIM-B09"),"FEE_FILL_BINDING_MISMATCH")
+    add("Fee account differs from fill",replace_row(base,"fees",account="SIM-A02"),"FEE_FILL_BINDING_MISMATCH")
+    add("Fee not independently posted",replace_row(base,"fees",posted=False),"FEE_NOT_POSTED")
+    add("Delayed coin fee cannot be assigned at fill tick",replace_row(base,"fees",tick=16),"COIN_FEE_TIMING_UNRESOLVED")
+    add("Conflicting duplicate fee identity",{**base,"fees":[v,{**v,"qty":"0.02"}]},"CONFLICTING_FEE_ID")
+    add("Unsupported coin fee on sell",{**closed,"fees":[v,fee(2,sf,"0.01")]},"UNSUPPORTED_COIN_FEE")
+    add("Aggregate coin fee consumes fill quantity",{**base,"fees":[v,fee(2,f,"1.99")]},"COIN_FEE_EXCEEDS_FILL")
+    linked("Exact links but independent inventory mismatch",{**base,"observed":"2"},"UNKNOWN",None,None,(1,1,1,0),"BROKER_QUANTITY_MISMATCH")
+    add("Observed inventory unavailable",{**base,"observed":None},"MISSING_POSITION_EVIDENCE")
+    add("Source history incomplete",{**base,"complete":False},"INCOMPLETE_EVIDENCE")
+    add("Open order pending",{**base,"pending":True},"OPEN_ORDER_UNRESOLVED")
+    add("Claim has no independent order identity",replace_row(base,"claims",order_id=None),"CLAIM_IDENTITY_INVALID")
+    add("Duplicate claim identity",{**base,"claims":[b,dict(b)]},"CLAIM_IDENTITY_INVALID")
+    add("Claim uses another sleeve",replace_row(base,"claims",sleeve="Macro BTC"),"CLAIM_SCOPE_MISMATCH")
+    add("Manual claim is not a strategy intent",replace_row(base,"claims",source="MANUAL"),"CLAIM_IDENTITY_INVALID")
+    eq=claim(1,"buy","2",asset="DIS");eqo=order(eq,"2");eqf=fill(1,eqo,"2",15)
+    linked("Exact equity entry with USD fee only",case("0","2",[eq],[eqo],[eqf],[fee(1,eqf,"0.01","USD",tick=21)],asset="DIS"),
+        "OWNED","2","0",(1,1,1,0))
+    mb=claim(1,"buy","0.05",asset="BTC/USD",sleeve="Macro BTC");mbo=order(mb,"0.05");mbf=fill(1,mbo,"0.05",15)
+    linked("Fictional flat Macro BTC entry has separate scope",case("0","0.0499",[mb],[mbo],[mbf],[fee(1,mbf,"0.0001")],asset="BTC/USD",sleeve="Macro BTC"),
+        "OWNED","0.0499","0",(1,1,1,0))
+    bm=claim(1,"sell","0.1","MANUAL",asset="BTC/USD",sleeve="Macro BTC");bmo=order(bm,"0.1");bmf=fill(1,bmo,"0.1",15)
+    linked("Independent manual BTC reduction remains unassigned",case("0.25","0.15",[bm],[bmo],[bmf],[],asset="BTC/USD",sleeve="Macro BTC"),
+        "UNASSIGNED","0","0.15",(1,1,0,0))
+    add("Independent claim account mismatch",replace_row(base,"claims",account="SIM-A02"),"CLAIM_SCOPE_MISMATCH")
+    add("Coin fee currency does not match asset",replace_row(base,"fees",currency="SOL"),"UNSUPPORTED_COIN_FEE")
+    add("Zero-fill terminal order has unexpected execution",{**base,"orders":[order(b,"0","CANCELED")]},"TERMINAL_FILL_TOTAL_MISMATCH")
+    add("Distinct strategy order lifetimes overlap",{**closed,"orders":[o,{**so,"opened_tick":19}]},"OVERLAPPING_STRATEGY_ORDERS")
+    add("Duplicate client identity under separate claims",{**closed,"claims":[b,{**s,"client_id":b["client_id"]}]},"CLAIM_IDENTITY_INVALID")
+    add("Future fee observation cannot be admitted",replace_row(base,"fees",tick=101),"FEE_CHRONOLOGY_INVALID")
+    linked("Exact manual reduction cannot underflow opening inventory",case("0","0",[ms],[mso],[msf],[]),
+        "UNKNOWN",None,None,(1,1,0,0),"UNASSIGNED_UNDERFLOW")
+    return cases
+
+
+def correlation66_run():
+    rows=[]
+    for name,fixture,expected in correlation66_cases():
+        actual=correlation66_review(fixture)
+        rows.append(dict(name=name,fixture=fixture,expected=expected,actual=actual,passed=actual==expected))
+    return rows
+
+
+def show_broker_correlation66():
+    with st.expander("Step 66 · Broker evidence correlation and ownership attribution (SYNTHETIC ONLY)",expanded=True):
+        st.caption("Fixed invented exact order claims, independent broker-style terminal records, individual fills and explicitly linked posted fees. "
+            "No actual Alpaca records, Step 64/65 database rows, paper inventory or order submission enter this rehearsal.")
+        try:rows=correlation66_run()
+        except (ValueError,TypeError,KeyError,DecimalException):
+            st.error("Synthetic broker correlation failed. No actual ownership assigned.");return
+        passed=sum(x["passed"] for x in rows);matched=sum(x["actual"]["correlation"]=="EXACT_LINKS" for x in rows)
+        unknown=sum(x["actual"]["state"]=="UNKNOWN" for x in rows)
+        a,b,c,d=st.columns(4)
+        card(a,"Correlation scenario checks",f"{passed} / {len(rows)}",GREEN if passed==len(rows) else RED,"Independent expected outcomes")
+        card(b,"Exact identity chains",str(matched),BLUE,"Not necessarily attributable ownership")
+        card(c,"Ownership withheld",str(unknown),GRAY,"Unknown / ambiguous fictional inventory")
+        card(d,"Actual strategy execution","DISABLED",RED,"No actual ownership or orders")
+        if passed==len(rows):st.success("All invented correlation and ownership scenarios match their specified outcomes.")
+        else:st.error("One or more invented correlation checks failed.")
+        analytics_table([{"Scenario":x["name"],"Identity correlation":x["actual"]["correlation"],"Fictional inventory":x["actual"]["state"],
+            "Fictional owned qty":x["actual"]["owned"],"Unassigned qty":x["actual"]["unassigned"],"Review reason":x["actual"]["reason"],
+            "Test":"PASS" if x["passed"] else "FAIL"} for x in rows])
+        names=[x["name"] for x in rows];chosen=st.selectbox("Inspect synthetic broker evidence",names,key="correlation66_case")
+        x=next((x for x in rows if x["name"]==chosen),rows[0]);f=x["fixture"];actual=x["actual"]
+        st.caption(f"Fictional account {f['account']} · {f['sleeve']} · {f['asset']} · opening unassigned {f['baseline']} · independently observed {f['observed']} · "
+            f"complete evidence: {'YES' if f['complete'] else 'NO'} · pending order: {'YES' if f['pending'] else 'NO'}.")
+        if f["claims"]:
+            st.markdown("**Independent fictional claims**")
+            analytics_table([{"Claim":r["id"],"Provenance":r["source"],"Account":r["account"],"Sleeve":r["sleeve"],"Asset":r["asset"],
+                "Client ID":r["client_id"],"Bound order ID":r["order_id"],"Side":r["side"],"Requested qty":r["qty"],"Lifecycle":r["lifecycle"]} for r in f["claims"]])
+        if f["orders"]:
+            st.markdown("**Independent terminal order records**")
+            analytics_table([{"Order ID":r["id"],"Client ID":r["client_id"],"Account":r["account"],"Asset":r["asset"],"Side":r["side"],
+                "Requested qty":r["qty"],"Filled qty":r["filled_qty"],"Status":r["status"],"Opening tick":r["opened_tick"],"Terminal tick":r["terminal_tick"]} for r in f["orders"]])
+        if f["fills"]:
+            st.markdown("**Individual fictional execution fills**")
+            analytics_table([{"Fill ID":r["id"],"Order ID":r["order_id"],"Account":r["account"],"Asset":r["asset"],"Side":r["side"],
+                "Qty":r["qty"],"Independent tick":r["tick"]} for r in f["fills"]])
+        if f["fees"]:
+            st.markdown("**Explicitly linked fictional posted fees**")
+            analytics_table([{"Fee ID":r["id"],"Order ID":r["order_id"],"Fill ID":r["fill_id"],"Account":r["account"],"Asset":r["asset"],
+                "Kind":r["kind"],"Currency":r["currency"],"Amount":r["qty"],"Posted":r["posted"],"Tick":r["tick"]} for r in f["fees"]])
+        if actual["counts"] is not None:
+            counts=actual["counts"];st.caption(f"Exact identities: {counts['orders']} orders · {counts['fills']} fills · {counts['fees']} fees. "
+                f"Repeated identical deliveries ignored: {counts['duplicates']}.")
+        else:st.caption("Identity chain not verified; no joined quantities admitted.")
+        st.info("An exact fictional identity chain is necessary, not sufficient, for fictional ownership. "
+            "Step 59 separately reconciles opening unassigned quantity, manual provenance, supported linked coin fees and independent observed quantity. "
+            "This deliberately requires fee links/timing that an actual broker may not provide. All real paper holdings remain unassigned; actual execution disabled.")
+
+
 # Phase 11 Step 41 — deterministic, synthetic-only position lifecycle.
 LIFE41_STATE="_alpaca_lifecycle_rehearsal"
 LIFE41_VERSION="STEP41_SYNTHETIC_LIFECYCLE_V1"
@@ -14609,6 +14932,7 @@ def show_snapshot(snapshot, credentials=None):
         show_intent_isolation63()
         show_intent_registry64(credentials)
         show_intent_lifecycle65(credentials)
+        show_broker_correlation66()
         show_strategy_scanner(credentials)
         show_strategy_backtest(credentials)
         show_adaptive_research(credentials)
