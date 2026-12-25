@@ -1,4 +1,4 @@
-"""Phase 11 Steps 6–61 — paper trading desk with optional manual paper LIMIT orders.
+"""Phase 11 Steps 6–62 — paper trading desk with optional manual paper LIMIT orders.
 
 GET-only by default; separately gated POST routes to the fixed PAPER origin.
 No live orders, cancellations or automated submissions. Step 16 explicitly saves
@@ -43,6 +43,7 @@ Step 58 isolates current unassigned paper inventory from independently audited s
 Step 59 rehearses independent synthetic ownership reconciliation, with no real inventory assignment, new reads or writes.
 Step 60 rehearses append-once ownership checkpoint recovery and independent readback using a simulated store only.
 Step 61 permits one explicitly confirmed immutable unassigned paper inventory baseline per account; no strategy ownership.
+Step 62 reconciles opening-to-current unassigned quantities using exact Step61 and Step22 source identity partitions; read-only.
 Snapshots are session-local. Except for explicit virtual checkpoint writes, the Step 43 review is read-only. Keep the app private and use a separate desk passphrase.
 """
 from __future__ import annotations
@@ -11000,7 +11001,7 @@ def baseline61_load(credentials,db=None):
         try:current,reason=baseline61_current(audit,account,ref,binding,started,finished,rehearsal_saved,flags_ok)
         except (ValueError,TypeError,KeyError,DecimalException):current=None
     return dict(ref=ref,binding=binding,started=started,finished=finished,saved=saved,
-        current=current,reason=reason,ready=current is not None and saved is None)
+        current=current,reason=reason,ready=current is not None and saved is None,bridge62=bridge62_build(saved,current,audit))
 
 
 def baseline61_same(saved,current):
@@ -11038,7 +11039,8 @@ def baseline61_confirm(preview,credentials,confirmed,db=None):
     if code=="RECORDED" and (saved["read_started"]!=fresh["started"] or saved["read_finished"]!=fresh["finished"]
         or saved["revisions"]!=fresh["current"]["revisions"]):
         raise RuntimeError("Baseline readback observation mismatch. Reload; no automatic retry.")
-    return {**fresh,"saved":saved,"ready":False,"capture_code":code}
+    return {**fresh,"saved":saved,"ready":False,"capture_code":code,
+        "bridge62":bridge62_empty("REFRESH REQUIRED","Refresh Step 61 to reconcile newly recorded opening evidence.")}
 
 
 def baseline61_compare(saved,current):
@@ -11115,6 +11117,189 @@ def show_ownership_baseline61(credentials):
             "All current paper holdings are unassigned in this version. There is no scheduler capture or replacement path.")
         st.caption("Non-atomic broker reads and existing Step 22 quantity reconciliation tolerance (0.000000001 units). "
             "Database transaction rechecks stopped controls and saved source identities/quantities, not external broker state.")
+
+
+# Phase 11 Step 62 — read-only unassigned quantity bridge from Step61.
+# Uses the same freshly reverified Step22 evidence already loaded by Step61.
+# No new database table, order path, ownership attribution, or read requests.
+def bridge62_empty(status,reason):
+    return dict(status=status,reason=reason,counts=None,rows=[],orders=[],fills=[],fees=[],
+        early_fills=None,coarse_fees=None)
+
+
+def bridge62_build(saved,current,audit):
+    """Partition immutable identity sets, then independently bridge quantities.
+
+    A new identity means present now but absent in the saved baseline manifest;
+    it is NOT proof of a later execution time. All inventory remains unassigned.
+    """
+    def blocked(reason):return bridge62_empty("BLOCKED",reason)
+    if saved is None:return bridge62_empty("BASELINE REQUIRED","Record the permanent Step 61 baseline first.")
+    if current is None or audit is None:
+        return bridge62_empty("CURRENT UNAVAILABLE","Complete same-account Step 22 evidence is not verified.")
+    try:
+        old=baseline61_manifest_valid(saved["manifest"]);new=baseline61_manifest_valid(current["manifest"])
+        baseline61_positions_valid(saved["positions"]);baseline61_positions_valid(current["positions"])
+        if saved["version"]!=BASELINE61_VERSION:return blocked("Unexpected baseline version.")
+        cutoff=saved["read_finished"];captured=saved["recorded_at"]
+        if (not isinstance(cutoff,datetime) or cutoff.tzinfo is None or not isinstance(captured,datetime)
+            or captured.tzinfo is None or cutoff>captured or captured>audit["finished"]):
+            return blocked("Invalid baseline / current observation chronology.")
+        if any(not set(old[k])<=set(new[k]) for k in old):
+            return blocked("At least one original immutable order, fill or fee ID is missing. No delta inferred.")
+        old_ids={k:set(v) for k,v in old.items()}
+        delta={k:set(new[k])-old_ids[k] for k in old}
+        # The caller has already revalidated the complete audit and current
+        # risk/control context. Also bind this projection to its exact identities.
+        evidence=audit["saved"];bundles=evidence["bundles"];fees=evidence["fees"]
+        if (baseline61_manifest(audit)!=new or baseline61_positions(audit["positions"])!=current["positions"]
+            or audit["bundles"]!=bundles or audit["fee_rows"]!=fees):
+            return blocked("The reverified current inventory or source identity projection differs.")
+        digest=hashlib.sha256(json.dumps({"bundles":bundles,"fees":fees},
+            sort_keys=True,separators=(",",":"),allow_nan=False).encode()).hexdigest()
+        if digest!=current["digest"]:return blocked("Current immutable evidence contents differ from the verified snapshot.")
+        old_fills=[];new_fills=[];new_orders=[]
+        for oid,b in sorted(bundles.items()):
+            order=b["order"];fills=b["fills"]
+            if (order["order_id"]!=oid or order["provenance"] not in ("MANUAL_STEP8","SUPERVISED_TEST")
+                or fill_audit_bundle(order,fills)!=b):
+                return blocked("Terminal order or execution evidence is inconsistent.")
+            # Step22 saved order capture timestamps and Step61 recorded_at
+            # originate from the database, not from client-side observation time.
+            order_capture=utc_stamp(evidence["captured"].get(oid))
+            if order_capture is None:return blocked("Terminal order capture timestamp unavailable.")
+            prior=oid in old_ids["orders"]
+            if (prior and order_capture>captured) or (not prior and order_capture<=captured):
+                return blocked("Terminal order capture boundary conflicts with the original manifest.")
+            if not prior:new_orders.append(dict(id=oid,asset=order["symbol"],side=order["side"],
+                status=order["status"],filled=order["filled_qty"],source=order["provenance"],captured=order_capture))
+            # An immutable terminal order must retain its entire fill bundle.
+            # Splitting an original order across baseline/new fill sets is never allowed.
+            for f in fills:
+                if (f["activity_id"] in old_ids["fills"])!=prior or f["order_id"]!=oid:
+                    return blocked("An immutable terminal order's fill identities cross the baseline boundary.")
+                stamp=utc_stamp(f["transaction_utc"])
+                if stamp is None or (prior and stamp>cutoff):
+                    return blocked("Original execution timestamp conflicts with the saved opening observation.")
+                row=dict(id=f["activity_id"],order=oid,asset=f["symbol"],side=f["side"],
+                    qty=Decimal(f["qty"]),stamp=stamp,source=order["provenance"])
+                (old_fills if prior else new_fills).append(row)
+        if {x["id"] for x in old_fills}!=old_ids["fills"] or {x["id"] for x in new_fills}!=delta["fills"]:
+            return blocked("Complete execution partitions do not match source identities.")
+        old_fees=[];new_fees=[];coarse=0
+        for fid,f in sorted(fees.items()):
+            if f["activity_id"]!=fid or f["status"]!="executed":
+                return blocked("Posted fee identity or status is inconsistent.")
+            # Use exactly the existing Step22 quantity adjustment convention.
+            # USD-only commissions/fees affect no position quantity.
+            _,adj=fee_activity_rows([f]);day=date.fromisoformat(f["date"])
+            if fid in old_ids["fees"]:
+                if day>cutoff.astimezone(timezone.utc).date():
+                    return blocked("Original fee date conflicts with the saved opening observation.")
+                old_fees.append(adj)
+            else:
+                if day<=cutoff.astimezone(timezone.utc).date():coarse+=1
+                new_fees.append(dict(id=fid,asset=f.get("symbol") or "—",kind=f["activity_type"],
+                    date=day.isoformat(),adjustment=adj))
+        if {x["id"] for x in new_fees}!=delta["fees"]:
+            return blocked("Complete fee partition does not match source identities.")
+        with localcontext() as ctx:
+            ctx.prec=60;z=Decimal(0);tol=QTY_TOLERANCE
+            def totals(fills,fee_adj):
+                by={}
+                for f in fills:
+                    v=by.setdefault(f["asset"],dict(buy=z,sell=z,fee=z))
+                    v[f["side"]]+=f["qty"]
+                for d in fee_adj:
+                    for asset,quantity in d.items():
+                        v=by.setdefault(asset,dict(buy=z,sell=z,fee=z));v["fee"]+=quantity
+                return by
+            past=totals(old_fills,old_fees);recent=totals(new_fills,[f["adjustment"] for f in new_fees])
+            opening={p["symbol"]:Decimal(p["qty"]) for p in saved["positions"]}
+            observed={p["symbol"]:Decimal(p["qty"]) for p in current["positions"]}
+            empty=dict(buy=z,sell=z,fee=z);rows=[]
+            assets=sorted(set(past)|set(recent)|set(opening)|set(observed))
+            for asset in assets:
+                a=past.get(asset,empty);b=recent.get(asset,empty)
+                start=opening.get(asset,z);end=observed.get(asset,z)
+                past_net=a["buy"]-a["sell"]+a["fee"]
+                change=b["buy"]-b["sell"]+b["fee"]
+                expected=start+change;gap=end-expected
+                # Validate original and current evidence independently with
+                # Step22's existing tolerance. Bridge residual can be the
+                # difference of those two bounded observation residuals.
+                if abs(start-past_net)>tol or abs(end-(past_net+change))>tol or abs(gap)>2*tol:
+                    return blocked("Opening or current quantity fails the immutable evidence reconciliation.")
+                rows.append(dict(asset=asset,opening=start,buy=b["buy"],sell=b["sell"],fee=b["fee"],
+                    net=change,expected=expected,observed=end,residual=gap,
+                    opening_residual=start-past_net,current_residual=end-(past_net+change)))
+        early=sum(f["stamp"]<=cutoff for f in new_fills)
+        counts={k:dict(opening=len(old[k]),current=len(new[k]),new=len(delta[k])) for k in old}
+        status=("TIMING REVIEW" if early else "UNCHANGED" if baseline61_same(saved,current) else "RECONCILED")
+        reason=("Newly present fills include execution timestamps at or before the original observation; quantities reconcile, but later execution is not established."
+            if early else "Original IDs retained and opening/current quantities reconcile to the exact saved evidence.")
+        # Only the compact projection is kept in Streamlit session state.
+        # The bounded full source evidence is not retained again or saved.
+        return dict(status=status,reason=reason,counts=counts,rows=rows,
+            orders=sorted(new_orders,key=lambda x:(x["captured"],x["id"]),reverse=True)[:60],
+            fills=sorted(new_fills,key=lambda x:(x["stamp"],x["id"]),reverse=True)[:60],
+            fees=sorted(new_fees,key=lambda x:(x["date"],x["id"]),reverse=True)[:60],
+            early_fills=early,coarse_fees=coarse)
+    except (ValueError,TypeError,KeyError,AttributeError,DecimalException):
+        return blocked("Baseline / current evidence could not be independently partitioned or reconciled.")
+
+
+def show_ownership_bridge62(credentials):
+    with st.expander("Step 62 · Opening-to-current unassigned inventory reconciliation (READ ONLY)",expanded=True):
+        st.caption("Uses the same Step 61 baseline review. Newly present immutable source IDs are reconciled to observed paper inventory; "
+            "no ownership, order route, database write or scheduler action.")
+        h=st.session_state.get(BASELINE61_STATE);now=datetime.now(timezone.utc)
+        if (not isinstance(h,dict) or h.get("binding")!=account_binding(credentials) or not journal_access(credentials)
+            or not risk_snapshot_fresh(h.get("started"),h.get("finished"),now)):
+            st.info("Load / refresh the Step 61 baseline review to inspect this read-only bridge.");return
+        r=h.get("bridge62") if fill_audit_flags_off() else None
+        if r is None:
+            st.info("Refresh Step 61 with both execution flags OFF. No quantities inferred.");return
+        status=r["status"];verified=r["counts"] is not None
+        a,b,c=st.columns(3)
+        card(a,"Opening inventory bridge",status,GREEN if status in ("UNCHANGED","RECONCILED") else RED if status=="BLOCKED" else AMBER,
+            "Exact original source IDs retained" if verified else "No reconciled delta inferred")
+        card(b,"New immutable source IDs",str(sum(x["new"] for x in r["counts"].values())) if verified else "—",
+            BLUE if verified else GRAY,"Orders, fills and posted fees; not distinct trades")
+        card(c,"Actual strategy sell authority","DISABLED",RED,"All broker holdings remain unassigned")
+        if status=="TIMING REVIEW":st.warning(r["reason"])
+        elif not verified:st.info(r["reason"]);return
+        st.caption(f"Original baseline recorded {history27_display_time(h['saved']['recorded_at'],True)} · "
+            f"Latest independent read {history27_display_time(h['started'],True)} – {history27_display_time(h['finished'],True)}. "
+            "Separate non-atomic reads; five-minute expiry.")
+        analytics_table([{"Source":label,**{k.capitalize():v for k,v in r["counts"][key].items()}}
+            for key,label in (("orders","Terminal orders"),("fills","Individual fills"),("fees","Posted fees"))])
+        if r["rows"]:
+            analytics_table([{"Asset":x["asset"],"Opening unassigned qty":x["opening"],"New buy qty":x["buy"],
+                "New sell qty":x["sell"],"New signed coin fee qty":x["fee"],"Net qty change":x["net"],
+                "Expected from opening":x["expected"],"Observed current qty":x["observed"],"Residual":x["residual"]}
+                for x in r["rows"]])
+        else:st.info("Verified empty opening and current quantity evidence.")
+        if not any(x["new"] for x in r["counts"].values()):
+            st.success("No new source identity since the opening baseline. Original observed inventory is retained within the existing reconciliation tolerance.")
+        else:
+            st.markdown("**Newly present source evidence · latest 60 per type**")
+            if r["orders"]:
+                analytics_table([{"Terminal order ID":x["id"],"Asset":x["asset"],"Side":x["side"],
+                    "Source":x["source"],"Status":x["status"],"Filled qty":x["filled"],
+                    "Audit capture (LA)":history27_display_time(x["captured"],True)} for x in r["orders"]])
+            if r["fills"]:
+                analytics_table([{"Fill ID":x["id"],"Terminal order ID":x["order"],"Asset":x["asset"],"Side":x["side"],
+                    "Qty":x["qty"],"Execution activity (LA)":history27_display_time(x["stamp"],True),
+                    "Source":x["source"]} for x in r["fills"]])
+            if r["fees"]:
+                analytics_table([{"Fee ID":x["id"],"Asset":x["asset"],"Activity":x["kind"],"Posted date":x["date"],
+                    "Signed quantity adjustment":dec_text(sum(x["adjustment"].values(),Decimal(0)))} for x in r["fees"]])
+            if r["coarse_fees"]:
+                st.caption(f"{r['coarse_fees']} newly present posted fee ID(s) have dates on or before the original observation's UTC date. Date-only fee evidence cannot establish execution/capture chronology.")
+        st.caption("Opening and current balances independently satisfy the existing Step 22 tolerance of 0.000000001 units. "
+            "Bridge residual is the difference between those two residuals (at most 0.000000002 units); not a new risk limit. "
+            "Newly present source identities are not proof of later execution, actual strategy ownership or trading permission.")
 
 
 # Phase 11 Step 41 — deterministic, synthetic-only position lifecycle.
@@ -13748,6 +13933,7 @@ def show_snapshot(snapshot, credentials=None):
     if credentials is not None:
         show_executive_overview(credentials)
         show_ownership_baseline61(credentials)
+        show_ownership_bridge62(credentials)
         show_strategy_scanner(credentials)
         show_strategy_backtest(credentials)
         show_adaptive_research(credentials)
