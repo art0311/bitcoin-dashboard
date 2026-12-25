@@ -13159,6 +13159,534 @@ def show_unallocated_ownership69():
             "Unallocated USD cash fees do not change units; existing Step59/66 ownership rules still apply. No net trade P/L or actual order permission.")
 
 
+# Phase 11 Step 70 — in-memory fictional execution recovery with unresolved ownership.
+# No Step64/65 persisted records, real orders, database reads/writes or broker IO.
+FEE70_VERSION="STEP70_SYNTHETIC_EXECUTION_RECOVERY_V1"
+FEE70_GENESIS=recovery60_digest({"version":FEE70_VERSION,"genesis":True})
+FEE70_LIMIT=40
+
+
+class Fee70Blocked(ValueError):
+    pass
+
+
+def fee70_require(ok,reason):
+    if not ok:raise Fee70Blocked(reason)
+
+
+def fee70_empty():
+    return dict(version=FEE70_VERSION,revision=0,head=FEE70_GENESIS,events=[])
+
+
+def fee70_proposal(store,event_id,kind,payload):
+    # This is a fictional immutable compare-and-append request, never a broker
+    # order or an authorization to reserve actual units.
+    p=dict(id=event_id,expected_revision=store["revision"],expected_head=store["head"],kind=kind,payload=recovery60_copy(payload))
+    return {**p,"digest":recovery60_digest(p)}
+
+
+def fee70_check_event(event):
+    fee70_require(isinstance(event,dict) and set(event)=={"id","expected_revision","expected_head","kind","payload","digest"}
+        and correlation66_token(event["id"],"E") and type(event["expected_revision"]) is int
+        and 0<=event["expected_revision"]<=FEE70_LIMIT
+        and isinstance(event["expected_head"],str) and re.fullmatch(r"[0-9a-f]{64}",event["expected_head"]) is not None
+        and event["kind"] in ("BASELINE","CLAIM","OUTCOME_UNKNOWN","OBSERVATION","OBSERVATION_UNAVAILABLE","FEE_LINK_SUPPLEMENT","RESOLVE")
+        and isinstance(event["payload"],dict),"INVALID_EVENT")
+    fee70_require(event["digest"]==recovery60_digest({k:v for k,v in event.items() if k!="digest"}),"INVALID_EVENT_DIGEST")
+
+
+def fee70_identity_map(rows):
+    result={}
+    for row in rows:
+        rid=row["id"]
+        fee70_require(rid not in result or result[rid]==row,"CONFLICTING_SOURCE_IDENTITY")
+        result[rid]=row
+    return result
+
+
+def fee70_overlay(raw,links):
+    """Apply separate invented exact-link evidence without rewriting raw fees."""
+    case=recovery60_copy(raw)
+    original=fee70_identity_map(case["fees"])
+    for link in links.values():
+        f=original.get(link["fee_id"])
+        fee70_require(f is not None and recovery60_digest(f)==link["fee_digest"],"ORIGINAL_FEE_EVIDENCE_CHANGED")
+        for key in ("order_id","fill_id","tick"):
+            fee70_require(f[key] is None or f[key]==link[key],"SUPPLEMENT_CONFLICTS_WITH_ORIGINAL")
+    for row in case["fees"]:
+        if row["id"] in links:
+            link=links[row["id"]]
+            for key in ("order_id","fill_id","tick"):row[key]=link[key]
+    return case
+
+
+def fee70_claim_record(p,case):
+    return dict(id=p["intent_id"],source="STRATEGY",account=case["account"],sleeve=case["sleeve"],
+        asset=case["asset"],side="buy" if p["action"]=="ENTRY" else "sell",qty=p["qty"],
+        client_id=p["client_id"],order_id=p["order_id"],lifecycle="CONFIRMED_TERMINAL")
+
+
+def fee70_apply(state,event):
+    """Pure replay of one event. Gate every transition against rebuilt state."""
+    p=event["payload"];kind=event["kind"];s=recovery60_copy(state) if state is not None else None
+    if kind=="BASELINE":
+        fee70_require(s is None and set(p)=={"case"},"BASELINE_ALREADY_ESTABLISHED")
+        raw=p["case"];r=fee69_review(raw)
+        fee70_require(r["quantity"]=="MATCHED" and r["state"] in ("FLAT","UNASSIGNED")
+            and not any(raw[k] for k in ("claims","orders","fills","fees")),"INVALID_OPENING_BASELINE")
+        return dict(raw=recovery60_copy(raw),links={},claims=[],active=None,phase="BASELINE_CONFIRMED",
+            latest_observation=event["id"],latest_observation_digest=recovery60_digest(raw),
+            last_tick=raw["observed_tick"],review=r)
+    fee70_require(s is not None,"BASELINE_REQUIRED")
+    raw=s["raw"];active=s["active"]
+    if kind=="CLAIM":
+        fee70_require(set(p)=={"account","sleeve","asset","intent_id","review_id","target_id","action","qty","order_id","client_id"}
+            and p["action"] in ("ENTRY","EXIT")
+            and all(correlation66_token(p[k],prefix) for k,prefix in (("intent_id","I"),("review_id","R"),("target_id","T"),("order_id","B"),("client_id","C"))),
+            "INVALID_CLAIM_IDENTITY")
+        fee70_require(all(p[k]==raw[k] for k in ("account","sleeve","asset")),"CLAIM_SCOPE_MISMATCH")
+        qty=correlation66_quantity(p["qty"],True)
+        # Historical uniqueness applies even after explicit resolution.
+        for field,reason in (("intent_id","INTENT_ID_ALREADY_USED"),("review_id","REVIEW_ID_ALREADY_USED"),
+            ("target_id","TARGET_ALREADY_USED"),("order_id","ORDER_ID_ALREADY_USED"),("client_id","CLIENT_ID_ALREADY_USED")):
+            fee70_require(all(c["claim"][field]!=p[field] for c in s["claims"]),reason)
+        fee70_require(active is None,"UNRESOLVED_INTENT")
+        fee70_require(s["phase"] not in ("REOBSERVATION_REQUIRED","OBSERVATION_UNAVAILABLE"),"OWNERSHIP_OR_OBSERVATION_UNRESOLVED")
+        # Do not reuse IDs from any pre-existing independently known order.
+        fee70_require(all(p["order_id"]!=o["id"] and p["client_id"]!=o["client_id"] for o in raw["orders"]),"ORDER_OR_CLIENT_ID_ALREADY_OBSERVED")
+        r=s["review"]
+        fee70_require(r["quantity"]=="MATCHED" and r["state"]!="UNKNOWN","OWNERSHIP_UNKNOWN")
+        decision,_=strategy_decision_review(raw["sleeve"],raw["asset"],p["action"],r["state"],True,True)
+        fee70_require(decision in ("ENTRY_REVIEW","EXIT_REVIEW"),decision)
+        if p["action"]=="EXIT":fee70_require(qty<=Decimal(r["owned"]),"EXIT_EXCEEDS_VERIFIED_OWNED")
+        s["claims"].append(dict(claim=p,cutoff=s["last_tick"],resolved=False))
+        s["active"]=p["intent_id"];s["phase"]="CLAIMED_UNRESOLVED"
+        # An old quantity is historical until exact terminal evidence and
+        # explicit resolution; it must never be returned as current authority.
+        return s
+    claim=next((c for c in s["claims"] if c["claim"]["intent_id"]==active),None)
+    if active is not None:fee70_require(claim is not None and claim["resolved"] is False,"INVALID_ACTIVE_CLAIM")
+    else:fee70_require(all(c["resolved"] for c in s["claims"]),"INVALID_ACTIVE_CLAIM")
+    if kind=="OUTCOME_UNKNOWN":
+        fee70_require(active is not None,"NO_UNRESOLVED_INTENT")
+        fee70_require(set(p)=={"intent_id"} and p["intent_id"]==active,"INTENT_SCOPE_MISMATCH")
+        fee70_require(s["phase"]=="CLAIMED_UNRESOLVED","INVALID_TRANSITION")
+        s["phase"]="OUTCOME_UNKNOWN";return s
+    if kind=="OBSERVATION_UNAVAILABLE":
+        fee70_require(set(p)=={"intent_id","account","asset","observed_tick","reason"} and p["intent_id"]==active
+            and p["account"]==raw["account"] and p["asset"]==raw["asset"]
+            and p["reason"] in ("SOURCE_READ_UNAVAILABLE","ACTIVITY_SCAN_INCOMPLETE","OBSERVATION_NOT_VERIFIED"),"INVALID_UNAVAILABLE_MARKER")
+        fee70_require(type(p["observed_tick"]) is int and s["last_tick"]<p["observed_tick"]<=10000,"STALE_OBSERVATION")
+        # Preserve the last receipts, but an explicitly recorded later read
+        # failure invalidates the old quantity until another complete read.
+        s["last_tick"]=p["observed_tick"];s["phase"]="OBSERVATION_UNAVAILABLE";return s
+    if kind=="OBSERVATION":
+        fee70_require(set(p)=={"intent_id","case"} and p["intent_id"]==active,"INTENT_SCOPE_MISMATCH")
+        current=p["case"]
+        fee70_require(isinstance(current,dict) and all(current.get(k)==raw[k] for k in ("version","account","sleeve","asset","baseline")),
+            "SOURCE_SCOPE_OR_BASELINE_CHANGED")
+        fee70_require(type(current.get("observed_tick")) is int and current["observed_tick"]>s["last_tick"],"STALE_OBSERVATION")
+        # Only complete independently verified terminal records are recorded
+        # as observation evidence. Unknown or unavailable outcomes are already
+        # represented by the separate durable fictional marker.
+        raw_review=fee69_review(current)
+        fee70_require(raw_review["quantity"] in ("MATCHED","MISMATCH"),"OBSERVATION_NOT_VERIFIED")
+        maps={k:fee70_identity_map(current[k]) for k in ("claims","orders","fills","fees")}
+        for k,new in maps.items():
+            old=fee70_identity_map(raw[k])
+            fee70_require(all(new.get(i)==v for i,v in old.items()),"IMMUTABLE_SOURCE_CHANGED")
+        expected={c["claim"]["intent_id"]:fee70_claim_record(c["claim"],raw) for c in s["claims"]}
+        actual={i:c for i,c in maps["claims"].items() if c["source"]=="STRATEGY"}
+        fee70_require(actual==expected,"UNBOUND_STRATEGY_RECEIPTS")
+        if active is not None:
+            active_order=maps["orders"].get(claim["claim"]["order_id"])
+            fee70_require(active_order is not None and active_order["opened_tick"]>claim["cutoff"],"ORDER_PRECEDES_CLAIM")
+        r=fee69_review(fee70_overlay(current,s["links"]))
+        fee70_require(r["quantity"] in ("MATCHED","MISMATCH"),"SUPPLEMENTED_OBSERVATION_INVALID")
+        known=r["state"]!="UNKNOWN" and r["quantity"]=="MATCHED"
+        phase=("TERMINAL_REVIEWED_UNRESOLVED" if known else "OWNERSHIP_UNRESOLVED") if active is not None else (
+            "OWNERSHIP_REVERIFIED" if known else "OWNERSHIP_UNKNOWN_NO_ACTIVE")
+        s.update(raw=recovery60_copy(current),review=r,last_tick=current["observed_tick"],
+            latest_observation=event["id"],latest_observation_digest=recovery60_digest(current),phase=phase)
+        return s
+    if kind=="FEE_LINK_SUPPLEMENT":
+        fields={"intent_id","link_id","account","asset","fee_id","fee_digest","order_id","fill_id","tick","learned_tick","source"}
+        fee70_require(set(p)==fields and p["intent_id"]==active and p["account"]==raw["account"] and p["asset"]==raw["asset"]
+            and correlation66_token(p["link_id"],"L") and correlation66_token(p["fee_id"],"V")
+            and correlation66_token(p["order_id"],"B") and correlation66_token(p["fill_id"],"F")
+            and p["source"]=="SIMULATED_INDEPENDENT_EXACT_LINK","INVALID_SUPPLEMENT_IDENTITY")
+        fee70_require(s["phase"] in ("OWNERSHIP_UNRESOLVED","OWNERSHIP_UNKNOWN_NO_ACTIVE","REOBSERVATION_REQUIRED"),"INVALID_TRANSITION")
+        fee70_require(type(p["learned_tick"]) is int and s["last_tick"]<p["learned_tick"]<=10000,"STALE_SUPPLEMENT")
+        fee70_require(p["fee_id"] not in s["links"] and all(v["link_id"]!=p["link_id"] for v in s["links"].values()),"SUPPLEMENT_ALREADY_USED")
+        f=fee70_identity_map(raw["fees"]).get(p["fee_id"])
+        fee70_require(f is not None and p["fee_digest"]==recovery60_digest(f),"ORIGINAL_FEE_EVIDENCE_CHANGED")
+        fee70_require(f["kind"]=="COIN" and fee69_signed(f["signed_qty"])<0 and f["posted"] is True,"UNSUPPORTED_SUPPLEMENT_EFFECT")
+        # A supplement may fill a missing identity or time, never correct
+        # an existing contradictory or delayed original field in place.
+        fee70_require(any(f[k] is None for k in ("order_id","fill_id","tick")),"NO_MISSING_LINK_FIELDS")
+        fee70_require(all(f[k] is None or f[k]==p[k] for k in ("order_id","fill_id","tick")),"SUPPLEMENT_CONFLICTS_WITH_ORIGINAL")
+        fee70_require(type(p["tick"]) is int,"INVALID_SUPPLEMENT_TICK")
+        proposed={**s["links"],p["fee_id"]:p}
+        r=fee69_review(fee70_overlay(raw,proposed))
+        detail=next((d for d in r["fees"] if d["id"]==p["fee_id"]),None)
+        fee70_require(r["quantity"] in ("MATCHED","MISMATCH") and detail is not None and
+            detail["disposition"]=="EXACT LINKED FICTIONAL COIN DEBIT","SUPPLEMENT_NOT_EXACT")
+        s["links"]=proposed;s["last_tick"]=p["learned_tick"];s["phase"]="REOBSERVATION_REQUIRED"
+        # Not a new observation: do not replace the last independent review or
+        # release a reservation using an old observed balance.
+        return s
+    if kind=="RESOLVE":
+        fee70_require(active is not None,"NO_UNRESOLVED_INTENT")
+        fee70_require(set(p)=={"intent_id","observation_id","observation_digest"} and p["intent_id"]==active,"INTENT_SCOPE_MISMATCH")
+        fee70_require(s["phase"]=="TERMINAL_REVIEWED_UNRESOLVED","OWNERSHIP_OR_OBSERVATION_UNRESOLVED")
+        fee70_require(p["observation_id"]==s["latest_observation"] and p["observation_digest"]==s["latest_observation_digest"],
+            "OBSERVATION_PROOF_MISMATCH")
+        r=fee69_review(fee70_overlay(raw,s["links"]))
+        fee70_require(r==s["review"] and r["quantity"]=="MATCHED" and r["state"]!="UNKNOWN","OWNERSHIP_OR_OBSERVATION_UNRESOLVED")
+        # Only the synthetic reservation is resolved. An owned result remains
+        # a review-only state, not an actual inventory/lot assignment.
+        claim["resolved"]=True;s["active"]=None;s["phase"]="FICTIONAL_RESOLVED";return s
+    raise Fee70Blocked("INVALID_TRANSITION")
+
+
+def fee70_rebuild(store):
+    fee70_require(isinstance(store,dict) and set(store)=={"version","revision","head","events"} and store["version"]==FEE70_VERSION
+        and type(store["revision"]) is int and isinstance(store["events"],list)
+        and 0<=store["revision"]<=FEE70_LIMIT and store["revision"]==len(store["events"]),"INVALID_HISTORY")
+    head=FEE70_GENESIS;s=None;ids=set()
+    for rev,event in enumerate(store["events"]):
+        fee70_check_event(event)
+        fee70_require(event["id"] not in ids and event["expected_revision"]==rev and event["expected_head"]==head,"INVALID_HISTORY")
+        s=fee70_apply(s,event);ids.add(event["id"]);head=event["digest"]
+    fee70_require(store["head"]==head,"INVALID_HISTORY")
+    return s
+
+
+def fee70_append(store,event):
+    """Single pure atomic compare-and-append analogue, not a real transaction."""
+    try:s=fee70_rebuild(store)
+    except (Fee70Blocked,ValueError,TypeError,KeyError,AttributeError,DecimalException):return "INVALID_HISTORY",store
+    try:fee70_check_event(event)
+    except Fee70Blocked as exc:return str(exc),store
+    except (ValueError,TypeError,KeyError,AttributeError,DecimalException):return "INVALID_EVENT",store
+    for old in store["events"]:
+        if old["id"]==event["id"]:return ("ALREADY_RECORDED" if old==event else "EVENT_ID_CONFLICT"),store
+    if event["expected_revision"]!=store["revision"] or event["expected_head"]!=store["head"]:return "STALE_HEAD",store
+    if store["revision"]>=FEE70_LIMIT:return "CAPACITY_REACHED",store
+    try:fee70_apply(s,event)
+    except Fee70Blocked as exc:return str(exc),store
+    except (ValueError,TypeError,KeyError,AttributeError,DecimalException):return "INVALID_FIXTURE",store
+    updated=dict(version=FEE70_VERSION,revision=store["revision"]+1,head=event["digest"],
+        events=[*recovery60_copy(store["events"]),recovery60_copy(event)])
+    fee70_rebuild(updated)
+    return "RECORDED",updated
+
+
+def fee70_readback(store,event):
+    def empty(code,revision=None):
+        return dict(readback=code,revision=revision,phase=None,active=None,observed_state=None,owned=None,unassigned=None,
+            entry_review="BLOCK_HEAD_UNCONFIRMED",exit_review="BLOCK_HEAD_UNCONFIRMED",actual_authority="DISABLED")
+    if store is None:return empty("READBACK_UNAVAILABLE")
+    try:s=fee70_rebuild(store)
+    except (Fee70Blocked,ValueError,TypeError,KeyError,AttributeError,DecimalException):return empty("INVALID_HISTORY")
+    rev=store["revision"]
+    try:fee70_check_event(event)
+    except (Fee70Blocked,ValueError,TypeError,KeyError,AttributeError,DecimalException):return empty("INVALID_EVENT",rev)
+    prior=next((v for v in store["events"] if v["id"]==event["id"]),None)
+    if prior is None:return empty("HISTORY_BEHIND" if rev<event["expected_revision"] else "NOT_CONFIRMED",rev)
+    if prior!=event:return empty("EVENT_ID_CONFLICT",rev)
+    if prior["digest"]!=store["head"]:return empty("CONFIRMED_HISTORICAL",rev)
+    if s["active"] is not None:
+        # Persisted earlier ownership must never look usable while an active
+        # claim or unresolved terminal outcome exists.
+        observed=s["review"]["state"] if s["phase"] in ("TERMINAL_REVIEWED_UNRESOLVED","OWNERSHIP_UNRESOLVED") else None
+        return dict(readback="CONFIRMED_HEAD",revision=rev,phase=s["phase"],active=s["active"],observed_state=observed,
+            owned=None,unassigned=None,entry_review="BLOCK_UNRESOLVED_INTENT",exit_review="BLOCK_UNRESOLVED_INTENT",actual_authority="DISABLED")
+    if s["phase"] in ("REOBSERVATION_REQUIRED","OBSERVATION_UNAVAILABLE"):
+        return dict(readback="CONFIRMED_HEAD",revision=rev,phase=s["phase"],active=None,observed_state=None,
+            owned=None,unassigned=None,entry_review="BLOCK_OWNERSHIP_UNKNOWN",exit_review="BLOCK_OWNERSHIP_UNKNOWN",actual_authority="DISABLED")
+    r=s["review"];scope=s["raw"];state=r["state"]
+    entry,_=strategy_decision_review(scope["sleeve"],scope["asset"],"ENTRY",state,True,True)
+    exit_review,_=strategy_decision_review(scope["sleeve"],scope["asset"],"EXIT",state,True,True)
+    return dict(readback="CONFIRMED_HEAD",revision=rev,phase=s["phase"],active=None,observed_state=state,
+        owned=r["owned"],unassigned=r["unassigned"],entry_review=entry,exit_review=exit_review,actual_authority="DISABLED")
+
+
+def fee70_attempt(store,event,fault="normal",later=None,older=None):
+    """One append attempt; independent serialized restart, never retry."""
+    fee70_require(fault in ("normal","lost_before","lost_after","unavailable","lost_after_unavailable","advance","corrupt","truncate","restore_older"),"INVALID_FAULT")
+    if fault=="lost_before":ack="ACK_LOST";committed=store
+    else:
+        ack,committed=fee70_append(store,event)
+        if fault in ("lost_after","lost_after_unavailable"):ack="ACK_LOST"
+    new=len(committed["events"])-len(store["events"])
+    restarted=recovery60_copy(committed)
+    if fault in ("unavailable","lost_after_unavailable"):restarted=None
+    elif fault=="advance":
+        code,restarted=fee70_append(restarted,later)
+        fee70_require(code=="RECORDED","INVALID_COMPETING_APPEND")
+    elif fault=="corrupt":
+        if restarted["events"]:restarted["events"][0]["payload"]["case"]["observed"]="999"
+    elif fault=="truncate":restarted["events"]=restarted["events"][:-1]
+    elif fault=="restore_older":
+        fee70_require(older is not None,"OLDER_HISTORY_REQUIRED")
+        restarted=recovery60_copy(older)
+    return dict(ack=ack,new_events=new,**fee70_readback(restarted,event))
+
+
+def fee70_cases():
+    """Independent test expectations over invented append histories.
+
+    The fixtures reuse only fixed Step69 scenario records, never actual data.
+    Successful setup events are checked, while tested outcomes are explicit.
+    """
+    cases=[];by={n:f for n,f,_ in fee69_cases()}
+    def choose(n):return recovery60_copy(by[n])
+    def event(store,n,kind,p):return fee70_proposal(store,f"SIM-E{n:02}",kind,p)
+    def advance(store,e):
+        code,updated=fee70_append(store,e)
+        if code!="RECORDED":raise ValueError("Invalid scripted setup: "+code)
+        return updated
+    def claim(n,action,qty,**kw):
+        return dict(account="SIM-A01",sleeve="Swing",asset="ETH/USD",intent_id=f"SIM-I{n:02}",review_id=f"SIM-R{n:02}",
+            target_id=f"SIM-T{n:02}",order_id=f"SIM-B{n:02}",client_id=f"SIM-C{n:02}",action=action,qty=qty)|kw
+    def observation(c,intent="SIM-I01"):return dict(intent_id=intent,case=c)
+    def resolution(c,n,intent="SIM-I01"):return dict(intent_id=intent,observation_id=f"SIM-E{n:02}",observation_digest=recovery60_digest(c))
+    def expected(ack,new,read,revision=None,phase=None,active=None,state=None,owned=None,unassigned=None,entry="BLOCK_HEAD_UNCONFIRMED",exit="BLOCK_HEAD_UNCONFIRMED"):
+        return dict(ack=ack,new_events=new,readback=read,revision=revision,phase=phase,active=active,observed_state=state,
+            owned=owned,unassigned=unassigned,entry_review=entry,exit_review=exit,actual_authority="DISABLED")
+    def add(name,store,e,exp,**fault):
+        cases.append(dict(name=name,store=store,event=e,expected=exp,**fault))
+    def confirmed(name,store,e,revision,phase,active=None,state=None,owned=None,unassigned=None,entry=None,exit=None,ack="RECORDED",new=1,**fault):
+        if active is not None:entry=exit="BLOCK_UNRESOLVED_INTENT"
+        add(name,store,e,expected(ack,new,"CONFIRMED_HEAD",revision,phase,active,state,owned,unassigned,entry,exit),**fault)
+    def rejected(name,store,e,reason,revision=None,read="NOT_CONFIRMED"):
+        add(name,store,e,expected(reason,0,read,store["revision"] if revision is None else revision))
+    flat=choose("Verified fictional empty account");flat["observed_tick"]=1
+    empty=fee70_empty();e1=event(empty,1,"BASELINE",{"case":flat});s1=advance(empty,e1)
+    c1=claim(1,"ENTRY","2");e2=event(s1,2,"CLAIM",c1);s2=advance(s1,e2)
+    e3=event(s2,3,"OUTCOME_UNKNOWN",{"intent_id":"SIM-I01"});s3=advance(s2,e3)
+    raw=choose("Exact account match; missing coin fee IDs")
+    linked_raw=choose("Same quantities with exact linked fictional coin debit")
+    e4=event(s3,4,"OBSERVATION",observation(raw));s4=advance(s3,e4)
+    link=dict(intent_id="SIM-I01",link_id="SIM-L01",account="SIM-A01",asset="ETH/USD",fee_id="SIM-V01",
+        fee_digest=recovery60_digest(raw["fees"][0]),order_id="SIM-B01",fill_id="SIM-F01",tick=15,learned_tick=101,
+        source="SIMULATED_INDEPENDENT_EXACT_LINK")
+    e5=event(s4,5,"FEE_LINK_SUPPLEMENT",link);s5=advance(s4,e5)
+    fresh={**raw,"observed_tick":102}
+    e6=event(s5,6,"OBSERVATION",observation(fresh));s6=advance(s5,e6)
+    e7=event(s6,7,"RESOLVE",resolution(fresh,6));s7=advance(s6,e7)
+    confirmed("Establish empty fictional opening baseline",empty,e1,1,"BASELINE_CONFIRMED",state="FLAT",owned="0",unassigned="0",entry="ENTRY_REVIEW",exit="WAIT_NO_POSITION")
+    confirmed("Record one fictional unresolved entry claim",s1,e2,2,"CLAIMED_UNRESOLVED","SIM-I01")
+    confirmed("Persist uncertain outcome across restart",s2,e3,3,"OUTCOME_UNKNOWN","SIM-I01")
+    confirmed("Exact account match with coin fee unallocated remains unresolved",s3,e4,4,"OWNERSHIP_UNRESOLVED","SIM-I01",state="UNKNOWN")
+    confirmed("Independent link supplement retained; reobservation required",s4,e5,5,"REOBSERVATION_REQUIRED","SIM-I01")
+    confirmed("Fresh exact observation still reserves prior intent",s5,e6,6,"TERMINAL_REVIEWED_UNRESOLVED","SIM-I01",state="OWNED")
+    confirmed("Explicit fictional resolution after fresh reverified evidence",s6,e7,7,"FICTIONAL_RESOLVED",state="OWNED",owned="1.99",unassigned="0",entry="HOLD_NO_ADD",exit="EXIT_REVIEW")
+    # Lost acknowledgement and restart faults never cause another append.
+    confirmed("Lost acknowledgement after claim commit",s1,e2,2,"CLAIMED_UNRESOLVED","SIM-I01",ack="ACK_LOST",fault="lost_after")
+    add("Lost acknowledgement before claim commit",s1,e2,expected("ACK_LOST",0,"NOT_CONFIRMED",1),fault="lost_before")
+    add("Claim committed but independent readback unavailable",s1,e2,expected("RECORDED",1,"READBACK_UNAVAILABLE"),fault="unavailable")
+    add("Lost unknown-outcome acknowledgement and readback",s2,e3,expected("ACK_LOST",1,"READBACK_UNAVAILABLE"),fault="lost_after_unavailable")
+    confirmed("Lost acknowledgement after unresolved terminal observation",s3,e4,4,"OWNERSHIP_UNRESOLVED","SIM-I01",state="UNKNOWN",ack="ACK_LOST",fault="lost_after")
+    confirmed("Lost supplement acknowledgement still requires reobservation",s4,e5,5,"REOBSERVATION_REQUIRED","SIM-I01",ack="ACK_LOST",fault="lost_after")
+    confirmed("Exact resolution recovered after lost acknowledgement",s6,e7,7,"FICTIONAL_RESOLVED",state="OWNED",owned="1.99",unassigned="0",entry="HOLD_NO_ADD",exit="EXIT_REVIEW",ack="ACK_LOST",fault="lost_after")
+    add("Resolution acknowledged but read unavailable",s6,e7,expected("RECORDED",1,"READBACK_UNAVAILABLE"),fault="unavailable")
+    add("Corrupted restart history withholds all current quantity",s6,e7,expected("RECORDED",1,"INVALID_HISTORY"),fault="corrupt")
+    add("Truncated restart history withholds all current quantity",s6,e7,expected("RECORDED",1,"INVALID_HISTORY"),fault="truncate")
+    add("Restored older head cannot establish latest resolution",s6,e7,expected("RECORDED",1,"HISTORY_BEHIND",4),fault="restore_older",older=s4)
+    add("Competing append makes confirmed claim historical",s1,e2,expected("RECORDED",1,"CONFIRMED_HISTORICAL",3),fault="advance",later=e3)
+    add("Competing supplement makes unresolved observation historical",s3,e4,expected("RECORDED",1,"CONFIRMED_HISTORICAL",5),fault="advance",later=e5)
+    confirmed("Exact repeat of current unresolved claim does not create another",s2,e2,2,"CLAIMED_UNRESOLVED","SIM-I01",ack="ALREADY_RECORDED",new=0)
+    add("Exact repeat of historical claim is not current proof",s7,e2,expected("ALREADY_RECORDED",0,"CONFIRMED_HISTORICAL",7))
+    add("Changed payload under an existing event identity",s2,event(s2,2,"CLAIM",{**c1,"qty":"3"}),expected("EVENT_ID_CONFLICT",0,"EVENT_ID_CONFLICT",2))
+    rejected("Stale compare-and-append after claim already exists",s2,event(s1,8,"CLAIM",claim(2,"ENTRY","2")),"STALE_HEAD")
+    rejected("Another entry target blocked with unknown outcome",s3,event(s3,8,"CLAIM",claim(2,"ENTRY","2")),"UNRESOLVED_INTENT")
+    rejected("Exit blocked with unallocated coin ownership",s4,event(s4,8,"CLAIM",claim(2,"EXIT","1")),"UNRESOLVED_INTENT")
+    rejected("Unallocated coin ownership cannot resolve intent",s4,event(s4,8,"RESOLVE",resolution(raw,4)),"OWNERSHIP_OR_OBSERVATION_UNRESOLVED")
+    rejected("Supplement cannot resolve without fresh independent observation",s5,event(s5,8,"RESOLVE",resolution(raw,4)),"OWNERSHIP_OR_OBSERVATION_UNRESOLVED")
+    rejected("Old observation is stale after supplement learning",s5,event(s5,8,"OBSERVATION",observation(raw)),"STALE_OBSERVATION")
+    rejected("Latest exact observation cannot resolve with old observation proof",s6,event(s6,8,"RESOLVE",resolution(raw,4)),"OBSERVATION_PROOF_MISMATCH")
+    rejected("Different account cannot submit a claim",s1,event(s1,8,"CLAIM",{**c1,"account":"SIM-A02"}),"CLAIM_SCOPE_MISMATCH")
+    rejected("Flat baseline cannot claim an exit",s1,event(s1,8,"CLAIM",claim(2,"EXIT","1")),"WAIT_NO_POSITION")
+    rejected("Resolved still-owned inventory blocks new entry",s7,event(s7,8,"CLAIM",claim(2,"ENTRY","2")),"HOLD_NO_ADD")
+    rejected("Resolved original intent identity cannot be recycled",s7,event(s7,8,"CLAIM",{**claim(2,"EXIT","1"),"intent_id":"SIM-I01"}),"INTENT_ID_ALREADY_USED")
+    rejected("Original review identity cannot be reused",s7,event(s7,8,"CLAIM",{**claim(2,"EXIT","1"),"review_id":"SIM-R01"}),"REVIEW_ID_ALREADY_USED")
+    rejected("Original target identity cannot be reused",s7,event(s7,8,"CLAIM",{**claim(2,"EXIT","1"),"target_id":"SIM-T01"}),"TARGET_ALREADY_USED")
+    rejected("Original broker-style order identity cannot be reused",s7,event(s7,8,"CLAIM",{**claim(2,"EXIT","1"),"order_id":"SIM-B01"}),"ORDER_ID_ALREADY_USED")
+    rejected("Original client identity cannot be reused",s7,event(s7,8,"CLAIM",{**claim(2,"EXIT","1"),"client_id":"SIM-C01"}),"CLIENT_ID_ALREADY_USED")
+    rejected("Exit claim cannot exceed independently verified quantity",s7,event(s7,8,"CLAIM",claim(2,"EXIT","2")),"EXIT_EXCEEDS_VERIFIED_OWNED")
+    rejected("Missing order evidence cannot release active claim",s3,event(s3,8,"OBSERVATION",observation({**raw,"orders":[]})),"OBSERVATION_NOT_VERIFIED")
+    rejected("Incomplete fee history cannot release active claim",s3,event(s3,8,"OBSERVATION",observation({**raw,"fees_complete":False})),"OBSERVATION_NOT_VERIFIED")
+    rejected("Pending open order cannot establish terminal observation",s3,event(s3,8,"OBSERVATION",observation({**raw,"pending":True})),"OBSERVATION_NOT_VERIFIED")
+    rejected("Subsequent evidence cannot replace original posted fee",s4,event(s4,8,"OBSERVATION",observation({**linked_raw,"observed_tick":101})),"IMMUTABLE_SOURCE_CHANGED")
+    rejected("Subsequent observation cannot drop original posted fee",s4,event(s4,8,"OBSERVATION",observation({**raw,"observed_tick":101,"fees":[],"observed":"2"})),"IMMUTABLE_SOURCE_CHANGED")
+    rejected("Supplement with wrong original fee digest rejected",s4,event(s4,8,"FEE_LINK_SUPPLEMENT",{**link,"fee_digest":"0"*64}),"ORIGINAL_FEE_EVIDENCE_CHANGED")
+    rejected("Supplement from another account rejected",s4,event(s4,8,"FEE_LINK_SUPPLEMENT",{**link,"account":"SIM-A02"}),"INVALID_SUPPLEMENT_IDENTITY")
+    rejected("Supplement with unknown fill ID rejected",s4,event(s4,8,"FEE_LINK_SUPPLEMENT",{**link,"fill_id":"SIM-F09"}),"SUPPLEMENT_NOT_EXACT")
+    rejected("Supplement with delayed coin fee tick rejected",s4,event(s4,8,"FEE_LINK_SUPPLEMENT",{**link,"tick":16}),"SUPPLEMENT_NOT_EXACT")
+    rejected("Supplement with stale learning observation rejected",s4,event(s4,8,"FEE_LINK_SUPPLEMENT",{**link,"learned_tick":100}),"STALE_SUPPLEMENT")
+    rejected("Reused supplement cannot overwrite original evidence",s5,event(s5,8,"FEE_LINK_SUPPLEMENT",{**link,"learned_tick":102}),"SUPPLEMENT_ALREADY_USED")
+    # Complete but mismatched aggregate observations are durably recorded as
+    # unresolved; a subsequent independently observed endpoint may correct only
+    # that endpoint, not overwrite immutable source facts.
+    mismatch={**raw,"observed":"2"}
+    em=event(s3,4,"OBSERVATION",observation(mismatch));sm=advance(s3,em)
+    confirmed("Independent account mismatch is recorded unresolved",s3,em,4,"OWNERSHIP_UNRESOLVED","SIM-I01",state="UNKNOWN")
+    corrected={**raw,"observed_tick":101}
+    confirmed("Corrected observed balance still cannot allocate missing fee",sm,event(sm,5,"OBSERVATION",observation(corrected)),5,"OWNERSHIP_UNRESOLVED","SIM-I01",state="UNKNOWN")
+    # Direct exact links and no-unit-effect cash fees still require an explicit
+    # reservation resolution; terminal read by itself never releases.
+    el=event(s3,4,"OBSERVATION",observation(linked_raw));sl=advance(s3,el)
+    confirmed("Originally exact linked coin fee terminal evidence",s3,el,4,"TERMINAL_REVIEWED_UNRESOLVED","SIM-I01",state="OWNED")
+    confirmed("Explicit resolution of originally exact linked evidence",sl,event(sl,5,"RESOLVE",resolution(linked_raw,4)),5,"FICTIONAL_RESOLVED",
+        state="OWNED",owned="1.99",unassigned="0",entry="HOLD_NO_ADD",exit="EXIT_REVIEW")
+    cash=choose("Unlinked USD cash fee has no unit effect")
+    ec=event(s3,4,"OBSERVATION",observation(cash));sc=advance(s3,ec)
+    confirmed("Unlinked cash-only fee does not settle reservation by itself",s3,ec,4,"TERMINAL_REVIEWED_UNRESOLVED","SIM-I01",state="OWNED")
+    confirmed("Cash-only fee permits explicit fictional quantity resolution",sc,event(sc,5,"RESOLVE",resolution(cash,4)),5,"FICTIONAL_RESOLVED",
+        state="OWNED",owned="2",unassigned="0",entry="HOLD_NO_ADD",exit="EXIT_REVIEW")
+    cancel=choose("Zero-fill cancellation and posted cash fee")
+    ez=event(s3,4,"OBSERVATION",observation(cancel));sz=advance(s3,ez)
+    confirmed("Zero-fill cancellation remains reserved before explicit resolution",s3,ez,4,"TERMINAL_REVIEWED_UNRESOLVED","SIM-I01",state="FLAT")
+    rz=event(sz,5,"RESOLVE",resolution(cancel,4));szr=advance(sz,rz)
+    confirmed("Exact canceled zero-fill claim resolves to fictional flat",sz,rz,5,"FICTIONAL_RESOLVED",state="FLAT",owned="0",unassigned="0",entry="ENTRY_REVIEW",exit="WAIT_NO_POSITION")
+    confirmed("Distinct entry target can be reviewed after resolved cancellation",szr,event(szr,6,"CLAIM",claim(2,"ENTRY","2")),6,"CLAIMED_UNRESOLVED","SIM-I02")
+    # New exit after explicit entry resolution; previous raw fee and supplement
+    # survive into subsequent evidence, no historical owned units admitted while pending.
+    ex=event(s7,8,"CLAIM",claim(2,"EXIT","1.99"));sx=advance(s7,ex)
+    confirmed("Distinct fictional exit claim after resolved owned entry",s7,ex,8,"CLAIMED_UNRESOLVED","SIM-I02")
+    eu=event(sx,9,"OUTCOME_UNKNOWN",{"intent_id":"SIM-I02"});su=advance(sx,eu)
+    confirmed("Unknown exit outcome withholds earlier owned units",sx,eu,9,"OUTCOME_UNKNOWN","SIM-I02")
+    close=choose("Flat observed balance is not verified flat ownership")
+    close["observed_tick"]=130
+    for order in close["orders"]:
+        if order["id"]=="SIM-B02":order.update(opened_tick=110,terminal_tick=120)
+    for f in close["fills"]:
+        if f["id"]=="SIM-F02":f["tick"]=115
+    eo=event(su,10,"OBSERVATION",observation(close,"SIM-I02"));so=advance(su,eo)
+    confirmed("Recovered full exit preserves original raw fee and exact supplement",su,eo,10,"TERMINAL_REVIEWED_UNRESOLVED","SIM-I02",state="FLAT")
+    re=event(so,11,"RESOLVE",resolution(close,10,"SIM-I02"));se=advance(so,re)
+    confirmed("Explicit exit resolution restores review-only flat state",so,re,11,"FICTIONAL_RESOLVED",state="FLAT",owned="0",unassigned="0",entry="ENTRY_REVIEW",exit="WAIT_NO_POSITION")
+    confirmed("New distinct target after prior exit is only a fictional claim",se,event(se,12,"CLAIM",claim(3,"ENTRY","2")),12,"CLAIMED_UNRESOLVED","SIM-I03")
+    rejected("Exit observed before its fictional claim is rejected",su,event(su,10,"OBSERVATION",observation({**choose("Flat observed balance is not verified flat ownership"),"observed_tick":130},"SIM-I02")),"ORDER_PRECEDES_CLAIM")
+    # An apparently flat aggregate with an additional unallocated nonzero coin
+    # debit/credit pair must never release the pending exit reservation.
+    later=recovery60_copy(close)
+    for num,amount in ((2,"-0.01"),(3,"0.01")):
+        later["fees"].append({**raw["fees"][0],"id":f"SIM-V{num:02}","signed_qty":amount})
+    confirmed("Offsetting newly present unallocated coin fees keep exit uncertain",su,event(su,10,"OBSERVATION",observation(later,"SIM-I02")),10,"OWNERSHIP_UNRESOLVED","SIM-I02",state="UNKNOWN")
+    # Late fee evidence can also invalidate a previously resolved head with
+    # no active reservation. There is never an automatic new claim or release.
+    late=recovery60_copy(fresh);late["observed_tick"]=103;late["observed"]="1.98"
+    late["fees"].append({**raw["fees"][0],"id":"SIM-V02"})
+    en=event(s7,8,"OBSERVATION",observation(late,None));sn=advance(s7,en)
+    confirmed("New unallocated coin fee invalidates earlier resolved quantity",s7,en,8,"OWNERSHIP_UNKNOWN_NO_ACTIVE",
+        state="UNKNOWN",entry="BLOCK_OWNERSHIP_UNKNOWN",exit="BLOCK_OWNERSHIP_UNKNOWN")
+    rejected("New claim blocked by later unallocated coin effect",sn,event(sn,9,"CLAIM",claim(2,"EXIT","1")),"OWNERSHIP_UNKNOWN")
+    rejected("No fictional reservation exists to release after late fee",sn,event(sn,9,"RESOLVE",resolution(late,8,None)),"NO_UNRESOLVED_INTENT")
+    link2={**link,"intent_id":None,"link_id":"SIM-L02","fee_id":"SIM-V02",
+        "fee_digest":recovery60_digest(late["fees"][1]),"learned_tick":104}
+    en2=event(sn,9,"FEE_LINK_SUPPLEMENT",link2);sn2=advance(sn,en2)
+    confirmed("Late link supplement without active reservation still needs reobservation",sn,en2,9,"REOBSERVATION_REQUIRED",
+        entry="BLOCK_OWNERSHIP_UNKNOWN",exit="BLOCK_OWNERSHIP_UNKNOWN")
+    rejected("Cannot claim from previously verified quantity after late link",sn2,event(sn2,10,"CLAIM",claim(2,"EXIT","1")),"OWNERSHIP_OR_OBSERVATION_UNRESOLVED")
+    late_fresh={**late,"observed_tick":105}
+    en3=event(sn2,10,"OBSERVATION",observation(late_fresh,None));sn3=advance(sn2,en3)
+    confirmed("Fresh late-fee observation reconstructs smaller fictional ownership",sn2,en3,10,"OWNERSHIP_REVERIFIED",
+        state="OWNED",owned="1.98",unassigned="0",entry="HOLD_NO_ADD",exit="EXIT_REVIEW")
+    rejected("Old resolved quantity cannot size a new exit after late fee",sn3,event(sn3,11,"CLAIM",claim(2,"EXIT","1.99")),"EXIT_EXCEEDS_VERIFIED_OWNED")
+    add("Earlier resolved head is historical after later fee observation",s7,e7,expected("ALREADY_RECORDED",0,"CONFIRMED_HISTORICAL",8),fault="advance",later=en)
+    # Explicit unavailable marker invalidates even an earlier known head.
+    # It does not invent a missing position or touch immutable source records.
+    unavailable=dict(intent_id=None,account="SIM-A01",asset="ETH/USD",observed_tick=103,reason="SOURCE_READ_UNAVAILABLE")
+    eu2=event(s7,8,"OBSERVATION_UNAVAILABLE",unavailable);s_un=advance(s7,eu2)
+    confirmed("Later unavailable read invalidates resolved fictional quantity",s7,eu2,8,"OBSERVATION_UNAVAILABLE",
+        entry="BLOCK_OWNERSHIP_UNKNOWN",exit="BLOCK_OWNERSHIP_UNKNOWN")
+    rejected("Known older quantity cannot size claim after unavailable read",s_un,event(s_un,9,"CLAIM",claim(2,"EXIT","1")),"OWNERSHIP_OR_OBSERVATION_UNRESOLVED")
+    confirmed("Fresh complete observation after unavailable read re-verifies inventory",s_un,
+        event(s_un,9,"OBSERVATION",observation({**fresh,"observed_tick":104},None)),9,"OWNERSHIP_REVERIFIED",
+        state="OWNED",owned="1.99",unassigned="0",entry="HOLD_NO_ADD",exit="EXIT_REVIEW")
+    lost_active={**unavailable,"intent_id":"SIM-I01","observed_tick":103}
+    eu3=event(s6,7,"OBSERVATION_UNAVAILABLE",lost_active);s_un_active=advance(s6,eu3)
+    confirmed("Read failure after known terminal evidence retains pending claim",s6,eu3,7,"OBSERVATION_UNAVAILABLE","SIM-I01")
+    rejected("Cannot resolve old terminal proof after later unavailable observation",s_un_active,
+        event(s_un_active,8,"RESOLVE",resolution(fresh,6)),"OWNERSHIP_OR_OBSERVATION_UNRESOLVED")
+    confirmed("Restart after unavailable marker retains unresolved reservation",s6,eu3,7,"OBSERVATION_UNAVAILABLE","SIM-I01",
+        ack="ACK_LOST",fault="lost_after")
+    unassigned={**flat,"baseline":"0.5","observed":"0.5"};eb=event(empty,1,"BASELINE",{"case":unassigned});sb=advance(empty,eb)
+    confirmed("Existing fictional unassigned inventory remains blocked",empty,eb,1,"BASELINE_CONFIRMED",state="UNASSIGNED",owned="0",unassigned="0.5",entry="BLOCK_UNASSIGNED",exit="BLOCK_UNASSIGNED")
+    rejected("Cannot claim entry against opening unassigned inventory",sb,event(sb,2,"CLAIM",c1),"BLOCK_UNASSIGNED")
+    rejected("Cannot claim exit against opening unassigned inventory",sb,event(sb,2,"CLAIM",claim(2,"EXIT","0.5")),"BLOCK_UNASSIGNED")
+    rejected("Claim without opening baseline",empty,event(empty,2,"CLAIM",c1),"BASELINE_REQUIRED")
+    # Modified prior event invalidates history even with the original head.
+    damaged=recovery60_copy(s4);damaged["events"][0]["payload"]["case"]["observed"]="999"
+    add("Invalid stored history cannot append or confirm a current head",damaged,event(s4,5,"FEE_LINK_SUPPLEMENT",link),
+        expected("INVALID_HISTORY",0,"INVALID_HISTORY"))
+    return cases
+
+
+def fee70_run():
+    rows=[]
+    for x in fee70_cases():
+        actual=fee70_attempt(x["store"],x["event"],x.get("fault","normal"),x.get("later"),x.get("older"))
+        rows.append({**x,"actual":actual,"passed":actual==x["expected"]})
+    return rows
+
+
+def show_execution_recovery70():
+    with st.expander("Step 70 · Execution recovery with unresolved ownership (SYNTHETIC ONLY)",expanded=True):
+        st.caption("Invented append-only reservation and terminal evidence histories, simulated lost acknowledgements and independent restart readback. "
+            "No actual Alpaca data, durable registry, ownership allocation, reservation or order authority.")
+        try:rows=fee70_run()
+        except (Fee70Blocked,ValueError,TypeError,KeyError,DecimalException):
+            st.error("Synthetic execution recovery rehearsal unavailable. Actual execution remains disabled.");return
+        passed=sum(x["passed"] for x in rows)
+        held=sum(x["actual"]["readback"]=="CONFIRMED_HEAD" and x["actual"]["active"] is not None for x in rows)
+        withheld=sum(x["actual"]["owned"] is None for x in rows)
+        a,b,c,d=st.columns(4)
+        card(a,"Recovery scenario checks",f"{passed} / {len(rows)}",GREEN if passed==len(rows) else RED,"Independent expected outcomes")
+        card(b,"Confirmed unresolved reservations",str(held),PURPLE,"Both new entry and exit review blocked")
+        card(c,"Current quantity withheld",str(withheld),GRAY,"Unresolved or unconfirmed head")
+        card(d,"Actual strategy execution","DISABLED",RED,"No actual intent, reservation or orders")
+        if passed==len(rows):st.success("All invented restart, fee-evidence and reservation-resolution checks match their specified outcomes.")
+        else:st.error("One or more fictional recovery checks failed.")
+        analytics_table([{"Scenario":x["name"],"Append response":x["actual"]["ack"],"New events":x["actual"]["new_events"],
+            "Restart readback":x["actual"]["readback"],"Revision":x["actual"]["revision"],"Fictional phase":x["actual"]["phase"],
+            "Unresolved intent":x["actual"]["active"],"Current owned qty":x["actual"]["owned"],"Test":"PASS" if x["passed"] else "FAIL"} for x in rows])
+        names=[x["name"] for x in rows];selected=st.selectbox("Inspect synthetic recovery evidence",names,key="fee70_case")
+        x=next((x for x in rows if x["name"]==selected),rows[0]);r=x["actual"];e=x["event"]
+        st.markdown("**Restart result · current quantity and review only**")
+        analytics_table([{"Attempt":e["kind"],"Fault":x.get("fault","normal"),"Readback":r["readback"],"Read revision":r["revision"],
+            "Observed fictional state":r["observed_state"],"Unresolved intent":r["active"],"Owned qty":r["owned"],
+            "Unassigned qty":r["unassigned"],"Hypothetical entry review":r["entry_review"],"Hypothetical exit review":r["exit_review"]}])
+        st.caption("Original compare-and-append request: "+e["id"]+" · expected revision "+str(e["expected_revision"])+" · no automatic retry.")
+        if e["kind"]=="OBSERVATION_UNAVAILABLE":
+            p=e["payload"];st.caption(f"Recorded fictional unavailable observation: {p['reason']} · observation tick {p['observed_tick']}. Prior raw evidence is retained.")
+        st.markdown("**Prior fictional event history and attempted event**")
+        analytics_table([{"Event ID":v["id"],"Expected revision":v["expected_revision"],"Event":v["kind"],
+            "Intent":v["payload"].get("intent_id"),"Evidence":v["payload"].get("fee_id") or v["payload"].get("observation_id"),
+            "Role":"PRIOR FIXTURE EVENT"} for v in x["store"]["events"]]+
+            [{"Event ID":e["id"],"Expected revision":e["expected_revision"],"Event":e["kind"],"Intent":e["payload"].get("intent_id"),
+             "Evidence":e["payload"].get("fee_id") or e["payload"].get("observation_id"),"Role":"ATTEMPT"}])
+        if e["kind"]=="FEE_LINK_SUPPLEMENT":
+            p=e["payload"]
+            st.markdown("**Independent invented link supplement · original fee retained**")
+            analytics_table([{"Supplement":p["link_id"],"Fee ID":p["fee_id"],"Order ID":p["order_id"],"Fill ID":p["fill_id"],
+                "Exact execution tick":p["tick"],"Learned tick":p["learned_tick"],"Source":p["source"]}])
+        if e["kind"]=="OBSERVATION":
+            raw=e["payload"]["case"];q=fee69_review(raw)
+            st.caption(f"Independent fictional observation tick {raw['observed_tick']} · raw record quantity {q['quantity']} · raw ownership {q['state']}. "
+                "The restart result above also accounts for separate exact-link supplements, if present.")
+        if r["active"] is not None:st.warning("Fictional reservation remains unresolved. Neither a matching balance nor a terminal observation releases it automatically.")
+        elif r["readback"]!="CONFIRMED_HEAD":st.warning("No independently confirmed current head. No current quantities or entry/exit review admitted.")
+        elif r["owned"] is None:st.warning("Current fictional ownership is unknown or needs reobservation. No new entry or exit review.")
+        else:st.info("Only an independently confirmed resolved or reverified fictional head may expose review-only inventory. Actual strategy execution remains disabled.")
+        st.caption("A later independently supplied exact link is appended, never substituted into the original fee record. "
+            "It requires a fresh, complete independent observation and an explicit fictional resolution; historical/unknown readback cannot reuse current quantity. "
+            "All checks are in-memory fixtures, not real durable storage, broker semantics, or actual authorization.")
+
+
 # Phase 11 Step 41 — deterministic, synthetic-only position lifecycle.
 LIFE41_STATE="_alpaca_lifecycle_rehearsal"
 LIFE41_VERSION="STEP41_SYNTHETIC_LIFECYCLE_V1"
@@ -15798,6 +16326,7 @@ def show_snapshot(snapshot, credentials=None):
         show_broker_compatibility67(credentials)
         show_unallocated_fees68(credentials)
         show_unallocated_ownership69()
+        show_execution_recovery70()
         show_strategy_scanner(credentials)
         show_strategy_backtest(credentials)
         show_adaptive_research(credentials)
