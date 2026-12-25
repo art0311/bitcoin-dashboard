@@ -322,6 +322,7 @@ def clear_desk():
     st.session_state.pop(LIFECYCLE65_STATE, None)
     st.session_state.pop(RECOVERY71_STATE, None)
     st.session_state.pop(SAFETY72_STATE, None)
+    st.session_state.pop(HANDOFF74_STATE, None)
     st.session_state.pop(COMPAT67_STATE, None)
     st.session_state.pop(LIFE41_STATE, None)
     st.session_state.pop(REPLAY42_STATE, None)
@@ -10992,7 +10993,7 @@ def baseline61_current(audit,account,ref,binding,started,finished,rehearsal_save
     return dict(positions=positions,manifest=manifest,revisions=revs,digest=digest),"Complete saved and current Step 22 evidence reverified."
 
 
-def baseline61_load(credentials,db=None,*,integrated72=False):
+def baseline61_load(credentials,db=None,*,integrated72=False,review74=False):
     """Explicit read only: independent baseline + fresh same-account Step22 audit."""
     if not journal_access(credentials):raise Baseline61Blocked("Unlock the desk first.")
     started=datetime.now(timezone.utc);binding=account_binding(credentials);flags_start=fill_audit_flags_off()
@@ -11020,6 +11021,10 @@ def baseline61_load(credentials,db=None,*,integrated72=False):
         current=current,reason=reason,ready=current is not None and saved is None,bridge62=bridge)
     if integrated72:
         out["safety72"]=safety72_current_projection(audit,ref,flags_ok,rehearsal_saved,current,bridge,reason)
+    if review74:
+        # Transient only: never enter the Step61 or Step74 session state.
+        out["snapshot74"]=dict(account=account,positions=audit["positions"],pending=audit["open_orders"],
+            started=started,finished=finished) if current is not None and audit is not None else None
     return out
 
 
@@ -14075,11 +14080,11 @@ def safety72_build(context,final_controls,flags_end,records,finished):
         fee_counts=fee if account_verified else None)
 
 
-def safety72_load(credentials):
+def safety72_load(credentials,*,review74=False):
     """One explicit paper evidence scan; read-only RPCs; independent final
     control observation, identity and five-minute expiration. No writes."""
     if not journal_access(credentials):raise Safety72Blocked("Unlock the desk first.")
-    context=baseline61_load(credentials,integrated72=True)
+    context=baseline61_load(credentials,integrated72=True,review74=True) if review74 else baseline61_load(credentials,integrated72=True)
     ref=context["ref"];binding=context["binding"]
     if (binding!=account_binding(credentials) or not JOURNAL_REF.fullmatch(ref)
         or not journal_access(credentials)):raise Safety72Blocked("Account scope changed.")
@@ -14097,7 +14102,18 @@ def safety72_load(credentials):
         or not risk_snapshot_fresh(context["started"],finished,finished)):
         raise Safety72Blocked("Review scope or observation expired. Refresh.")
     report=safety72_build(context,final,flags_end,records,finished)
-    return dict(binding=binding,started=context["started"],finished=finished,report=report)
+    out=dict(binding=binding,started=context["started"],finished=finished,report=report)
+    if review74:
+        verified=report["account_status"]=="VERIFIED OBSERVATION" and context["current"] is not None
+        chain=report["historical_count"]==3
+        # This transient projection is consumed immediately by Step74. Exact
+        # source and receipt identities are hashed, not copied into its session.
+        out["review74"]=dict(snapshot=context["snapshot74"] if verified else None,
+            scope_fingerprint=recovery60_digest({"ref":ref,"binding":binding}),
+            inventory_fingerprint=recovery60_digest(context["current"]) if verified else None,
+            receipt_fingerprint=recovery60_digest([context["saved"]["recorded_at"].isoformat(),
+                *[r["recorded"].isoformat() for r in report["history"]]]) if chain else None)
+    return out
 
 
 def show_execution_safety72(credentials):
@@ -14504,6 +14520,263 @@ def show_preclaim_handoff73():
         else:st.warning("Handoff withheld: "+r["code"]+". A previous positive result cannot bypass the final check.")
         st.caption("Invented tick freshness bounds are test fixtures, not market timing or risk rules. Step 24 entry-only policy remains unchanged; a hypothetical exit review is not an exit order. "
             "The contract has no actual account binding, dispatch token, reservation mutation, fee allocation, scheduler or execution authority.")
+
+
+# Phase 11 Step 74 — actual paper-account research handoff, READ ONLY.
+# No actual ownership, order intent, reservation, quantity or broker write.
+# Reuse the existing Step 24 decision policy and Step 72 safety evidence.
+HANDOFF74_STATE="_alpaca_actual_research_handoff74"
+
+
+class Handoff74Blocked(ValueError):
+    pass
+
+
+def handoff74_sources(macro,swing,plan,now):
+    """Exact decision-relevant identity of original validated source facts.
+    Ignore fetch timestamps (except independent freshness checks). No raw
+    ledger records or provider responses retained in session.
+    Macro uses an existing completed candle, not an invented forward target.
+    Swing uses original Step13 target/issue/observation facts, never a backfill.
+    """
+    sources={}
+    m=plan["macro"]
+    if m["fresh"] and isinstance(macro,dict) and prep_current_time(macro.get("read_at"),now,timedelta(minutes=5)):
+        price=research_metric_number(macro["price"])
+        fact=dict(model=PLANNER_MODEL,source="COMPLETED_MACRO_CANDLE",origin=m["asof"].isoformat(),
+            primary=m["primary"],structure=m["structure"],close=str(price))
+        deadline=datetime.combine(now.date()+timedelta(days=1),datetime.min.time(),timezone.utc)
+        sources["BTC/USD"]=dict(digest=recovery60_digest(fact),origin=fact["origin"],
+            target=None,deadline=deadline,description=m["primary"])
+    else:sources["BTC/USD"]=None
+    latest=planner_latest_observations(swing,now) if plan["swing_available"] else {}
+    raw_index={(r["symbol"],date.fromisoformat(r["target_day"])):r for r in swing} if plan["swing_available"] else {}
+    for sym in STRATEGY_CORE:
+        if sym=="BTC/USD":continue
+        x=latest.get(sym)
+        if x is None:sources[sym]=None;continue
+        raw=raw_index[(sym,x["target"])]
+        fact=dict(experiment=PLANNER_EXPERIMENT,asset=sym,origin=x["origin"].isoformat(),target=x["target"].isoformat(),
+            target_open=x["target_open"].isoformat(),issued=x["issued"].isoformat(),
+            observed=planner_timestamp(raw["observed_at"]).isoformat(),score=x["score"],
+            v1=x["v1"],v2=x["v2"],regime=x["regime"])
+        sources[sym]=dict(digest=recovery60_digest(fact),origin=fact["origin"],target=x["target_open"],
+            deadline=x["target_open"]-timedelta(seconds=30),description="V1 "+x["v1"]+" / V2 "+x["v2"])
+    return sources
+
+
+def handoff74_project(safety,macro,swing,inputs,started,finished,flags_ok):
+    """One compact read-only paper observation, no actual account/order IDs.
+    Risk and decisions use the exact same inventory scan as Step72, not a
+    second valuation snapshot. Historical receipt proof never substitutes for
+    current account evidence or establishes actual ownership.
+    """
+    report=safety["report"];ctx=safety["review74"]
+    snapshot=ctx["snapshot"]
+    data=dict(started=started,finished=finished,snapshot=snapshot,macro=macro,swing=swing,
+        exact=report["account_status"]=="VERIFIED OBSERVATION",rehearsal_saved=report["account_status"]=="VERIFIED OBSERVATION",
+        control_mode=report["controls"][0]["final"],gateway_mode=report["controls"][1]["final"],
+        supervised_mode=report["controls"][2]["final"])
+    d=decision24_build(data,inputs,finished,flags_ok)
+    plan=d["plan"]
+    identities_valid=True
+    try:sources=handoff74_sources(macro,swing,plan,finished)
+    except (ValueError,TypeError,KeyError,AttributeError,DecimalException,OverflowError):
+        identities_valid=False
+        sources={sym:None for sym in STRATEGY_CORE}
+    enabled={sym for sym in STRATEGY_CORE if inputs[1 if sym=="BTC/USD" else 2]>0}
+    rows=[]
+    for x in d["rows"]:
+        sym=x["Asset"];source=sources.get(sym);decision=x["Decision"]
+        # Strict candidate source binding. Failure to derive identity
+        # never inherits a positive decision from the existing Step24 report.
+        if decision=="ENTRY_REVIEW" and (source is None or source["deadline"]<=finished):
+            decision="WAIT_SOURCE_IDENTITY"
+        rows.append(dict(asset=sym,sleeve=x["Sleeve"],signal=x["Signal state"],inventory=x["Actual inventory"],
+            decision=decision,origin=source["origin"] if source else None,target=source["target"] if source else None,
+            source_digest=source["digest"] if source else None,deadline=source["deadline"] if source else None))
+    if len(rows)!=len(STRATEGY_CORE) or {r["asset"] for r in rows}!=set(STRATEGY_CORE):
+        raise Handoff74Blocked("Invalid research scope.")
+    # The existing risk gate evaluates all proposed slots together. If any
+    # source identity is unavailable, never admit a partial positive batch.
+    proposal_assets={a for _,a,_ in plan["proposals"]}
+    admitted={r["asset"] for r in rows if r["decision"]=="ENTRY_REVIEW"}
+    risk_ok=bool(d["risk"]["metrics"] is not None and not plan["blocked"])
+    source_ok=bool(identities_valid and d["sources_ok"] and (not inputs[1] or sources["BTC/USD"] is not None)
+        and all(sources[a] is not None for a in proposal_assets))
+    current_ok=bool(flags_ok and report["account_status"]=="VERIFIED OBSERVATION" and d["context"]
+        and ctx["inventory_fingerprint"] is not None and ctx["scope_fingerprint"] is not None)
+    history_ok=report["historical_count"]==3 and ctx["receipt_fingerprint"] is not None
+    batch_ok=bool(current_ok and history_ok and risk_ok and source_ok and admitted==proposal_assets)
+    # Preserve the initial/final original source universe for enabled sleeves.
+    # Scope is the current valid bounded sample, not proof of data completeness
+    # beyond the existing Step13 checks. BTC remains macro-only.
+    source_keys={sym:sources[sym]["digest"] if sources.get(sym) else None for sym in sorted(enabled)}
+    deadlines=[started+timedelta(minutes=5)]
+    if inputs[1] and sources["BTC/USD"] is not None:deadlines.append(sources["BTC/USD"]["deadline"])
+    deadlines.extend(r["deadline"] for r in rows if r["asset"] in admitted and r["deadline"] is not None)
+    expires=min(deadlines)
+    if expires<=finished:batch_ok=False
+    return dict(binding=safety["binding"],started=started,finished=finished,expires=expires,
+        inputs=inputs,scope=ctx["scope_fingerprint"],inventory_digest=ctx["inventory_fingerprint"],
+        receipt_digest=ctx["receipt_fingerprint"],controls=tuple(x["final_revision"] for x in report["controls"]),
+        account_verified=current_ok,historical_count=report["historical_count"],history_verified=history_ok,
+        flags_off=flags_ok is True,risk_verified=risk_ok,sources_verified=source_ok,batch_verified=batch_ok,
+        source_keys=source_keys,rows=rows,candidates=tuple(sorted(admitted)) if batch_ok else (),
+        authority="DISABLED")
+
+
+def handoff74_observe(credentials,inputs):
+    """Explicit observation: source reads, one Step22 enhanced safety scan,
+    exact parent receipts, and the existing final control / identity review.
+    No calls to preparation, intent, reservation or broker submission APIs.
+    """
+    if not journal_access(credentials):raise Handoff74Blocked("Unlock the desk first.")
+    if not isinstance(inputs,tuple) or len(inputs)!=3 or inputs!=planner_inputs(*inputs):
+        raise Handoff74Blocked("Invalid research scenario inputs.")
+    binding=account_binding(credentials);started=datetime.now(timezone.utc);flags_start=fill_audit_flags_off()
+    try:macro=read_planner_macro()
+    except Exception:macro=None
+    try:swing=read_planner_swing(datetime.now(timezone.utc))
+    except Exception:swing=None
+    safety=safety72_load(credentials,review74=True)
+    flags_ok=bool(flags_start and fill_audit_flags_off() and safety["report"]["flags_off"])
+    finished=datetime.now(timezone.utc)
+    if (binding!=safety["binding"] or binding!=account_binding(credentials) or not journal_access(credentials)
+        or not risk_snapshot_fresh(started,finished,finished)):
+        raise Handoff74Blocked("Account scope or observation expired.")
+    return handoff74_project(safety,macro,swing,inputs,started,finished,flags_ok)
+
+
+def handoff74_current(obs,now):
+    try:return (isinstance(obs,dict) and risk_snapshot_fresh(obs["started"],obs["finished"],now)
+        and isinstance(obs["expires"],datetime) and obs["expires"].tzinfo is not None and now<obs["expires"])
+    except (ValueError,TypeError,KeyError,AttributeError):return False
+
+
+def handoff74_compare(first,final,now):
+    """Recheck the exact originally selected research batch. Do not add new
+    candidates, substitute targets or treat old data as current. No real orders.
+    """
+    result=dict(status="REVIEW REQUIRED",reason="Current observations not verified.",admitted=(),authority="DISABLED")
+    def block(why):return {**result,"reason":why}
+    if not handoff74_current(first,now) or not handoff74_current(final,now):return block("Initial or final observation expired.")
+    if first["finished"]>=final["started"]:return block("A separate subsequent observation is required.")
+    if first["binding"]!=final["binding"] or first["scope"] is None or first["scope"]!=final["scope"]:
+        return block("Paper account scope changed or was not verified.")
+    if first["inputs"]!=final["inputs"]:return block("Research scenario inputs changed.")
+    if not first["batch_verified"]:return block("Initial context, source identity, history or combined risk was incomplete. Start a new review.")
+    if not final["batch_verified"]:return block("Final context, source identity, history or combined risk is incomplete.")
+    if first["controls"]!=final["controls"]:return block("Control revision changed between observations.")
+    if first["inventory_digest"] is None or first["inventory_digest"]!=final["inventory_digest"]:
+        return block("Exact saved source evidence or observed inventory changed.")
+    if first["receipt_digest"] is None or first["receipt_digest"]!=final["receipt_digest"]:
+        return block("Verified historical receipt binding changed.")
+    if first["source_keys"]!=final["source_keys"]:return block("Original enabled research source identity changed.")
+    if first["candidates"]!=final["candidates"]:return block("Selected original research batch changed. No new candidate substituted.")
+    # For each selected asset, independently require a flat current observed
+    # account state and original exact source identity. No actual owned state.
+    a={r["asset"]:r for r in first["rows"]};b={r["asset"]:r for r in final["rows"]}
+    for sym in first["candidates"]:
+        x=a.get(sym);y=b.get(sym)
+        if (x is None or y is None or x["inventory"]!="FLAT" or y["inventory"]!="FLAT"
+            or x["decision"]!="ENTRY_REVIEW" or y["decision"]!="ENTRY_REVIEW"
+            or x["source_digest"] is None or x["source_digest"]!=y["source_digest"]
+            or x["deadline"] is None or y["deadline"] is None or min(x["deadline"],y["deadline"])<=now):
+            return block("An original candidate no longer has exact current flat-inventory and source review evidence.")
+    if not first["candidates"]:
+        return {**result,"status":"NO ENTRY REVIEWS","reason":"Both bounded observations support the same empty selected research batch."}
+    return {**result,"status":"REVERIFIED REVIEW ONLY","reason":"Both separate observations support the exact same original selected research batch.",
+        "admitted":first["candidates"]}
+
+
+def show_actual_research_handoff74(credentials):
+    with st.expander("Step 74 · Paper-account research handoff (READ ONLY · NO ORDERS)",expanded=True):
+        st.caption("Two explicit observations of the existing Step 24 research rules and Step 72 current safety evidence. "
+            "The original selected batch must match on a separate recheck; no actual intent, strategy ownership, price, quantity, reservation or order is created.")
+        a,b=st.columns(2)
+        with a:macro=st.number_input("Macro hypothetical entry budget (USD)",min_value=0.,max_value=1000000.,value=500.,step=100.,format="%.2f",key="handoff74_macro")
+        with b:swing=st.number_input("Per Swing hypothetical entry budget (USD)",min_value=0.,max_value=1000000.,value=500.,step=100.,format="%.2f",key="handoff74_swing")
+        st.caption("Same existing 10% / 10% sleeves and three Swing slots. Budget inputs are research tests only; no new allocation policy.")
+        try:inputs=planner_inputs(10,macro,swing)
+        except ValueError:
+            st.session_state.pop(HANDOFF74_STATE,None);st.warning("Invalid hypothetical budget.");return
+        h=st.session_state.get(HANDOFF74_STATE);now=datetime.now(timezone.utc)
+        if (not isinstance(h,dict) or h.get("first",{}).get("binding")!=account_binding(credentials)
+            or h.get("first",{}).get("inputs")!=inputs or not journal_access(credentials)
+            or not handoff74_current(h.get("first"),now) or not fill_audit_flags_off()):
+            h=None;st.session_state.pop(HANDOFF74_STATE,None)
+        receipt=st.session_state.get(RECEIPT_STATE)
+        if h is not None and isinstance(receipt,dict):
+            t=receipt.get("created_utc")
+            if isinstance(t,datetime) and t.tzinfo is not None and t>=h["first"]["started"]:
+                h=None;st.session_state.pop(HANDOFF74_STATE,None)
+        a,b=st.columns(2)
+        with a:first_click=st.button("1. Load initial research review",key="handoff74_initial",use_container_width=True)
+        with b:final_click=st.button("2. Independently recheck original review",key="handoff74_final",use_container_width=True,disabled=h is None)
+        if first_click:
+            h=None;st.session_state.pop(HANDOFF74_STATE,None)
+            try:
+                with st.spinner("Reading original research and current paper evidence…"):
+                    first=handoff74_observe(credentials,inputs)
+                h=dict(first=first,final=None);st.session_state[HANDOFF74_STATE]=h
+            except Exception:st.error("Initial research observation unavailable. No order or write attempted.")
+        elif final_click and h is not None:
+            # A failed read must not leave an earlier final positive review visible.
+            h={**h,"final":None,"final_error":True};st.session_state[HANDOFF74_STATE]=h
+            try:
+                with st.spinner("Independently reading original source, inventory and control evidence…"):
+                    final=handoff74_observe(credentials,inputs)
+                h=dict(first=h["first"],final=final);st.session_state[HANDOFF74_STATE]=h
+            except Exception:st.error("Final observation unavailable. Original review not reverified; no order or write attempted.")
+        now=datetime.now(timezone.utc)
+        if (h is None or not handoff74_current(h["first"],now) or not fill_audit_flags_off()
+            or not journal_access(credentials) or h["first"]["binding"]!=account_binding(credentials)):
+            st.session_state.pop(HANDOFF74_STATE,None);st.info("Load a fresh initial review with both execution flags OFF. No observations inferred.");return
+        first=h["first"];final=h["final"]
+        if final is None:
+            r=dict(status="REVIEW REQUIRED" if h.get("final_error") or not first["batch_verified"] else "AWAITING RECHECK",
+                reason="Final observation is not independently verified. No candidate handed off.",admitted=(),authority="DISABLED")
+        else:r=handoff74_compare(first,final,now)
+        a,b,c,d=st.columns(4)
+        card(a,"Initial selected research reviews",str(len(first["candidates"])) if first["batch_verified"] else "—",BLUE if first["batch_verified"] else AMBER,
+            "Original bounded research batch" if first["batch_verified"] else "Initial evidence incomplete")
+        card(b,"Independent handoff",r["status"],GREEN if r["status"] in ("REVERIFIED REVIEW ONLY","NO ENTRY REVIEWS") else AMBER,
+            "Only unchanged original research" if final else "No final review inferred")
+        card(c,"Reverified entry reviews",str(len(r["admitted"])) if r["status"] in ("REVERIFIED REVIEW ONLY","NO ENTRY REVIEWS") else "—",
+            BLUE if r["admitted"] else GRAY,"Research only; no owned inventory or order quantity")
+        card(d,"Actual strategy execution","DISABLED",RED,"No actual intent or order authority")
+        st.caption("Initial "+history27_display_time(first["started"],True)+" – "+history27_display_time(first["finished"],True)
+            +" · expires "+history27_display_time(first["expires"],True)
+            +(" · Final "+history27_display_time(final["started"],True)+" – "+history27_display_time(final["finished"],True) if final else "")
+            +". Separate non-atomic reads; five-minute maximum, earlier original target cutoff when applicable.")
+        if r["status"] in ("REVERIFIED REVIEW ONLY","NO ENTRY REVIEWS"):st.info(r["reason"]+" No trading permission.")
+        else:st.warning(r["reason"])
+        st.markdown("**Initial and final evidence checks**")
+        def status(x,k):
+            if x is None:return "—"
+            if k=="historical_count":return str(x[k])+" / 3"
+            return "VERIFIED" if x[k] else "REVIEW REQUIRED"
+        checks=(("Current account evidence","account_verified"),("Historical synthetic receipt chain","historical_count"),
+            ("Enabled research sources / original identity","sources_verified"),("Combined hypothetical portfolio policy","risk_verified"),
+            ("Complete research batch observation","batch_verified"))
+        analytics_table([{"Check":label,"Initial":status(first,k),"Final":status(final,k)} for label,k in checks])
+        st.markdown("**Original research observations and review disposition**")
+        after={x["asset"]:x for x in final["rows"]} if final is not None else {}
+        table=[]
+        for x in first["rows"]:
+            y=after.get(x["asset"])
+            same=(x["source_digest"]==y["source_digest"]) if y is not None and x["source_digest"] is not None else None
+            table.append({"Sleeve":x["sleeve"],"Asset":x["asset"],"Initial source origin":x["origin"],
+                "Original target (LA)":history27_display_time(x["target"],True) if x["target"] else None,
+                "Initial signal":x["signal"],"Initial inventory":x["inventory"],"Initial decision":x["decision"],
+                "Final decision":y["decision"] if y is not None else None,"Same source identity":same,
+                "Handoff":"REVIEW ONLY" if x["asset"] in r["admitted"] else "WITHHELD" if x["asset"] in first["candidates"] else "NO INITIAL REVIEW",
+                "Actual sell authority":"DISABLED"})
+        analytics_table(table)
+        st.caption("Macro uses its existing completed-candle classification, not a fabricated forward target. Swing uses the original saved Step 13 facts. "
+            "Source comparison covers decision-relevant normalized fields, not all provider metadata. All broker holdings remain unassigned; there is no actual ownership ledger, exit quantity, approval or execution route. "
+            "Forward model performance remains a separate review.")
 
 
 # Phase 11 Step 41 — deterministic, synthetic-only position lifecycle.
@@ -17149,6 +17422,7 @@ def show_snapshot(snapshot, credentials=None):
         show_execution_recovery71(credentials)
         show_execution_safety72(credentials)
         show_preclaim_handoff73()
+        show_actual_research_handoff74(credentials)
         show_strategy_scanner(credentials)
         show_strategy_backtest(credentials)
         show_adaptive_research(credentials)
@@ -17319,6 +17593,7 @@ def main():
         st.session_state.pop(LIFECYCLE65_STATE, None)
         st.session_state.pop(RECOVERY71_STATE, None)
         st.session_state.pop(SAFETY72_STATE, None)
+        st.session_state.pop(HANDOFF74_STATE, None)
         st.session_state.pop(COMPAT67_STATE, None)
         st.session_state.pop(LIFE41_STATE, None)
         st.session_state.pop(REPLAY42_STATE, None)
