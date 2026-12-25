@@ -19173,6 +19173,447 @@ def safety87_show_reservations(report):
         "Original-basis fictional capacity is historical research evidence only, not current available cash, real portfolio capacity, acquired inventory, or trading permission.")
 
 
+# Phase 11 Step 88 — one-shot fictional pre-dispatch boundary.
+# Fixed synthetic alternatives only; no order payload, broker ID, route,
+# external observation, DB mutation, actual authority, or release of a hold.
+DISPATCH88_VERSION="STEP88_SYNTHETIC_ATTEMPT_BOUNDARY_V1"
+DISPATCH88_AGE=3
+DISPATCH88_LIMIT=3
+
+
+class Dispatch88Blocked(ValueError):
+    pass
+
+
+def dispatch88_need(ok,code):
+    if not ok:raise Dispatch88Blocked(code)
+
+
+def dispatch88_canonical():
+    # Reconstruct Step84's original holds independently through Step83.
+    # A fixture context is not refreshed by pretending its tick is current.
+    f=reserve84_fixture();parents=reslife85_parent_fixtures()
+    return {h:dict(parent=p,context=f["contexts"][h]) for h,p in parents.items()}
+
+
+def dispatch88_basis(canonical,h):
+    dispatch88_need(isinstance(h,str) and h in canonical,"PARENT_MANIFEST_MISMATCH")
+    b=canonical[h];p=b["parent"];c=b["context"]
+    dispatch88_need(p["history_id"]==h and p["account"]==c["account"]
+        and p["context_digest"]==recovery60_digest(c) and p["fixture_tick"]==c["tick"],"PARENT_MANIFEST_MISMATCH")
+    return p,c
+
+
+def dispatch88_empty(canonical,h):
+    p,_=dispatch88_basis(canonical,h)
+    genesis=recovery60_digest(dict(version=DISPATCH88_VERSION,history=h,parent_digest=p["digest"],account=p["account"]))
+    return dict(version=DISPATCH88_VERSION,history=h,parent_digest=p["digest"],account=p["account"],revision=0,head=genesis,events=[])
+
+
+def dispatch88_reservation(p,rid):
+    found=[x for x in p["reservations"] if x["request"]["reservation_id"]==rid]
+    dispatch88_need(len(found)==1,"RESERVATION_NOT_FOUND")
+    return found[0]["request"],found[0]["projection"]
+
+
+def dispatch88_reseal(row,**patch):
+    return handoff73_seal({**{k:recovery60_copy(v) for k,v in row.items() if k!="digest"},**patch})
+
+
+def dispatch88_observation(canonical,h,store,lifecycle,rid,read_id,tick):
+    p,c=dispatch88_basis(canonical,h);r,projection=dispatch88_reservation(p,rid)
+    q=next(x for x in c["quotes"] if x["asset"]==r["asset"])
+    # Target cutoff and venue-open claims are fixed fictional test assertions,
+    # not market hours or a real forward forecast.
+    return dict(version=DISPATCH88_VERSION,read_id=read_id,tick=tick,account=p["account"],history=h,
+        parent_digest=p["digest"],context_digest=p["context_digest"],reservation_revision=p["registry_revision"],
+        reservation_head=p["registry_head"],reservation_id=rid,reservation_digest=r["digest"],projection_digest=recovery60_digest(projection),
+        sleeve=r["sleeve"],asset=r["asset"],side=r["side"],target_id=r["target_id"],review_id=r["review_id"],
+        quote_digest=recovery60_digest(q),target_cutoff=c["tick"]+5,
+        lifecycle_revision=len(lifecycle),lifecycle_head=lifecycle[-1]["digest"] if lifecycle else reslife85_genesis(p),
+        attempt_revision=store["revision"],attempt_head=store["head"],
+        controls=recovery60_copy(c["controls"]),flags_off=True,complete=True,source_complete=True,venue_eligible=True,
+        entry_risk=True,pending=0,seen_reservations=[])
+
+
+def dispatch88_event(canonical,h,store,rid,*,lifecycle=None,number=1,clock=None):
+    p,c=dispatch88_basis(canonical,h);history=[] if lifecycle is None else lifecycle
+    if clock is None:clock=c["tick"]+2+store["revision"]
+    initial=dispatch88_observation(canonical,h,store,history,rid,f"SIM-Q{10+2*number:02}",clock-1)
+    boundary=dispatch88_observation(canonical,h,store,history,rid,f"SIM-Q{11+2*number:02}",clock)
+    return handoff73_seal(dict(version=DISPATCH88_VERSION,history=h,parent_digest=p["digest"],
+        marker_id=f"SIM-D{number:02}",reservation_id=rid,expected_revision=store["revision"],expected_head=store["head"],
+        lifecycle=recovery60_copy(history),initial=initial,boundary=boundary,commit_tick=clock))
+
+
+def dispatch88_event_shape(e):
+    dispatch88_need(isinstance(e,dict) and set(e)=={"version","history","parent_digest","marker_id","reservation_id",
+        "expected_revision","expected_head","lifecycle","initial","boundary","commit_tick","digest"}
+        and e["version"]==DISPATCH88_VERSION and correlation66_token(e["marker_id"],"D")
+        and correlation66_token(e["reservation_id"],"Z") and type(e["expected_revision"]) is int
+        and 0<=e["expected_revision"]<=DISPATCH88_LIMIT and all(handoff73_hash(e[k]) for k in ("expected_head","parent_digest","digest"))
+        and handoff73_tick(e["commit_tick"]) and isinstance(e["lifecycle"],list) and len(e["lifecycle"])<=RESLIFE85_MAX_EVENTS,
+        "INVALID_EVENT")
+    dispatch88_need(e["digest"]==recovery60_digest({k:v for k,v in e.items() if k!="digest"}),"EVENT_DIGEST_MISMATCH")
+
+
+def dispatch88_admit(canonical,store,event,prior,used_reads):
+    """Full gate replay at its original clock. The only output is a fictional
+    marker receipt; a passing test must never be taken as permission to send."""
+    dispatch88_event_shape(event)
+    p,c=dispatch88_basis(canonical,store["history"]);e=event;tick=e["commit_tick"]
+    dispatch88_need(e["history"]==store["history"] and e["parent_digest"]==p["digest"],"PARENT_MANIFEST_MISMATCH")
+    dispatch88_need(e["expected_revision"]==store["revision"] and e["expected_head"]==store["head"],"STALE_ATTEMPT_HEAD")
+    r,proposal=dispatch88_reservation(p,e["reservation_id"])
+    dispatch88_need(proposal["authority"]=="DISABLED","INVALID_RESERVATION")
+    dispatch88_need(all(x["marker_id"]!=e["marker_id"] for x in prior),"MARKER_ID_CONFLICT")
+    dispatch88_need(all(x["reservation_id"]!=r["reservation_id"] for x in prior),"ATTEMPT_ALREADY_MARKED")
+    dispatch88_need(all(x["review_id"]!=r["review_id"] and x["asset"]!=r["asset"] for x in prior),"SCOPE_ALREADY_MARKED")
+    try:markers,life_reads=reslife85_replay(p,e["lifecycle"])
+    except (ValueError,TypeError,KeyError,IndexError,AttributeError,DecimalException,OverflowError):
+        raise Dispatch88Blocked("INVALID_LIFECYCLE_HISTORY") from None
+    m=markers[r["reservation_id"]]
+    dispatch88_need(m["released"] is None,"RESERVATION_ALREADY_RELEASED")
+    dispatch88_need(m["observation"] is None,"PRIOR_LIFECYCLE_ACTIVITY")
+    # Even a different asset's uncertain / observed outcome is not proof of an
+    # untouched original capacity basis. No supplement or release is reused.
+    dispatch88_need(not e["lifecycle"],"LIFECYCLE_BASIS_CHANGED")
+    first=e["initial"];last=e["boundary"]
+    dispatch88_need(isinstance(first,dict) and isinstance(last,dict),"INVALID_OBSERVATION")
+    reserved_reads={c["read_id"],c["ledger"]["read_id"],"SIM-Q81"}|life_reads|used_reads
+    dispatch88_need(all(correlation66_token(x.get("read_id"),"Q") and handoff73_tick(x.get("tick")) for x in (first,last))
+        and first["read_id"]!=last["read_id"] and first["read_id"] not in reserved_reads and last["read_id"] not in reserved_reads,
+        "READ_NOT_INDEPENDENT")
+    dispatch88_need(c["tick"]+1<=first["tick"]<last["tick"]==tick and tick-first["tick"]<=DISPATCH88_AGE,"OBSERVATION_NOT_FRESH")
+    dispatch88_need(tick<c["tick"]+5,"TARGET_EXPIRED")
+    quote=next(q for q in c["quotes"] if q["asset"]==r["asset"])
+    dispatch88_need(0<=tick-quote["tick"]<=RESERVE83_QUOTE_AGE,"QUOTE_STALE")
+    for o in (first,last):
+        expected=dispatch88_observation(canonical,p["history_id"],store,e["lifecycle"],r["reservation_id"],o["read_id"],o["tick"])
+        dispatch88_need(set(o)==set(expected),"INVALID_OBSERVATION")
+        # Compare full typed canonical values rather than truthiness or a
+        # caller supplied 'verified' result. A bool is not a revision/quantity.
+        for k,code in (("account","ACCOUNT_MISMATCH"),("history","PARENT_MANIFEST_MISMATCH"),
+            ("parent_digest","PARENT_MANIFEST_MISMATCH"),("context_digest","SOURCE_CONTEXT_CHANGED"),
+            ("reservation_revision","RESERVATION_HEAD_CHANGED"),("reservation_head","RESERVATION_HEAD_CHANGED"),
+            ("reservation_id","RESERVATION_IDENTITY_MISMATCH"),("reservation_digest","RESERVATION_IDENTITY_MISMATCH"),
+            ("projection_digest","RESERVED_PROJECTION_CHANGED"),("sleeve","SCOPE_CHANGED"),("asset","SCOPE_CHANGED"),
+            ("side","SIGNAL_CHANGED"),("target_id","TARGET_CHANGED"),("review_id","REVIEW_CHANGED"),
+            ("quote_digest","QUOTE_CHANGED"),("target_cutoff","TARGET_CHANGED"),
+            ("lifecycle_revision","LIFECYCLE_HEAD_CHANGED"),("lifecycle_head","LIFECYCLE_HEAD_CHANGED"),
+            ("attempt_revision","ATTEMPT_HEAD_CHANGED"),("attempt_head","ATTEMPT_HEAD_CHANGED"),
+            ("controls","CONTROLS_CHANGED"),("version","INVALID_OBSERVATION")):
+            dispatch88_need(recovery60_digest(o[k])==recovery60_digest(expected[k]),code)
+        for k,code in (("flags_off","FLAGS_NOT_OFF"),("complete","SOURCE_INCOMPLETE"),("source_complete","SOURCE_INCOMPLETE"),
+            ("venue_eligible","VENUE_NOT_ELIGIBLE"),("entry_risk","RISK_NOT_CLEAR")):
+            dispatch88_need(type(o[k]) is bool,"INVALID_OBSERVATION")
+            if k!="entry_risk" or r["side"]=="ENTRY":dispatch88_need(o[k],code)
+        dispatch88_need(type(o["pending"]) is int and o["pending"]>=0,"INVALID_PENDING")
+        dispatch88_need(o["pending"]==0,"PENDING_ORDERS")
+        seen=o["seen_reservations"]
+        dispatch88_need(isinstance(seen,list) and len(seen)<=3 and all(correlation66_token(z,"Z") for z in seen)
+            and len(set(seen))==len(seen),"INVALID_SOURCE_MANIFEST")
+        dispatch88_need(not seen,"PRIOR_SOURCE_ACTIVITY")
+    dispatch88_need(recovery60_digest({k:v for k,v in first.items() if k not in ("read_id","tick")})
+        ==recovery60_digest({k:v for k,v in last.items() if k not in ("read_id","tick")}),"OBSERVATION_CHANGED")
+    return dict(marker_id=e["marker_id"],reservation_id=r["reservation_id"],reservation_digest=r["digest"],
+        history=p["history_id"],asset=r["asset"],sleeve=r["sleeve"],side=r["side"],review_id=r["review_id"],
+        target_id=r["target_id"],digest=e["digest"],commit_tick=tick,state="ATTEMPT_MARKED_FIXTURE",
+        original_hold="RETAINED_FIXTURE",actual_authority="DISABLED")
+
+
+def dispatch88_rebuild(canonical,store):
+    dispatch88_need(isinstance(store,dict) and set(store)=={"version","history","parent_digest","account","revision","head","events"},
+        "INVALID_HISTORY")
+    start=dispatch88_empty(canonical,store["history"])
+    dispatch88_need(all(store[k]==start[k] for k in ("version","history","parent_digest","account"))
+        and type(store["revision"]) is int and 0<=store["revision"]<=DISPATCH88_LIMIT and isinstance(store["events"],list)
+        and len(store["events"])==store["revision"] and handoff73_hash(store["head"]),"INVALID_HISTORY")
+    past=[];reads=set();state=start
+    for e in store["events"]:
+        dispatch88_need(isinstance(e,dict) and handoff73_tick(e.get("commit_tick"))
+            and (not past or e["commit_tick"]>past[-1]["commit_tick"]),"INVALID_HISTORY")
+        row=dispatch88_admit(canonical,state,e,past,reads)
+        past.append(row);reads.update((e["initial"]["read_id"],e["boundary"]["read_id"]))
+        state={**state,"revision":state["revision"]+1,"head":e["digest"],"events":[*state["events"],e]}
+    dispatch88_need(recovery60_digest(state)==recovery60_digest(store),"INVALID_HISTORY")
+    return past,reads
+
+
+def dispatch88_append(canonical,store,event,clock,lifecycle):
+    """One simulated CAS. Independent latest lifecycle history must exactly
+    match the event's bound history. Existing marker retries do not write."""
+    try:prior,reads=dispatch88_rebuild(canonical,store)
+    except (ValueError,TypeError,KeyError,IndexError,AttributeError,DecimalException,OverflowError):
+        return "INVALID_HISTORY",store
+    try:
+        dispatch88_event_shape(event)
+        dispatch88_need(event["history"]==store["history"] and event["parent_digest"]==store["parent_digest"],"PARENT_MANIFEST_MISMATCH")
+        for e in store["events"]:
+            if e["marker_id"]==event["marker_id"]:
+                return ("ALREADY_RECORDED" if recovery60_digest(e)==recovery60_digest(event) else "MARKER_ID_CONFLICT"),store
+        dispatch88_need(handoff73_tick(clock) and clock==event["commit_tick"] and
+            (not prior or clock>prior[-1]["commit_tick"]),"COMMIT_CLOCK_MISMATCH")
+        dispatch88_need(store["revision"]<DISPATCH88_LIMIT,"HISTORY_LIMIT")
+        dispatch88_need(isinstance(lifecycle,list) and recovery60_digest(lifecycle)==recovery60_digest(event["lifecycle"]),"LIFECYCLE_HEAD_CHANGED")
+        dispatch88_admit(canonical,store,event,prior,reads)
+        return "RECORDED",{**recovery60_copy(store),"revision":store["revision"]+1,
+            "head":event["digest"],"events":[*recovery60_copy(store["events"]),recovery60_copy(event)]}
+    except Dispatch88Blocked as exc:return str(exc),store
+    except (ValueError,TypeError,KeyError,IndexError,AttributeError,DecimalException,OverflowError):
+        return "INVALID_EVIDENCE",store
+
+
+def dispatch88_proof(store,read_id,tick):
+    return dict(version=DISPATCH88_VERSION,history=store["history"],parent_digest=store["parent_digest"],
+        revision=store["revision"],head=store["head"],read_id=read_id,tick=tick,complete=True)
+
+
+def dispatch88_readback(canonical,store,proof,event,clock):
+    def out(code,revision=None,marker=None):
+        return dict(readback=code,revision=revision,confirmed_marker=marker,authority="DISABLED",
+            disposition="MARKED_REVIEW_ONLY" if marker else "NO_CURRENT_MARKER_CONFIRMATION",
+            original_hold="RETAINED_FIXTURE",retry="DISABLED")
+    if store is None or proof is None:return out("READBACK_UNAVAILABLE")
+    try:
+        prior,reads=dispatch88_rebuild(canonical,store);dispatch88_event_shape(event)
+        p,c=dispatch88_basis(canonical,store["history"])
+        expected=dispatch88_proof(store,proof["read_id"],proof["tick"])
+        dispatch88_need(recovery60_digest(proof)==recovery60_digest(expected) and correlation66_token(proof["read_id"],"Q")
+            and handoff73_tick(clock) and handoff73_tick(proof["tick"]) and
+            max(event["commit_tick"],prior[-1]["commit_tick"] if prior else c["tick"])<=proof["tick"]<=clock
+            and clock-proof["tick"]<=DISPATCH88_AGE
+            and proof["read_id"] not in reads|{event["initial"]["read_id"],event["boundary"]["read_id"],c["read_id"],c["ledger"]["read_id"],"SIM-Q81"},
+            "INVALID_READBACK")
+        dispatch88_need(event["history"]==store["history"] and event["parent_digest"]==store["parent_digest"],"INVALID_READBACK")
+        found=next((e for e in store["events"] if e["marker_id"]==event["marker_id"]),None)
+        if found is None:return out("NOT_CONFIRMED",store["revision"])
+        if recovery60_digest(found)!=recovery60_digest(event):return out("MARKER_ID_CONFLICT",store["revision"])
+        if found["digest"]!=store["head"]:return out("CONFIRMED_HISTORICAL",store["revision"])
+        # Even a fresh read of an old marker is historical once its original
+        # fictional review / quote window has closed.
+        if clock-c["tick"]>RESERVE83_QUOTE_AGE or clock>=c["tick"]+5:return out("CONFIRMED_EXPIRED",store["revision"])
+        return out("CONFIRMED_HEAD",store["revision"],prior[-1]["marker_id"])
+    except (ValueError,TypeError,KeyError,IndexError,AttributeError,DecimalException,OverflowError):
+        return out("INVALID_HISTORY")
+
+
+def dispatch88_attempt(canonical,store,event,clock,lifecycle=None,*,fault="NORMAL",restart="NORMAL",later=None):
+    """Independent invented alternatives. 'ACK_LOST' refers only to the marker
+    append, never a real submission. No automatic retry, even if no row exists."""
+    life=event.get("lifecycle",[]) if lifecycle is None else lifecycle
+    dispatch88_need(fault in ("NORMAL","LOST_BEFORE","LOST_AFTER") and restart in
+        ("NORMAL","UNAVAILABLE","CORRUPT","TRUNCATED","REUSED_READ","WRONG_HEAD","INCOMPLETE","EXPIRED","ADVANCE"),"INVALID_FAULT")
+    code,proposed=dispatch88_append(canonical,store,event,clock,life)
+    committed=proposed
+    if code=="RECORDED" and fault!="NORMAL":
+        code="ACK_LOST"
+        if fault=="LOST_BEFORE":committed=store
+    new=1 if committed is not store else 0
+    read_clock=clock
+    if restart=="ADVANCE":
+        dispatch88_need(later is not None,"MISSING_LATER_FIXTURE")
+        code2,advanced=dispatch88_append(canonical,committed,later,later["commit_tick"],later["lifecycle"])
+        dispatch88_need(code2=="RECORDED","INVALID_LATER_FIXTURE")
+        committed=advanced;read_clock=later["commit_tick"]
+    if restart=="EXPIRED":read_clock=dispatch88_basis(canonical,store["history"])[1]["tick"]+4
+    rebuilt=recovery60_copy(committed);proof=dispatch88_proof(committed,"SIM-Q99",read_clock)
+    if restart=="UNAVAILABLE":rebuilt=None;proof=None
+    elif restart=="TRUNCATED" and rebuilt["events"]:rebuilt["events"].pop()
+    elif restart=="CORRUPT" and rebuilt["events"]:rebuilt["events"][-1]["boundary"]["flags_off"]=False
+    elif restart=="REUSED_READ":proof["read_id"]=event["boundary"]["read_id"]
+    elif restart=="WRONG_HEAD":proof["head"]="f"*64
+    elif restart=="INCOMPLETE":proof["complete"]=False
+    read=dispatch88_readback(canonical,rebuilt,proof,event,read_clock)
+    # Rejected new events never infer confirmation by coincidence. Exact
+    # historical repeat is a readback only, not a new marker or dispatch.
+    return dict(code=code,new_markers=new,**read,actual_orders=0,actual_claims=0,actual_reservations=0,
+        actual_releases=0,actual_dispatches=0,stored=committed)
+
+
+def dispatch88_cases(canonical):
+    """Independent expected code, readback, mutation count, and confirmation.
+    Each scenario is a separate fictional history, never a combined account."""
+    cases=[]
+    def add(name,store,e,expected,*,readback="NOT_CONFIRMED",new=0,marker=None,clock=None,**opts):
+        cases.append(dict(name=name,store=store,event=e,clock=e["commit_tick"] if clock is None else clock,options=opts,
+            expected=dict(code=expected,readback=readback,new_markers=new,confirmed_marker=marker,
+                revision=None if readback in ("INVALID_HISTORY","READBACK_UNAVAILABLE") else store["revision"]+new+(1 if opts.get("restart")=="ADVANCE" else 0))))
+    def fresh(h="SIM-H01",rid="SIM-Z01",number=1):
+        s=dispatch88_empty(canonical,h);return s,dispatch88_event(canonical,h,s,rid,number=number)
+    s,e=fresh()
+    def yes(name,s,e,**kw):add(name,s,e,"RECORDED",readback="CONFIRMED_HEAD",new=1,marker=e["marker_id"],**kw)
+    yes("Exact flat ETH hold; one fictional attempt marker",s,e)
+    sx,ex=fresh("SIM-H02");yes("Exact named-lot ETH exit hold; no proceeds or order",sx,ex)
+    sb,eb=fresh("SIM-H01","SIM-Z03");yes("Macro BTC original hold independently confirmed",sb,eb)
+    sd,ed=fresh("SIM-H02","SIM-Z02");yes("Equity exit binds the exact original named lot",sd,ed)
+    # Build prior state independently from literal accepted event and head,
+    # rather than deriving expected outcomes from the append evaluator.
+    prior={**s,"revision":1,"head":e["digest"],"events":[e]}
+    second=dispatch88_event(canonical,"SIM-H01",prior,"SIM-Z02",number=2)
+    yes("Different asset and same scoped target label; no duplicate",prior,second)
+    add("Exact marker repeat records nothing",prior,e,"ALREADY_RECORDED",readback="CONFIRMED_HEAD",marker="SIM-D01")
+    add("Exact old marker read after another append",s,e,"RECORDED",readback="CONFIRMED_HISTORICAL",new=1,restart="ADVANCE",later=second)
+    add("Same identity with changed digest",prior,dispatch88_reseal(e,commit_tick=e["commit_tick"]+1),"MARKER_ID_CONFLICT",readback="MARKER_ID_CONFLICT")
+    duplicate=dispatch88_event(canonical,"SIM-H01",prior,"SIM-Z01",number=2)
+    add("New identity cannot attempt an already marked reservation",prior,duplicate,"ATTEMPT_ALREADY_MARKED")
+    stale=dispatch88_event(canonical,"SIM-H01",s,"SIM-Z02",number=2,clock=second["commit_tick"])
+    add("Stale competing registry revision cannot append",prior,stale,"STALE_ATTEMPT_HEAD")
+    add("Nonmatching compare-and-append digest",s,dispatch88_reseal(e,expected_head="f"*64),"STALE_ATTEMPT_HEAD")
+    add("Wrong parent history digest",s,dispatch88_reseal(e,parent_digest="f"*64),"PARENT_MANIFEST_MISMATCH",readback="INVALID_HISTORY")
+    add("Wrong alternative even with matching reservation label",s,ex,"PARENT_MANIFEST_MISMATCH",readback="INVALID_HISTORY")
+    add("Unknown reservation identity",s,dispatch88_reseal(e,reservation_id="SIM-Z99"),"RESERVATION_NOT_FOUND")
+    add("Changed event without resealing",s,{**e,"commit_tick":e["commit_tick"]+1},"EVENT_DIGEST_MISMATCH",readback="INVALID_HISTORY")
+    add("Append clock differs from bound tick",s,e,"COMMIT_CLOCK_MISMATCH",clock=e["commit_tick"]+1)
+    damaged={**prior,"head":"f"*64}
+    add("Corrupt prior marker history blocks append",damaged,second,"INVALID_HISTORY",readback="INVALID_HISTORY")
+    def obs(name,k,v,code,which="boundary"):
+        changed=dispatch88_reseal(e,**{which:{**e[which],k:v}})
+        add(name,s,changed,code)
+    for name,k,v,code in [
+        ("Wrong account scope","account","SIM-A02","ACCOUNT_MISMATCH"),
+        ("Wrong fictional alternative","history","SIM-H02","PARENT_MANIFEST_MISMATCH"),
+        ("Changed immutable parent digest","parent_digest","f"*64,"PARENT_MANIFEST_MISMATCH"),
+        ("Changed original source context","context_digest","f"*64,"SOURCE_CONTEXT_CHANGED"),
+        ("Stale reservation revision","reservation_revision",2,"RESERVATION_HEAD_CHANGED"),
+        ("Stale reservation head","reservation_head","f"*64,"RESERVATION_HEAD_CHANGED"),
+        ("Wrong exact reservation identity","reservation_id","SIM-Z02","RESERVATION_IDENTITY_MISMATCH"),
+        ("Changed reservation request digest","reservation_digest","f"*64,"RESERVATION_IDENTITY_MISMATCH"),
+        ("Changed computed quantity/cash/lot projection","projection_digest","f"*64,"RESERVED_PROJECTION_CHANGED"),
+        ("Changed sleeve","sleeve","Macro BTC","SCOPE_CHANGED"),
+        ("Changed asset","asset","DIS","SCOPE_CHANGED"),
+        ("Signal reversal is not a substitute","side","EXIT","SIGNAL_CHANGED"),
+        ("Changed target identity","target_id","SIM-T99","TARGET_CHANGED"),
+        ("Changed original review identity","review_id","SIM-R99","REVIEW_CHANGED"),
+        ("Changed quote identity or amount","quote_digest","f"*64,"QUOTE_CHANGED"),
+        ("Caller extends invented cutoff","target_cutoff",999,"TARGET_CHANGED"),
+        ("New lifecycle revision","lifecycle_revision",1,"LIFECYCLE_HEAD_CHANGED"),
+        ("Different lifecycle head","lifecycle_head","f"*64,"LIFECYCLE_HEAD_CHANGED"),
+        ("Read attempt registry revision changed","attempt_revision",1,"ATTEMPT_HEAD_CHANGED"),
+        ("Read attempt head changed","attempt_head","f"*64,"ATTEMPT_HEAD_CHANGED"),
+        ("Control revision changes","controls",[dict(mode="STOPPED",revision=n,active=0) for n in (5,7,3)],"CONTROLS_CHANGED"),
+        ("Active control blocks","controls",[dict(mode="STOPPED",revision=n,active=1) for n in (4,7,3)],"CONTROLS_CHANGED"),
+        ("Manual/supervised flags not OFF","flags_off",False,"FLAGS_NOT_OFF"),
+        ("Incomplete returned evidence","complete",False,"SOURCE_INCOMPLETE"),
+        ("Incomplete source history","source_complete",False,"SOURCE_INCOMPLETE"),
+        ("Invented venue eligibility lost","venue_eligible",False,"VENUE_NOT_ELIGIBLE"),
+        ("Entry risk no longer clear","entry_risk",False,"RISK_NOT_CLEAR"),
+        ("Pending order observed","pending",1,"PENDING_ORDERS"),
+        ("Boolean pending count invalid","pending",False,"INVALID_PENDING"),
+        ("Prior source activity for selected reservation","seen_reservations",["SIM-Z01"],"PRIOR_SOURCE_ACTIVITY"),
+        ("Unrelated prior source activity blocks old basis","seen_reservations",["SIM-Z02"],"PRIOR_SOURCE_ACTIVITY"),
+        ("Malformed source manifest","seen_reservations",["NOT-SYNTHETIC"],"INVALID_SOURCE_MANIFEST"),
+        ("Initial and boundary share read identity","read_id",e["initial"]["read_id"],"READ_NOT_INDEPENDENT"),
+        ("Reuse original context read","read_id","SIM-Q80","READ_NOT_INDEPENDENT"),
+        ("Reuse original reservation proof","read_id","SIM-Q81","READ_NOT_INDEPENDENT"),
+        ("Nonadvance observation tick","tick",e["initial"]["tick"],"OBSERVATION_NOT_FRESH"),
+        ("Invalid boolean revision","attempt_revision",False,"ATTEMPT_HEAD_CHANGED"),
+        ("Invalid boolean flag","flags_off",1,"INVALID_OBSERVATION"),
+    ]:obs(name,k,v,code)
+    obs("Initial evidence incomplete despite final success","complete",False,"SOURCE_INCOMPLETE","initial")
+    obs("Initial flags unsafe despite final success","flags_off",False,"FLAGS_NOT_OFF","initial")
+    obs("Initial source scope changed","asset","DIS","SCOPE_CHANGED","initial")
+    add("Expired original quote cannot be refreshed",s,dispatch88_event(canonical,"SIM-H01",s,"SIM-Z01",clock=e["commit_tick"]+2),"QUOTE_STALE")
+    add("Original target cutoff elapsed",s,dispatch88_event(canonical,"SIM-H01",s,"SIM-Z01",clock=e["commit_tick"]+3),"TARGET_EXPIRED")
+    old_read=dispatch88_reseal(second,initial={**second["initial"],"read_id":e["initial"]["read_id"]})
+    add("Reuse previous attempt observation identity",prior,old_read,"READ_NOT_INDEPENDENT")
+    # Lifecycle evidence is separately invented, exact Step85 events are
+    # replayed rather than trusting a caller's 'unreleased' status.
+    p,c=dispatch88_basis(canonical,"SIM-H01")
+    observation=reslife85_observation(p,"SIM-Z01","SIM-Q50",c["tick"]+1,"CANCELED")
+    first=reslife85_event(p,[],"SIM-Z01",observation)
+    life=[first];newlife=dispatch88_event(canonical,"SIM-H01",s,"SIM-Z01",lifecycle=life)
+    add("Terminal observed but unreleased cannot be attempted again",s,newlife,"PRIOR_LIFECYCLE_ACTIVITY")
+    add("Lifecycle changes between observations and append",s,e,"LIFECYCLE_HEAD_CHANGED",lifecycle=life)
+    ro=reslife85_observation(p,"SIM-Z01","SIM-Q51",first["tick"]+1,"CANCELED")
+    release=reslife85_event(p,life,"SIM-Z01",ro,kind="RELEASE",bound=first["event_id"])
+    released=dispatch88_event(canonical,"SIM-H01",s,"SIM-Z01",lifecycle=[first,release],clock=c["tick"]+4)
+    add("Historical explicit release does not authorize a new attempt",s,released,"RESERVATION_ALREADY_RELEASED")
+    other=reslife85_observation(p,"SIM-Z02","SIM-Q50",c["tick"]+1,"UNKNOWN",complete=False)
+    other_life=[reslife85_event(p,[],"SIM-Z02",other)]
+    add("Uncertain activity in other scope invalidates original basis",s,dispatch88_event(canonical,"SIM-H01",s,"SIM-Z01",lifecycle=other_life),"LIFECYCLE_BASIS_CHANGED")
+    broken=[{**first,"digest":"f"*64}]
+    add("Corrupt lifecycle evidence never creates a marker",s,dispatch88_event(canonical,"SIM-H01",s,"SIM-Z01",lifecycle=broken),"INVALID_LIFECYCLE_HISTORY")
+    add("Lost append acknowledgement after commit",s,e,"ACK_LOST",readback="CONFIRMED_HEAD",new=1,marker="SIM-D01",fault="LOST_AFTER")
+    add("Lost append acknowledgement before commit",s,e,"ACK_LOST",fault="LOST_BEFORE")
+    add("Acknowledged marker but independent restart unavailable",s,e,"RECORDED",readback="READBACK_UNAVAILABLE",new=1,restart="UNAVAILABLE")
+    add("Lost acknowledgement and restart unavailable",s,e,"ACK_LOST",readback="READBACK_UNAVAILABLE",new=1,fault="LOST_AFTER",restart="UNAVAILABLE")
+    for label,f in (("Restart history corrupted","CORRUPT"),("Restart history truncated","TRUNCATED"),
+        ("Restart reuses boundary read","REUSED_READ"),("Restart returns unrelated head","WRONG_HEAD"),("Restart source incomplete","INCOMPLETE")):
+        add(label,s,e,"RECORDED",readback="INVALID_HISTORY",new=1,restart=f)
+    add("Old exact marker proof after cutoff is historical only",s,e,"RECORDED",readback="CONFIRMED_EXPIRED",new=1,restart="EXPIRED")
+    # Entry risk differs from exit policy: existing Step83 allows exact owned
+    # exit review without granting entry risk approval; never resize or sell.
+    exit_risk=dispatch88_reseal(ex,initial={**ex["initial"],"entry_risk":False},boundary={**ex["boundary"],"entry_risk":False})
+    yes("Exit retains exact named lots even when entry-only risk is blocked",sx,exit_risk)
+    change_risk=dispatch88_reseal(ex,boundary={**ex["boundary"],"entry_risk":False})
+    add("Changed exit observation still fails the exact recheck",sx,change_risk,"OBSERVATION_CHANGED")
+    removed={k:v for k,v in e["boundary"].items() if k!="source_complete"}
+    add("Missing mandatory source-completeness claim",s,dispatch88_reseal(e,boundary=removed),"INVALID_OBSERVATION")
+    add("Unexpected routing payload is not part of invented proof",s,dispatch88_reseal(e,boundary={**e["boundary"],"routing_payload":{}}),"INVALID_OBSERVATION")
+    add("Unexpected event payload is not part of the marker contract",s,dispatch88_reseal(e,route={}),"INVALID_EVENT",readback="INVALID_HISTORY")
+    add("Bound event with nonfictional marker identity rejected",s,dispatch88_reseal(e,marker_id="REAL-MARKER"),"INVALID_EVENT",readback="INVALID_HISTORY")
+    add("Replayed marker with new source identity rejected",prior,dispatch88_reseal(e,boundary={**e["boundary"],"read_id":"SIM-Q55"}),"MARKER_ID_CONFLICT",readback="MARKER_ID_CONFLICT")
+    add("Exact duplicate read after expiry never confirms current marker",prior,e,"ALREADY_RECORDED",readback="CONFIRMED_EXPIRED",restart="EXPIRED")
+
+    return cases
+
+
+def dispatch88_run():
+    with localcontext() as precision:
+        precision.prec=60
+        canonical=dispatch88_canonical();rows=[]
+        for c in dispatch88_cases(canonical):
+            result=dispatch88_attempt(canonical,c["store"],c["event"],c["clock"],**c["options"])
+            actual={k:result[k] for k in c["expected"]}
+            passed=actual==c["expected"] and result["authority"]=="DISABLED" and result["retry"]=="DISABLED" and result["original_hold"]=="RETAINED_FIXTURE" and all(
+                result[k]==0 for k in ("actual_orders","actual_claims","actual_reservations","actual_releases","actual_dispatches"))
+            rows.append({**c,"actual":result,"passed":passed})
+        return rows
+
+
+def show_synthetic_dispatch_boundary88():
+    with st.expander("Step 88 · Synthetic one-shot pre-dispatch boundary (SYNTHETIC ONLY · NO ORDERS)",expanded=True):
+        st.caption("Reconstructed Step 83/84 original fictional reservations; two independent exact observations at the simulated append boundary. "
+            "Step 85 lifecycle evidence is replayed when supplied. No Step 87 account data, real authorization, executable payload, database write or broker route.")
+        try:rows=dispatch88_run()
+        except Exception:
+            st.error("Synthetic boundary evidence unavailable. No marker or dispatch inferred.");return
+        passed=sum(x["passed"] for x in rows);confirmed=sum(x["actual"]["confirmed_marker"] is not None for x in rows)
+        a,b,c,d=st.columns(4)
+        card(a,"Pre-dispatch boundary checks",f"{passed} / {len(rows)}",GREEN if passed==len(rows) else RED,"Independent expected outcomes")
+        card(b,"Confirmed fictional markers",str(confirmed),BLUE,"Exact current fixture readback only")
+        card(c,"Current confirmation withheld",str(len(rows)-confirmed),GRAY,"Blocked, unconfirmed or historical")
+        card(d,"Actual strategy execution","DISABLED",RED,"No actual dispatch, retry or order")
+        if passed==len(rows):st.success("All fictional pre-dispatch, competing append and independent restart outcomes match expectations.")
+        else:st.error("One or more fictional boundary checks differ from expectations. No actual dispatch authority.")
+        analytics_table([{"Scenario":x["name"],"Append response":x["actual"]["code"],"New fictional markers":x["actual"]["new_markers"],
+            "Restart readback":x["actual"]["readback"],"Read revision":x["actual"]["revision"],"Confirmed fictional marker":x["actual"]["confirmed_marker"],
+            "Test":"PASS" if x["passed"] else "FAIL"} for x in rows])
+        selected=st.selectbox("Inspect synthetic pre-dispatch evidence",[x["name"] for x in rows],key="dispatch88_case")
+        row=next(x for x in rows if x["name"]==selected);e=row["event"];r=row["actual"]
+        st.markdown("**Original fictional attempt request · never executable**")
+        first=e["initial"]
+        analytics_table([{"History":e["history"],"Account":first.get("account"),"Sleeve":first.get("sleeve"),"Asset":first.get("asset"),
+            "Action":first.get("side"),"Original target":first.get("target_id"),"Review":first.get("review_id"),
+            "Reservation":e["reservation_id"],"Fictional marker":e["marker_id"],"Expected attempt revision":e["expected_revision"],
+            "Reservation digest":first.get("reservation_digest"),"Exact projection digest":first.get("projection_digest"),"Expected attempt head":e["expected_head"]}])
+        st.markdown("**Separate fictional observations at the boundary**")
+        analytics_table([{"Observation":label,"Read ID":o.get("read_id"),"Tick":o.get("tick"),"Reservation revision":o.get("reservation_revision"),
+            "Reservation head":o.get("reservation_head"),"Lifecycle revision":o.get("lifecycle_revision"),"Lifecycle head":o.get("lifecycle_head"),
+            "Attempt revision":o.get("attempt_revision"),"Flags OFF":o.get("flags_off"),"Complete":o.get("complete"),
+            "Source complete":o.get("source_complete"),"Venue eligible":o.get("venue_eligible"),"Pending":o.get("pending"),"Original cutoff":o.get("target_cutoff")}
+            for label,o in (("Initial",e["initial"]),("Append boundary",e["boundary"]))])
+        st.caption(f"Invented append tick {row['clock']} · marker append fault {row['options'].get('fault','NORMAL')} · restart {row['options'].get('restart','NORMAL')}. No automatic retry.")
+        st.markdown("**Independent restart · review only**")
+        analytics_table([{"Append":r["code"],"Readback":r["readback"],"Read revision":r["revision"],"Confirmed marker":r["confirmed_marker"],
+            "Fictional disposition":r["disposition"],"Original hold":r["original_hold"],"Retry":r["retry"],"Actual authority":r["authority"]}])
+        if r["confirmed_marker"]:st.info("Exact current fictional marker proof only. The original reservation remains held; a second attempt is blocked. No order or dispatch token exists.")
+        else:st.warning("Current marker confirmation withheld. Missing or historical evidence does not authorize another attempt or release the original hold.")
+        st.caption("All alternatives are independent. The serialized append analogue does not prove real transaction isolation, external observation completeness, actual quote freshness or broker idempotency. "
+            "No actual intent, reservation, release, sizing, client order ID, scheduler or broker action is created.")
+
+
 # Phase 11 Step 41 — deterministic, synthetic-only position lifecycle.
 LIFE41_STATE="_alpaca_lifecycle_rehearsal"
 LIFE41_VERSION="STEP41_SYNTHETIC_LIFECYCLE_V1"
@@ -21830,6 +22271,7 @@ def show_snapshot(snapshot, credentials=None):
         show_synthetic_reservation_lifecycle85()
         show_durable_reslife86(credentials)
         show_reservation_safety87(credentials)
+        show_synthetic_dispatch_boundary88()
         show_strategy_scanner(credentials)
         show_strategy_backtest(credentials)
         show_adaptive_research(credentials)
