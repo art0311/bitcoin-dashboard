@@ -1,4 +1,4 @@
-"""Step 44: same-hour shadow capture, cohort archive and optional virtual checkpoint advancement. No broker submission."""
+"""Steps 44 / 55: same-hour shadow capture, cohort archive, optional virtual checkpoints and capture receipt. No broker submission."""
 from __future__ import annotations
 import argparse
 import importlib.util
@@ -66,7 +66,7 @@ def archive_cohorts(desk,ref):
 VIRTUAL44_SWITCH="STRATEGY_VIRTUAL_REPLAY_CAPTURE"
 
 
-def virtual44_sync(desk,ref,creds,*,write,db=None):
+def virtual44_sync(desk,ref,creds,*,write,db=None,report=None):
     """Advance only existing manually anchored fictional ledgers.
 
     The job has a restricted read identity, never a dashboard authorization.
@@ -77,8 +77,10 @@ def virtual44_sync(desk,ref,creds,*,write,db=None):
     if type(write) is not bool:raise ValueError("Invalid virtual checkpoint mode")
     if write and os.environ.get(VIRTUAL44_SWITCH)!="1":
         print("Virtual checkpoints: DISABLED (explicit repository opt-in not set).")
+        capture55_observe(report,"mode_seen","DISABLED")
         return 0
     print("Virtual checkpoint mode:", "AUTO_CAPTURE_ENABLED" if write else "PREVIEW_ONLY (read only)")
+    capture55_observe(report,"mode_seen","AUTO_CAPTURE_ENABLED" if write else "PREVIEW_ONLY")
 
     def guard(require_enabled=False):
         if (not desk.monitor25_read_access(creds) or desk.fill_audit_flags_off() is not True
@@ -100,6 +102,7 @@ def virtual44_sync(desk,ref,creds,*,write,db=None):
 
     def emit(market,code,**details):
         print("Virtual checkpoints:",json.dumps(dict(market=market,code=code,**details),sort_keys=True))
+        capture55_observe(report,"market_seen",market,code,details)
 
     failed=False
     for market in desk.REPLAY42_ASSETS:
@@ -156,7 +159,9 @@ def virtual44_sync(desk,ref,creds,*,write,db=None):
                 or verified["anchor_saved"]!=a["anchor_saved"]):
                 raise ValueError("Unconfirmed virtual append readback")
             emit(market,receipt["code"],saved_intervals=verified["count"],inserted=receipt["inserted"],
-                last_saved_endpoint_utc=verified["cursor"].isoformat())
+                last_saved_endpoint_utc=verified["cursor"].isoformat(),
+                previous_saved_intervals=count,proposed_intervals=n,
+                first_target_utc=p["targets"][0].isoformat(),last_target_utc=p["targets"][-1].isoformat())
         except Exception:
             emit(market,"UNCONFIRMED",detail="Check Step 43 source/archive and job access; no in-process retry.")
             failed=True
@@ -287,17 +292,190 @@ def ensure_current(desk,recorder=record,archiver=None,*,reader=None,virtual_sync
     return run(desk,"save",recorder,archiver,expected_ref=ref,virtual_sync=virtual_sync)
 
 
+# Step 55: bounded, non-authorizing GitHub job summary. No database or API IO.
+# The receipt consumes outcomes already emitted by the existing collector.
+CAPTURE55_MARKETS=("US equities / ETFs","Crypto")
+
+
+def capture55_count(value):
+    return value if type(value) is int and 0<=value<=730 else None
+
+
+def capture55_stamp(value):
+    if not isinstance(value,str) or len(value)>40:return None
+    try:
+        stamp=datetime.fromisoformat(value)
+        if stamp.tzinfo is None or stamp.utcoffset()!=timedelta(0):return None
+        return stamp.astimezone(timezone.utc).isoformat(timespec="seconds")
+    except (ValueError,TypeError,OverflowError):return None
+
+
+class Capture55Receipt:
+    """One in-memory receipt per invocation, never evidence of broker activity.
+
+    Trigger metadata is GitHub-provided context, not derived from timestamps.
+    workflow_dispatch does not distinguish external cron from manual dispatch.
+    A rerun retains the original event, so attempt one is required for native
+    scheduled first-attempt attribution. No external service is queried.
+    """
+    def __init__(self,mode,env=None):
+        e=os.environ if env is None else env
+        self.started=datetime.now(timezone.utc)
+        self.mode=mode if mode in ("dry_run","save","ensure_current") else "UNKNOWN"
+        self.github=e.get("GITHUB_ACTIONS")=="true"
+        self.event=e.get("GITHUB_EVENT_NAME") if self.github and e.get("GITHUB_EVENT_NAME") in ("schedule","workflow_dispatch") else "UNKNOWN"
+        def digits(v):
+            return v if isinstance(v,str) and v.isascii() and v.isdigit() and 0<len(v)<=24 and not v.startswith("0") else None
+        self.run_id=digits(e.get("GITHUB_RUN_ID")) if self.github else None
+        self.attempt=digits(e.get("GITHUB_RUN_ATTEMPT")) if self.github else None
+        self.summary_path=e.get("GITHUB_STEP_SUMMARY") if self.github else None
+        self.capture_mode="NOT REACHED"
+        self.markets={}
+        self.invalid=False
+
+    def mode_seen(self,mode):
+        if self.capture_mode!="NOT REACHED" or mode not in ("DISABLED","PREVIEW_ONLY","AUTO_CAPTURE_ENABLED"):
+            self.invalid=True;return
+        # A dry run cannot represent an enabled writer; unknown is not success.
+        if (self.mode=="dry_run" and mode!="PREVIEW_ONLY") or (self.mode!="dry_run" and mode=="PREVIEW_ONLY"):
+            self.invalid=True;return
+        self.capture_mode=mode
+
+    def market_seen(self,market,code,details):
+        if market not in CAPTURE55_MARKETS or market in self.markets:
+            self.invalid=True;return
+        row=dict(state="UNCONFIRMED",code="UNKNOWN",before=None,proposed=None,inserted=None,
+            saved=None,first=None,last=None,endpoint=None)
+        self.markets[market]=row
+        before=capture55_count(details.get("previous_saved_intervals"))
+        proposed=capture55_count(details.get("proposed_intervals"))
+        inserted=capture55_count(details.get("inserted"))
+        saved=capture55_count(details.get("saved_intervals"))
+        first=capture55_stamp(details.get("first_target_utc"))
+        last=capture55_stamp(details.get("last_target_utc"))
+        endpoint=capture55_stamp(details.get("last_saved_endpoint_utc"))
+        # Only the existing confirmed append/readback branch may supply this
+        # combination. Verify the bounded counts and exact proposed range for
+        # the summary; a later concurrent valid append can enlarge readback.
+        if code=="RECORDED":
+            if (self.capture_mode=="AUTO_CAPTURE_ENABLED" and self.mode!="dry_run"
+                and before is not None and proposed is not None and proposed>0
+                and inserted==proposed and saved is not None and before+inserted<=saved
+                and first is not None and last is not None and endpoint is not None
+                and first<=last<endpoint):
+                row.update(state="APPEND CONFIRMED",code=code,before=before,proposed=proposed,
+                    inserted=inserted,saved=saved,first=first,last=last,endpoint=endpoint)
+            else:self.invalid=True
+            return
+        # No-op is a separate observation. An uncertain response/readback is
+        # never displayed as zero new intervals: its write outcome is unknown.
+        if code in ("COLLECTING","UP_TO_DATE") and self.capture_mode in ("PREVIEW_ONLY","AUTO_CAPTURE_ENABLED") and saved is not None and proposed==0:
+            row.update(state="COLLECTING" if code=="COLLECTING" else "UP TO DATE",
+                code=code,before=saved,proposed=0,inserted=0,saved=saved)
+        elif code=="PREVIEW_ONLY" and self.capture_mode=="PREVIEW_ONLY" and saved is not None and proposed is not None and proposed>0 and first is not None and last is not None and first<=last:
+            row.update(state="PREVIEW ONLY",code=code,before=saved,proposed=proposed,inserted=0,saved=saved,first=first,last=last)
+        elif code=="ALREADY_RECORDED" and self.capture_mode=="AUTO_CAPTURE_ENABLED" and saved is not None and inserted==0:
+            row.update(state="ALREADY RECORDED",code=code,before=before,proposed=proposed,inserted=0,saved=saved,endpoint=endpoint)
+        elif code in ("MANUAL_ANCHOR_REQUIRED","BLOCKED","CHANGED_PREVIEW","APPEND_BLOCKED","UNCONFIRMED"):
+            # On failures report only known preflight counts or leave unknown.
+            # Don't expose free-form reasons, errors, account IDs or secrets.
+            row.update(state="REVIEW REQUIRED",code=code,before=saved if code!="UNCONFIRMED" else None,
+                proposed=proposed if code!="UNCONFIRMED" else None)
+        else:self.invalid=True
+
+    def trigger_label(self):
+        if not self.github or self.run_id is None or self.attempt is None:return "Origin unverified"
+        if self.attempt!="1":return "Rerun; not a new scheduled-trigger observation"
+        if self.event=="schedule" and self.mode=="ensure_current":return "Native GitHub schedule (first attempt)"
+        if self.event=="workflow_dispatch":return "Dispatch; manual vs external cron unverified"
+        return "Origin unverified"
+
+    def markdown(self,result):
+        end=datetime.now(timezone.utc).isoformat(timespec="seconds")
+        def val(v):return "—" if v is None else str(v)
+        lines=["","## Step 55 · Virtual checkpoint capture receipt","",
+            f"- Run ID: **{val(self.run_id)}** · attempt **{val(self.attempt)}** · event **{self.event}**",
+            f"- Trigger evidence: **{self.trigger_label()}**",
+            f"- Runner mode: **{self.mode}** · checkpoint mode: **{self.capture_mode}**",
+            f"- Runner process result: **{'COMPLETED' if result==0 else 'REVIEW REQUIRED'}** (exit {0 if result==0 else 'nonzero'})",
+            f"- Actual runner UTC: {self.started.isoformat(timespec='seconds')} to {end}","",
+            "| Market | Capture result | Saved before | Proposed | New intervals | Saved at readback / observed |",
+            "| --- | --- | ---: | ---: | ---: | ---: |"]
+        for market in CAPTURE55_MARKETS:
+            q=self.markets.get(market)
+            if q is None:
+                state="DISABLED" if self.capture_mode=="DISABLED" else "NOT REACHED / NO RECEIPT"
+                lines.append(f"| {market} | {state} | — | — | — | — |")
+            elif self.invalid:
+                lines.append(f"| {market} | RECEIPT UNCONFIRMED | — | — | — | — |")
+            else:
+                state=q["state"] if q["code"] in ("RECORDED","COLLECTING","UP_TO_DATE","PREVIEW_ONLY","ALREADY_RECORDED") else f"{q['state']} ({q['code']})"
+                lines.append(f"| {market} | {state} | {val(q['before'])} | {val(q['proposed'])} | {val(q['inserted'])} | {val(q['saved'])} |")
+        lines.extend(["","### Exact capture evidence",""])
+        confirmed=[]
+        if not self.invalid:
+            for market in CAPTURE55_MARKETS:
+                q=self.markets.get(market)
+                if q is None:continue
+                if q["state"]=="APPEND CONFIRMED":
+                    confirmed.append(market)
+                    lines.append(f"- **{market}:** {q['inserted']} newly inserted original target(s), {q['first']} → {q['last']} (UTC, inclusive target range); verified saved endpoint {q['endpoint']}.")
+                elif q["state"]=="PREVIEW ONLY":
+                    lines.append(f"- **{market}:** proposed targets {q['first']} → {q['last']} (UTC); no append attempted.")
+        if not confirmed:
+            lines.append("- **No new checkpoint append confirmed in this invocation.**")
+        elif self.trigger_label()=="Native GitHub schedule (first attempt)":
+            lines.append("- Confirmed append on a native GitHub scheduled first attempt: "+", ".join(confirmed)+".")
+        else:
+            lines.append("- Confirmed append is runner evidence; this receipt does not establish an automatic external-cron trigger.")
+        if self.invalid:lines.append("- Receipt fields inconsistent; review original job logs. No new append proof inferred.")
+        if self.event=="workflow_dispatch":
+            lines.append("- To corroborate cron-job.org initiation, compare its successful dispatch receipt and timing with this GitHub run. A manual dispatch uses the same event.")
+        lines.extend(["","A green job, dry run, existing checkpoint, or no-op is not proof of a newly inserted checkpoint. "
+            "The summary reports only this invocation; it is not an independent Step 45 accounting audit or persistent scheduler history. "
+            "A missing summary may mean the Python step was never reached or summary publication failed. "
+            "Research only; no strategy ownership or order authority.",""])
+        return "\n".join(lines)
+
+    def publish(self,result):
+        if not self.summary_path:return
+        # The existing GitHub runner owns this per-step summary file. A
+        # summary failure must not retry a capture or change its exit status.
+        with Path(self.summary_path).open("a",encoding="utf-8") as f:
+            f.write(self.markdown(result))
+
+
+def capture55_observe(report,method,*args):
+    """Best-effort telemetry cannot alter the actual job/capture behavior."""
+    if report is None:return
+    try:getattr(report,method)(*args)
+    except Exception:
+        report.invalid=True
+        print("Step 55 receipt observation incomplete; existing job logic unchanged.")
+
+
 def main():
     p=argparse.ArgumentParser(description=__doc__)
     p.add_argument("--mode",choices=("dry_run","save","ensure_current"),default="dry_run")
     args=p.parse_args()
+    report=Capture55Receipt(args.mode)
+    def collector(desk,ref,creds,*,write):
+        return virtual44_sync(desk,ref,creds,write=write,report=report)
+    result=1
     try:
         desk=load_desk()
-        if args.mode=="ensure_current":return ensure_current(desk,archiver=archive_cohorts,virtual_sync=virtual44_sync)
-        return run(desk,args.mode,archiver=archive_cohorts,virtual_sync=virtual44_sync)
+        if args.mode=="ensure_current":
+            result=ensure_current(desk,archiver=archive_cohorts,virtual_sync=collector)
+        else:
+            result=run(desk,args.mode,archiver=archive_cohorts,virtual_sync=collector)
+        return result
     except Exception:
         print("Shadow job failed safely. Check paper credentials, source code and database setup; no broker orders submitted.")
         return 1
+    finally:
+        try:report.publish(result)
+        except Exception:
+            print("Step 55 job summary unavailable; use original run logs. No additional capture attempted.")
 
 if __name__=="__main__":
     raise SystemExit(main())
