@@ -323,6 +323,7 @@ def clear_desk():
     st.session_state.pop(RECOVERY71_STATE, None)
     st.session_state.pop(SAFETY72_STATE, None)
     st.session_state.pop(HANDOFF74_STATE, None)
+    st.session_state.pop(CLAIM76_STATE, None)
     st.session_state.pop(COMPAT67_STATE, None)
     st.session_state.pop(LIFE41_STATE, None)
     st.session_state.pop(REPLAY42_STATE, None)
@@ -15108,6 +15109,239 @@ def show_synthetic_claim75():
             "Markers are never converted into Step 70 order-style claims or actual reservations. No real quantity or strategy ownership is established.")
 
 
+# Phase 11 Step 76 — durable fixed synthetic claim registry.
+# One explicit account-scoped database suite; never an actual intent,
+# ownership quantity, reservation, release, or order submission route.
+CLAIM76_STATE="_alpaca_claim76"
+CLAIM76_VERSION="STEP76_DURABLE_SYNTHETIC_CLAIM_V1"
+CLAIM76_CHECKS=(('first', 'Append first fixed fictional marker', 'RECORDED'), ('repeat', 'Exact first event retry is idempotent', 'ALREADY_RECORDED'), ('first_head', 'Read current first marker', 'CONFIRMED_HEAD'), ('event_conflict', 'Changed digest under same event identity', 'EVENT_ID_CONFLICT'), ('stale_rev', 'Reject competing stale global revision', 'STALE_REGISTRY_HEAD'), ('stale_digest', 'Reject incorrect compare-and-append digest', 'STALE_REGISTRY_HEAD'), ('nonfixture', 'Reject nonfixture event at current registry head', 'FIXTURE_NOT_ALLOWED'), ('intent_unique', 'Database unique intent ID across distinct assets', 'INTENT_ID_ALREADY_USED'), ('review_unique', 'Database unique review ID across distinct assets', 'REVIEW_ID_ALREADY_USED'), ('target_unique', 'Database unique original target in same scope', 'TARGET_ALREADY_USED'), ('asset_unique', 'Database unique unresolved asset with distinct target', 'UNRESOLVED_ASSET'), ('first_still_head', 'Rejected inserts leave original head unchanged', 'CONFIRMED_HEAD'), ('second', 'Append second asset with same target label', 'RECORDED'), ('second_head', 'Read current second marker', 'CONFIRMED_HEAD'), ('first_historical', 'First marker is historical, not exact registry head', 'CONFIRMED_HISTORICAL'), ('historical_repeat', 'Historical exact retry creates no marker', 'ALREADY_RECORDED'), ('stale_second', 'Reject stale competing append after second marker', 'STALE_REGISTRY_HEAD'), ('third', 'Append distinct Macro BTC marker', 'RECORDED'), ('third_head', 'Read current third marker', 'CONFIRMED_HEAD'), ('second_historical', 'Second marker remains historical', 'CONFIRMED_HISTORICAL'), ('absent', 'Probe absent fictional event identity', 'NOT_RECORDED'), ('read_conflict', 'Probe current event with different digest', 'IDENTITY_CONFLICT'), ('repeat_latest', 'Exact latest event repeat remains idempotent', 'ALREADY_RECORDED'), ('final_head', 'Rejected and repeated requests leave third head unchanged', 'CONFIRMED_HEAD'))
+
+
+class Claim76Blocked(ValueError):
+    pass
+
+
+def claim76_expected_checks():
+    return [dict(check_id=i,result=r) for i,_,r in CLAIM76_CHECKS]
+
+
+def claim76_expected_events():
+    by={x["name"]:x["event"] for x in claim75_cases()}
+    return recovery60_copy([by[n] for n in (
+        "Flat entry: exact handoff and third read claim one fictional marker",
+        "Different asset may use same target label",
+        "Third distinct scope with independent identity")])
+
+
+def claim76_validate(raw,ref):
+    """Independent exact immutable history validation and Step75 full replay.
+    Never trust a stored marker count, an acknowledgement, or a stored quantity.
+    """
+    if (not isinstance(ref,str) or not JOURNAL_REF.fullmatch(ref) or not isinstance(raw,dict)
+        or set(raw)!={"account_ref","server_now","receipt","events"} or raw["account_ref"]!=ref):
+        raise Claim76Blocked("Invalid synthetic claim account scope")
+    now=utc_stamp(raw["server_now"]);receipt=raw["receipt"];events=raw["events"]
+    if now is None or not isinstance(events,list) or len(events)>3:
+        raise Claim76Blocked("Invalid synthetic claim history bound")
+    if receipt is None:
+        if events:raise Claim76Blocked("Claim markers exist without the immutable suite receipt")
+        return None
+    if (not isinstance(receipt,dict) or set(receipt)!={"version","recovery_recorded_at","recorded_at","checks","head_revision","head_digest"}
+        or receipt["version"]!=CLAIM76_VERSION or receipt["checks"]!=claim76_expected_checks()
+        or type(receipt["head_revision"]) is not int or receipt["head_revision"]!=3 or len(events)!=3):
+        raise Claim76Blocked("Synthetic claim receipt differs from fixed suite")
+    parent=utc_stamp(receipt["recovery_recorded_at"]);recorded=utc_stamp(receipt["recorded_at"])
+    if parent is None or recorded is None or not parent<=recorded<=now:
+        raise Claim76Blocked("Invalid synthetic claim receipt chronology")
+    expected=claim76_expected_events();rows=[];actual=[];last=parent
+    if receipt["head_digest"]!=expected[-1]["digest"]:
+        raise Claim76Blocked("Unexpected synthetic claim head digest")
+    for i,(row,e) in enumerate(zip(events,expected),1):
+        req=e["handoff"]["request"]
+        fields=dict(revision=i,event_id=e["id"],event_digest=e["digest"],fictional_account=req["account"],
+            sleeve=req["sleeve"],asset=req["asset"],action=req["action"],marker_id=req["intent_id"],
+            review_id=req["review_id"],target_id=req["target_id"])
+        if (not isinstance(row,dict) or set(row)!=set(fields)|{"event","captured_at"}
+            or type(row.get("revision")) is not int or any(row[k]!=v for k,v in fields.items())
+            or recovery60_digest(row["event"])!=recovery60_digest(e)):
+            raise Claim76Blocked("Stored fictional marker differs from exact Step 75 fixture")
+        stamp=utc_stamp(row["captured_at"])
+        if stamp is None or not last<=stamp<=recorded:raise Claim76Blocked("Invalid marker capture chronology")
+        last=stamp;actual.append(row["event"]);rows.append({**row,"captured_at":stamp})
+    store=dict(version=CLAIM75_VERSION,account="SIM-A01",revision=3,head=receipt["head_digest"],events=actual)
+    marks=claim75_rebuild(store)
+    if [(x["event_id"],x["intent_id"],x["sleeve"],x["asset"],x["action"],x["target_id"]) for x in marks]!=[
+        ("SIM-E20","SIM-I03","Swing","ETH/USD","ENTRY","SIM-T03"),
+        ("SIM-E21","SIM-I04","Swing","DIS","ENTRY","SIM-T03"),
+        ("SIM-E22","SIM-I05","Macro BTC","BTC/USD","ENTRY","SIM-T03")]:
+        raise Claim76Blocked("Reconstructed fictional markers differ from independent expectations")
+    heads=[claim75_readback(store,e) for e in actual]
+    if ([h["readback"] for h in heads]!=["CONFIRMED_HISTORICAL","CONFIRMED_HISTORICAL","CONFIRMED_HEAD"]
+        or heads[-1]["confirmed_marker"]!="SIM-I05" or heads[-1]["unresolved_count"]!=3
+        or any(h["current_owned"] is not None or h["actual_authority"]!="DISABLED"
+            or h["actual_intents"]!=0 or h["actual_orders"]!=0 for h in heads)):
+        raise Claim76Blocked("Independent restart proof did not match fixed expectations")
+    return dict(version=CLAIM76_VERSION,recovery_recorded_at=parent,recorded_at=recorded,checks=claim76_expected_checks(),
+        head_revision=3,head_digest=receipt["head_digest"],events=rows,
+        markers=[{**x,"readback":h["readback"],"state":"UNRESOLVED_FIXTURE","actual_authority":"DISABLED"} for x,h in zip(marks,heads)])
+
+
+class StrategyClaim76DB:
+    def __init__(self):
+        from strategy_shadow_core import Ledger
+        cfg=Ledger(journal_secret("SUPABASE_URL"),journal_secret("STRATEGY_SHADOW_SUPABASE_KEY") or journal_secret("SUPABASE_KEY"))
+        self.base=cfg.base+"rpc/";self.headers=cfg.headers
+
+    def _rpc(self,name,body):
+        if name not in ("strategy_claim76_read","strategy_claim76_rehearse"):raise ValueError("Unknown claim rehearsal RPC")
+        try:
+            url=self.base+name
+            req=Request(url,headers=self.headers,method="POST",data=json.dumps(body,allow_nan=False,separators=(",",":")).encode())
+            with build_opener(NoRedirect()).open(req,timeout=15) as response:
+                if response.geturl()!=url:raise ValueError("Unexpected synthetic claim RPC URL")
+                raw=response.read(MAX_RESPONSE_BYTES+1)
+            if len(raw)>MAX_RESPONSE_BYTES:raise ValueError("Oversized synthetic claim response")
+            value=json.loads(raw)
+            if not isinstance(value,dict):raise ValueError("Invalid synthetic claim RPC result")
+            return value
+        except Exception:raise RuntimeError("Synthetic claim result unavailable or unconfirmed. Refresh; no broker order sent.") from None
+
+    def read(self,ref):
+        if not isinstance(ref,str) or not JOURNAL_REF.fullmatch(ref):raise Claim76Blocked("Invalid account scope")
+        return claim76_validate(self._rpc("strategy_claim76_read",dict(p_account_ref=ref)),ref)
+
+    def rehearse(self,ref,recovery,revisions,finished):
+        now=datetime.now(timezone.utc)
+        if (not isinstance(ref,str) or not JOURNAL_REF.fullmatch(ref) or not baseline61_revisions(revisions)
+            or not isinstance(recovery,datetime) or recovery.tzinfo is None or not isinstance(finished,datetime)
+            or finished.tzinfo is None or not recovery<=finished<=now or now-finished>=timedelta(seconds=120)):
+            raise Claim76Blocked("Synthetic claim context expired or invalid")
+        c,g,s=revisions
+        r=self._rpc("strategy_claim76_rehearse",dict(p_account_ref=ref,p_recovery_recorded_at=recovery.isoformat(),
+            p_control_revision=c,p_gateway_revision=g,p_supervised_revision=s,p_read_finished=finished.isoformat()))
+        if set(r)!={"code"} or r["code"] not in ("RECORDED","ALREADY_RECORDED","BLOCKED_CONTROLS","RECOVERY_REQUIRED","EXPIRED","INCONSISTENT"):
+            raise RuntimeError("Synthetic claim rehearsal response unconfirmed")
+        return r["code"]
+
+
+def claim76_load(credentials,db=None):
+    """Explicit one shared Step72 current scan plus independent Step76 read.
+    Current actual evidence is a gate only; the fixed SQL fixtures never
+    receive actual holdings, source rows, research targets or quantities.
+    """
+    if not journal_access(credentials):raise Claim76Blocked("Unlock the desk first")
+    started=datetime.now(timezone.utc);binding=account_binding(credentials);flags_start=fill_audit_flags_off()
+    ref=read_paper("journal_identity",*credentials)
+    if not isinstance(ref,str) or not JOURNAL_REF.fullmatch(ref):raise Claim76Blocked("Invalid account scope")
+    h=safety72_load(credentials,review74=True);r=h["report"];ctx=h["review74"]
+    if h["binding"]!=binding or ctx["scope_fingerprint"]!=recovery60_digest({"ref":ref,"binding":binding}):
+        raise Claim76Blocked("Synthetic claim account binding changed")
+    db=db if db is not None else StrategyClaim76DB()
+    saved=db.read(ref);end_ref=read_paper("journal_identity",*credentials)
+    finished=datetime.now(timezone.utc)
+    if (end_ref!=ref or not journal_access(credentials) or account_binding(credentials)!=binding
+        or not risk_snapshot_fresh(started,finished,finished)):
+        raise Claim76Blocked("Claim account or review expired")
+    parent=r["history"][-1]["recorded"] if r["historical_count"]==3 and r["history"][-1]["verified"] else None
+    if saved is not None and saved["recovery_recorded_at"]!=parent:
+        raise Claim76Blocked("Saved claim rehearsal does not match independently verified Step 71 receipt")
+    revs=tuple(x["final_revision"] for x in r["controls"])
+    verified=bool(parent is not None and parent<=h["finished"] and r["account_status"]=="VERIFIED OBSERVATION"
+        and r["control_status"]=="STOPPED / CLEAR" and r["flags_off"] and flags_start and fill_audit_flags_off()
+        and baseline61_revisions(revs) and handoff73_hash(ctx["inventory_fingerprint"]) and handoff73_hash(ctx["receipt_fingerprint"]))
+    return dict(ref=ref,binding=binding,started=started,finished=finished,context_finished=h["finished"],recovery=parent,
+        inventory_fingerprint=ctx["inventory_fingerprint"] if verified else None,
+        receipt_fingerprint=ctx["receipt_fingerprint"] if verified else None,revisions=revs if verified else None,
+        saved=saved,ready=verified and saved is None)
+
+
+def claim76_confirm(preview,credentials,confirmed,db=None):
+    if (confirmed is not True or not isinstance(preview,dict) or preview.get("ready") is not True
+        or preview.get("saved") is not None or preview.get("binding")!=account_binding(credentials)
+        or not journal_access(credentials) or not fill_audit_flags_off()
+        or not risk_snapshot_fresh(preview.get("started"),preview.get("finished"),datetime.now(timezone.utc))):
+        raise Claim76Blocked("Load and explicitly confirm a fresh eligible synthetic claim review")
+    db=db if db is not None else StrategyClaim76DB()
+    fresh=claim76_load(credentials,db)
+    if (any(fresh[k]!=preview[k] for k in ("ref","binding","recovery","inventory_fingerprint","receipt_fingerprint","revisions"))
+        or fresh["inventory_fingerprint"] is None or not journal_access(credentials) or not fill_audit_flags_off()):
+        raise Claim76Blocked("Account evidence, parent receipt, controls or access changed. Reload; no rehearsal recorded.")
+    if fresh["saved"] is not None:return {**fresh,"ready":False,"capture_code":"ALREADY_RECORDED"}
+    if not fresh["ready"] or not risk_snapshot_fresh(fresh["started"],fresh["finished"],datetime.now(timezone.utc)):
+        raise Claim76Blocked("Synthetic claim review expired")
+    code=db.rehearse(fresh["ref"],fresh["recovery"],fresh["revisions"],fresh["context_finished"])
+    if code not in ("RECORDED","ALREADY_RECORDED"):
+        raise Claim76Blocked("Database blocked synthetic claim rehearsal: "+code+". Reload.")
+    # Acknowledgement is insufficient; exact independent full-history read.
+    # Do not retry if the response is lost (explicit reload only).
+    saved=db.read(fresh["ref"])
+    if (saved is None or saved["recovery_recorded_at"]!=fresh["recovery"]
+        or (code=="RECORDED" and saved["recorded_at"]<fresh["context_finished"])
+        or read_paper("journal_identity",*credentials)!=fresh["ref"] or not journal_access(credentials)
+        or account_binding(credentials)!=fresh["binding"]):
+        raise RuntimeError("Synthetic claim readback unconfirmed. Reload; do not assume success or retry blindly.")
+    return {**fresh,"saved":saved,"ready":False,"capture_code":code}
+
+
+def show_durable_claim76(credentials):
+    with st.expander("Step 76 · Durable atomic strategy claim registry (SYNTHETIC ONLY · NO ORDERS)",expanded=True):
+        st.caption("One fixed account-scoped transaction rehearsal. Real database uniqueness checks on invented markers; independent full-history readback replays Step 75. "
+            "No actual strategy intent, reservation, quantities or orders.")
+        if st.button("Load / refresh durable synthetic claim registry",key="claim76_load",use_container_width=True):
+            st.session_state.pop(CLAIM76_STATE,None)
+            try:
+                with st.spinner("Reading verified recovery receipt, stopped controls and synthetic claim registry…"):
+                    st.session_state[CLAIM76_STATE]=claim76_load(credentials)
+            except Exception:st.error("Synthetic claim review unavailable or inconsistent. Verify Step 76 SQL and Step 71 receipt. No write attempted.")
+        h=st.session_state.get(CLAIM76_STATE);now=datetime.now(timezone.utc)
+        if (not isinstance(h,dict) or h.get("binding")!=account_binding(credentials) or not journal_access(credentials)
+            or not risk_snapshot_fresh(h.get("started"),h.get("finished"),now)):
+            st.session_state.pop(CLAIM76_STATE,None);st.info("Load the synthetic claim review. No new records on refresh.");return
+        saved=h["saved"];ready=h["ready"] and fill_audit_flags_off()
+        a,b,c,d=st.columns(4)
+        card(a,"Durable synthetic claim registry","RECORDED" if saved else "READY TO REHEARSE" if ready else "NOT VERIFIED",
+            GREEN if saved or ready else AMBER,"Independent exact history replay" if saved else "Explicit one-time confirmation")
+        card(b,"Database claim checks",f"{len(CLAIM76_CHECKS)} / {len(CLAIM76_CHECKS)}" if saved else "—",
+            GREEN if saved else GRAY,"Immutable receipt independently verified" if saved else "No saved results inferred")
+        card(c,"Unresolved fictional markers","3" if saved else "—",BLUE if saved else GRAY,
+            "One exact registry head · two historical receipts" if saved else "No saved markers inferred")
+        card(d,"Actual strategy execution","DISABLED",RED,"No actual intent, quantity or orders")
+        if h.get("capture_code") in ("RECORDED","ALREADY_RECORDED"):
+            st.success("Fixed synthetic claim suite independently read back. No actual intent, action or reservation changed.")
+        st.caption(f"Latest read {history27_display_time(h['started'],True)} – {history27_display_time(h['finished'],True)} · five-minute expiry.")
+        if saved:
+            st.caption(f"Permanent rehearsal receipt recorded {history27_display_time(saved['recorded_at'],True)}. Historical proof only.")
+            st.markdown("**Reconstructed immutable registry · three unresolved fictional markers**")
+            analytics_table([{"Revision":i,"Event":x["event_id"],"Marker":x["intent_id"],"Review":x["review_id"],
+                "Target":x["target_id"],"Sleeve":x["sleeve"],"Asset":x["asset"],"Action":x["action"],"Exact event readback":x["readback"],
+                "Marker state":x["state"],"Hypothetical entry":"BLOCK_UNRESOLVED_MARKER","Hypothetical exit":"BLOCK_UNRESOLVED_MARKER",
+                "Actual authority":"DISABLED"} for i,x in enumerate(saved["markers"],1)])
+            st.info("All three invented markers remain unresolved. The earlier two are historical event readbacks, not current registry heads; no marker is released or converted to an order.")
+        analytics_table([{"Database check":name,"Expected":expected,"Saved result":saved["checks"][i]["result"] if saved else "—"}
+            for i,(_,name,expected) in enumerate(CLAIM76_CHECKS)])
+        if saved:
+            st.markdown("**Exact immutable event identities**")
+            analytics_table([{"Revision":x["revision"],"Event ID":x["event_id"],"Marker ID":x["marker_id"],"Event digest":x["event_digest"],
+                "Original target":x["target_id"],"Recorded (LA)":history27_display_time(x["captured_at"],True)} for x in saved["events"]])
+        elif ready:
+            st.warning("Permanent bounded suite. DEV and PROD may share the paper account and database; run once only.")
+            suffix=hashlib.sha256((h["ref"]+h["finished"].isoformat()+h["inventory_fingerprint"]).encode()).hexdigest()
+            yes=st.checkbox("I confirm recording the fixed SYNTHETIC claim rehearsal only.",key="claim76_confirm_"+suffix)
+            if st.button("Record confirmed synthetic claim rehearsal (no orders)",key="claim76_record",use_container_width=True,disabled=not yes):
+                try:
+                    with st.spinner("Rechecking exact context, recording fixed claim checks and independently replaying…"):
+                        st.session_state[CLAIM76_STATE]=claim76_confirm(h,credentials,yes)
+                except Claim76Blocked as exc:
+                    st.session_state.pop(CLAIM76_STATE,None);st.warning(str(exc));return
+                except Exception:
+                    st.session_state.pop(CLAIM76_STATE,None);st.error("Claim rehearsal outcome unconfirmed. Reload to independently read it; do not blindly retry.");return
+                else:st.rerun()
+        else:st.info("A fresh verified Step 72 account observation, exact Step 71 receipt and stopped controls are required.")
+        st.info("This fixed rehearsal has no release, scheduling, actual reservation, ownership, quantity or broker submission path. All actual paper holdings remain unassigned.")
+        st.caption("One fixed transaction exercises compare-and-append and real uniqueness constraints; the wrapper locks and rechecks stopped controls and the immutable Step 71 receipt. "
+            "Independent post-commit readback replays the full fixed Step 75 proof. External broker reads are non-atomic. No general-purpose claim engine or concurrent broker transaction is tested.")
+
+
 # Phase 11 Step 41 — deterministic, synthetic-only position lifecycle.
 LIFE41_STATE="_alpaca_lifecycle_rehearsal"
 LIFE41_VERSION="STEP41_SYNTHETIC_LIFECYCLE_V1"
@@ -17753,6 +17987,7 @@ def show_snapshot(snapshot, credentials=None):
         show_preclaim_handoff73()
         show_actual_research_handoff74(credentials)
         show_synthetic_claim75()
+        show_durable_claim76(credentials)
         show_strategy_scanner(credentials)
         show_strategy_backtest(credentials)
         show_adaptive_research(credentials)
@@ -17924,6 +18159,7 @@ def main():
         st.session_state.pop(RECOVERY71_STATE, None)
         st.session_state.pop(SAFETY72_STATE, None)
         st.session_state.pop(HANDOFF74_STATE, None)
+        st.session_state.pop(CLAIM76_STATE, None)
         st.session_state.pop(COMPAT67_STATE, None)
         st.session_state.pop(LIFE41_STATE, None)
         st.session_state.pop(REPLAY42_STATE, None)
