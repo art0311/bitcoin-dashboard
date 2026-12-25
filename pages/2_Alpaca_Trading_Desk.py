@@ -19954,6 +19954,532 @@ def show_durable_dispatch89(credentials):
             "No broker submission, client order ID, actual authorization, automatic retry, inventory movement, capacity restoration or scheduler route.")
 
 
+# Phase 11 Step 90 — fictional submission response and recovery foundation.
+# Closed in-memory fixtures. No broker request, order payload, persisted
+# Step89 data, actual client ID, reservation change, authority or retry.
+SUBMIT90_VERSION="STEP90_SYNTHETIC_SUBMISSION_RECOVERY_V1"
+SUBMIT90_AGE=5
+SUBMIT90_LIMIT=12
+SUBMIT90_TERMINAL=("FILLED","CANCELED","REJECTED","EXPIRED")
+SUBMIT90_STATUSES=("OPEN","PARTIAL",*SUBMIT90_TERMINAL)
+SUBMIT90_REPLIES=("ACK_ACCEPTED","ACK_REJECTED","TIMEOUT","CONNECTION_UNCERTAIN","NOT_SENT_ASSERTED")
+
+
+class Submit90Blocked(ValueError):
+    pass
+
+
+def submit90_need(ok,code):
+    if not ok:raise Submit90Blocked(code)
+
+
+def submit90_parents(canonical):
+    """Reconstruct the exact fixed Step89 markers through Step88. Prefix and
+    full-head selections are independent original-tick alternatives, not the
+    current live registration of a previous marker or a durable row read."""
+    f=dispatch89_fixture(canonical);out={}
+    for h,s in f["histories"].items():
+        for n,e in enumerate(s["events"],1):
+            state={**dispatch88_empty(canonical,h),"revision":n,"head":e["digest"],"events":recovery60_copy(s["events"][:n])}
+            markers,reads=dispatch88_rebuild(canonical,state)
+            submit90_need(len(markers)==n and len(reads)==2*n,"INVALID_ORIGINAL_MARKER_HISTORY")
+            k=f"SIM-P{len(out)+1:02}"
+            out[k]=handoff73_seal(dict(version=SUBMIT90_VERSION,alternative=k,parent_history=h,
+                parent_registry=state,marker_id=e["marker_id"],marker_digest=e["digest"],reservation_id=e["reservation_id"]))
+    return out
+
+
+def submit90_basis(canonical,parents,key):
+    submit90_need(isinstance(key,str) and key in parents,"PARENT_MANIFEST_MISMATCH")
+    p=parents[key];s=p["parent_registry"]
+    submit90_need(p["version"]==SUBMIT90_VERSION and p["alternative"]==key and p["parent_history"]==s["history"]
+        and p["digest"]==recovery60_digest({k:v for k,v in p.items() if k!="digest"}),"PARENT_MANIFEST_MISMATCH")
+    markers,reads=dispatch88_rebuild(canonical,s)
+    marker=s["events"][-1]
+    submit90_need(markers and marker["marker_id"]==p["marker_id"] and marker["digest"]==p["marker_digest"]
+        and marker["reservation_id"]==p["reservation_id"],"ORIGINAL_MARKER_MISMATCH")
+    parent,context=dispatch88_basis(canonical,s["history"]);r,projection=dispatch88_reservation(parent,p["reservation_id"])
+    return p,marker,r,projection,reads|{context["read_id"],context["ledger"]["read_id"],"SIM-Q81"}
+
+
+def submit90_empty(canonical,parents,key):
+    p,_,r,_,_=submit90_basis(canonical,parents,key)
+    return dict(version=SUBMIT90_VERSION,alternative=key,parent_digest=p["digest"],account=r["account"],revision=0,
+        head=recovery60_digest(dict(version=SUBMIT90_VERSION,parent_digest=p["digest"],alternative=key)),events=[])
+
+
+def submit90_reseal(row,**changes):
+    return handoff73_seal({**{k:recovery60_copy(v) for k,v in row.items() if k!="digest"},**changes})
+
+
+def submit90_event(store,kind,payload,tick,*,event_id=None):
+    return handoff73_seal(dict(version=SUBMIT90_VERSION,alternative=store["alternative"],parent_digest=store["parent_digest"],
+        event_id=event_id or f"SIM-E{len(store['events'])+1:02}",expected_revision=store["revision"],expected_head=store["head"],
+        kind=kind,tick=tick,payload=recovery60_copy(payload)))
+
+
+def submit90_start(canonical,parents,store,*,correlation="SIM-C01",tick=None):
+    p,m,r,projection,_=submit90_basis(canonical,parents,store["alternative"]);tick=m["commit_tick"] if tick is None else tick
+    payload=dict(account=r["account"],sleeve=r["sleeve"],asset=r["asset"],side=r["side"],reservation_id=r["reservation_id"],
+        reservation_digest=r["digest"],projection_digest=recovery60_digest(projection),marker_id=m["marker_id"],marker_digest=m["digest"],
+        correlation_id=correlation,marker_proof=dispatch88_proof(p["parent_registry"],"SIM-Q30",tick))
+    return submit90_event(store,"ATTEMPT",payload,tick)
+
+
+def submit90_binding(start):
+    return dict(start_id=start["event_id"],start_digest=start["digest"],correlation_id=start["payload"]["correlation_id"])
+
+
+def submit90_provider_row(start,status="OPEN",provider="SIM-B01",revision=1,**changes):
+    p=start["payload"]
+    return {**{k:p[k] for k in ("account","sleeve","asset","side","reservation_id","reservation_digest","projection_digest","marker_id","marker_digest","correlation_id")},
+        "provider_id":provider,"provider_revision":revision,"status":status,**changes}
+
+
+def submit90_reply(store,start,outcome,provider=None,*,tick=None,**changes):
+    tick=store["events"][-1]["tick"]+1 if tick is None else tick
+    return submit90_event(store,"RESPONSE",{**submit90_binding(start),"outcome":outcome,"provider_hint":provider,**changes},tick)
+
+
+def submit90_observation(store,start,rows,*,read_id=None,tick=None,lookup="FOUND",complete=True,identity_complete=True,**changes):
+    tick=store["events"][-1]["tick"]+1 if tick is None else tick
+    read=read_id or f"SIM-Q{40+store['revision']:02}"
+    p=start["payload"]
+    payload={**submit90_binding(start),**{k:p[k] for k in ("account","sleeve","asset","side","reservation_id","reservation_digest","marker_id","marker_digest")},
+        "read_id":read,"read_tick":tick,"lookup":lookup,"complete":complete,"identity_complete":identity_complete,
+        "rows":recovery60_copy(list(rows)),**changes}
+    return submit90_event(store,"OBSERVATION",payload,tick)
+
+
+def submit90_shape(event):
+    submit90_need(isinstance(event,dict) and set(event)=={"version","alternative","parent_digest","event_id","expected_revision",
+        "expected_head","kind","tick","payload","digest"} and event["version"]==SUBMIT90_VERSION
+        and correlation66_token(event["alternative"],"P") and correlation66_token(event["event_id"],"E")
+        and type(event["expected_revision"]) is int and 0<=event["expected_revision"]<=SUBMIT90_LIMIT
+        and all(handoff73_hash(event[k]) for k in ("parent_digest","expected_head","digest"))
+        and event["kind"] in ("ATTEMPT","RESPONSE","OBSERVATION") and handoff73_tick(event["tick"])
+        and isinstance(event["payload"],dict),"INVALID_EVENT")
+    submit90_need(event["digest"]==recovery60_digest({k:v for k,v in event.items() if k!="digest"}),"EVENT_DIGEST_MISMATCH")
+
+
+def submit90_assess(o,start,state):
+    """Reconcile invented exact-correlation lookup rows. Empty lookup, ACK,
+    incompleteness or terminal label are NOT proof of no execution, fills,
+    zero holdings, or release. Conflicting identities permanently quarantine."""
+    def result(code,row=None,conflict=False):return dict(code=code,row=row,conflict=conflict)
+    if state["tainted"]:return result("STICKY_CONFLICT",conflict=True)
+    if not o["complete"] or not o["identity_complete"]:return result("SOURCE_INCOMPLETE")
+    if o["lookup"]=="UNAVAILABLE":
+        return result("SOURCE_UNAVAILABLE") if not o["rows"] else result("INCONSISTENT_LOOKUP",conflict=True)
+    if o["lookup"]=="NOT_FOUND":
+        return result("NO_MATCH_UNCERTAIN") if not o["rows"] else result("INCONSISTENT_LOOKUP",conflict=True)
+    if not o["rows"]:return result("EMPTY_FOUND_UNCERTAIN")
+    expected=submit90_provider_row(start);rows={}
+    for row in o["rows"]:
+        if (not isinstance(row,dict) or set(row)!=set(expected) or not correlation66_token(row["provider_id"],"B")
+            or type(row["provider_revision"]) is not int or not 1<=row["provider_revision"]<=100
+            or row["status"] not in SUBMIT90_STATUSES):return result("INVALID_PROVIDER_EVIDENCE",conflict=True)
+        if any(recovery60_digest(row[k])!=recovery60_digest(expected[k]) for k in expected if k not in ("provider_id","provider_revision","status")):
+            return result("PROVIDER_SCOPE_OR_IDENTITY_CONFLICT",conflict=True)
+        bid=row["provider_id"]
+        if bid in rows and recovery60_digest(rows[bid])!=recovery60_digest(row):
+            return result("CONFLICTING_PROVIDER_DELIVERY",conflict=True)
+        rows[bid]=row
+    if len(rows)!=1:return result("MULTIPLE_PROVIDER_IDENTITIES",conflict=True)
+    row=next(iter(rows.values()));old=state["known"]
+    hint=state["response"]["payload"]["provider_hint"] if state["response"] else None
+    if (hint is not None and hint!=row["provider_id"]) or (old is not None and old["provider_id"]!=row["provider_id"]):
+        return result("PROVIDER_ID_CONFLICT",conflict=True)
+    if state["response"] and state["response"]["payload"]["outcome"]=="ACK_REJECTED" and row["status"]!="REJECTED":
+        return result("ACK_REJECTION_CONFLICT",conflict=True)
+    if old is not None:
+        if row["provider_revision"]<old["provider_revision"]:return result("PROVIDER_REVISION_REGRESSED",conflict=True)
+        if row["provider_revision"]==old["provider_revision"] and recovery60_digest(row)!=recovery60_digest(old):
+            return result("PROVIDER_REVISION_CONFLICT",conflict=True)
+        if (old["status"] in SUBMIT90_TERMINAL and row["status"]!=old["status"]) or (old["status"]=="PARTIAL" and row["status"]=="OPEN"):
+            return result("PROVIDER_STATUS_REGRESSED",conflict=True)
+    return result("EXACT_PROVIDER_LABEL",row)
+
+
+def submit90_apply(canonical,parents,store,e,state,used_reads):
+    submit90_shape(e);p,m,r,projection,parent_reads=submit90_basis(canonical,parents,store["alternative"])
+    submit90_need(e["alternative"]==store["alternative"] and e["parent_digest"]==p["digest"],"PARENT_MANIFEST_MISMATCH")
+    submit90_need(e["expected_revision"]==store["revision"] and e["expected_head"]==store["head"],"STALE_RECOVERY_HEAD")
+    submit90_need(not store["events"] or e["tick"]>store["events"][-1]["tick"],"EVENT_CLOCK_MISMATCH")
+    q=e["payload"];start=state["start"]
+    if e["kind"]=="ATTEMPT":
+        submit90_need(start is None,"ATTEMPT_ALREADY_CONSUMED")
+        expected=submit90_start(canonical,parents,store,tick=e["tick"])["payload"]
+        submit90_need(set(q)==set(expected) and correlation66_token(q["correlation_id"],"C"),"INVALID_ATTEMPT")
+        submit90_need(all(recovery60_digest(q[k])==recovery60_digest(expected[k]) for k in expected if k not in ("correlation_id","marker_proof")),"ORIGINAL_MARKER_OR_RESERVATION_CHANGED")
+        proof=q["marker_proof"]
+        submit90_need(isinstance(proof,dict) and proof.get("tick")==e["tick"] and proof.get("read_id") not in parent_reads|used_reads,"MARKER_READ_NOT_INDEPENDENT")
+        result=dispatch88_readback(canonical,p["parent_registry"],proof,m,e["tick"])
+        submit90_need(result["readback"]=="CONFIRMED_HEAD" and result["confirmed_marker"]==m["marker_id"],"ORIGINAL_MARKER_NOT_CURRENT")
+        state["start"]=recovery60_copy(e);used_reads.add(proof["read_id"]);return
+    submit90_need(start is not None,"ATTEMPT_REQUIRED")
+    bound=submit90_binding(start)
+    submit90_need(all(q.get(k)==v for k,v in bound.items()),"ATTEMPT_IDENTITY_MISMATCH")
+    if e["kind"]=="RESPONSE":
+        submit90_need(state["response"] is None and state["latest"] is None,"RESPONSE_ALREADY_RECORDED_OR_LATE")
+        submit90_need(set(q)==set(bound)|{"outcome","provider_hint"} and q["outcome"] in SUBMIT90_REPLIES,"INVALID_RESPONSE")
+        hint=q["provider_hint"]
+        submit90_need(hint is None or correlation66_token(hint,"B"),"INVALID_PROVIDER_HINT")
+        submit90_need((q["outcome"]=="ACK_ACCEPTED" and hint is not None) or q["outcome"]=="ACK_REJECTED"
+            or (q["outcome"] not in ("ACK_ACCEPTED","ACK_REJECTED") and hint is None),"INVALID_PROVIDER_HINT")
+        state["response"]=recovery60_copy(e);return
+    expected_keys=set(bound)|{"account","sleeve","asset","side","reservation_id","reservation_digest","marker_id","marker_digest",
+        "read_id","read_tick","lookup","complete","identity_complete","rows"}
+    submit90_need(set(q)==expected_keys and q["lookup"] in ("FOUND","NOT_FOUND","UNAVAILABLE")
+        and type(q["complete"]) is bool and type(q["identity_complete"]) is bool
+        and isinstance(q["rows"],list) and len(q["rows"])<=8
+        and correlation66_token(q["read_id"],"Q") and handoff73_tick(q["read_tick"]),"INVALID_OBSERVATION")
+    submit90_need(all(q[k]==start["payload"][k] for k in ("account","sleeve","asset","side","reservation_id","reservation_digest","marker_id","marker_digest")),"OBSERVATION_SCOPE_MISMATCH")
+    submit90_need(q["read_id"] not in used_reads|parent_reads,"READ_NOT_INDEPENDENT")
+    submit90_need(store["events"][-1]["tick"]<q["read_tick"]<=e["tick"] and e["tick"]-q["read_tick"]<=SUBMIT90_AGE,"OBSERVATION_NOT_FRESH")
+    a=submit90_assess(q,start,state);prev=state["latest"];row=a["row"]
+    exact_pair=bool(row is not None and prev is not None and prev["assessment"]["row"] is not None
+        and recovery60_digest(prev["assessment"]["row"])==recovery60_digest(row)
+        and 0<q["read_tick"]-prev["read_tick"]<=SUBMIT90_AGE and e["tick"]-prev["read_tick"]<=SUBMIT90_AGE)
+    if a["conflict"]:state["tainted"]=True
+    if row is not None:state["known"]=recovery60_copy(row)
+    state["latest"]=dict(event_id=e["event_id"],read_id=q["read_id"],read_tick=q["read_tick"],assessment=a,pair=exact_pair,pair_tick=prev["read_tick"] if exact_pair else None)
+    used_reads.add(q["read_id"])
+
+
+def submit90_rebuild(canonical,parents,store):
+    submit90_need(isinstance(store,dict) and set(store)=={"version","alternative","parent_digest","account","revision","head","events"}
+        and store["version"]==SUBMIT90_VERSION and type(store["revision"]) is int and isinstance(store["events"],list)
+        and 0<=store["revision"]==len(store["events"])<=SUBMIT90_LIMIT and handoff73_hash(store["head"]),"INVALID_HISTORY")
+    base=submit90_empty(canonical,parents,store["alternative"])
+    submit90_need(all(store[k]==base[k] for k in ("version","alternative","parent_digest","account")),"PARENT_MANIFEST_MISMATCH")
+    state=dict(start=None,response=None,known=None,latest=None,tainted=False)
+    reads=set();ids=set();prior=base
+    for e in store["events"]:
+        submit90_shape(e);submit90_need(e["event_id"] not in ids,"EVENT_ID_CONFLICT")
+        submit90_apply(canonical,parents,prior,e,state,reads);ids.add(e["event_id"])
+        prior={**prior,"revision":prior["revision"]+1,"head":e["digest"],"events":[*prior["events"],e]}
+    submit90_need(recovery60_digest(prior)==recovery60_digest(store),"INVALID_HISTORY")
+    return state,reads
+
+
+def submit90_append(canonical,parents,store,e,clock):
+    try:state,reads=submit90_rebuild(canonical,parents,store)
+    except (ValueError,TypeError,KeyError,IndexError,AttributeError,DecimalException,OverflowError):return "INVALID_HISTORY",store
+    try:
+        submit90_shape(e)
+        submit90_need(e["alternative"]==store["alternative"] and e["parent_digest"]==store["parent_digest"],"PARENT_MANIFEST_MISMATCH")
+        for old in store["events"]:
+            if old["event_id"]==e["event_id"]:return ("ALREADY_RECORDED" if recovery60_digest(old)==recovery60_digest(e) else "EVENT_ID_CONFLICT"),store
+        submit90_need(handoff73_tick(clock) and e["tick"]==clock and (not store["events"] or clock>store["events"][-1]["tick"]),"EVENT_CLOCK_MISMATCH")
+        submit90_need(store["revision"]<SUBMIT90_LIMIT,"HISTORY_LIMIT")
+        submit90_apply(canonical,parents,store,e,state,reads)
+        return "RECORDED",{**recovery60_copy(store),"revision":store["revision"]+1,"head":e["digest"],
+            "events":[*recovery60_copy(store["events"]),recovery60_copy(e)]}
+    except Submit90Blocked as exc:return str(exc),store
+    except (ValueError,TypeError,KeyError,IndexError,AttributeError,DecimalException,OverflowError):return "INVALID_EVIDENCE",store
+
+
+def submit90_projection(state,clock):
+    """Only the current pair of exact independent lookup observations can
+    confirm a fictional provider status label. No fill/fee proof or release."""
+    response=state["response"]["payload"]["outcome"] if state["response"] else None
+    latest=state["latest"];reason="NO_SOURCE_OBSERVATION";provider=None;status=None
+    if state["tainted"]:
+        phase="CONFLICT_QUARANTINED";reason=latest["assessment"]["code"]
+    elif latest is None:
+        phase="ATTEMPT_MARKED_UNKNOWN" if response is None else "ACK_REVIEW_PENDING" if response in ("ACK_ACCEPTED","ACK_REJECTED") else "SUBMISSION_UNCERTAIN"
+    else:
+        assessment=latest["assessment"];row=assessment["row"];reason=assessment["code"]
+        if not 0<=clock-latest["read_tick"]<=SUBMIT90_AGE or (latest["pair"] and not 0<=clock-latest["pair_tick"]<=SUBMIT90_AGE):phase="EVIDENCE_EXPIRED";reason="READ_EXPIRED"
+        elif row is None:phase="SUBMISSION_UNCERTAIN"
+        elif not latest["pair"]:phase="EXACT_OBSERVATION_ONLY"
+        else:
+            phase="TERMINAL_LABEL_REVIEW_ONLY" if row["status"] in SUBMIT90_TERMINAL else "NONTERMINAL_LABEL_REVIEW_ONLY"
+            provider=row["provider_id"];status=row["status"];reason="TWO_EXACT_INDEPENDENT_READS"
+    return dict(phase=phase,reason=reason,provider=provider,status=status,response=response,
+        attempt="CONSUMED_FIXTURE",terminal_fill_proof="NOT_ESTABLISHED",hold="RETAINED_FIXTURE",retry="DISABLED",authority="DISABLED")
+
+
+def submit90_proof(store,read_id,tick):
+    return dict(version=SUBMIT90_VERSION,alternative=store["alternative"],parent_digest=store["parent_digest"],
+        revision=store["revision"],head=store["head"],read_id=read_id,tick=tick,complete=True)
+
+
+def submit90_readback(canonical,parents,store,proof,e,clock):
+    def out(code,revision=None,projection=None):
+        return dict(readback=code,revision=revision,projection=projection,hold="RETAINED_FIXTURE",retry="DISABLED",
+            authority="DISABLED",actual_orders=0,actual_dispatches=0,actual_releases=0,actual_claims=0,actual_reservations=0)
+    if store is None or proof is None:return out("READBACK_UNAVAILABLE")
+    try:
+        state,reads=submit90_rebuild(canonical,parents,store);submit90_shape(e)
+        p,m,r,proposal,parent_reads=submit90_basis(canonical,parents,store["alternative"])
+        expected=submit90_proof(store,proof["read_id"],proof["tick"])
+        candidate_read=e["payload"].get("read_id")
+        candidate_marker_read=e["payload"].get("marker_proof",{})
+        if isinstance(candidate_marker_read,dict):candidate_marker_read=candidate_marker_read.get("read_id")
+        submit90_need(recovery60_digest(expected)==recovery60_digest(proof) and correlation66_token(proof["read_id"],"Q")
+            and proof["read_id"] not in reads|parent_reads|{candidate_read,candidate_marker_read}
+            and handoff73_tick(proof["tick"]) and handoff73_tick(clock)
+            and max(e["tick"],store["events"][-1]["tick"] if store["events"] else m["commit_tick"])<=proof["tick"]<=clock
+            and clock-proof["tick"]<=SUBMIT90_AGE and e["alternative"]==store["alternative"] and e["parent_digest"]==p["digest"],"INVALID_READBACK")
+        found=next((x for x in store["events"] if x["event_id"]==e["event_id"]),None)
+        if found is None:return out("NOT_CONFIRMED",store["revision"])
+        if recovery60_digest(found)!=recovery60_digest(e):return out("EVENT_ID_CONFLICT",store["revision"])
+        if found["digest"]!=store["head"]:return out("CONFIRMED_HISTORICAL",store["revision"])
+        return out("CONFIRMED_HEAD",store["revision"],submit90_projection(state,clock))
+    except (ValueError,TypeError,KeyError,IndexError,AttributeError,DecimalException,OverflowError):return out("INVALID_HISTORY")
+
+
+def submit90_attempt(canonical,parents,store,event,clock,*,fault="NORMAL",restart="NORMAL",later=None):
+    """Marker/observation append fault only, not a transport simulation call.
+    The invented RESPONSE event is separate from a lost append acknowledgement."""
+    submit90_need(fault in ("NORMAL","LOST_BEFORE","LOST_AFTER") and restart in ("NORMAL","UNAVAILABLE","CORRUPT",
+        "TRUNCATED","REUSED_READ","WRONG_HEAD","INCOMPLETE","EXPIRED_EVIDENCE","PAIR_EXPIRED","STALE_PROOF","ADVANCE"),"INVALID_FAULT")
+    code,proposed=submit90_append(canonical,parents,store,event,clock);committed=proposed
+    if code=="RECORDED" and fault!="NORMAL":
+        code="ACK_LOST"
+        if fault=="LOST_BEFORE":committed=store
+    new=1 if committed is not store else 0;read_clock=clock
+    if restart=="ADVANCE":
+        submit90_need(later is not None,"MISSING_LATER_FIXTURE")
+        second,advanced=submit90_append(canonical,parents,committed,later,later["tick"])
+        submit90_need(second=="RECORDED","INVALID_LATER_FIXTURE")
+        committed=advanced;read_clock=later["tick"]
+    if restart in ("EXPIRED_EVIDENCE","STALE_PROOF"):read_clock=clock+SUBMIT90_AGE+1
+    elif restart=="PAIR_EXPIRED":read_clock=clock+SUBMIT90_AGE
+    rebuilt=recovery60_copy(committed);proof=submit90_proof(committed,"SIM-Q99",read_clock)
+    if restart=="UNAVAILABLE":rebuilt=None;proof=None
+    elif restart=="CORRUPT" and rebuilt["events"]:rebuilt["events"][-1]["payload"]["corrupt"]=True
+    elif restart=="TRUNCATED" and rebuilt["events"]:rebuilt["events"].pop()
+    elif restart=="REUSED_READ":proof["read_id"]=event["payload"].get("read_id","SIM-Q30")
+    elif restart=="WRONG_HEAD":proof["head"]="f"*64
+    elif restart=="INCOMPLETE":proof["complete"]=False
+    elif restart=="STALE_PROOF":proof["tick"]=clock
+    read=submit90_readback(canonical,parents,rebuilt,proof,event,read_clock)
+    return dict(code=code,new_events=new,stored=committed,**read)
+
+
+def submit90_cases(canonical,parents):
+    """Expected outputs are literal, independent of the recovery evaluator.
+    Each scenario starts from a separately constructed fixture prefix."""
+    cases=[]
+    def extend(store,e):
+        return {**recovery60_copy(store),"revision":store["revision"]+1,"head":e["digest"],"events":[*recovery60_copy(store["events"]),recovery60_copy(e)]}
+    def add(name,s,e,code="RECORDED",*,readback="CONFIRMED_HEAD",new=1,phase=None,reason=None,provider=None,status=None,clock=None,**opts):
+        rev=None if readback in ("INVALID_HISTORY","READBACK_UNAVAILABLE") else s["revision"]+new+(1 if opts.get("restart")=="ADVANCE" else 0)
+        cases.append(dict(name=name,store=s,event=e,clock=e["tick"] if clock is None else clock,options=opts,
+            expected=dict(code=code,new_events=new,readback=readback,revision=rev,phase=phase,reason=reason,provider=provider,status=status)))
+    def blocked(label,s,e,code,*,readback="NOT_CONFIRMED",**kw):
+        add(label,s,e,code,readback=readback,new=0,**kw)
+    def fresh(key="SIM-P01"):
+        empty=submit90_empty(canonical,parents,key);start=submit90_start(canonical,parents,empty)
+        return empty,start,extend(empty,start)
+    def attempt_case(label,key):
+        a,b,_=fresh(key);add(label,a,b,phase="ATTEMPT_MARKED_UNKNOWN",reason="NO_SOURCE_OBSERVATION")
+    empty,start,s1=fresh();add("Exact original flat entry marker consumed before invented response",empty,start,phase="ATTEMPT_MARKED_UNKNOWN",reason="NO_SOURCE_OBSERVATION")
+    attempt_case("Exact owned named-lot ETH exit marker consumed; original lots retained","SIM-P03")
+    attempt_case("Distinct equity exit exact full-head marker consumed","SIM-P04")
+    attempt_case("Different original registry alternative remains isolated","SIM-P09")
+    # Second marker of H01 is separate from first prefix, never treated as
+    # the first marker still being the current head.
+    attempt_case("Exact second independent reservation marker at original tick","SIM-P02")
+    timeout=submit90_reply(s1,start,"TIMEOUT");st=extend(s1,timeout)
+    ack=submit90_reply(s1,start,"ACK_ACCEPTED","SIM-B01");sa=extend(s1,ack)
+    reject=submit90_reply(s1,start,"ACK_REJECTED","SIM-B01");sr=extend(s1,reject)
+    add("Accepted acknowledgement alone is not independently proven submission",s1,ack,phase="ACK_REVIEW_PENDING",reason="NO_SOURCE_OBSERVATION")
+    add("Rejected acknowledgement alone never releases a hold",s1,reject,phase="ACK_REVIEW_PENDING",reason="NO_SOURCE_OBSERVATION")
+    add("Timeout leaves possible submission quarantined",s1,timeout,phase="SUBMISSION_UNCERTAIN",reason="NO_SOURCE_OBSERVATION")
+    for label,outcome in (("Connection uncertainty keeps original hold","CONNECTION_UNCERTAIN"),("Asserted no-send is not automatic retry permission","NOT_SENT_ASSERTED")):
+        add(label,s1,submit90_reply(s1,start,outcome),phase="SUBMISSION_UNCERTAIN",reason="NO_SOURCE_OBSERVATION")
+    row=submit90_provider_row(start)
+    one=submit90_observation(st,start,[row]);so=extend(st,one)
+    two=submit90_observation(so,start,[row]);s2=extend(so,two)
+    add("First exact lookup after timeout is only an observation",st,one,phase="EXACT_OBSERVATION_ONLY",reason="EXACT_PROVIDER_LABEL")
+    add("Second exact independent lookup correlates the nonterminal label",so,two,phase="NONTERMINAL_LABEL_REVIEW_ONLY",reason="TWO_EXACT_INDEPENDENT_READS",provider="SIM-B01",status="OPEN")
+    first_no_ack=submit90_observation(s1,start,[row]);without_ack=extend(s1,first_no_ack)
+    add("Crash before response record: exact lookup requires separate recheck",s1,first_no_ack,phase="EXACT_OBSERVATION_ONLY",reason="EXACT_PROVIDER_LABEL")
+    add("Independent second lookup can correlate despite missing response",without_ack,submit90_observation(without_ack,start,[row]),
+        phase="NONTERMINAL_LABEL_REVIEW_ONLY",reason="TWO_EXACT_INDEPENDENT_READS",provider="SIM-B01",status="OPEN")
+    for status in SUBMIT90_STATUSES:
+        base=sr if status=="REJECTED" else sa
+        rr=submit90_provider_row(start,status)
+        ob=submit90_observation(base,start,[rr]);past=extend(base,ob)
+        add(f"Two exact {status} labels; no fill or release proof",past,submit90_observation(past,start,[rr]),
+            phase="TERMINAL_LABEL_REVIEW_ONLY" if status in SUBMIT90_TERMINAL else "NONTERMINAL_LABEL_REVIEW_ONLY",
+            reason="TWO_EXACT_INDEPENDENT_READS",provider="SIM-B01",status=status)
+    for label,lookup,complete,identity,rows,reason in (
+        ("Complete empty lookup after timeout does not prove no submission","NOT_FOUND",True,True,[],"NO_MATCH_UNCERTAIN"),
+        ("Unavailable lookup does not prove no submission","UNAVAILABLE",True,True,[],"SOURCE_UNAVAILABLE"),
+        ("Returned source incomplete despite matching row","FOUND",False,True,[row],"SOURCE_INCOMPLETE"),
+        ("Identity lookup incomplete despite matching row","FOUND",True,False,[row],"SOURCE_INCOMPLETE"),
+        ("Empty FOUND response remains uncertain","FOUND",True,True,[],"EMPTY_FOUND_UNCERTAIN"),
+        ("Acknowledged response but subsequently no matching identity","NOT_FOUND",True,True,[],"NO_MATCH_UNCERTAIN")):
+        base=sa if label.startswith("Acknowledged") else st
+        add(label,base,submit90_observation(base,start,rows,lookup=lookup,complete=complete,identity_complete=identity),
+            phase="SUBMISSION_UNCERTAIN",reason=reason)
+    missing=submit90_observation(s2,start,[],lookup="NOT_FOUND");sm=extend(s2,missing)
+    add("Later empty lookup withholds earlier exact correlation",s2,missing,phase="SUBMISSION_UNCERTAIN",reason="NO_MATCH_UNCERTAIN")
+    reobs=submit90_observation(sm,start,[row]);sm1=extend(sm,reobs)
+    add("After missing evidence a fresh first read does not revive prior pair",sm,reobs,phase="EXACT_OBSERVATION_ONLY",reason="EXACT_PROVIDER_LABEL")
+    add("After missing evidence a fresh exact pair restores label review only",sm1,submit90_observation(sm1,start,[row]),
+        phase="NONTERMINAL_LABEL_REVIEW_ONLY",reason="TWO_EXACT_INDEPENDENT_READS",provider="SIM-B01",status="OPEN")
+    add("Identical duplicate deliveries count once, not as two reads",st,submit90_observation(st,start,[row,row]),phase="EXACT_OBSERVATION_ONLY",reason="EXACT_PROVIDER_LABEL")
+    add("Independent duplicate deliveries may confirm exact same provider label",so,submit90_observation(so,start,[row,row]),
+        phase="NONTERMINAL_LABEL_REVIEW_ONLY",reason="TWO_EXACT_INDEPENDENT_READS",provider="SIM-B01",status="OPEN")
+    partial=submit90_provider_row(start,"PARTIAL",revision=2);partial_obs=submit90_observation(s2,start,[partial]);sp=extend(s2,partial_obs)
+    add("Legitimate OPEN to PARTIAL change requires new recheck",s2,partial_obs,phase="EXACT_OBSERVATION_ONLY",reason="EXACT_PROVIDER_LABEL")
+    add("Independent PARTIAL recheck confirms label only",sp,submit90_observation(sp,start,[partial]),phase="NONTERMINAL_LABEL_REVIEW_ONLY",
+        reason="TWO_EXACT_INDEPENDENT_READS",provider="SIM-B01",status="PARTIAL")
+    filled=submit90_provider_row(start,"FILLED",revision=3);full=submit90_observation(sp,start,[filled]);sf=extend(sp,full)
+    add("Terminal status change is not terminal fill proof",sp,full,phase="EXACT_OBSERVATION_ONLY",reason="EXACT_PROVIDER_LABEL")
+    add("Exact terminal label recheck still retains all holds",sf,submit90_observation(sf,start,[filled]),phase="TERMINAL_LABEL_REVIEW_ONLY",
+        reason="TWO_EXACT_INDEPENDENT_READS",provider="SIM-B01",status="FILLED")
+    def conflict(label,base,rows,reason,**kw):
+        e=submit90_observation(base,start,rows,**kw);add(label,base,e,phase="CONFLICT_QUARANTINED",reason=reason);return extend(base,e)
+    bad=conflict("Two distinct provider identities under one correlation",st,[row,{**row,"provider_id":"SIM-B02"}],"MULTIPLE_PROVIDER_IDENTITIES")
+    add("Later good evidence cannot erase previous identity conflict",bad,submit90_observation(bad,start,[row]),phase="CONFLICT_QUARANTINED",reason="STICKY_CONFLICT")
+    conflict("Conflicting delivery under same provider identity",st,[row,{**row,"status":"PARTIAL"}],"CONFLICTING_PROVIDER_DELIVERY")
+    conflict("Ack provider hint disagrees with later exact correlation",sa,[{**row,"provider_id":"SIM-B02"}],"PROVIDER_ID_CONFLICT")
+    conflict("Later different provider identity after exact lookup",s2,[{**row,"provider_id":"SIM-B02"}],"PROVIDER_ID_CONFLICT")
+    conflict("Explicit rejection acknowledgement conflicts with observed OPEN label",sr,[row],"ACK_REJECTION_CONFLICT")
+    conflict("Same provider revision with changed facts is contradictory",s2,[{**row,"status":"PARTIAL"}],"PROVIDER_REVISION_CONFLICT")
+    conflict("Provider revision regresses",sp,[row],"PROVIDER_REVISION_REGRESSED")
+    conflict("PARTIAL to OPEN regression at higher revision",sp,[{**row,"provider_revision":3}],"PROVIDER_STATUS_REGRESSED")
+    conflict("FILLED then CANCELED is contradictory even with newer revision",sf,[submit90_provider_row(start,"CANCELED",revision=4)],"PROVIDER_STATUS_REGRESSED")
+    conflict("Terminal label then nonterminal status contradicts evidence",sf,[submit90_provider_row(start,"OPEN",revision=4)],"PROVIDER_STATUS_REGRESSED")
+    for label,k,v in (("Different original account","account","SIM-A02"),("Different asset","asset","DIS"),
+      ("Reversed side","side","EXIT"),("Different sleeve","sleeve","Macro BTC"),("Wrong correlation identity","correlation_id","SIM-C02"),
+      ("Wrong marker digest","marker_digest","f"*64),("Wrong marker identity","marker_id","SIM-D99"),
+      ("Wrong reservation digest","reservation_digest","f"*64),("Wrong projection digest","projection_digest","f"*64),
+      ("Wrong reservation identity","reservation_id","SIM-Z99")):
+        conflict(label+" in returned row",st,[{**row,k:v}],"PROVIDER_SCOPE_OR_IDENTITY_CONFLICT")
+    conflict("Nonfictional provider identity is invalid",st,[{**row,"provider_id":"NOT-SYNTHETIC"}],"INVALID_PROVIDER_EVIDENCE")
+    conflict("Boolean provider revision is invalid",st,[{**row,"provider_revision":True}],"INVALID_PROVIDER_EVIDENCE")
+    conflict("Unknown provider status is invalid",st,[{**row,"status":"UNKNOWN"}],"INVALID_PROVIDER_EVIDENCE")
+    conflict("Lookup claims NOT_FOUND but returns a row",st,[row],"INCONSISTENT_LOOKUP",lookup="NOT_FOUND")
+    # Explicit duplicate, stale-CAS, event scope, and independent read gates.
+    add("Exact original attempt repeated idempotently; no new attempt",s1,start,"ALREADY_RECORDED",new=0,phase="ATTEMPT_MARKED_UNKNOWN",reason="NO_SOURCE_OBSERVATION")
+    add("Exact attempt replay after later response is historical only",st,start,"ALREADY_RECORDED",new=0,readback="CONFIRMED_HISTORICAL",clock=timeout["tick"])
+    blocked("Changed event under original event identity",s1,submit90_reseal(start,payload={**start["payload"],"correlation_id":"SIM-C02"}),
+        "EVENT_ID_CONFLICT",readback="EVENT_ID_CONFLICT")
+    duplicate=submit90_start(canonical,parents,s1,correlation="SIM-C02",tick=start["tick"]+1)
+    blocked("New identity cannot consume the same marker again",s1,duplicate,"ATTEMPT_ALREADY_CONSUMED")
+    blocked("New attempt after unknown transport response still blocked",st,submit90_start(canonical,parents,st,tick=timeout["tick"]+1),"ATTEMPT_ALREADY_CONSUMED")
+    blocked("Response cannot occur before consumed attempt",empty,submit90_event(empty,"RESPONSE",ack["payload"],ack["tick"]),"ATTEMPT_REQUIRED")
+    blocked("Source observation cannot occur before attempt",empty,submit90_event(empty,"OBSERVATION",one["payload"],one["tick"]),"ATTEMPT_REQUIRED")
+    blocked("Second transport response cannot create another attempt",st,submit90_reply(st,start,"ACK_ACCEPTED","SIM-B01"),"RESPONSE_ALREADY_RECORDED_OR_LATE")
+    blocked("Late acknowledgement after source observation cannot change basis",without_ack,submit90_reply(without_ack,start,"ACK_ACCEPTED","SIM-B01"),"RESPONSE_ALREADY_RECORDED_OR_LATE")
+    blocked("Accepted acknowledgement lacks fictional provider hint",s1,submit90_reply(s1,start,"ACK_ACCEPTED"),"INVALID_PROVIDER_HINT")
+    blocked("Timeout cannot pretend it has accepted provider hint",s1,submit90_reply(s1,start,"TIMEOUT","SIM-B01"),"INVALID_PROVIDER_HINT")
+    blocked("Response binds wrong attempt digest",s1,submit90_reply(s1,start,"TIMEOUT",start_digest="f"*64),"ATTEMPT_IDENTITY_MISMATCH")
+    blocked("Observation binds wrong correlation ID",st,submit90_observation(st,start,[row],correlation_id="SIM-C02"),"ATTEMPT_IDENTITY_MISMATCH")
+    blocked("Observation envelope wrong asset",st,submit90_observation(st,start,[row],asset="DIS"),"OBSERVATION_SCOPE_MISMATCH")
+    blocked("Observation incomplete flag must be boolean",st,submit90_observation(st,start,[row],complete=1),"INVALID_OBSERVATION")
+    blocked("Observation reuses first exact source read ID",so,submit90_observation(so,start,[row],read_id=one["payload"]["read_id"]),"READ_NOT_INDEPENDENT")
+    blocked("Observation reuses parent pre-dispatch read identity",st,submit90_observation(st,start,[row],read_id="SIM-Q12"),"READ_NOT_INDEPENDENT")
+    blocked("Observation reuses original marker confirmation read ID",st,submit90_observation(st,start,[row],read_id="SIM-Q30"),"READ_NOT_INDEPENDENT")
+    blocked("Observation read tick precedes last event",so,submit90_observation(so,start,[row],read_tick=one["tick"]),"OBSERVATION_NOT_FRESH")
+    blocked("Competing stale recovery revision",so,submit90_reseal(two,expected_revision=1),"STALE_RECOVERY_HEAD")
+    blocked("Competing incorrect recovery head",so,submit90_reseal(two,expected_head="f"*64),"STALE_RECOVERY_HEAD")
+    blocked("Attempt wrong parent digest",empty,submit90_reseal(start,parent_digest="f"*64),"PARENT_MANIFEST_MISMATCH",readback="INVALID_HISTORY")
+    blocked("Changed original reservation projection in attempt",empty,submit90_reseal(start,payload={**start["payload"],"projection_digest":"f"*64}),"ORIGINAL_MARKER_OR_RESERVATION_CHANGED")
+    blocked("Expired original marker cannot consume a fresh attempt",empty,submit90_start(canonical,parents,empty,tick=start["tick"]+6),"ORIGINAL_MARKER_NOT_CURRENT")
+    blocked("Original marker proof from reused pre-dispatch read",empty,submit90_reseal(start,payload={**start["payload"],"marker_proof":{**start["payload"]["marker_proof"],"read_id":"SIM-Q12"}}),"MARKER_READ_NOT_INDEPENDENT")
+    blocked("Original marker proof wrong registry head",empty,submit90_reseal(start,payload={**start["payload"],"marker_proof":{**start["payload"]["marker_proof"],"head":"f"*64}}),"ORIGINAL_MARKER_NOT_CURRENT")
+    blocked("Attempt event changed without sealing",empty,{**start,"tick":start["tick"]+1},"EVENT_DIGEST_MISMATCH",readback="INVALID_HISTORY")
+    blocked("Wrong append clock",empty,start,"EVENT_CLOCK_MISMATCH",clock=start["tick"]+1)
+    blocked("Corrupt prior history blocks further evidence",{**so,"head":"f"*64},two,"INVALID_HISTORY",readback="INVALID_HISTORY")
+    add("Identical latest observation replay is idempotent and not a new read",s2,two,"ALREADY_RECORDED",new=0,
+        phase="NONTERMINAL_LABEL_REVIEW_ONLY",reason="TWO_EXACT_INDEPENDENT_READS",provider="SIM-B01",status="OPEN")
+    add("Evidence pair separated beyond original freshness requires fresh observation",so,submit90_observation(so,start,[row],tick=one["tick"]+6),
+        phase="EXACT_OBSERVATION_ONLY",reason="EXACT_PROVIDER_LABEL")
+    # Lost append ACK cases differ from fictional transport timeout.
+    add("Lost append acknowledgement before attempt commit",empty,start,"ACK_LOST",new=0,readback="NOT_CONFIRMED",fault="LOST_BEFORE")
+    add("Lost append acknowledgement after attempt commit",empty,start,"ACK_LOST",phase="ATTEMPT_MARKED_UNKNOWN",reason="NO_SOURCE_OBSERVATION",fault="LOST_AFTER")
+    add("Lost append acknowledgement after exact second lookup",so,two,"ACK_LOST",phase="NONTERMINAL_LABEL_REVIEW_ONLY",reason="TWO_EXACT_INDEPENDENT_READS",
+        provider="SIM-B01",status="OPEN",fault="LOST_AFTER")
+    add("Lost append before second lookup commit cannot expose old evidence",so,two,"ACK_LOST",new=0,readback="NOT_CONFIRMED",fault="LOST_BEFORE")
+    add("Acknowledged append but restart unavailable",so,two,readback="READBACK_UNAVAILABLE",restart="UNAVAILABLE")
+    add("Lost append acknowledgement and restart unavailable",so,two,"ACK_LOST",readback="READBACK_UNAVAILABLE",fault="LOST_AFTER",restart="UNAVAILABLE")
+    for label,kind in (("Corrupted serialized restart","CORRUPT"),("Truncated restart history","TRUNCATED"),("Restart reuses observation identity","REUSED_READ"),
+        ("Restart returns wrong head","WRONG_HEAD"),("Restart proof incomplete","INCOMPLETE"),("Restart proof stale despite exact data","STALE_PROOF")):
+        add(label,so,two,readback="INVALID_HISTORY",restart=kind)
+    add("Fresh restart after source evidence expires withholds provider label",so,two,phase="EVIDENCE_EXPIRED",reason="READ_EXPIRED",restart="EXPIRED_EVIDENCE")
+    add("Older lookup expires while latest lookup is still fresh",so,two,phase="EVIDENCE_EXPIRED",reason="READ_EXPIRED",restart="PAIR_EXPIRED")
+    fullparent,start2,_=fresh("SIM-P02")
+    blocked("Historical first marker cannot consume the second marker's current head",fullparent,
+        submit90_reseal(start2,payload={**start2["payload"],"marker_id":start["payload"]["marker_id"],"marker_digest":start["payload"]["marker_digest"]}),
+        "ORIGINAL_MARKER_OR_RESERVATION_CHANGED")
+    blocked("Independent alternative cannot append another alternative's event",fullparent,start,"PARENT_MANIFEST_MISMATCH",readback="INVALID_HISTORY")
+    add("Later observation advances head; historical receipt is not present review",so,two,readback="CONFIRMED_HISTORICAL",restart="ADVANCE",later=missing)
+    return cases
+
+
+def submit90_run():
+    with localcontext() as precision:
+        precision.prec=60
+        canonical=dispatch88_canonical();parents=submit90_parents(canonical);rows=[]
+        for c in submit90_cases(canonical,parents):
+            r=submit90_attempt(canonical,parents,c["store"],c["event"],c["clock"],**c["options"]);p=r["projection"]
+            actual={k:r[k] for k in ("code","new_events","readback","revision")}
+            actual.update({k:p[k] if p else None for k in ("phase","reason","provider","status")})
+            ok=actual==c["expected"] and r["authority"]==r["retry"]=="DISABLED" and r["hold"]=="RETAINED_FIXTURE"
+            ok=ok and all(r[k]==0 for k in ("actual_orders","actual_dispatches","actual_releases","actual_claims","actual_reservations"))
+            if p:ok=ok and p["attempt"]=="CONSUMED_FIXTURE" and p["terminal_fill_proof"]=="NOT_ESTABLISHED" and p["hold"]=="RETAINED_FIXTURE"
+            rows.append({**c,"actual":r,"summary":actual,"passed":ok})
+        return rows
+
+
+def show_synthetic_submission90():
+    with st.expander("Step 90 · Synthetic submission outcome and recovery foundation (SYNTHETIC ONLY · NO ORDERS)",expanded=True):
+        st.caption("Fixed independent original Step 89 marker prefixes reconstructed through Step 88. One fictional attempt consumption, separate invented "
+            "transport acknowledgement and two exact independent lookup observations. No actual submission, stored Step 89 row, release or database write.")
+        try:rows=submit90_run()
+        except Exception:st.error("Synthetic submission recovery evidence unavailable. No outcome or dispatch inferred.");return
+        passed=sum(x["passed"] for x in rows);confirmed=sum(x["summary"]["provider"] is not None for x in rows);a,b,c,d=st.columns(4)
+        card(a,"Submission recovery checks",f"{passed} / {len(rows)}",GREEN if passed==len(rows) else RED,"Independent expected outcomes")
+        card(b,"Correlated fictional labels",str(confirmed),BLUE,"Two exact current source observations")
+        card(c,"Current correlation withheld",str(len(rows)-confirmed),GRAY,"Unknown, incomplete, conflicting or historical")
+        card(d,"Actual strategy execution","DISABLED",RED,"No actual submission, retry or release")
+        if passed==len(rows):st.success("All fixed fictional submission, duplicate prevention, uncertain outcome and restart checks match expectations.")
+        else:st.error("One or more fictional recovery outcomes differ from expectations. No actual authority.")
+        analytics_table([{"Scenario":x["name"],"Append response":x["summary"]["code"],"New events (fixture truth)":x["summary"]["new_events"],
+            "Restart readback":x["summary"]["readback"],"Read revision":x["summary"]["revision"],"Fictional phase":x["summary"]["phase"],
+            "Current provider label":x["summary"]["status"],"Test":"PASS" if x["passed"] else "FAIL"} for x in rows])
+        name=st.selectbox("Inspect synthetic submission recovery evidence",[x["name"] for x in rows],key="submit90_case")
+        case=next(x for x in rows if x["name"]==name);e=case["event"];r=case["actual"];p=r["projection"]
+        st.markdown("**Original fictional attempt and separate evidence events**")
+        history=case["store"]["events"];start=next((x for x in history+[e] if x["kind"]=="ATTEMPT"),None)
+        if start:
+            q=start["payload"]
+            analytics_table([{"Alternative":start["alternative"],"Marker":q.get("marker_id"),"Reservation":q.get("reservation_id"),
+                "Sleeve":q.get("sleeve"),"Asset":q.get("asset"),"Action":q.get("side"),"Fictional correlation":q.get("correlation_id"),
+                "Original marker digest":q.get("marker_digest"),"Reservation digest":q.get("reservation_digest"),"Projection digest":q.get("projection_digest")}])
+        analytics_table([{"Role":label,"Event":v["event_id"],"Kind":v["kind"],"Tick":v["tick"],"Invented response":v["payload"].get("outcome"),
+            "Read identity":v["payload"].get("read_id"),"Lookup":v["payload"].get("lookup"),"Complete":v["payload"].get("complete"),
+            "Returned rows":len(v["payload"]["rows"]) if "rows" in v["payload"] else None,"Digest":v["digest"]}
+            for label,v in [("PRIOR",x) for x in history]+[("ATTEMPTED EVENT",e)]])
+        st.caption(f"Invented append tick {case['clock']} · append acknowledgement fault {case['options'].get('fault','NORMAL')} · restart {case['options'].get('restart','NORMAL')}. The transport response is separate.")
+        observed=[{"Event":v["event_id"],"Read identity":v["payload"].get("read_id"),"Fictional provider":q.get("provider_id"),
+            "Correlation":q.get("correlation_id"),"Asset":q.get("asset"),"Status label":q.get("status"),"Provider revision":q.get("provider_revision"),
+            "Raw reservation digest":q.get("reservation_digest")} for v in history+[e] if v["kind"]=="OBSERVATION"
+            for q in v["payload"].get("rows",[]) if isinstance(q,dict)]
+        if observed:
+            st.markdown("**Invented returned source labels · not confirmed orders or fills**")
+            analytics_table(observed)
+        st.markdown("**Independent restart · review only**")
+        analytics_table([{"Append":r["code"],"Readback":r["readback"],"Revision":r["revision"],"Fictional phase":p["phase"] if p else None,
+            "Assessment":p["reason"] if p else None,"Current fictional provider":p["provider"] if p else None,
+            "Current status label":p["status"] if p else None,"Terminal fill proof":"NOT ESTABLISHED","Original hold":r["hold"],
+            "Retry":r["retry"],"Actual authority":r["authority"]}])
+        if p and p["provider"]:
+            st.info("Two exact independent fictional reads correlate a provider status label. Even a terminal label is not fill, fee, ownership or release proof. No retry or order exists.")
+        else:st.warning("Current correlation withheld. Unknown or historical evidence cannot authorize another attempt or restore original reserved capacity.")
+        st.caption("The prefix alternatives never combine Step 89 histories. Fictional IDs and provider labels are only fixture assertions; the serialized append is not real transaction isolation. "
+            "No actual broker call, client order ID, order payload, durable row, claim, quantity, fee reconciliation, release or scheduler route.")
+
+
 # Phase 11 Step 41 — deterministic, synthetic-only position lifecycle.
 LIFE41_STATE="_alpaca_lifecycle_rehearsal"
 LIFE41_VERSION="STEP41_SYNTHETIC_LIFECYCLE_V1"
@@ -22613,6 +23139,7 @@ def show_snapshot(snapshot, credentials=None):
         show_reservation_safety87(credentials)
         show_synthetic_dispatch_boundary88()
         show_durable_dispatch89(credentials)
+        show_synthetic_submission90()
         show_strategy_scanner(credentials)
         show_strategy_backtest(credentials)
         show_adaptive_research(credentials)
