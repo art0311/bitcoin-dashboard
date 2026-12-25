@@ -1,4 +1,4 @@
-"""Phase 11 Steps 6–59 — paper trading desk with optional manual paper LIMIT orders.
+"""Phase 11 Steps 6–60 — paper trading desk with optional manual paper LIMIT orders.
 
 GET-only by default; separately gated POST routes to the fixed PAPER origin.
 No live orders, cancellations or automated submissions. Step 16 explicitly saves
@@ -41,6 +41,7 @@ Step 53 compares individual original model direction on the same audited Step52 
 Step 54 consolidates existing executive evidence milestones and external receipt review without new reads or writes.
 Step 58 isolates current unassigned paper inventory from independently audited saved virtual lots without new reads or writes.
 Step 59 rehearses independent synthetic ownership reconciliation, with no real inventory assignment, new reads or writes.
+Step 60 rehearses append-once ownership checkpoint recovery and independent readback using a simulated store only.
 Snapshots are session-local. Except for explicit virtual checkpoint writes, the Step 43 review is read-only. Keep the app private and use a separate desk passphrase.
 """
 from __future__ import annotations
@@ -9994,7 +9995,7 @@ def exec40_tone(state):
 
 def show_executive_overview(credentials):
     st.subheader("Executive Trading Desk")
-    st.caption("Steps 40 / 48 / 54 / 58 / 59 · Paper account, research and audited virtual portfolios · no strategy order route")
+    st.caption("Steps 40 / 48 / 54 / 58 / 59 / 60 · Paper account, research and audited virtual portfolios · no strategy order route")
     if st.button("Refresh executive overview",use_container_width=True,key="exec40_refresh"):
         st.session_state.pop(EXEC40_STATE,None)
         try:
@@ -10047,6 +10048,7 @@ def show_executive_overview(credentials):
     show_evidence_roadmap54(r)
     show_inventory_isolation58(r)
     show_inventory_boundary59()
+    show_ownership_recovery60()
     st.markdown("**Operator follow-up**")
     follow=[]
     if r["account"]!="VERIFIED":follow.append("Account / reconciliation: inspect Steps 14, 17, 20–24 and 29.")
@@ -10524,6 +10526,288 @@ def show_inventory_boundary59():
         else:st.caption("Unresolved evidence: no reconciled quantity or receipt count admitted.")
         st.info("Actual strategy ownership is not implemented. Even a successful hypothetical exit review cannot authorize a broker order. "
             "No existing BTC or other paper holdings are assigned by this rehearsal.")
+
+
+# Phase 11 Step 60 — simulated append-once ownership checkpoint recovery.
+# An in-memory specification/rehearsal only; no persistent store, real account,
+# credentials, order dispatch, time, or IO takes part.
+RECOVERY60_VERSION="STEP60_SYNTHETIC_CHECKPOINT_RECOVERY_V1"
+RECOVERY60_GENESIS="0"*64
+RECOVERY60_LIMIT=24
+
+
+class Recovery60Blocked(ValueError):
+    pass
+
+
+def recovery60_copy(x):
+    return json.loads(json.dumps(x,sort_keys=True,allow_nan=False))
+
+
+def recovery60_digest(x):
+    return hashlib.sha256(json.dumps(x,sort_keys=True,separators=(",",":"),allow_nan=False).encode()).hexdigest()
+
+
+def recovery60_case(case):
+    """Admit complete Step59 evidence; identical receipt deliveries hash once."""
+    if not isinstance(case,dict) or set(case)!={"version","sleeve","asset","baseline","observed","complete","pending","intents","receipts"}:
+        raise Recovery60Blocked("EVIDENCE_BLOCKED")
+    try:r=boundary59_reconcile(case)
+    except (ValueError,TypeError,KeyError,DecimalException):raise Recovery60Blocked("EVIDENCE_BLOCKED") from None
+    if r["state"]=="UNKNOWN" or r["reason"]!="EXACT_QUANTITY_MATCH":
+        raise Recovery60Blocked("EVIDENCE_BLOCKED")
+    clean=recovery60_copy(case)
+    seen=set();unique=[]
+    for receipt in clean["receipts"]:
+        if receipt["id"] not in seen:
+            seen.add(receipt["id"]);unique.append(receipt)
+    clean["receipts"]=unique
+    # All prior material must survive normalization and still reconcile.
+    check=boundary59_reconcile(clean)
+    if any(check[k]!=r[k] for k in ("state","owned","unassigned","applied","exit_review")):
+        raise Recovery60Blocked("EVIDENCE_BLOCKED")
+    return clean
+
+
+def recovery60_extends(previous,current):
+    if previous is None:
+        if current["intents"] or current["receipts"]:raise Recovery60Blocked("BASELINE_REQUIRED")
+        return
+    if any(current[k]!=previous[k] for k in ("version","sleeve","asset","baseline")):
+        raise Recovery60Blocked("SCOPE_OR_BASELINE_CHANGED")
+    for k in ("intents","receipts"):
+        if current[k][:len(previous[k])]!=previous[k]:raise Recovery60Blocked("EVIDENCE_PREFIX_CHANGED")
+    if all(len(current[k])==len(previous[k]) for k in ("intents","receipts")):
+        raise Recovery60Blocked("NO_NEW_EVIDENCE")
+
+
+def recovery60_empty():
+    return dict(version=RECOVERY60_VERSION,revision=0,head=RECOVERY60_GENESIS,records=[])
+
+
+def recovery60_payload(proposal):
+    if (not isinstance(proposal,dict) or set(proposal)!={"id","expected_revision","expected_head","case","digest"}
+        or not isinstance(proposal["id"],str) or not re.fullmatch(r"SIM-C[0-9]{2}",proposal["id"])
+        or type(proposal["expected_revision"]) is not int or not 0<=proposal["expected_revision"]<=RECOVERY60_LIMIT
+        or not isinstance(proposal["expected_head"],str) or not re.fullmatch(r"[0-9a-f]{64}",proposal["expected_head"])):
+        raise Recovery60Blocked("INVALID_PROPOSAL")
+    payload={k:proposal[k] for k in ("id","expected_revision","expected_head","case")}
+    if not isinstance(proposal["digest"],str) or recovery60_digest(payload)!=proposal["digest"]:
+        raise Recovery60Blocked("INVALID_PROPOSAL_DIGEST")
+    if recovery60_case(payload["case"])!=payload["case"]:
+        raise Recovery60Blocked("NONCANONICAL_EVIDENCE")
+    return payload
+
+
+def recovery60_validate(store):
+    """Verify every immutable link AND the separately stored simulated head."""
+    if (not isinstance(store,dict) or set(store)!={"version","revision","head","records"}
+        or store["version"]!=RECOVERY60_VERSION or type(store["revision"]) is not int
+        or not isinstance(store["records"],list) or not 0<=store["revision"]<=RECOVERY60_LIMIT
+        or store["revision"]!=len(store["records"])):
+        raise Recovery60Blocked("INVALID_HISTORY")
+    head=RECOVERY60_GENESIS;last=None;ids=set()
+    for n,row in enumerate(store["records"]):
+        payload=recovery60_payload(row)
+        if payload["id"] in ids or payload["expected_revision"]!=n or payload["expected_head"]!=head:
+            raise Recovery60Blocked("INVALID_HISTORY")
+        recovery60_extends(last,payload["case"])
+        ids.add(payload["id"]);head=row["digest"];last=payload["case"]
+    if store["head"]!=head:raise Recovery60Blocked("INVALID_HISTORY")
+    return store
+
+
+def recovery60_proposal(store,checkpoint_id,case):
+    """Create one immutable request, never regenerate it automatically."""
+    # Keep malformed/unknown cases in the rehearsal request so the admission
+    # stage can explicitly reject them. Canonicalize only valid evidence.
+    recovery60_validate(store)
+    try:clean=recovery60_case(case)
+    except Recovery60Blocked:clean=recovery60_copy(case)
+    p=dict(id=checkpoint_id,expected_revision=store["revision"],expected_head=store["head"],case=clean)
+    return {**p,"digest":recovery60_digest(p)}
+
+
+def recovery60_append(store,proposal):
+    """Simulate a single atomic compare-and-append; rejected requests do not mutate."""
+    try:recovery60_validate(store)
+    except (Recovery60Blocked,ValueError,TypeError,KeyError,DecimalException):return "INVALID_HISTORY",store
+    try:p=recovery60_payload(proposal)
+    except Recovery60Blocked as exc:return str(exc),store
+    except (ValueError,TypeError,KeyError,DecimalException):return "INVALID_PROPOSAL",store
+    for existing in store["records"]:
+        if existing["id"]==p["id"]:
+            return ("ALREADY_RECORDED" if existing==proposal else "IDENTITY_CONFLICT"),store
+    if any(existing["case"]==p["case"] for existing in store["records"]):
+        return "EVIDENCE_ALREADY_RECORDED",store
+    if p["expected_revision"]!=store["revision"] or p["expected_head"]!=store["head"]:
+        return "STALE_HEAD",store
+    if store["revision"]>=RECOVERY60_LIMIT:return "CAPACITY_REACHED",store
+    try:recovery60_extends(store["records"][-1]["case"] if store["records"] else None,p["case"])
+    except Recovery60Blocked as exc:return str(exc),store
+    updated=dict(version=RECOVERY60_VERSION,revision=store["revision"]+1,head=proposal["digest"],
+        records=[*recovery60_copy(store["records"]),recovery60_copy(proposal)])
+    recovery60_validate(updated)
+    return "RECORDED",updated
+
+
+def recovery60_readback(store,proposal):
+    """Require an independent, exact-identity read after simulated restart.
+
+    A matching historical checkpoint is proof only of that fictional commit,
+    not sufficient evidence to reuse its old quantity as the current head.
+    """
+    def result(code,revision=None,r=None):
+        return dict(readback=code,read_revision=revision,state=r["state"] if r else None,
+            owned=dec_text(r["owned"]) if r else None,unassigned=dec_text(r["unassigned"]) if r else None,
+            exit_review=r["exit_review"] if r else None,actual_sell_authority="DISABLED")
+    if store is None:return result("READBACK_UNAVAILABLE")
+    try:recovery60_validate(store)
+    except (Recovery60Blocked,ValueError,TypeError,KeyError,DecimalException):return result("INVALID_HISTORY")
+    revision=store["revision"]
+    try:p=recovery60_payload(proposal)
+    except (Recovery60Blocked,ValueError,TypeError,KeyError,DecimalException):return result("INVALID_PROPOSAL",revision)
+    for row in store["records"]:
+        if row["id"]==p["id"]:
+            if row!=proposal:return result("IDENTITY_CONFLICT",revision)
+            if row["digest"]!=store["head"]:return result("CONFIRMED_HISTORICAL",revision)
+            return result("CONFIRMED_HEAD",revision,boundary59_reconcile(row["case"]))
+    if revision<p["expected_revision"]:return result("HISTORY_BEHIND",revision)
+    return result("NOT_CONFIRMED",revision)
+
+
+def recovery60_attempt(store,proposal,fault="normal",later=None):
+    """Model the call, then lose its memory and independently deserialize a read.
+
+    The ground-truth count is available only to the test harness. Unknown
+    acknowledgement and read failures never cause another append attempt.
+    """
+    if fault not in ("normal","lost_before","lost_after","lost_after_unavailable","unavailable","advance","corrupt","truncate","restore_older"):
+        raise ValueError("Invalid simulated fault")
+    if fault=="lost_before":
+        ack="ACK_LOST";committed=store
+    else:
+        ack,committed=recovery60_append(store,proposal)
+        if fault in ("lost_after","lost_after_unavailable"):ack="ACK_LOST"
+    new_count=len(committed["records"])-len(store["records"])
+    actual_count=len(committed["records"])
+    restored=recovery60_copy(committed)
+    if fault in ("unavailable","lost_after_unavailable"):restored=None
+    elif fault=="advance":
+        code,restored=recovery60_append(restored,later)
+        if code!="RECORDED":raise ValueError("Invalid simulated competing append")
+        actual_count=len(restored["records"])
+    elif fault=="corrupt":
+        if restored["records"]:restored["records"][0]["case"]["observed"]="999"
+    elif fault=="truncate":restored["records"]=restored["records"][:-1]
+    elif fault=="restore_older":restored=recovery60_empty()
+    return dict(ack=ack,new_records=new_count,fixture_records=actual_count,**recovery60_readback(restored,proposal))
+
+
+def recovery60_cases():
+    """Independent fixed scenarios; fixtures deliberately model no actual data."""
+    by={n:c for n,c,_ in boundary59_cases()}
+    zero=by["Verified empty inventory"];entry=by["Matched entry less coin fee"]
+    partial=by["Partial owned exit"];mixed=by["Manual buy into owned symbol"]
+    # Preserve the prior partial-exit terminal identity, then add a distinct
+    # terminal receipt for the remaining invented quantity.
+    full={**partial,"observed":"0","intents":[*partial["intents"],boundary59_intent("SIM-I03","sell","0.99")],
+        "receipts":[*partial["receipts"],boundary59_receipt("SIM-F08","sell","0.99",intent="SIM-I03")]}
+    empty=recovery60_empty();p0=recovery60_proposal(empty,"SIM-C00",zero)
+    _,s1=recovery60_append(empty,p0)
+    p1=recovery60_proposal(s1,"SIM-C01",entry);_,s2=recovery60_append(s1,p1)
+    p2=recovery60_proposal(s2,"SIM-C02",partial);_,s3=recovery60_append(s2,p2)
+    p3=recovery60_proposal(s3,"SIM-C03",full)
+    btc=recovery60_proposal(empty,"SIM-C00",by["Existing BTC stays unassigned"])
+    cases=[]
+    def add(name,store,p,ack,added,total,read,rev,state=None,owned=None,unassigned=None,exit_review=None,
+            fault="normal",later=None):
+        expected=dict(ack=ack,new_records=added,fixture_records=total,readback=read,read_revision=rev,
+            state=state,owned=owned,unassigned=unassigned,exit_review=exit_review,actual_sell_authority="DISABLED")
+        cases.append((name,dict(store=store,proposal=p,fault=fault,later=later),expected))
+    add("Establish verified empty baseline",empty,p0,"RECORDED",1,1,"CONFIRMED_HEAD",1,"FLAT","0","0","WAIT_NO_POSITION")
+    add("Existing BTC baseline remains unassigned",empty,btc,"RECORDED",1,1,"CONFIRMED_HEAD",1,"UNASSIGNED","0","0.25","BLOCK_UNASSIGNED")
+    add("Entry without baseline",empty,recovery60_proposal(empty,"SIM-C01",entry),"BASELINE_REQUIRED",0,0,"NOT_CONFIRMED",0)
+    add("Entry append and exact restart readback",s1,p1,"RECORDED",1,2,"CONFIRMED_HEAD",2,"OWNED","1.99","0","EXIT_REVIEW")
+    add("Lost acknowledgement after commit",s1,p1,"ACK_LOST",1,2,"CONFIRMED_HEAD",2,"OWNED","1.99","0","EXIT_REVIEW",fault="lost_after")
+    add("Lost acknowledgement before commit",s1,p1,"ACK_LOST",0,1,"NOT_CONFIRMED",1,fault="lost_before")
+    add("Lost acknowledgement and readback unavailable",s1,p1,"ACK_LOST",1,2,"READBACK_UNAVAILABLE",None,fault="lost_after_unavailable")
+    add("Acknowledged but readback unavailable",s1,p1,"RECORDED",1,2,"READBACK_UNAVAILABLE",None,fault="unavailable")
+    add("Repeat unchanged request after restart",s2,p1,"ALREADY_RECORDED",0,2,"CONFIRMED_HEAD",2,"OWNED","1.99","0","EXIT_REVIEW")
+    alias=recovery60_proposal(s2,"SIM-C09",by["Repeated identical receipt"])
+    add("Same receipt with another checkpoint identity",s2,alias,"EVIDENCE_ALREADY_RECORDED",0,2,"NOT_CONFIRMED",2)
+    # Same checkpoint ID but valid different candidate, not merely a bad hash.
+    alternative={**entry,"observed":"1.49","intents":[{**entry["intents"][0],"filled_qty":"1.5"}],
+        "receipts":[{**entry["receipts"][0],"qty":"1.5"}]}
+    conflict=recovery60_proposal(s1,"SIM-C01",alternative)
+    add("Checkpoint identity reused with altered evidence",s2,conflict,"IDENTITY_CONFLICT",0,2,"IDENTITY_CONFLICT",2)
+    stale=recovery60_proposal(s1,"SIM-C07",partial)
+    add("Competing append made original revision stale",s2,stale,"STALE_HEAD",0,2,"NOT_CONFIRMED",2)
+    add("Partial exit append after restarted entry",s2,p2,"RECORDED",1,3,"CONFIRMED_HEAD",3,"OWNED","0.99","0","EXIT_REVIEW")
+    add("Final exit after separate partial exit",s3,p3,"RECORDED",1,4,"CONFIRMED_HEAD",4,"FLAT","0","0","WAIT_NO_POSITION")
+    add("Later append before original readback",s1,p1,"RECORDED",1,3,"CONFIRMED_HISTORICAL",3,fault="advance",later=p2)
+    add("Earlier checkpoint replay after later append",s3,p1,"ALREADY_RECORDED",0,3,"CONFIRMED_HISTORICAL",3)
+    add("Manual buy into fictional owned inventory",s2,recovery60_proposal(s2,"SIM-C02",mixed),
+        "RECORDED",1,3,"CONFIRMED_HEAD",3,"MIXED","1.99","0.5","BLOCK_UNASSIGNED")
+    add("Uncertain manual reduction not appended",s2,recovery60_proposal(s2,"SIM-C02",by["Manual reduction with owned exposure"]),
+        "EVIDENCE_BLOCKED",0,2,"INVALID_PROPOSAL",2)
+    add("Missing terminal receipt not appended",s1,recovery60_proposal(s1,"SIM-C01",by["Missing terminal fill despite matching balance"]),
+        "EVIDENCE_BLOCKED",0,1,"INVALID_PROPOSAL",1)
+    add("Rewritten prior receipt rejected",s2,recovery60_proposal(s2,"SIM-C02",alternative),
+        "EVIDENCE_PREFIX_CHANGED",0,2,"NOT_CONFIRMED",2)
+    changed={**zero,"baseline":"0.5","observed":"0.5"}
+    add("Opening balance cannot be reset",s2,recovery60_proposal(s2,"SIM-C02",changed),
+        "SCOPE_OR_BASELINE_CHANGED",0,2,"NOT_CONFIRMED",2)
+    add("Payload digest tampered before append",s1,{**p1,"digest":"f"*64},"INVALID_PROPOSAL_DIGEST",0,1,"INVALID_PROPOSAL",1)
+    add("Readback history payload altered",s1,p1,"RECORDED",1,2,"INVALID_HISTORY",None,fault="corrupt")
+    add("Readback records truncated with old header",s1,p1,"RECORDED",1,2,"INVALID_HISTORY",None,fault="truncate")
+    add("Readback restored behind expected prior head",s2,p2,"RECORDED",1,3,"HISTORY_BEHIND",0,fault="restore_older")
+    bad_store=recovery60_copy(s2);bad_store["head"]="e"*64
+    add("Invalid prior header blocks append",bad_store,p2,"INVALID_HISTORY",0,2,"INVALID_HISTORY",None)
+    return cases
+
+
+def recovery60_run():
+    rows=[]
+    for name,fixture,expected in recovery60_cases():
+        actual=recovery60_attempt(**fixture)
+        rows.append(dict(name=name,fixture=fixture,expected=expected,actual=actual,passed=actual==expected))
+    return rows
+
+
+def show_ownership_recovery60():
+    with st.expander("Step 60 · Ownership checkpoint recovery (SYNTHETIC ONLY)",expanded=True):
+        st.caption("Invented append-only checkpoint history, simulated lost responses, compare-and-append revision checks and independent restart readback. "
+            "No real database, broker account or order enters this rehearsal.")
+        try:rows=recovery60_run()
+        except (ValueError,TypeError,KeyError,DecimalException):
+            st.error("Synthetic recovery invariant failed. No ownership or orders created.");return
+        passed=sum(x["passed"] for x in rows)
+        a,b,c=st.columns(3)
+        card(a,"Recovery scenario checks",f"{passed} / {len(rows)}",GREEN if passed==len(rows) else RED,
+             "Expected append, readback and quantity")
+        card(b,"Current quantity withheld",str(sum(x["actual"]["state"] is None for x in rows)),GRAY,
+             "No current head confirmation")
+        card(c,"Actual strategy sell authority","DISABLED",RED,"No durable ownership or order permission")
+        if passed==len(rows):st.success("All fictional restart, conflict and reconciliation scenarios match their specified outcomes.")
+        else:st.error("One or more synthetic recovery checks failed.")
+        analytics_table([{"Scenario":x["name"],"Append response":x["actual"]["ack"],
+            "New checkpoints (fixture truth)":x["actual"]["new_records"],"Restart readback":x["actual"]["readback"],
+            "Read revision":x["actual"]["read_revision"] if x["actual"]["read_revision"] is not None else "—",
+            "Current fictional inventory":x["actual"]["state"] or "—",
+            "Owned qty":x["actual"]["owned"] if x["actual"]["owned"] is not None else "—",
+            "Test":"PASS" if x["passed"] else "FAIL"} for x in rows])
+        names=[x["name"] for x in rows]
+        chosen=st.selectbox("Inspect synthetic recovery scenario",names,key="recovery60_case")
+        x=next((x for x in rows if x["name"]==chosen),rows[0]);f=x["fixture"];p=f["proposal"];r=x["actual"]
+        analytics_table([{"Checkpoint":p["id"],"Expected prior revision":p["expected_revision"],
+            "Simulated fault":f["fault"],"Fixture checkpoint count after scenario":r["fixture_records"],
+            "Observed read revision":r["read_revision"] if r["read_revision"] is not None else "—",
+            "Fictional exit review":r["exit_review"] or "WITHHELD"}])
+        st.caption("Fixture truth is available only to these tests. In an actual interrupted operation, an acknowledgement or matching historical checkpoint "
+            "alone cannot establish the current inventory. A missing response never causes an automatic retry.")
+        st.info("This is an in-memory recovery contract, not a production database transaction, ownership ledger or order-submission path. "
+            "Existing paper holdings remain unassigned; actual strategy execution is disabled.")
 
 
 # Phase 11 Step 41 — deterministic, synthetic-only position lifecycle.
