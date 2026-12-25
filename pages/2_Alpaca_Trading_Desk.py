@@ -363,6 +363,7 @@ def clear_desk():
     st.session_state.pop(DISPATCH89_STATE, None)
     st.session_state.pop(SUBMIT91_STATE, None)
     st.session_state.pop(SAFETY92_STATE, None)
+    st.session_state.pop(FAST93_STATE, None)
     st.session_state.pop(COMPAT67_STATE, None)
     st.session_state.pop(LIFE41_STATE, None)
     st.session_state.pop(REPLAY42_STATE, None)
@@ -21106,6 +21107,431 @@ def show_execution_safety92(credentials):
     show_lifecycle_safety79(credentials,execution92=True)
 
 
+# Phase 11 Step 93 — isolated execution latency foundation. No broker or database.
+FAST93_STATE="_alpaca_synthetic_fast93"
+FAST93_VERSION="STEP93_LOCAL_FIXTURE_V1"
+# Invented milliseconds and integer price units. NOT trading settings.
+FAST93_POLICY={"version":FAST93_VERSION,"quote_max_age":40,"state_max_age":50,
+    "decision_max_age":100,"max_quote_move":3,"boundary_max_gap":20}
+FAST93_SCOPES={"ETH/USD":("Swing","ENTRY"),"DIS":("Swing","EXIT"),"BTC/USD":("Macro BTC","ENTRY")}
+FAST93_REVISIONS=("control","risk","inventory","reservation","decision","pending","feed")
+FAST93_ZERO="0"*64
+
+
+def fast93_hash(value):
+    return recovery60_digest(value)
+
+
+def fast93_audit():
+    # A fabricated static deployment qualification, not a Step 92 read or a
+    # certification that any current account or broker is safe.
+    return {"id":"SIM-AUD93","policy":fast93_hash(FAST93_POLICY),"qualified":True}
+
+
+def fast93_critical(asset="ETH/USD"):
+    sleeve,action=FAST93_SCOPES[asset]
+    return {"account":"SIM-A93","asset":asset,"sleeve":sleeve,"action":action,
+        "reservation":"SIM-Z93-"+asset,"hold":"RETAINED_FIXTURE","ownership":"VERIFIED_FIXTURE",
+        "risk":"REVIEW_OK_FIXTURE","pending":0,"control":"STOPPED","flags_off":True,
+        "complete":True,"revisions":{k:1 for k in FAST93_REVISIONS}}
+
+
+def fast93_quote(asset="ETH/USD",seq=7,tick=100,price=1000):
+    return {"source":"SIM-FEED93","asset":asset,"sequence":seq,"tick":tick,"price":price,"complete":True}
+
+
+def fast93_observation(read_id,tick,critical,quote):
+    return {"id":read_id,"tick":tick,"critical":deepcopy(critical),"quote":deepcopy(quote)}
+
+
+def fast93_fixture(asset="ETH/USD",marker="SIM-D93-1"):
+    critical=fast93_critical(asset)
+    initial=fast93_observation("SIM-R93-A",102,critical,fast93_quote(asset))
+    boundary=fast93_observation("SIM-R93-B",110,critical,fast93_quote(asset,8,109,1002))
+    decision={"id":"SIM-S93-"+asset,"issued":100,"critical":fast93_hash(critical),
+        "asset":asset,"low":997,"high":1003,"audit":fast93_hash(fast93_audit())}
+    return {"version":FAST93_VERSION,"audit":fast93_audit(),"decision":decision,
+        "initial":initial,"boundary":boundary,"marker":marker,"expected_revision":0,
+        "expected_head":FAST93_ZERO}
+
+
+def fast93_id(value):
+    return isinstance(value,str) and value.startswith("SIM-") and 4<len(value)<=100
+
+
+def fast93_uint(value):
+    return type(value) is int and 0<=value<10**12
+
+
+def fast93_gate(request,boundary_truth,now):
+    """Pure bounded final evaluation; no archival replay, API, or real authority."""
+    try:
+        if (type(request) is not dict or set(request)!={"version","audit","decision","initial","boundary",
+                "marker","expected_revision","expected_head"} or request["version"]!=FAST93_VERSION
+                or not fast93_id(request["marker"]) or not fast93_uint(now)
+                or not fast93_uint(request["expected_revision"]) or not isinstance(request["expected_head"],str)):
+            return "INVALID_FIXTURE"
+        if request["audit"]!=fast93_audit():
+            return "AUDIT_VERSION_MISMATCH"
+        a,b,d=request["initial"],request["boundary"],request["decision"]
+        if b!=boundary_truth:
+            return "BOUNDARY_TRUTH_MISMATCH"
+        if any(type(o) is not dict or set(o)!={"id","tick","critical","quote"} or not fast93_id(o["id"])
+                or not fast93_uint(o["tick"]) for o in (a,b)):
+            return "INVALID_OBSERVATION"
+        if a["id"]==b["id"]:
+            return "READ_NOT_INDEPENDENT"
+        if not a["tick"]<b["tick"]<=now:
+            return "OBSERVATION_TIME_INVALID"
+        if b["tick"]-a["tick"]>FAST93_POLICY["boundary_max_gap"]:
+            return "BOUNDARY_WINDOW_EXPIRED"
+        if any(now-o["tick"]>FAST93_POLICY["state_max_age"] for o in (a,b)):
+            return "STATE_EXPIRED"
+        for o in (a,b):
+            c=o["critical"]
+            if (type(c) is not dict or set(c)!=set(fast93_critical()) or c["account"]!="SIM-A93"
+                    or c["asset"] not in FAST93_SCOPES or (c["sleeve"],c["action"])!=FAST93_SCOPES[c["asset"]]
+                    or c["reservation"]!="SIM-Z93-"+c["asset"]):
+                return "SCOPE_MISMATCH"
+            if type(c["revisions"]) is not dict or set(c["revisions"])!=set(FAST93_REVISIONS) or not all(
+                    fast93_uint(x) and x>0 for x in c["revisions"].values()):
+                return "REVISION_INVALID"
+            if c["control"]!="STOPPED" or c["flags_off"] is not True:
+                return "CONTROL_NOT_SAFE"
+            if c["complete"] is not True:
+                return "STATE_INCOMPLETE"
+            if type(c["pending"]) is not int or c["pending"]!=0:
+                return "PENDING_NOT_CLEAR"
+            if c["risk"]!="REVIEW_OK_FIXTURE":
+                return "RISK_WITHHELD"
+            if c["ownership"]!="VERIFIED_FIXTURE":
+                return "INVENTORY_WITHHELD"
+            if c["hold"]!="RETAINED_FIXTURE":
+                return "HOLD_NOT_RETAINED"
+        if a["critical"]!=b["critical"]:
+            return "CRITICAL_STATE_CHANGED"
+        if (type(d) is not dict or set(d)!={"id","issued","critical","asset","low","high","audit"}
+                or not fast93_id(d["id"]) or not fast93_uint(d["issued"])
+                or not fast93_uint(d["low"]) or not fast93_uint(d["high"]) or not 0<d["low"]<=d["high"]):
+            return "DECISION_INVALID"
+        if d["audit"]!=fast93_hash(request["audit"]) or d["asset"]!=a["critical"]["asset"] or d["critical"]!=fast93_hash(a["critical"]):
+            return "DECISION_BINDING_MISMATCH"
+        if not d["issued"]<=a["tick"] or now-d["issued"]>FAST93_POLICY["decision_max_age"]:
+            return "DECISION_EXPIRED"
+        for o in (a,b):
+            q=o["quote"]
+            if (type(q) is not dict or set(q)!={"source","asset","sequence","tick","price","complete"}
+                    or q["source"]!="SIM-FEED93" or q["asset"]!=d["asset"] or q["complete"] is not True
+                    or not all(fast93_uint(q[x]) for x in ("sequence","tick","price")) or q["price"]<=0):
+                return "QUOTE_INVALID"
+            if q["tick"]>o["tick"]:
+                return "QUOTE_TIME_INVALID"
+            if now-q["tick"]>FAST93_POLICY["quote_max_age"]:
+                return "QUOTE_EXPIRED"
+        q1,q2=a["quote"],b["quote"]
+        if q2["sequence"]<q1["sequence"] or q2["tick"]<q1["tick"]:
+            return "QUOTE_REGRESSION"
+        if q2["sequence"]==q1["sequence"] and q2!=q1:
+            return "QUOTE_ID_CONFLICT"
+        if not all(d["low"]<=q["price"]<=d["high"] for q in (q1,q2)) or abs(q2["price"]-q1["price"])>FAST93_POLICY["max_quote_move"]:
+            return "QUOTE_OUTSIDE_FIXTURE_BAND"
+        return "GATE_CONFIRMED_FIXTURE"
+    except (KeyError,TypeError,ValueError,OverflowError):
+        return "INVALID_FIXTURE"
+
+
+class Fast93Store:
+    """Process-local invented truth and append boundary. Never persisted or dispatched."""
+    def __init__(self,boundary):
+        self.lock=threading.Lock()
+        self.boundary=deepcopy(boundary)
+        self.events=[]
+        self.by_marker={}
+        self.reservations=set()
+        self.decisions=set()
+        self.reads=set()
+        self.head=FAST93_ZERO
+        self.revision=0
+
+    def replace_fixture_truth(self,boundary):
+        with self.lock:
+            self.boundary=deepcopy(boundary)
+
+    def mark(self,request,now=110,fault=None):
+        with self.lock:
+            try:
+                if fault not in (None,"LOST_BEFORE","LOST_AFTER"): return "INVALID_FIXTURE"
+                r=deepcopy(request)
+                digest=fast93_hash(r)
+                marker=r["marker"]
+                if not fast93_id(marker):return "INVALID_FIXTURE"
+                old=self.by_marker.get(marker)
+                if old:
+                    return "ALREADY_RECORDED" if old["request_digest"]==digest else "MARKER_ID_CONFLICT"
+                if type(r["expected_revision"]) is not int or r["expected_revision"]!=self.revision or r["expected_head"]!=self.head:
+                    return "STALE_MARKER_HEAD"
+                reason=fast93_gate(r,self.boundary,now)
+                if reason!="GATE_CONFIRMED_FIXTURE":return reason
+                c=r["boundary"]["critical"]; reservation=c["reservation"]; decision=r["decision"]["id"]
+                read_ids={r["initial"]["id"],r["boundary"]["id"]}
+                if reservation in self.reservations:return "RESERVATION_ALREADY_MARKED"
+                if decision in self.decisions:return "DECISION_ALREADY_MARKED"
+                if read_ids & self.reads:return "READ_NOT_INDEPENDENT"
+                if fault=="LOST_BEFORE":return "ACK_LOST"
+                event={"revision":self.revision+1,"previous":self.head,"marker":marker,
+                    "request_digest":digest,"reservation":reservation,"decision":decision,
+                    "critical":fast93_hash(c),"quote_sequence":r["boundary"]["quote"]["sequence"],
+                    "read_ids":sorted(read_ids),"hold":"RETAINED_FIXTURE","authority":"DISABLED"}
+                event["digest"]=fast93_hash(event)
+                self.events.append(event);self.by_marker[marker]=event
+                self.reservations.add(reservation);self.decisions.add(decision);self.reads.update(read_ids)
+                self.revision+=1;self.head=event["digest"]
+                return "ACK_LOST" if fault=="LOST_AFTER" else "RECORDED"
+            except (KeyError,TypeError,ValueError,OverflowError):
+                return "INVALID_FIXTURE"
+
+    def snapshot(self):
+        with self.lock:
+            return {"events":deepcopy(self.events),"revision":self.revision,"head":self.head}
+
+
+def fast93_readback(proof,request,read_id):
+    """Independent fixed bounded history read, not a new readiness or retry token."""
+    if proof is None:return "READBACK_UNAVAILABLE"
+    try:
+        if not fast93_id(read_id) or type(proof) is not dict or set(proof)!={"events","revision","head"}:
+            return "INVALID_HISTORY"
+        events=proof["events"]
+        if type(events) is not list or len(events)>3 or type(proof["revision"]) is not int or proof["revision"]!=len(events):
+            return "INVALID_HISTORY"
+        prev=FAST93_ZERO;markers=set();reservations=set();decisions=set();reads=set();matched=None
+        for i,e in enumerate(events,1):
+            if (type(e) is not dict or set(e)!={"revision","previous","marker","request_digest","reservation","decision",
+                    "critical","quote_sequence","read_ids","hold","authority","digest"}
+                    or e["revision"]!=i or e["previous"]!=prev or e["digest"]!=fast93_hash({k:v for k,v in e.items() if k!="digest"})
+                    or e["hold"]!="RETAINED_FIXTURE" or e["authority"]!="DISABLED"
+                    or not all(fast93_id(e[k]) for k in ("marker","reservation","decision"))
+                    or e["marker"] in markers or e["reservation"] in reservations or e["decision"] in decisions
+                    or type(e["read_ids"]) is not list or len(e["read_ids"])!=2 or len(set(e["read_ids"]))!=2
+                    or not all(fast93_id(x) for x in e["read_ids"]) or reads.intersection(e["read_ids"])):
+                return "INVALID_HISTORY"
+            markers.add(e["marker"]);reservations.add(e["reservation"]);decisions.add(e["decision"])
+            reads.update(e["read_ids"]);prev=e["digest"]
+            if e["marker"]==request["marker"]:matched=e
+        if proof["head"]!=prev or read_id in reads or read_id in (request["initial"]["id"],request["boundary"]["id"]):
+            return "INVALID_HISTORY"
+        if matched is None:return "NOT_CONFIRMED"
+        if matched["request_digest"]!=fast93_hash(request):return "MARKER_ID_CONFLICT"
+        c=request["boundary"]["critical"]
+        if (matched["critical"]!=fast93_hash(c) or matched["reservation"]!=c["reservation"]
+                or matched["decision"]!=request["decision"]["id"] or matched["quote_sequence"]!=request["boundary"]["quote"]["sequence"]
+                or matched["read_ids"]!=sorted((request["initial"]["id"],request["boundary"]["id"]))
+                or matched["revision"]!=request["expected_revision"]+1 or matched["previous"]!=request["expected_head"]):
+            return "INVALID_HISTORY"
+        return "CONFIRMED_HEAD" if matched["digest"]==proof["head"] else "CONFIRMED_HISTORICAL"
+    except (KeyError,TypeError,ValueError,OverflowError):
+        return "INVALID_HISTORY"
+
+
+def fast93_case_run():
+    """Independent scenario expectations; one alternative per row."""
+    rows=[]
+    def result(name,store,r,expected,expected_new=0,expected_read="NOT_CONFIRMED",*,now=110,fault=None,proof_edit=None,read_id="SIM-R93-C"):
+        before=store.snapshot()
+        code=store.mark(r,now,fault)
+        truth=store.snapshot()
+        new=truth["revision"]-before["revision"]
+        proof=deepcopy(truth)
+        if proof_edit:proof=proof_edit(proof)
+        read=fast93_readback(proof,r,read_id)
+        passed=(code,new,read)==(expected,expected_new,expected_read)
+        passed=passed and (new!=0 or truth==before) and all(e["authority"]=="DISABLED" and e["hold"]=="RETAINED_FIXTURE" for e in truth["events"])
+        rows.append({"Scenario":name,"Expected append":expected,"Append response":code,"New fictional markers":new,
+            "Expected readback":expected_read,"Independent readback":read,"Hold":"RETAINED_FIXTURE",
+            "Actual authority":"DISABLED","Test":"PASS" if passed else "FAIL"})
+    def single(name,expected,edit=None,*,asset="ETH/USD",now=110,truth_edit=None,**kw):
+        r=fast93_fixture(asset)
+        if edit:edit(r)
+        truth=deepcopy(r["boundary"])
+        if truth_edit:truth_edit(truth)
+        store=Fast93Store(truth)
+        confirmed=expected=="RECORDED"
+        result(name,store,r,expected,1 if confirmed else kw.pop("expected_new",0),
+            kw.pop("expected_read","CONFIRMED_HEAD" if confirmed else "NOT_CONFIRMED"),now=now,**kw)
+    single("Fresh newer quote inside invented review band","RECORDED")
+    single("Exact unchanged quote still fresh","RECORDED",lambda r:r["boundary"].update(quote=deepcopy(r["initial"]["quote"])))
+    single("Equity exit review remains fictional","RECORDED",asset="DIS")
+    single("Independent Macro BTC entry review","RECORDED",asset="BTC/USD")
+    single("Static audit qualification absent","AUDIT_VERSION_MISMATCH",lambda r:r["audit"].update(qualified=False))
+    single("Static policy version changed","AUDIT_VERSION_MISMATCH",lambda r:r["audit"].update(policy=FAST93_ZERO))
+    single("Unknown fixture protocol","INVALID_FIXTURE",lambda r:r.update(version="SIM-OTHER"))
+    single("Caller boundary disagrees with locked truth","BOUNDARY_TRUTH_MISMATCH",truth_edit=lambda b:b["critical"]["revisions"].update(risk=2))
+    single("Boundary reuses initial read ID","READ_NOT_INDEPENDENT",lambda r:r["boundary"].update(id=r["initial"]["id"]))
+    single("Initial and final ticks equal","OBSERVATION_TIME_INVALID",lambda r:r["boundary"].update(tick=102))
+    single("Boundary occurs in future","OBSERVATION_TIME_INVALID",now=109)
+    single("Boundary gap outside invented window","BOUNDARY_WINDOW_EXPIRED",lambda r:r["initial"].update(tick=80))
+    single("State observations expired","STATE_EXPIRED",now=160)
+    for rev in FAST93_REVISIONS:
+        single("Critical "+rev+" revision changes despite otherwise equal values","CRITICAL_STATE_CHANGED",
+            lambda r,rev=rev:r["boundary"]["critical"]["revisions"].update({rev:2}))
+    for name,field,value,expected in (
+        ("Different account","account","SIM-OTHER","SCOPE_MISMATCH"),
+        ("Different sleeve","sleeve","Macro BTC","SCOPE_MISMATCH"),
+        ("Different asset without its reservation","asset","BTC/USD","SCOPE_MISMATCH"),
+        ("Different action","action","EXIT","SCOPE_MISMATCH"),
+        ("Unrelated reservation identity","reservation","SIM-OTHER","SCOPE_MISMATCH"),
+        ("Active control","control","RUNNING","CONTROL_NOT_SAFE"),
+        ("Execution flags not explicitly off","flags_off",False,"CONTROL_NOT_SAFE"),
+        ("Incomplete state","complete",False,"STATE_INCOMPLETE"),
+        ("Pending record appears","pending",1,"PENDING_NOT_CLEAR"),
+        ("Risk now withheld","risk","WITHHELD","RISK_WITHHELD"),
+        ("Ownership now unknown","ownership","UNKNOWN","INVENTORY_WITHHELD"),
+        ("Hold no longer intact","hold","RELEASED_FIXTURE","HOLD_NOT_RETAINED")):
+        single(name,expected,lambda r,field=field,value=value:r["boundary"]["critical"].update({field:value}))
+    single("Malformed critical revision","REVISION_INVALID",lambda r:r["boundary"]["critical"]["revisions"].update(control=True))
+    single("Decision bound to other critical state","DECISION_BINDING_MISMATCH",lambda r:r["decision"].update(critical=FAST93_ZERO))
+    single("Decision bound to other scope","DECISION_BINDING_MISMATCH",lambda r:r["decision"].update(asset="DIS"))
+    single("Decision bound to other audit","DECISION_BINDING_MISMATCH",lambda r:r["decision"].update(audit=FAST93_ZERO))
+    single("Expired decision despite fresh quotes","DECISION_EXPIRED",lambda r:r["decision"].update(issued=0),now=110)
+    single("Decision issued after initial observation","DECISION_EXPIRED",lambda r:r["decision"].update(issued=103))
+    single("Invalid decision band","DECISION_INVALID",lambda r:r["decision"].update(low=1005))
+    single("Initial quote expired despite newer final quote","QUOTE_EXPIRED",lambda r:r["initial"]["quote"].update(tick=60))
+    single("Latest quote expired","QUOTE_EXPIRED",lambda r:r["boundary"]["quote"].update(tick=60),now=110)
+    single("Quote timestamp is in future of its observation","QUOTE_TIME_INVALID",lambda r:r["boundary"]["quote"].update(tick=111))
+    single("Quote source wrong","QUOTE_INVALID",lambda r:r["boundary"]["quote"].update(source="SIM-OTHER"))
+    single("Quote asset wrong","QUOTE_INVALID",lambda r:r["boundary"]["quote"].update(asset="DIS"))
+    single("Quote feed incomplete","QUOTE_INVALID",lambda r:r["boundary"]["quote"].update(complete=False))
+    single("Nonpositive quote","QUOTE_INVALID",lambda r:r["boundary"]["quote"].update(price=0))
+    single("Regressed quote sequence","QUOTE_REGRESSION",lambda r:r["boundary"]["quote"].update(sequence=6))
+    single("Regressed quote tick","QUOTE_REGRESSION",lambda r:r["boundary"]["quote"].update(tick=99))
+    single("Changed content under identical quote sequence","QUOTE_ID_CONFLICT",lambda r:r["boundary"]["quote"].update(sequence=7))
+    single("New quote above invented band","QUOTE_OUTSIDE_FIXTURE_BAND",lambda r:r["boundary"]["quote"].update(price=1004))
+    single("New quote below invented band","QUOTE_OUTSIDE_FIXTURE_BAND",lambda r:r["boundary"]["quote"].update(price=996))
+    single("Move exceeds bound despite both quotes inside band","QUOTE_OUTSIDE_FIXTURE_BAND",lambda r:r["initial"]["quote"].update(price=997))
+    single("Exactly at invented upper quote bound","RECORDED",lambda r:r["boundary"]["quote"].update(price=1003))
+    single("Wrong expected head at revision zero","STALE_MARKER_HEAD",lambda r:r.update(expected_head="a"*64))
+    single("Wrong expected revision at empty store","STALE_MARKER_HEAD",lambda r:r.update(expected_revision=1))
+    single("Lost append acknowledgement before marker","ACK_LOST",fault="LOST_BEFORE")
+    single("Lost append acknowledgement after marker","ACK_LOST",fault="LOST_AFTER",expected_new=1,expected_read="CONFIRMED_HEAD")
+    single("Recorded marker; independent readback unavailable","RECORDED",proof_edit=lambda p:None,expected_read="READBACK_UNAVAILABLE")
+    single("Recorded marker; corrupted head","RECORDED",proof_edit=lambda p:{**p,"head":FAST93_ZERO},expected_read="INVALID_HISTORY")
+    single("Recorded marker; truncated history","RECORDED",proof_edit=lambda p:{**p,"events":[]},expected_read="INVALID_HISTORY")
+    single("Recorded marker; reused readback identity","RECORDED",read_id="SIM-R93-A",expected_read="INVALID_HISTORY")
+    single("Recorded marker; altered stored content","RECORDED",proof_edit=lambda p:(p["events"][0].update(hold="RELEASED_FIXTURE") or p),expected_read="INVALID_HISTORY")
+    def seeded():
+        r=fast93_fixture();s=Fast93Store(r["boundary"])
+        if s.mark(r)!="RECORDED":raise ValueError("Fixture setup failed")
+        return s,r
+    s,r=seeded();result("Exact duplicate identity is receipt-only",s,r,"ALREADY_RECORDED",expected_read="CONFIRMED_HEAD")
+    s,r=seeded();changed=deepcopy(r);changed["decision"]["low"]=996
+    result("Changed request under same marker identity",s,changed,"MARKER_ID_CONFLICT",expected_read="MARKER_ID_CONFLICT")
+    s,r=seeded();second=deepcopy(r);second["marker"]="SIM-D93-2"
+    result("Competing marker on stale head",s,second,"STALE_MARKER_HEAD")
+    def next_request(s,asset="DIS",reuse=False):
+        r=fast93_fixture(asset,"SIM-D93-2");r.update(expected_revision=s.revision,expected_head=s.head)
+        if not reuse:r["initial"]["id"]="SIM-R93-D";r["boundary"]["id"]="SIM-R93-E"
+        s.replace_fixture_truth(r["boundary"]);return r
+    s,r=seeded();second=next_request(s,"ETH/USD")
+    result("Fresh CAS cannot mark already used reservation",s,second,"RESERVATION_ALREADY_MARKED")
+    s,r=seeded();second=next_request(s,reuse=True)
+    result("Distinct scope cannot reuse boundary read IDs",s,second,"READ_NOT_INDEPENDENT")
+    s,r=seeded();second=next_request(s);second["decision"]["id"]=r["decision"]["id"]
+    result("Distinct scope cannot reuse decision identity",s,second,"DECISION_ALREADY_MARKED")
+    s,r=seeded();second=next_request(s)
+    result("Distinct scope can advance exact local registry",s,second,"RECORDED",1,"CONFIRMED_HEAD")
+    result("Old exact marker remains historical, not new authority",s,r,"ALREADY_RECORDED",expected_read="CONFIRMED_HISTORICAL")
+    # Real in-process contention; two threads see the same original head.
+    r=fast93_fixture();s=Fast93Store(r["boundary"]);other=deepcopy(r);other["marker"]="SIM-D93-2"
+    barrier=threading.Barrier(3);outcomes=[]
+    def compete(x):
+        barrier.wait();outcomes.append(s.mark(x))
+    threads=[threading.Thread(target=compete,args=(x,)) for x in (r,other)]
+    for t in threads:t.start()
+    barrier.wait()
+    for t in threads:t.join()
+    truth=s.snapshot();ok=sorted(outcomes)==["RECORDED","STALE_MARKER_HEAD"] and truth["revision"]==1
+    winner=r if truth["events"][0]["marker"]==r["marker"] else other
+    read=fast93_readback(truth,winner,"SIM-R93-C")
+    rows.append({"Scenario":"Two concurrent workers: one exact CAS wins","Expected append":"ONE RECORDED / ONE STALE",
+        "Append response":" / ".join(sorted(outcomes)),"New fictional markers":truth["revision"],
+        "Expected readback":"CONFIRMED_HEAD","Independent readback":read,"Hold":"RETAINED_FIXTURE",
+        "Actual authority":"DISABLED","Test":"PASS" if ok and read=="CONFIRMED_HEAD" else "FAIL"})
+    return rows
+
+
+def fast93_benchmark(samples=200):
+    """Wall-clock process-local operations only, excluding fixture creation and UI."""
+    if type(samples) is not int or not 10<=samples<=1000:raise ValueError("Invalid fixed benchmark count")
+    names=("Final gate, fresh","Final gate, stale quote","Locked compare-and-append","Independent receipt readback","Combined append + readback")
+    values={k:[] for k in names}
+    for _ in range(samples):
+        r=fast93_fixture();b=deepcopy(r["boundary"]);stale=deepcopy(r);stale["initial"]["quote"]["tick"]=60
+        store=Fast93Store(b)
+        t=time.perf_counter_ns();g=fast93_gate(r,b,110);t1=time.perf_counter_ns()
+        bad=fast93_gate(stale,b,110);t2=time.perf_counter_ns()
+        start=time.perf_counter_ns();code=store.mark(r);after=time.perf_counter_ns()
+        proof=store.snapshot();read=fast93_readback(proof,r,"SIM-R93-C");end=time.perf_counter_ns()
+        if (g,bad,code,read)!=("GATE_CONFIRMED_FIXTURE","QUOTE_EXPIRED","RECORDED","CONFIRMED_HEAD"):
+            raise ValueError("Benchmark fixture failed")
+        for name,delta in zip(names,(t1-t,t2-t1,after-start,end-after,end-start)):
+            values[name].append(delta/1_000_000)
+    def pct(v,p):
+        # nearest-rank percentile of independent measured samples
+        return sorted(v)[(len(v)*p+99)//100-1]
+    return [{"Local processing stage":k,"Samples":len(v),"p50 ms":round(pct(v,50),6),
+        "p95 ms":round(pct(v,95),6),"p99 ms":round(pct(v,99),6),"Max ms":round(max(v),6)} for k,v in values.items()]
+
+
+def show_fast93(credentials):
+    with st.expander("Step 93 · Execution latency and fast-path architecture foundation (SYNTHETIC ONLY · NO ORDERS)",expanded=True):
+        st.caption("Explicit local rehearsal only. Historical qualification is a fixed invented policy binding, not a repeated historical audit. "
+            "Two independent invented current observations, a locked final state comparison and a single fictional marker. No actual account or quote, network, database, scheduler or order.")
+        if not journal_access(credentials):
+            st.session_state.pop(FAST93_STATE,None);return
+        binding=account_binding(credentials)
+        saved=st.session_state.get(FAST93_STATE)
+        if not isinstance(saved,dict) or saved.get("binding")!=binding or saved.get("version")!=FAST93_VERSION:
+            st.session_state.pop(FAST93_STATE,None);saved=None
+        if st.button("Run / refresh synthetic fast-path benchmark",key="fast93_run",use_container_width=True):
+            st.session_state.pop(FAST93_STATE,None);saved=None
+            try:
+                with st.spinner("Running fixed scenarios and local timing samples…"):
+                    rows=fast93_case_run();timings=fast93_benchmark()
+                if journal_access(credentials):
+                    saved={"binding":binding,"version":FAST93_VERSION,"rows":rows,"timings":timings,
+                        "recorded":datetime.now(timezone.utc).isoformat()}
+                    st.session_state[FAST93_STATE]=saved
+            except Exception:
+                st.error("Synthetic fast-path rehearsal unavailable. No confirmation or authority inferred.");return
+        if not saved:
+            st.info("Run the local benchmark explicitly. No historical or live reads are started by this panel.");return
+        rows=saved["rows"];timings=saved["timings"];passed=sum(r["Test"]=="PASS" for r in rows)
+        current=sum(r["Independent readback"]=="CONFIRMED_HEAD" for r in rows)
+        a,b,c,d=st.columns(4)
+        card(a,"Fast-path scenario checks",f"{passed} / {len(rows)}",GREEN if passed==len(rows) else RED,"Independent expected outcomes")
+        card(b,"Exact fictional head readbacks",str(current),BLUE,"Receipt evidence only")
+        card(c,"Local combined p95",f"{timings[-1]['p95 ms']:.3f} ms",BLUE,f"{timings[-1]['Samples']} in-process samples; no network")
+        card(d,"Actual strategy execution","DISABLED",RED,"No actual dispatch, retry or release")
+        if passed==len(rows):st.success("All fixed fictional state, quote, competing append and independent readback outcomes match expectations.")
+        else:st.error("One or more fictional outcomes differ from expectations. No actual authority.")
+        st.caption("Local sample completed "+saved["recorded"]+" · UTC. Measurements vary by host and load; these are not broker order latency.")
+        st.markdown("**Measured local processing · milliseconds**")
+        analytics_table(timings)
+        st.info("A newer quote can pass only after a fresh bounded re-evaluation, not by ignoring a changed price. Any changed critical revision, expired source or conflicting attempt blocks. "
+            "A lost acknowledgement is not retry authority. All fictional holds remain retained. The historical audit is deliberately outside this timed path.")
+        st.markdown("**Independent fictional scenarios**")
+        analytics_table(rows)
+        st.markdown("**Runtime architecture boundaries · design only**")
+        analytics_table([
+            {"Layer":"Historical verification / audit","Placement":"Outside per-order critical path","Boundary":"Step 92 stays read-only; future deployment qualification must be independently established."},
+            {"Layer":"Current state and market data","Placement":"Future event-driven evidence feed","Boundary":"No live cache implemented here; fail closed on stale, missing or conflicting observations."},
+            {"Layer":"Final state and quote gate","Placement":"Bounded synchronous check","Boundary":"Exact critical state compare; newer price must still satisfy the invented rule."},
+            {"Layer":"One-shot append","Placement":"Process-local lock rehearsal","Boundary":"Future durable atomic transaction required before any real dispatch; no executable payload here."},
+            {"Layer":"Outcome recovery","Placement":"Separate independent receipt read","Boundary":"Unknown outcome quarantined; never automatically resend or release."}])
+        st.caption("All thresholds and identities are invented. The process-local lock is not distributed or durable. Actual network, database, provider acknowledgement and fill latency are not measured. No real execution changes.")
+
+
+
 # Phase 11 Step 41 — deterministic, synthetic-only position lifecycle.
 LIFE41_STATE="_alpaca_lifecycle_rehearsal"
 LIFE41_VERSION="STEP41_SYNTHETIC_LIFECYCLE_V1"
@@ -23768,6 +24194,7 @@ def show_snapshot(snapshot, credentials=None):
         show_synthetic_submission90()
         show_durable_submit91(credentials)
         show_execution_safety92(credentials)
+        show_fast93(credentials)
         show_strategy_scanner(credentials)
         show_strategy_backtest(credentials)
         show_adaptive_research(credentials)
@@ -23950,6 +24377,7 @@ def main():
         st.session_state.pop(DISPATCH89_STATE, None)
         st.session_state.pop(SUBMIT91_STATE, None)
         st.session_state.pop(SAFETY92_STATE, None)
+        st.session_state.pop(FAST93_STATE, None)
         st.session_state.pop(COMPAT67_STATE, None)
         st.session_state.pop(LIFE41_STATE, None)
         st.session_state.pop(REPLAY42_STATE, None)
