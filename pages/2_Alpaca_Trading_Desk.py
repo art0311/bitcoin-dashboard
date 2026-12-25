@@ -331,6 +331,7 @@ def clear_desk():
     st.session_state.pop(RESERVE84_STATE, None)
     st.session_state.pop(RESLIFE86_STATE, None)
     st.session_state.pop(SAFETY87_STATE, None)
+    st.session_state.pop(DISPATCH89_STATE, None)
     st.session_state.pop(COMPAT67_STATE, None)
     st.session_state.pop(LIFE41_STATE, None)
     st.session_state.pop(REPLAY42_STATE, None)
@@ -19614,6 +19615,345 @@ def show_synthetic_dispatch_boundary88():
             "No actual intent, reservation, release, sizing, client order ID, scheduler or broker action is created.")
 
 
+# Phase 11 Step 89 — fixed durable one-shot pre-dispatch rehearsal.
+# Separate original Step84 alternatives; Step86 is historical parent proof,
+# never a merged or current lifecycle. No actual order or dispatch identity.
+DISPATCH89_STATE="_alpaca_dispatch89"
+DISPATCH89_VERSION="STEP89_DURABLE_SYNTHETIC_DISPATCH_BOUNDARY_V1"
+DISPATCH89_HISTORY_COUNT=5
+DISPATCH89_EVENT_COUNT=10
+DISPATCH89_READ_COUNT=20
+DISPATCH89_CHECK_COUNT=60
+
+
+class Dispatch89Blocked(ValueError):
+    pass
+
+
+def dispatch89_parent_manifest(f=None):
+    f=reslife86_fixture() if f is None else f
+    heads=[];rows=[]
+    for h,s in f["histories"].items():
+        heads.append(dict(history_id=h,parent_history=s["parent_history"],revision=len(s["events"]),
+            digest=s["events"][-1]["digest"],fixture_tick=s["events"][-1]["tick"],projection=s["projection"]))
+        for i,e in enumerate(s["events"],1):
+            rows.append(dict(history_id=h,revision=i,event=e,assessment=s["assessments"][i-1]))
+    return dict(parent_digest=f["parent_digest"],checks=reslife86_expected_checks(f),heads=heads,events=rows)
+
+
+def dispatch89_parent_readback(saved):
+    if not isinstance(saved,dict) or saved.get("version")!=RESLIFE86_VERSION:raise Dispatch89Blocked("Step 86 receipt unavailable")
+    manifest=dict(parent_digest=saved["parent_digest"],checks=saved["checks"],heads=saved["heads"],
+        events=[{k:x[k] for k in ("history_id","revision","event","assessment")} for x in saved["events"]])
+    if recovery60_digest(manifest)!=recovery60_digest(dispatch89_parent_manifest()):
+        raise Dispatch89Blocked("Step 86 exact historical manifest mismatch")
+    return recovery60_digest(manifest)
+
+
+def dispatch89_fixture(canonical=None):
+    """Generate only a fixed server-owned suite. Literal expected outcomes
+    are verified through independent Step88 replay, not manufactured by SQL."""
+    canonical=dispatch88_canonical() if canonical is None else canonical
+    parent=dispatch89_parent_manifest();plan=[];histories={};bases={}
+    def step(label,h,op,e,expected,allow=False):
+        plan.append(dict(check_id=f"C{len(plan)+1:02}",label=label,history=h,op=op,event=e,expected=expected,allow=allow))
+    for h,b in canonical.items():
+        p,c=dispatch88_basis(canonical,h);s=dispatch88_empty(canonical,h)
+        ids=[x["request"]["reservation_id"] for x in p["reservations"]]
+        bounds={rid:dispatch88_observation(canonical,h,s,[],rid,"SIM-Q00",c["tick"]+1) for rid in ids}
+        bases[h]=dict(parent_digest=p["digest"],context_digest=p["context_digest"],genesis=s["head"],
+            tick=c["tick"],registry_revision=p["registry_revision"],registry_head=p["registry_head"],observations=bounds)
+        a=dispatch88_event(canonical,h,s,ids[0],number=1)
+        s1={**s,"revision":1,"head":a["digest"],"events":[a]}
+        z=dispatch88_event(canonical,h,s1,ids[1],number=2)
+        s2={**s1,"revision":2,"head":z["digest"],"events":[a,z]}
+        histories[h]=dict(events=[a,z],label=RESERVE84_LABELS[h])
+        def attempt(label,e,expected,allow=False,store=s1):
+            code,_=dispatch88_append(canonical,store,e,e["commit_tick"],e["lifecycle"])
+            # A fixed database suite is intentionally narrower than the pure
+            # evaluator. A valid but non-suite event may not be persisted.
+            if code!=("RECORDED" if expected=="FIXTURE_NOT_ALLOWED" else expected):
+                raise Dispatch89Blocked("Independent Step88 expectation differs: "+label+" "+code)
+            step(label,h,"TRY",e,expected,allow)
+        def probe(label,store,e,expected):
+            read=dispatch88_readback(canonical,store,dispatch88_proof(store,"SIM-Q99",store["events"][-1]["commit_tick"]),e,store["events"][-1]["commit_tick"])
+            if read["readback"]!=expected:raise Dispatch89Blocked("Independent Step88 readback differs")
+            step(label,h,"PROBE",e,expected)
+        attempt(f"{h}: record first exact fictional marker",a,"RECORDED",True,s)
+        probe(f"{h}: first exact current fictional head",s1,a,"CONFIRMED_HEAD")
+        if h=="SIM-H01":
+            attempt("Exact original marker repeat records nothing",a,"ALREADY_RECORDED")
+            attempt("Changed event under same marker identity",dispatch88_reseal(a,commit_tick=a["commit_tick"]+1),"MARKER_ID_CONFLICT")
+            stale=dispatch88_event(canonical,h,s,ids[1],number=2,clock=z["commit_tick"])
+            attempt("Reject competing stale attempt revision",stale,"STALE_ATTEMPT_HEAD")
+            attempt("Reject wrong compare-and-append digest",dispatch88_reseal(z,expected_head="f"*64),"STALE_ATTEMPT_HEAD")
+            attempt("Reject unrelated original reservation history",dispatch88_reseal(z,parent_digest="f"*64),"PARENT_MANIFEST_MISMATCH")
+            attempt("Unknown reservation identity",dispatch88_reseal(z,reservation_id="SIM-Z99"),"RESERVATION_NOT_FOUND")
+            attempt("Valid pure candidate outside fixed database suite",dispatch88_reseal(z,marker_id="SIM-D99"),"FIXTURE_NOT_ALLOWED")
+            # These exact negative fixtures reach actual database uniqueness
+            # constraints, with their tentative inserts rolled back together.
+            duplicate=dispatch88_event(canonical,h,s1,ids[0],number=2)
+            attempt("Database rejects another marker for same reservation",duplicate,"ATTEMPT_ALREADY_MARKED",True)
+            reused=dispatch88_reseal(z,initial={**z["initial"],"read_id":a["boundary"]["read_id"]})
+            attempt("Database rejects reused boundary read as next initial read",reused,"READ_NOT_INDEPENDENT",True)
+            for label,k,v,expected in (
+                ("Wrong account scope","account","SIM-A02","ACCOUNT_MISMATCH"),
+                ("Wrong original reservation digest","reservation_digest","f"*64,"RESERVATION_IDENTITY_MISMATCH"),
+                ("Changed reserved projection","projection_digest","f"*64,"RESERVED_PROJECTION_CHANGED"),
+                ("Changed original quote identity","quote_digest","f"*64,"QUOTE_CHANGED"),
+                ("Changed reservation head","reservation_head","f"*64,"RESERVATION_HEAD_CHANGED"),
+                ("Changed original review","review_id","SIM-R99","REVIEW_CHANGED"),
+                ("Changed signal","side","EXIT","SIGNAL_CHANGED"),
+                ("Changed lifecycle head","lifecycle_head","f"*64,"LIFECYCLE_HEAD_CHANGED"),
+                ("Changed control revisions","controls",[dict(mode="STOPPED",revision=n,active=0) for n in (5,7,3)],"CONTROLS_CHANGED"),
+                ("Flags not explicitly OFF","flags_off",False,"FLAGS_NOT_OFF"),
+                ("Incomplete source proof","source_complete",False,"SOURCE_INCOMPLETE"),
+                ("Pending order observed","pending",1,"PENDING_ORDERS"),
+                ("Venue eligibility not observed","venue_eligible",False,"VENUE_NOT_ELIGIBLE"),
+                ("Entry-only risk not clear","entry_risk",False,"RISK_NOT_CLEAR"),
+                ("Original target cutoff changed","target_cutoff",999,"TARGET_CHANGED"),
+                ("Prior source activity","seen_reservations",[ids[1]],"PRIOR_SOURCE_ACTIVITY"),
+                ("Initial read identity reused at boundary","read_id",z["initial"]["read_id"],"READ_NOT_INDEPENDENT"),
+            ):
+                attempt(label,dispatch88_reseal(z,boundary={**z["boundary"],k:v}),expected)
+            attempt("Original quote expired",dispatch88_event(canonical,h,s1,ids[1],number=2,clock=c["tick"]+4),"QUOTE_STALE")
+            attempt("Original target cutoff expired",dispatch88_event(canonical,h,s1,ids[1],number=2,clock=c["tick"]+5),"TARGET_EXPIRED")
+            obs=reslife85_observation(p,ids[0],"SIM-Q50",c["tick"]+1,"UNKNOWN",complete=False)
+            life=[reslife85_event(p,[],ids[0],obs)]
+            attempt("Prior lifecycle invalidates original untouched basis",dispatch88_event(canonical,h,s1,ids[1],lifecycle=life,number=2),"LIFECYCLE_BASIS_CHANGED")
+            probe("Rejected competitors leave original head unchanged",s1,a,"CONFIRMED_HEAD")
+        attempt(f"{h}: record distinct second reservation marker",z,"RECORDED",True)
+        probe(f"{h}: first marker historical only",s2,a,"CONFIRMED_HISTORICAL")
+        probe(f"{h}: second marker exact fictional head",s2,z,"CONFIRMED_HEAD")
+        attempt(f"{h}: historical exact marker retry does not append",a,"ALREADY_RECORDED",False,s2)
+        # Both persisted events independently replay, with their original
+        # invented clocks and exact preserved cash/lot hold projections.
+        markers,reads=dispatch88_rebuild(canonical,s2)
+        if len(markers)!=2 or len(reads)!=4:raise Dispatch89Blocked("Unexpected fixed marker history")
+    return dict(parent_manifest=parent,parent_digest=recovery60_digest(parent),bases=bases,histories=histories,plan=plan)
+
+
+def dispatch89_expected_checks(f=None):
+    f=dispatch89_fixture() if f is None else f
+    return [dict(check_id=x["check_id"],result=x["expected"]) for x in f["plan"]]
+
+
+def dispatch89_heads(f,canonical):
+    out=[]
+    for h,s in f["histories"].items():
+        ev=s["events"];state={**dispatch88_empty(canonical,h),"revision":len(ev),"head":ev[-1]["digest"],"events":ev}
+        markers,reads=dispatch88_rebuild(canonical,state)
+        p,_=dispatch88_basis(canonical,h)
+        out.append(dict(history_id=h,revision=len(ev),digest=state["head"],fixture_tick=ev[-1]["commit_tick"],
+            marker_count=len(markers),read_count=len(reads),original_reservations=len(p["reservations"]),authority="DISABLED"))
+    return out
+
+
+def dispatch89_validate(raw,ref):
+    """Exact bounded readback of every persisted marker and both independent
+    read identities. Rebuild each alternative through Step88, never a cached
+    positive status. All confirmation is proof at the original invented tick."""
+    if (not isinstance(ref,str) or not JOURNAL_REF.fullmatch(ref) or not isinstance(raw,dict)
+        or set(raw)!={"account_ref","server_now","receipt","events","reads"} or raw["account_ref"]!=ref):
+        raise Dispatch89Blocked("Invalid account scope")
+    now=utc_stamp(raw["server_now"]);receipt=raw["receipt"];rows=raw["events"];reads=raw["reads"]
+    if now is None or not isinstance(rows,list) or len(rows)>DISPATCH89_EVENT_COUNT or not isinstance(reads,list) or len(reads)>DISPATCH89_READ_COUNT:
+        raise Dispatch89Blocked("Invalid durable marker bound")
+    if receipt is None:
+        if rows or reads:raise Dispatch89Blocked("Incomplete synthetic marker receipt")
+        return None
+    canonical=dispatch88_canonical();f=dispatch89_fixture(canonical);checks=dispatch89_expected_checks(f)
+    if (not isinstance(receipt,dict) or set(receipt)!={"version","reservation_recorded_at","lifecycle_recorded_at","parent_digest","recorded_at","checks","heads"}
+        or receipt["version"]!=DISPATCH89_VERSION or receipt["checks"]!=checks or len(checks)!=DISPATCH89_CHECK_COUNT
+        or receipt["parent_digest"]!=f["parent_digest"] or len(rows)!=DISPATCH89_EVENT_COUNT or len(reads)!=DISPATCH89_READ_COUNT):
+        raise Dispatch89Blocked("Synthetic marker receipt differs from fixed suite")
+    rat=utc_stamp(receipt["reservation_recorded_at"]);lat=utc_stamp(receipt["lifecycle_recorded_at"]);at=utc_stamp(receipt["recorded_at"])
+    if rat is None or lat is None or at is None or not rat<=lat<=at<=now:raise Dispatch89Blocked("Invalid historical chronology")
+    heads=dispatch89_heads(f,canonical)
+    if recovery60_digest(receipt["heads"])!=recovery60_digest(heads):raise Dispatch89Blocked("Marker head readback mismatch")
+    saved=[];saved_reads=[];offset=0;read_offset=0;previous=lat
+    for h,spec in f["histories"].items():
+        parent,_=dispatch88_basis(canonical,h);history=[]
+        for i,e in enumerate(spec["events"],1):
+            row=rows[offset];offset+=1;r,projection=dispatch88_reservation(parent,e["reservation_id"])
+            fields=dict(history_id=h,revision=i,marker_id=e["marker_id"],marker_digest=e["digest"],parent_digest=parent["digest"],
+                reservation_id=r["reservation_id"],reservation_digest=r["digest"],review_id=r["review_id"],target_id=r["target_id"],
+                sleeve=r["sleeve"],asset=r["asset"],side=r["side"],initial_read_id=e["initial"]["read_id"],boundary_read_id=e["boundary"]["read_id"])
+            if (not isinstance(row,dict) or set(row)!=set(fields)|{"event","captured_at"}
+                or recovery60_digest({k:row[k] for k in fields})!=recovery60_digest(fields)
+                or recovery60_digest(row["event"])!=recovery60_digest(e)):
+                raise Dispatch89Blocked("Stored fictional marker identity changed")
+            captured=utc_stamp(row["captured_at"])
+            if captured is None or not previous<=captured<=at:raise Dispatch89Blocked("Invalid marker recording chronology")
+            previous=captured;history.append(row["event"])
+            for role,key in (("INITIAL","initial"),("BOUNDARY","boundary")):
+                read=reads[read_offset];read_offset+=1
+                expect=dict(history_id=h,revision=i,marker_id=e["marker_id"],role=role,read_id=e[key]["read_id"])
+                if not isinstance(read,dict) or set(read)!=set(expect)|{"captured_at"} or recovery60_digest({k:read[k] for k in expect})!=recovery60_digest(expect) or utc_stamp(read["captured_at"])!=captured:
+                    raise Dispatch89Blocked("Independent read identity registry mismatch")
+                saved_reads.append({**read,"captured_at":captured})
+            saved.append({**row,"captured_at":captured,"readback":"CONFIRMED_HEAD" if i==len(spec["events"]) else "CONFIRMED_HISTORICAL"})
+        state={**dispatch88_empty(canonical,h),"revision":len(history),"head":history[-1]["digest"],"events":history}
+        confirmed,identities=dispatch88_rebuild(canonical,state)
+        if len(confirmed)!=len(history) or len(identities)!=2*len(history):raise Dispatch89Blocked("Independent Step88 replay mismatch")
+    return dict(version=DISPATCH89_VERSION,reservation_recorded_at=rat,lifecycle_recorded_at=lat,parent_digest=f["parent_digest"],
+        recorded_at=at,checks=checks,heads=heads,events=saved,reads=saved_reads)
+
+
+class StrategyDispatch89DB:
+    def __init__(self):
+        from strategy_shadow_core import Ledger
+        cfg=Ledger(journal_secret("SUPABASE_URL"),journal_secret("STRATEGY_SHADOW_SUPABASE_KEY") or journal_secret("SUPABASE_KEY"))
+        self.base=cfg.base+"rpc/";self.headers=cfg.headers
+
+    def _rpc(self,name,body):
+        if name not in ("strategy_dispatch89_read","strategy_dispatch89_rehearse"):raise ValueError("Unknown synthetic rehearsal RPC")
+        try:
+            url=self.base+name;req=Request(url,headers=self.headers,method="POST",data=json.dumps(body,allow_nan=False,separators=(",",":")).encode())
+            with build_opener(NoRedirect()).open(req,timeout=15) as response:
+                if response.geturl()!=url:raise ValueError("Unexpected synthetic RPC URL")
+                raw=response.read(MAX_RESPONSE_BYTES+1)
+            if len(raw)>MAX_RESPONSE_BYTES:raise ValueError("Oversized synthetic marker response")
+            value=json.loads(raw)
+            if not isinstance(value,dict):raise ValueError("Invalid synthetic marker response")
+            return value
+        except Exception:raise RuntimeError("Synthetic marker outcome unavailable or unconfirmed. Reload; no broker order sent.") from None
+
+    def read(self,ref):
+        if not isinstance(ref,str) or not JOURNAL_REF.fullmatch(ref):raise Dispatch89Blocked("Invalid account scope")
+        return dispatch89_validate(self._rpc("strategy_dispatch89_read",dict(p_account_ref=ref)),ref)
+
+    def rehearse(self,ref,reservation,lifecycle,revisions,finished):
+        now=datetime.now(timezone.utc)
+        if (not isinstance(ref,str) or not JOURNAL_REF.fullmatch(ref) or not baseline61_revisions(revisions)
+            or any(not isinstance(t,datetime) or t.tzinfo is None for t in (reservation,lifecycle,finished))
+            or not reservation<=lifecycle<=finished<=now or now-finished>=timedelta(seconds=120)):
+            raise Dispatch89Blocked("Synthetic rehearsal review expired or invalid")
+        c,g,s=revisions
+        r=self._rpc("strategy_dispatch89_rehearse",dict(p_account_ref=ref,p_reservation_recorded_at=reservation.isoformat(),
+            p_lifecycle_recorded_at=lifecycle.isoformat(),p_control_revision=c,p_gateway_revision=g,p_supervised_revision=s,p_read_finished=finished.isoformat()))
+        if set(r)!={"code"} or r["code"] not in ("RECORDED","ALREADY_RECORDED","BLOCKED_CONTROLS","LIFECYCLE_REQUIRED","EXPIRED","INCONSISTENT"):
+            raise RuntimeError("Synthetic marker response unconfirmed")
+        return r["code"]
+
+
+def dispatch89_load(credentials,db=None):
+    if not journal_access(credentials):raise Dispatch89Blocked("Unlock the desk first")
+    h=reslife86_load(credentials);db=db if db is not None else StrategyDispatch89DB()
+    prior=h["saved"];reservation=h["reservation"];lifecycle=prior["recorded_at"] if prior else None
+    pd=dispatch89_parent_readback(prior) if prior else None
+    saved=db.read(h["ref"])
+    try:
+        c,g=supervised_parents(h["ref"]);s=SupervisedDB().read(h["ref"])
+        controls=safety72_control_summary((c,g,s),h["ref"])
+    except Exception:controls=None
+    observed=read_paper("journal_identity",*credentials);finished=datetime.now(timezone.utc)
+    flags=fill_audit_flags_off()
+    if (observed!=h["ref"] or not journal_access(credentials) or account_binding(credentials)!=h["binding"]
+        or not risk_snapshot_fresh(h["started"],finished,finished)):
+        raise Dispatch89Blocked("Synthetic marker account scope changed or review expired")
+    if saved is not None and (saved["reservation_recorded_at"]!=reservation or saved["lifecycle_recorded_at"]!=lifecycle or saved["parent_digest"]!=pd):
+        raise Dispatch89Blocked("Saved fictional markers differ from exact independently verified parent")
+    stable=bool(controls and baseline61_revisions(h["revisions"]) and [x["revision"] for x in controls]==list(h["revisions"])
+        and all(x["mode"]=="STOPPED" and x["active"]==0 for x in controls))
+    eligible=bool(reservation is not None and lifecycle is not None and reservation<=lifecycle<=h["finished"] and stable
+        and handoff73_hash(h["inventory_fingerprint"]) and handoff73_hash(h["receipt_fingerprint"]) and flags)
+    return dict(ref=h["ref"],binding=h["binding"],started=h["started"],finished=finished,context_finished=finished,
+        reservation=reservation,lifecycle=lifecycle,parent_digest=pd,inventory_fingerprint=h["inventory_fingerprint"] if eligible else None,
+        receipt_fingerprint=h["receipt_fingerprint"] if eligible else None,revisions=h["revisions"] if eligible else None,
+        saved=saved,ready=eligible and saved is None)
+
+
+def dispatch89_confirm(preview,credentials,confirmed,db=None):
+    if (confirmed is not True or not isinstance(preview,dict) or preview.get("ready") is not True
+        or preview.get("saved") is not None or preview.get("binding")!=account_binding(credentials)
+        or not journal_access(credentials) or not fill_audit_flags_off()
+        or not risk_snapshot_fresh(preview.get("started"),preview.get("finished"),datetime.now(timezone.utc))):
+        raise Dispatch89Blocked("Load and explicitly confirm a fresh eligible synthetic marker review")
+    db=db if db is not None else StrategyDispatch89DB();fresh=dispatch89_load(credentials,db)
+    if (any(fresh[k]!=preview[k] for k in ("ref","binding","reservation","lifecycle","parent_digest","inventory_fingerprint","receipt_fingerprint","revisions"))
+        or fresh["inventory_fingerprint"] is None or not journal_access(credentials) or not fill_audit_flags_off()):
+        raise Dispatch89Blocked("Account evidence, exact parent, controls or access changed. Reload; no rehearsal recorded.")
+    if fresh["saved"] is not None:return {**fresh,"ready":False,"capture_code":"ALREADY_RECORDED"}
+    if not fresh["ready"] or not risk_snapshot_fresh(fresh["started"],fresh["finished"],datetime.now(timezone.utc)):
+        raise Dispatch89Blocked("Synthetic marker review expired")
+    code=db.rehearse(fresh["ref"],fresh["reservation"],fresh["lifecycle"],fresh["revisions"],fresh["context_finished"])
+    if code not in ("RECORDED","ALREADY_RECORDED"):
+        raise Dispatch89Blocked("Database blocked synthetic marker rehearsal: "+code+". Reload.")
+    saved=db.read(fresh["ref"])
+    if (saved is None or any(saved[k]!=fresh[v] for k,v in (("reservation_recorded_at","reservation"),("lifecycle_recorded_at","lifecycle"),("parent_digest","parent_digest")))
+        or (code=="RECORDED" and saved["recorded_at"]<fresh["context_finished"])
+        or read_paper("journal_identity",*credentials)!=fresh["ref"] or not journal_access(credentials)
+        or account_binding(credentials)!=fresh["binding"]):
+        raise RuntimeError("Synthetic marker readback unconfirmed. Reload; do not retry blindly.")
+    return {**fresh,"saved":saved,"ready":False,"capture_code":code}
+
+
+def show_durable_dispatch89(credentials):
+    with st.expander("Step 89 · Durable synthetic pre-dispatch registry (SYNTHETIC ONLY · NO ORDERS)",expanded=True):
+        st.caption("One fixed append-only transaction bound to exact Step 84 reservations and Step 86 historical proof. "
+            "Separate attempt-marker and read-identity uniqueness; independent Step 88 replay. No actual intent, dispatch payload, retry, release or order.")
+        if st.button("Load / refresh durable synthetic pre-dispatch registry",key="dispatch89_load",use_container_width=True):
+            st.session_state.pop(DISPATCH89_STATE,None)
+            try:
+                with st.spinner("Reverifying exact parent receipts and reading synthetic attempt markers…"):
+                    st.session_state[DISPATCH89_STATE]=dispatch89_load(credentials)
+            except Exception:st.error("Synthetic pre-dispatch review unavailable or inconsistent. Verify Step 89 SQL and parent receipts. No write attempted.")
+        h=st.session_state.get(DISPATCH89_STATE);now=datetime.now(timezone.utc)
+        if (not isinstance(h,dict) or h.get("binding")!=account_binding(credentials) or not journal_access(credentials)
+            or not risk_snapshot_fresh(h.get("started"),h.get("finished"),now)):
+            st.session_state.pop(DISPATCH89_STATE,None);st.info("Load the synthetic pre-dispatch review. No new records on refresh.");return
+        saved=h["saved"];ready=h["ready"] and fill_audit_flags_off();f=dispatch89_fixture()
+        a,b,c,d=st.columns(4)
+        card(a,"Durable synthetic pre-dispatch registry","RECORDED" if saved else "READY TO REHEARSE" if ready else "NOT VERIFIED",
+            GREEN if saved or ready else AMBER,"Independent exact history replay" if saved else "Explicit one-time confirmation")
+        card(b,"Database boundary checks",f"{DISPATCH89_CHECK_COUNT} / {DISPATCH89_CHECK_COUNT}" if saved else "—",
+            GREEN if saved else GRAY,"Immutable receipt independently verified" if saved else "No saved results inferred")
+        card(c,"Independent fictional histories",str(DISPATCH89_HISTORY_COUNT) if saved else "—",BLUE if saved else GRAY,
+            f"{DISPATCH89_EVENT_COUNT} markers · {DISPATCH89_READ_COUNT} read identities" if saved else "No saved histories inferred")
+        card(d,"Actual strategy execution","DISABLED",RED,"No actual dispatch, retry or orders")
+        if h.get("capture_code") in ("RECORDED","ALREADY_RECORDED"):
+            st.success("Fixed synthetic pre-dispatch suite independently read back. No actual action, reservation, inventory or order changed.")
+        st.caption(f"Latest read {history27_display_time(h['started'],True)} – {history27_display_time(h['finished'],True)} · five-minute expiry.")
+        if saved:
+            st.caption(f"Permanent rehearsal receipt recorded {history27_display_time(saved['recorded_at'],True)}. Historical proof at invented ticks only.")
+            st.markdown("**Reconstructed fictional attempt registry heads · independent alternatives**")
+            analytics_table([{"History":x["history_id"],"Scenario":RESERVE84_LABELS[x["history_id"]],"Revision":x["revision"],"Exact head":x["digest"],
+                "Invented tick":x["fixture_tick"],"Recorded markers":x["marker_count"],"Independent read IDs":x["read_count"],
+                "Original reservations retained":x["original_reservations"],"Actual authority":x["authority"]} for x in saved["heads"]])
+            st.info("Every original Step 84 reservation remains unchanged. Step 86 is historical parent proof; its alternative releases are never merged into these independent original-basis attempt histories. "
+                "Each marker is historical rehearsal evidence, not a dispatch token.")
+            hid=st.selectbox("Inspect independently reconstructed fictional attempt history",[x["history_id"] for x in saved["heads"]],key="dispatch89_history")
+            rows=[x for x in saved["events"] if x["history_id"]==hid]
+            analytics_table([{"Revision":x["revision"],"Marker":x["marker_id"],"Reservation":x["reservation_id"],"Asset":x["asset"],"Sleeve":x["sleeve"],
+                "Action":x["side"],"Exact event readback":x["readback"],"Original hold":"RETAINED_FIXTURE","Retry":"DISABLED","Actual authority":"DISABLED"} for x in rows])
+            st.markdown("**Independent immutable read identities**")
+            analytics_table([{"Marker":x["marker_id"],"Revision":x["revision"],"Role":x["role"],"Read ID":x["read_id"],
+                "Recorded (LA)":history27_display_time(x["captured_at"],True)} for x in saved["reads"] if x["history_id"]==hid])
+        analytics_table([{"Database check":p["label"],"Expected":p["expected"],"Saved result":saved["checks"][i]["result"] if saved else "—"} for i,p in enumerate(f["plan"])])
+        if saved:
+            st.markdown("**Immutable fictional marker history**")
+            analytics_table([{"History":x["history_id"],"Revision":x["revision"],"Marker":x["marker_id"],"Reservation":x["reservation_id"],
+                "Initial read":x["initial_read_id"],"Boundary read":x["boundary_read_id"],"Digest":x["marker_digest"],
+                "Recorded (LA)":history27_display_time(x["captured_at"],True)} for x in saved["events"]])
+        elif ready:
+            st.warning("Permanent bounded suite. DEV and PROD may share the paper account and database; run once only.")
+            suffix=hashlib.sha256((h["ref"]+h["finished"].isoformat()+h["inventory_fingerprint"]).encode()).hexdigest()
+            confirmed=st.checkbox("I confirm recording the fixed SYNTHETIC pre-dispatch rehearsal only.",key="dispatch89_confirm_"+suffix)
+            if st.button("Record confirmed synthetic pre-dispatch rehearsal (no orders)",key="dispatch89_record",use_container_width=True,disabled=not confirmed):
+                try:
+                    with st.spinner("Rechecking exact evidence and controls, recording and independently replaying fictional markers…"):
+                        st.session_state[DISPATCH89_STATE]=dispatch89_confirm(h,credentials,confirmed)
+                except (Dispatch89Blocked,Reslife86Blocked,Reserve84Blocked,Inventory81Blocked,Release78Blocked,Claim76Blocked) as exc:
+                    st.session_state.pop(DISPATCH89_STATE,None);st.warning(str(exc));return
+                except Exception:
+                    st.session_state.pop(DISPATCH89_STATE,None);st.error("Synthetic marker outcome unconfirmed. Reload to independently read it; do not blindly retry.");return
+                else:st.rerun()
+        else:st.info("Fresh paper-account evidence, exact Step 84 and Step 86 receipt chain and stopped controls are required.")
+        st.caption("The bounded database suite exercises one-marker-per-reservation and cross-role read identity constraints. External observations remain non-atomic. "
+            "No broker submission, client order ID, actual authorization, automatic retry, inventory movement, capacity restoration or scheduler route.")
+
+
 # Phase 11 Step 41 — deterministic, synthetic-only position lifecycle.
 LIFE41_STATE="_alpaca_lifecycle_rehearsal"
 LIFE41_VERSION="STEP41_SYNTHETIC_LIFECYCLE_V1"
@@ -22272,6 +22612,7 @@ def show_snapshot(snapshot, credentials=None):
         show_durable_reslife86(credentials)
         show_reservation_safety87(credentials)
         show_synthetic_dispatch_boundary88()
+        show_durable_dispatch89(credentials)
         show_strategy_scanner(credentials)
         show_strategy_backtest(credentials)
         show_adaptive_research(credentials)
@@ -22451,6 +22792,7 @@ def main():
         st.session_state.pop(RESERVE84_STATE, None)
         st.session_state.pop(RESLIFE86_STATE, None)
         st.session_state.pop(SAFETY87_STATE, None)
+        st.session_state.pop(DISPATCH89_STATE, None)
         st.session_state.pop(COMPAT67_STATE, None)
         st.session_state.pop(LIFE41_STATE, None)
         st.session_state.pop(REPLAY42_STATE, None)
