@@ -326,6 +326,7 @@ def clear_desk():
     st.session_state.pop(CLAIM76_STATE, None)
     st.session_state.pop(RELEASE78_STATE, None)
     st.session_state.pop(SAFETY79_STATE, None)
+    st.session_state.pop(INVENTORY81_STATE, None)
     st.session_state.pop(COMPAT67_STATE, None)
     st.session_state.pop(LIFE41_STATE, None)
     st.session_state.pop(REPLAY42_STATE, None)
@@ -16724,6 +16725,295 @@ def show_synthetic_inventory80():
             "database writes, reservation, execution sizing, scheduler or broker route.")
 
 
+# Phase 11 Step 81 — bounded durable SYNTHETIC inventory observation ledger.
+# Stores exact fixed source/lot allocation observations, never actual inventory
+# or precomputed owned balances. All historical alternatives are independent.
+INVENTORY81_STATE="_alpaca_inventory81"
+INVENTORY81_VERSION="STEP81_DURABLE_SYNTHETIC_LOT_LEDGER_V1"
+INVENTORY81_EVENT_VERSION="STEP81_SYNTHETIC_LOT_OBSERVATION_V1"
+INVENTORY81_HISTORIES=(
+    ("SIM-H01","Entry, partial exit, full exit, distinct reentry",(
+        "One entry split into two distinct owned lots; equity independently owned",
+        "Explicit partial exit consumes two named lots, no FIFO inference",
+        "Full exit preserves closed lot identities and unrelated equity",
+        "New distinct entry after flat creates a new lot, not a reopened lot")),
+    ("SIM-H02","Later unallocated fee withholds whole ledger",(
+        "One entry split into two distinct owned lots; equity independently owned",
+        "Later unallocated coin fee withholds previous verified lots")),
+    ("SIM-H03","Exact late debit overconsumes a named lot",(
+        "One entry split into two distinct owned lots; equity independently owned",
+        "Explicit partial exit consumes two named lots, no FIFO inference",
+        "Later exact coin debit leaves account matched but named lot overconsumed")),
+)
+
+
+class Inventory81Blocked(ValueError):
+    pass
+
+
+def inventory81_parent():
+    """Exact Step78 historical receipt manifest, not a release or claim route."""
+    parent,overlays=release78_expected()
+    return dict(claim_head=parent["head"],
+        heads=[dict(history_id=k,revision=len(es),digest=es[-1]["digest"]) for k,es in overlays.items()])
+
+
+def inventory81_parent_readback(receipt):
+    if not isinstance(receipt,dict) or receipt.get("version")!=RELEASE78_VERSION:
+        raise Inventory81Blocked("Step 78 receipt unavailable")
+    manifest=dict(claim_head=receipt["parent_head"],
+        heads=[dict(history_id=x["history_id"],revision=x["revision"],digest=x["digest"]) for x in receipt["heads"]])
+    if recovery60_digest(manifest)!=recovery60_digest(inventory81_parent()):
+        raise Inventory81Blocked("Step 78 exact historical manifest mismatch")
+    return recovery60_digest(manifest)
+
+
+def inventory81_expected():
+    """Independent fixed scenario inputs and Step80 expectations. The same
+    invented observations can occur in different alternative histories."""
+    parent=inventory81_parent();pd=recovery60_digest(parent)
+    cases={c["name"]:c for c in inventory80_cases()}
+    histories={};genesis={};expected={}
+    for hid,label,names in INVENTORY81_HISTORIES:
+        gen=recovery60_digest(dict(version=INVENTORY81_EVENT_VERSION,history_id=hid,parent_digest=pd))
+        genesis[hid]=gen;head=gen;events=[];results=[];prior=None
+        for rev,name in enumerate(names):
+            c=cases[name];ob=c["fixture"]
+            if rev and recovery60_digest(c["prior"])!=recovery60_digest(prior):
+                raise Inventory81Blocked("Fixed observation history is not a retained extension")
+            if not rev and c["prior"] is not None:raise Inventory81Blocked("Initial history requires independent observation")
+            e=handoff73_seal(dict(version=INVENTORY81_EVENT_VERSION,history_id=hid,id=f"SIM-E{40+rev:02}",
+                parent_digest=pd,expected_revision=rev,expected_head=head,read_id=ob["read_id"],observation=recovery60_copy(ob)))
+            head=e["digest"];events.append(e);results.append(c["expected"]);prior=ob
+        histories[hid]=events;expected[hid]=results
+    return parent,genesis,histories,expected
+
+
+INVENTORY81_CHECKS=(('first', 'Append first fixed acquisition observation', 'RECORDED'), ('repeat', 'Exact observation retry is idempotent', 'ALREADY_RECORDED'), ('first_head', 'Read exact acquisition head', 'CONFIRMED_HEAD'), ('event_conflict', 'Changed digest under same event ID', 'EVENT_ID_CONFLICT'), ('stale_rev', 'Reject stale compare-and-append revision', 'STALE_LEDGER_HEAD'), ('stale_digest', 'Reject incorrect compare-and-append digest', 'STALE_LEDGER_HEAD'), ('wrong_parent', 'Reject unrelated Step 78 manifest', 'PARENT_MANIFEST_MISMATCH'), ('nonfixture', 'Reject altered observation at current CAS', 'FIXTURE_NOT_ALLOWED'), ('read_unique', 'Database rejects reused read ID under distinct event ID', 'OBSERVATION_ID_ALREADY_USED'), ('first_unchanged', 'Rejected collision leaves acquisition head unchanged', 'CONFIRMED_HEAD'), ('partial', 'Append exact partial-exit observation', 'RECORDED'), ('partial_head', 'Read partial-exit head', 'CONFIRMED_HEAD'), ('first_historical', 'Acquisition is historical after partial exit', 'CONFIRMED_HISTORICAL'), ('partial_repeat', 'Exact partial observation retry is idempotent', 'ALREADY_RECORDED'), ('full_exit', 'Append full-exit observation preserving closed lots', 'RECORDED'), ('full_head', 'Read full-exit head', 'CONFIRMED_HEAD'), ('reentry', 'Append distinct new acquisition after flat', 'RECORDED'), ('reentry_head', 'Read new acquisition as exact head', 'CONFIRMED_HEAD'), ('full_historical', 'Full exit remains historical after new acquisition', 'CONFIRMED_HISTORICAL'), ('history_retry', 'Historical acquisition retry creates no new snapshot', 'ALREADY_RECORDED'), ('absent', 'Probe absent fictional event ID', 'NOT_RECORDED'), ('probe_conflict', 'Probe exact event ID with altered identity', 'IDENTITY_CONFLICT'), ('h2_first', 'Independent history: same opening read label permitted', 'RECORDED'), ('h2_first_head', 'Read separate acquisition head', 'CONFIRMED_HEAD'), ('h2_late', 'Append later unallocated fee observation without erasing prior', 'RECORDED'), ('h2_late_head', 'Read exact late-fee head', 'CONFIRMED_HEAD'), ('h2_historical', 'Earlier verified acquisition now historical', 'CONFIRMED_HISTORICAL'), ('h2_retry', 'Exact late-fee retry is idempotent', 'ALREADY_RECORDED'), ('h3_first', 'Third history: append distinct independent acquisition', 'RECORDED'), ('h3_partial', 'Append exact partial exit in third history', 'RECORDED'), ('h3_late', 'Append later linked debit affecting specified lot', 'RECORDED'), ('h3_late_head', 'Read lot-overconsumption observation as exact head', 'CONFIRMED_HEAD'), ('h3_partial_history', 'Earlier partial projection is historical', 'CONFIRMED_HISTORICAL'), ('h3_old_retry', 'Historical partial retry cannot restore old quantity', 'ALREADY_RECORDED'), ('h1_final', 'First history unaffected by alternative late-fee observations', 'CONFIRMED_HEAD'), ('h2_final', 'Second history independent of third', 'CONFIRMED_HEAD'), ('h3_final', 'Third history retains latest observation', 'CONFIRMED_HEAD'))
+
+
+def inventory81_expected_checks():
+    return [dict(check_id=i,result=r) for i,_,r in INVENTORY81_CHECKS]
+
+
+def inventory81_validate(raw,ref):
+    """Independently replay every persisted source observation, in order.
+    No persisted quantity or acknowledgement can substitute for exact evidence.
+    Only the latest head of each fictional alternative may expose fixture lots."""
+    if (not isinstance(ref,str) or not JOURNAL_REF.fullmatch(ref) or not isinstance(raw,dict)
+        or set(raw)!={"account_ref","server_now","receipt","observations"} or raw["account_ref"]!=ref):
+        raise Inventory81Blocked("Invalid synthetic inventory account scope")
+    now=utc_stamp(raw["server_now"]);receipt=raw["receipt"];observations=raw["observations"]
+    if now is None or not isinstance(observations,list) or len(observations)>9:
+        raise Inventory81Blocked("Invalid synthetic observation history bound")
+    if receipt is None:
+        if observations:raise Inventory81Blocked("Lot observations exist without immutable receipt")
+        return None
+    if (not isinstance(receipt,dict) or set(receipt)!={"version","release_recorded_at","parent_digest","recorded_at","checks","heads"}
+        or receipt["version"]!=INVENTORY81_VERSION or receipt["checks"]!=inventory81_expected_checks() or len(observations)!=9):
+        raise Inventory81Blocked("Synthetic lot receipt differs from fixed suite")
+    release=utc_stamp(receipt["release_recorded_at"]);recorded=utc_stamp(receipt["recorded_at"])
+    if release is None or recorded is None or not release<=recorded<=now:
+        raise Inventory81Blocked("Invalid synthetic inventory receipt chronology")
+    parent,genesis,expected,results=inventory81_expected();pd=recovery60_digest(parent)
+    manifest=[dict(history_id=h,revision=len(es),digest=es[-1]["digest"]) for h,es in expected.items()]
+    if (receipt["parent_digest"]!=pd or receipt["heads"]!=manifest
+        or any(type(x["revision"]) is not int for x in receipt["heads"])):
+        raise Inventory81Blocked("Unexpected parent or observation head manifest")
+    rows=[];heads=[];offset=0;last=release
+    for hid,label,_ in INVENTORY81_HISTORIES:
+        prior=None;head=genesis[hid];seen=set();last_result=None
+        for i,e in enumerate(expected[hid],1):
+            row=observations[offset];offset+=1
+            fields=dict(history_id=hid,revision=i,event_id=e["id"],event_digest=e["digest"],parent_digest=pd,read_id=e["read_id"])
+            if (not isinstance(row,dict) or set(row)!=set(fields)|{"event","captured_at"}
+                or type(row.get("revision")) is not int or any(row[k]!=v for k,v in fields.items())
+                or recovery60_digest(row["event"])!=recovery60_digest(e)):
+                raise Inventory81Blocked("Stored observation differs from exact Step 80 fixture")
+            stamp=utc_stamp(row["captured_at"]);event=row["event"]
+            if stamp is None or not last<=stamp<=recorded:
+                raise Inventory81Blocked("Invalid observation capture chronology")
+            if (event["expected_revision"]!=i-1 or event["expected_head"]!=head or event["read_id"] in seen
+                or recovery60_digest({k:v for k,v in event.items() if k!="digest"})!=event["digest"]):
+                raise Inventory81Blocked("Observation chain or identity invalid")
+            result=inventory80_review(event["observation"],prior)
+            if (inventory80_result(result)!=results[hid][i-1] or result["new_actual_claims"]!=0 or result["new_actual_orders"]!=0
+                or result["authority"]!="DISABLED"):
+                raise Inventory81Blocked("Independent lot replay differs from specified outcome")
+            if result["status"]=="WITHHELD" and any(result[k] is not None for k in ("scopes","lots","consumptions","duplicates")):
+                raise Inventory81Blocked("Withheld ledger unexpectedly exposes quantity")
+            rows.append({**row,"captured_at":stamp,"fixture_status":result["status"],"fixture_reason":result["reason"],
+                "readback":"CONFIRMED_HEAD" if i==len(expected[hid]) else "CONFIRMED_HISTORICAL"})
+            last=stamp;head=event["digest"];seen.add(event["read_id"]);prior=event["observation"];last_result=result
+        heads.append(dict(history_id=hid,label=label,revision=len(expected[hid]),head_event=event["id"],digest=head,
+            read_id=event["read_id"],fixture_tick=prior["observed_tick"],**last_result))
+    return dict(version=INVENTORY81_VERSION,release_recorded_at=release,parent_digest=pd,recorded_at=recorded,
+        checks=inventory81_expected_checks(),heads=heads,observations=rows)
+
+
+class StrategyInventory81DB:
+    def __init__(self):
+        from strategy_shadow_core import Ledger
+        cfg=Ledger(journal_secret("SUPABASE_URL"),journal_secret("STRATEGY_SHADOW_SUPABASE_KEY") or journal_secret("SUPABASE_KEY"))
+        self.base=cfg.base+"rpc/";self.headers=cfg.headers
+
+    def _rpc(self,name,body):
+        if name not in ("strategy_inventory81_read","strategy_inventory81_rehearse"):raise ValueError("Unknown lot rehearsal RPC")
+        try:
+            url=self.base+name
+            req=Request(url,headers=self.headers,method="POST",data=json.dumps(body,allow_nan=False,separators=(",",":")).encode())
+            with build_opener(NoRedirect()).open(req,timeout=15) as response:
+                if response.geturl()!=url:raise ValueError("Unexpected inventory rehearsal RPC URL")
+                raw=response.read(MAX_RESPONSE_BYTES+1)
+            if len(raw)>MAX_RESPONSE_BYTES:raise ValueError("Oversized synthetic inventory response")
+            value=json.loads(raw)
+            if not isinstance(value,dict):raise ValueError("Invalid synthetic inventory RPC result")
+            return value
+        except Exception:raise RuntimeError("Synthetic inventory outcome unavailable or unconfirmed. Reload; no broker order sent.") from None
+
+    def read(self,ref):
+        if not isinstance(ref,str) or not JOURNAL_REF.fullmatch(ref):raise Inventory81Blocked("Invalid account scope")
+        return inventory81_validate(self._rpc("strategy_inventory81_read",dict(p_account_ref=ref)),ref)
+
+    def rehearse(self,ref,release,revisions,finished):
+        now=datetime.now(timezone.utc)
+        if (not isinstance(ref,str) or not JOURNAL_REF.fullmatch(ref) or not baseline61_revisions(revisions)
+            or not isinstance(release,datetime) or release.tzinfo is None or not isinstance(finished,datetime)
+            or finished.tzinfo is None or not release<=finished<=now or now-finished>=timedelta(seconds=120)):
+            raise Inventory81Blocked("Synthetic inventory context expired or invalid")
+        c,g,s=revisions
+        r=self._rpc("strategy_inventory81_rehearse",dict(p_account_ref=ref,p_release_recorded_at=release.isoformat(),
+            p_control_revision=c,p_gateway_revision=g,p_supervised_revision=s,p_read_finished=finished.isoformat()))
+        if set(r)!={"code"} or r["code"] not in ("RECORDED","ALREADY_RECORDED","BLOCKED_CONTROLS","RELEASE_REQUIRED","EXPIRED","INCONSISTENT"):
+            raise RuntimeError("Synthetic inventory rehearsal response unconfirmed")
+        return r["code"]
+
+
+def inventory81_load(credentials,db=None):
+    """One current bounded paper scan plus exact Step78 receipt readback.
+    Current actual account evidence is a rehearsal gate, never stored input."""
+    if not journal_access(credentials):raise Inventory81Blocked("Unlock the desk first")
+    h=release78_load(credentials)
+    db=db if db is not None else StrategyInventory81DB()
+    r=h["saved"];release=r["recorded_at"] if r else None;pd=inventory81_parent_readback(r) if r else None
+    saved=db.read(h["ref"]);finished=datetime.now(timezone.utc)
+    if (read_paper("journal_identity",*credentials)!=h["ref"] or not journal_access(credentials)
+        or account_binding(credentials)!=h["binding"] or not risk_snapshot_fresh(h["started"],finished,finished)):
+        raise Inventory81Blocked("Inventory rehearsal account or review expired")
+    if saved is not None and (saved["release_recorded_at"]!=release or saved["parent_digest"]!=pd):
+        raise Inventory81Blocked("Saved lot history does not match independently verified Step 78 receipt")
+    verified=bool(release is not None and release<=h["finished"] and baseline61_revisions(h["revisions"])
+        and handoff73_hash(h["inventory_fingerprint"]) and handoff73_hash(h["receipt_fingerprint"]) and fill_audit_flags_off())
+    return dict(ref=h["ref"],binding=h["binding"],started=h["started"],finished=finished,context_finished=h["finished"],
+        release=release,parent_digest=pd,inventory_fingerprint=h["inventory_fingerprint"] if verified else None,
+        receipt_fingerprint=h["receipt_fingerprint"] if verified else None,revisions=h["revisions"] if verified else None,
+        saved=saved,ready=verified and saved is None)
+
+
+def inventory81_confirm(preview,credentials,confirmed,db=None):
+    if (confirmed is not True or not isinstance(preview,dict) or preview.get("ready") is not True
+        or preview.get("saved") is not None or preview.get("binding")!=account_binding(credentials)
+        or not journal_access(credentials) or not fill_audit_flags_off()
+        or not risk_snapshot_fresh(preview.get("started"),preview.get("finished"),datetime.now(timezone.utc))):
+        raise Inventory81Blocked("Load and explicitly confirm a fresh eligible synthetic inventory review")
+    db=db if db is not None else StrategyInventory81DB()
+    fresh=inventory81_load(credentials,db)
+    if (any(fresh[k]!=preview[k] for k in ("ref","binding","release","parent_digest","inventory_fingerprint","receipt_fingerprint","revisions"))
+        or fresh["inventory_fingerprint"] is None or not journal_access(credentials) or not fill_audit_flags_off()):
+        raise Inventory81Blocked("Account evidence, exact parent, controls or access changed. Reload; no rehearsal recorded.")
+    if fresh["saved"] is not None:return {**fresh,"ready":False,"capture_code":"ALREADY_RECORDED"}
+    if not fresh["ready"] or not risk_snapshot_fresh(fresh["started"],fresh["finished"],datetime.now(timezone.utc)):
+        raise Inventory81Blocked("Synthetic inventory review expired")
+    code=db.rehearse(fresh["ref"],fresh["release"],fresh["revisions"],fresh["context_finished"])
+    if code not in ("RECORDED","ALREADY_RECORDED"):
+        raise Inventory81Blocked("Database blocked synthetic inventory rehearsal: "+code+". Reload.")
+    saved=db.read(fresh["ref"])
+    if (saved is None or saved["release_recorded_at"]!=fresh["release"] or saved["parent_digest"]!=fresh["parent_digest"]
+        or (code=="RECORDED" and saved["recorded_at"]<fresh["context_finished"])
+        or read_paper("journal_identity",*credentials)!=fresh["ref"] or not journal_access(credentials)
+        or account_binding(credentials)!=fresh["binding"]):
+        raise RuntimeError("Synthetic inventory readback unconfirmed. Reload; do not assume success or retry blindly.")
+    return {**fresh,"saved":saved,"ready":False,"capture_code":code}
+
+
+def show_durable_inventory81(credentials):
+    with st.expander("Step 81 · Durable strategy-owned inventory ledger (SYNTHETIC ONLY · NO ORDERS)",expanded=True):
+        st.caption("One fixed append-only suite of invented source observations and explicit lot links. "
+            "Independent Step 80 history replay bound to exact Step 78 historical proof; no actual ownership, holdings, order or scheduler action.")
+        if st.button("Load / refresh durable synthetic inventory ledger",key="inventory81_load",use_container_width=True):
+            st.session_state.pop(INVENTORY81_STATE,None)
+            try:
+                with st.spinner("Reverifying Step 78 manifest and reading synthetic lot observation histories…"):
+                    st.session_state[INVENTORY81_STATE]=inventory81_load(credentials)
+            except Exception:st.error("Synthetic inventory review unavailable or inconsistent. Verify Step 81 SQL and Step 78 receipt. No write attempted.")
+        h=st.session_state.get(INVENTORY81_STATE);now=datetime.now(timezone.utc)
+        if (not isinstance(h,dict) or h.get("binding")!=account_binding(credentials) or not journal_access(credentials)
+            or not risk_snapshot_fresh(h.get("started"),h.get("finished"),now)):
+            st.session_state.pop(INVENTORY81_STATE,None);st.info("Load the synthetic inventory review. No new records on refresh.");return
+        saved=h["saved"];ready=h["ready"] and fill_audit_flags_off()
+        a,b,c,d=st.columns(4)
+        card(a,"Durable synthetic inventory","RECORDED" if saved else "READY TO REHEARSE" if ready else "NOT VERIFIED",
+            GREEN if saved or ready else AMBER,"Independent exact history replay" if saved else "Explicit one-time confirmation")
+        card(b,"Database lot ledger checks",f"{len(INVENTORY81_CHECKS)} / {len(INVENTORY81_CHECKS)}" if saved else "—",
+            GREEN if saved else GRAY,"Immutable receipt independently verified" if saved else "No saved results inferred")
+        card(c,"Independent fictional histories","3" if saved else "—",BLUE if saved else GRAY,
+            "9 observations · 2 latest ledgers withheld" if saved else "No saved histories inferred")
+        card(d,"Actual strategy execution","DISABLED",RED,"Actual strategy ownership not established")
+        if h.get("capture_code") in ("RECORDED","ALREADY_RECORDED"):
+            st.success("Fixed synthetic lot suite independently read back. No actual action, claim, inventory or reservation changed.")
+        st.caption(f"Latest read {history27_display_time(h['started'],True)} – {history27_display_time(h['finished'],True)} · five-minute expiry.")
+        if saved:
+            st.caption(f"Permanent rehearsal receipt recorded {history27_display_time(saved['recorded_at'],True)}. Historical proof only.")
+            st.markdown("**Reconstructed fictional ledger heads · independent alternatives**")
+            analytics_table([{"History":x["history_id"],"Scenario":x["label"],"Revision":x["revision"],"Exact head":x["head_event"],
+                "Read ID":x["read_id"],"Fictional ledger":x["status"],"Reason":x["reason"],
+                "Open lots":sum(l["state"]=="OPEN_FIXTURE" for l in x["lots"]) if x["lots"] is not None else None,
+                "Closed lots":sum(l["state"]=="CLOSED_FIXTURE" for l in x["lots"]) if x["lots"] is not None else None,
+                "Explicit consumptions":len(x["consumptions"]) if x["consumptions"] is not None else None,"Actual authority":"DISABLED"} for x in saved["heads"]])
+            st.info("History 1 retains closed lots and the distinct new acquisition. History 2 withholds inventory after a later unallocated coin fee. "
+                "History 3 matches account totals but withholds inventory when a named lot is overconsumed. These alternatives are never combined.")
+            name=st.selectbox("Inspect independently reconstructed fictional ledger head",[x["history_id"] for x in saved["heads"]],key="inventory81_history")
+            x=next((x for x in saved["heads"] if x["history_id"]==name),saved["heads"][0])
+            if x["scopes"] is not None:
+                st.markdown("**Fictional inventory at latest invented tick · review only**")
+                analytics_table([{"Sleeve":s["sleeve"],"Asset":s["asset"],"Fictional state":s["state"],"Fictional owned qty":s["owned"],
+                    "Fictional unassigned qty":s["unassigned"],"Independent observed qty":s["observed"],"Hypothetical entry":s["entry"],
+                    "Hypothetical exit":s["exit"],"Actual authority":"DISABLED"} for s in x["scopes"]])
+                st.markdown("**Reconstructed lots · closed identities retained**")
+                analytics_table([{"Asset":l["asset"],"Lot / buy fill":l["lot"],"Claim":l["claim"],"Order":l["order"],"Fill tick":l["tick"],
+                    "Gross units":l["gross"],"Linked fee units":l["coin_fee"],"Linked fee IDs":", ".join(l["fee_ids"]) or "—",
+                    "Net acquired units":l["acquired"],"Remaining units":l["remaining"],"Fictional state":l["state"]} for l in x["lots"]])
+                st.markdown("**Reconstructed fictional sell-to-lot consumptions**")
+                analytics_table([{"Asset":a["asset"],"Allocation ID":a["id"],"Sell fill":a["sell_fill"],"Acquisition lot":a["lot"],
+                    "Tick":a["tick"],"Before":a["before"],"Consumed":a["qty"],"After":a["after"]} for a in x["consumptions"]])
+            else:st.warning("Latest fictional ledger withheld: "+x["reason"]+". Earlier historical observations cannot restore current lot quantities.")
+        analytics_table([{"Database check":name,"Expected":expected,"Saved result":saved["checks"][i]["result"] if saved else "—"}
+            for i,(_,name,expected) in enumerate(INVENTORY81_CHECKS)])
+        if saved:
+            st.markdown("**Immutable fictional lot observation history · exact source evidence retained**")
+            analytics_table([{"History":x["history_id"],"Revision":x["revision"],"Event":x["event_id"],"Read ID":x["read_id"],
+                "Invented tick":x["event"]["observation"]["observed_tick"],"Readback":x["readback"],
+                "Replayed fixture status":x["fixture_status"],"Replayed reason":x["fixture_reason"],"Digest":x["event_digest"],
+                "Recorded (LA)":history27_display_time(x["captured_at"],True)} for x in saved["observations"]])
+        elif ready:
+            st.warning("Permanent bounded suite. DEV and PROD may share the paper account and database; run once only.")
+            suffix=hashlib.sha256((h["ref"]+h["finished"].isoformat()+h["inventory_fingerprint"]).encode()).hexdigest()
+            yes=st.checkbox("I confirm recording the fixed SYNTHETIC inventory rehearsal only.",key="inventory81_confirm_"+suffix)
+            if st.button("Record confirmed synthetic inventory rehearsal (no orders)",key="inventory81_record",use_container_width=True,disabled=not yes):
+                try:
+                    with st.spinner("Rechecking exact historical parent and controls; recording and independently replaying lot observations…"):
+                        st.session_state[INVENTORY81_STATE]=inventory81_confirm(h,credentials,yes)
+                except (Inventory81Blocked,Release78Blocked,Claim76Blocked) as exc:
+                    st.session_state.pop(INVENTORY81_STATE,None);st.warning(str(exc));return
+                except Exception:
+                    st.session_state.pop(INVENTORY81_STATE,None);st.error("Inventory rehearsal outcome unconfirmed. Reload to independently read it; do not blindly retry.");return
+                else:st.rerun()
+        else:st.info("A fresh verified Step 72 paper-account observation, exact Step 78 receipt chain and stopped controls are required.")
+        st.caption("Fixed transaction exercises compare-and-append, exact idempotency and per-history observation uniqueness. "
+            "Independent post-commit replay evaluates every original invented observation, not current actual holdings. "
+            "No actual lot allocation or ownership, adoption of opening inventory, sizing, reservation, scheduling or broker dispatch is implemented.")
+
+
 # Phase 11 Step 41 — deterministic, synthetic-only position lifecycle.
 LIFE41_STATE="_alpaca_lifecycle_rehearsal"
 LIFE41_VERSION="STEP41_SYNTHETIC_LIFECYCLE_V1"
@@ -19374,6 +19664,7 @@ def show_snapshot(snapshot, credentials=None):
         show_durable_release78(credentials)
         show_lifecycle_safety79(credentials)
         show_synthetic_inventory80()
+        show_durable_inventory81(credentials)
         show_strategy_scanner(credentials)
         show_strategy_backtest(credentials)
         show_adaptive_research(credentials)
@@ -19548,6 +19839,7 @@ def main():
         st.session_state.pop(CLAIM76_STATE, None)
         st.session_state.pop(RELEASE78_STATE, None)
         st.session_state.pop(SAFETY79_STATE, None)
+        st.session_state.pop(INVENTORY81_STATE, None)
         st.session_state.pop(COMPAT67_STATE, None)
         st.session_state.pop(LIFE41_STATE, None)
         st.session_state.pop(REPLAY42_STATE, None)
