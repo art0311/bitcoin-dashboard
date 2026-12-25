@@ -321,6 +321,7 @@ def clear_desk():
     st.session_state.pop(REGISTRY64_STATE, None)
     st.session_state.pop(LIFECYCLE65_STATE, None)
     st.session_state.pop(RECOVERY71_STATE, None)
+    st.session_state.pop(SAFETY72_STATE, None)
     st.session_state.pop(COMPAT67_STATE, None)
     st.session_state.pop(LIFE41_STATE, None)
     st.session_state.pop(REPLAY42_STATE, None)
@@ -10991,7 +10992,7 @@ def baseline61_current(audit,account,ref,binding,started,finished,rehearsal_save
     return dict(positions=positions,manifest=manifest,revisions=revs,digest=digest),"Complete saved and current Step 22 evidence reverified."
 
 
-def baseline61_load(credentials,db=None):
+def baseline61_load(credentials,db=None,*,integrated72=False):
     """Explicit read only: independent baseline + fresh same-account Step22 audit."""
     if not journal_access(credentials):raise Baseline61Blocked("Unlock the desk first.")
     started=datetime.now(timezone.utc);binding=account_binding(credentials);flags_start=fill_audit_flags_off()
@@ -11000,7 +11001,7 @@ def baseline61_load(credentials,db=None):
     db=db if db is not None else OwnershipBaseline61DB()
     saved=db.read(ref);current=None;reason="Current account evidence could not be reverified."
     try:
-        audit=fill_audit_load(credentials)
+        audit=fill_audit_load(credentials,compatibility67=True) if integrated72 else fill_audit_load(credentials)
         account=read_paper("account",*credentials)
         rehearsal_saved=OwnershipRehearsalDB().read(ref) is not None
     except Exception:
@@ -11009,13 +11010,17 @@ def baseline61_load(credentials,db=None):
         raise Baseline61Blocked("Account identity or access changed")
     finished=datetime.now(timezone.utc)
     if not risk_snapshot_fresh(started,finished,finished):raise Baseline61Blocked("Baseline review expired")
+    flags_ok=flags_start and fill_audit_flags_off()
     if audit is not None:
         if audit.get("ref")!=ref or audit.get("binding")!=binding:raise Baseline61Blocked("Fill-audit account scope changed")
-        flags_ok=flags_start and fill_audit_flags_off()
         try:current,reason=baseline61_current(audit,account,ref,binding,started,finished,rehearsal_saved,flags_ok)
         except (ValueError,TypeError,KeyError,DecimalException):current=None
-    return dict(ref=ref,binding=binding,started=started,finished=finished,saved=saved,
-        current=current,reason=reason,ready=current is not None and saved is None,bridge62=bridge62_build(saved,current,audit))
+    bridge=bridge62_build(saved,current,audit)
+    out=dict(ref=ref,binding=binding,started=started,finished=finished,saved=saved,
+        current=current,reason=reason,ready=current is not None and saved is None,bridge62=bridge)
+    if integrated72:
+        out["safety72"]=safety72_current_projection(audit,ref,flags_ok,rehearsal_saved,current,bridge,reason)
+    return out
 
 
 def baseline61_same(saved,current):
@@ -13913,6 +13918,240 @@ def show_execution_recovery71(credentials):
             "external broker and database reads are non-atomic.")
 
 
+# Phase 11 Step 72 — integrated read-only execution safety evidence.
+# Receipt checks describe fictional history, not actual strategy ownership.
+# No scheduler, ledger append, order, reservation or authorization route.
+SAFETY72_STATE="_alpaca_execution_safety72"
+
+
+class Safety72Blocked(ValueError):
+    pass
+
+
+def safety72_control_summary(states,ref):
+    """Compact observation of already validated same-account control reads."""
+    if (not isinstance(states,(tuple,list)) or len(states)!=3 or
+        any(not isinstance(x,dict) or x.get("account_ref")!=ref
+            or not isinstance(x.get("mode"),str) or not isinstance(x.get("active"),list)
+            or len(x["active"])>1 for x in states)
+        or not baseline61_revisions(tuple(x.get("revision") for x in states))):
+        return None
+    return tuple(dict(mode=x["mode"],revision=x["revision"],active=len(x["active"])) for x in states)
+
+
+def safety72_current_projection(audit,ref,flags_ok,rehearsal_saved,current,bridge,reason):
+    """Called only by the explicitly requested integrated Step61 read.
+    No raw activity, account identifier, credential or actual order ID retained.
+    Step67 and Step68 use the very same audit as the opening inventory bridge.
+    """
+    default=dict(controls=None,pending=None,flags_ok=flags_ok is True,
+        rehearsal_saved=rehearsal_saved is True,context_ok=False,context_reason=reason,
+        bridge_status=bridge["status"],bridge_reason=bridge["reason"],bridge_new=None,
+        source_status="NOT VERIFIED",source_reason="Current source evidence unavailable.",
+        source_counts=None,fee_status="NOT VERIFIED",fee_reason="Current fee effects unavailable.",
+        fee_counts=None,fee_state="NOT ASSESSED",positions=None)
+    if not isinstance(audit,dict):return default
+    control=safety72_control_summary([audit.get(k) for k in ("parent","gateway","supervised")],ref)
+    pending=audit.get("open_orders")
+    default.update(controls=control,pending=len(pending) if isinstance(pending,list) else None)
+    # Use unchanged validated report functions; no inferred absence from a failed read.
+    try:
+        compat=compat67_report(audit);fee=fee68_report(audit,compat)
+        default.update(source_status=compat["status"],source_reason=compat["reason"],
+            source_counts=compat["counts"],fee_status=fee["status"],fee_reason=fee["reason"],
+            fee_counts=fee["counts"],fee_state=compat["fee_state"])
+    except Exception:
+        return default
+    if bridge["counts"] is not None:
+        default["bridge_new"]=sum(v["new"] for v in bridge["counts"].values())
+    if current is not None and isinstance(current.get("positions"),list):
+        default.update(context_ok=True,positions=[dict(symbol=x["symbol"],qty=x["qty"]) for x in current["positions"]])
+    return default
+
+
+def safety72_receipt_rows(baseline,records,finished):
+    """Require the complete independently verified parent chain.
+    Each adapter's read checks the full fixed receipt/history. Receipt counts
+    do not include a child with a missing, inconsistent or unavailable parent.
+    """
+    rows=[]
+    parent=baseline["recorded_at"] if baseline is not None else None
+    parent_ok=isinstance(parent,datetime) and parent.tzinfo is not None and parent<=finished
+    specs=(
+        ("64","Synthetic intent registry","baseline_recorded_at",REGISTRY64_VERSION,10,"fixtures",3),
+        ("65","Synthetic intent lifecycle","registry_recorded_at",LIFECYCLE65_VERSION,21,"events",6),
+        ("71","Synthetic recovery histories","lifecycle_recorded_at",RECOVERY71_VERSION,45,"events",19),
+    )
+    for step,label,parent_key,version,checks,key,count in specs:
+        ok,receipt=records[step]
+        expected_checks={"64":registry64_expected_checks,"65":lifecycle65_expected_checks,"71":recovery71_expected_checks}[step]()
+        stamp=None;verified=False
+        if not ok:status="READ UNAVAILABLE"
+        elif receipt is None:status="NOT RECORDED"
+        else:
+            stamp=receipt.get("recorded_at")
+            if (receipt.get("version")!=version or not isinstance(stamp,datetime) or stamp.tzinfo is None
+                or stamp>finished or receipt.get("checks")!=expected_checks
+                or not isinstance(receipt.get(key),list) or len(receipt[key])!=count):
+                status="INCONSISTENT"
+            elif not parent_ok:status="PARENT NOT VERIFIED"
+            elif receipt.get(parent_key)!=parent or stamp<parent:status="PARENT MISMATCH"
+            else:status="EXACT READBACK";verified=True
+        rows.append(dict(step=step,label=label,status=status,verified=verified,recorded=stamp if verified else None,
+            checks=checks if verified else None,records=count if verified else None))
+        parent=stamp if verified else None;parent_ok=verified
+    return rows
+
+
+def safety72_build(context,final_controls,flags_end,records,finished):
+    """Produce descriptive evidence groups. No score or promotion predicate.
+    The current and fictional evidence axes stay independent even in failure.
+    """
+    c=context["safety72"];baseline=context["saved"]
+    history=safety72_receipt_rows(baseline,records,finished)
+    before=c["controls"];after=final_controls
+    flags_off=c["flags_ok"] is True and flags_end is True
+    stable=before is not None and after is not None and before==after
+    stopped=stable and all(x["mode"]=="STOPPED" and x["active"]==0 for x in after)
+    if before is None or after is None:control_status="NOT VERIFIED"
+    elif not stable:control_status="CHANGED DURING READ"
+    elif not stopped:control_status="NOT STOPPED / CLEAR"
+    else:control_status="STOPPED / CLEAR"
+    controls=[dict(label=label,initial=before[i]["mode"] if before else None,
+        initial_revision=before[i]["revision"] if before else None,
+        final=after[i]["mode"] if after else None,final_revision=after[i]["revision"] if after else None,
+        active=after[i]["active"] if after else None)
+        for i,label in enumerate(("Strategy control","Synthetic gateway","Supervised paper test"))]
+    # Even a numerically matched balance is descriptive, never attribution.
+    bridge_ok=c["bridge_status"] in ("UNCHANGED","RECONCILED")
+    source_ok=c["source_status"]=="SOURCE EVIDENCE REVERIFIED" and c["source_counts"] is not None
+    fee_ok=c["fee_status"] in ("MATCHED","NO ASSET ROWS") and c["fee_counts"] is not None
+    account_verified=bool(flags_off and stopped and c["pending"]==0 and c["context_ok"] and bridge_ok and source_ok and fee_ok)
+    # No misleading ownership amount or empty account claim when any current
+    # review is incomplete. Don't expose earlier quantities as current.
+    positions=c["positions"] if account_verified else None
+    src=c["source_counts"];fee=c["fee_counts"]
+    rows=[
+        dict(area="Execution flags",step="Manual / supervised",status="EXPLICITLY OFF" if flags_off else "NOT VERIFIED OFF",
+            detail="Both configured flags observed OFF at start and end." if flags_off else "At least one flag was not explicitly OFF during the review.",
+            next="Keep both flags OFF; inspect app configuration."),
+        dict(area="Control state",step="17 / 20 / 21",status=control_status,
+            detail="Initial and final control revisions, modes and active counts compared; separate reads.",
+            next="Review stopped controls and unresolved reservations."),
+        dict(area="Broker pending orders",step="22",status="NONE OBSERVED" if c["pending"]==0 else "PENDING OBSERVED" if c["pending"] is not None else "NOT VERIFIED",
+            detail="Complete returned list: "+str(c["pending"]) if c["pending"] is not None else "No empty list inferred.",
+            next="Inspect broker and supervised order status."),
+        dict(area="Current account context",step="22 / 23 / 61",status="VERIFIED OBSERVATION" if c["context_ok"] else "REVIEW REQUIRED",
+            detail=c["context_reason"],next="Refresh exact source, risk and Step 23 context."),
+        dict(area="Opening inventory bridge",step="61 / 62",status=c["bridge_status"],
+            detail=c["bridge_reason"],next="Inspect Step 61/62; never overwrite baseline."),
+        dict(area="Exact broker source evidence",step="67",status=c["source_status"],
+            detail=(f"{src['orders']} orders · {src['fills']} fills · {src['fees']} posted fees." if source_ok else c["source_reason"]),
+            next="Inspect source identities and bounded history."),
+        dict(area="Account quantity and fee effects",step="68",status=c["fee_status"],
+            detail=(f"{fee['assets']} asset rows · {fee['unallocated']} unallocated posted fees · {fee['unresolved']} unresolved effects."
+                if fee is not None else c["fee_reason"]),next="Review Step 68; do not allocate by arithmetic."),
+        dict(area="Fee attribution",step="67 / 68 / 69",status="UNALLOCATED" if fee is not None and fee["fees"]>0 else "NO FEE SAMPLE" if fee is not None and fee["fees"]==0 else "NOT VERIFIED",
+            detail=(f"{src['chains']} complete candidate chains / {src['fees']} posted fees; {fee['coin']} coin quantity effect records. No actual allocation."
+                if source_ok and fee is not None else "No actual fill or fee allocation established."),
+            next="Exact candidate links are not proof of ownership."),
+        dict(area="Actual strategy ownership",step="58–71",status="NOT IMPLEMENTED",
+            detail="All actual broker holdings remain unassigned; no actual strategy-owned inventory ledger.",
+            next="Keep existing holdings isolated from strategy review."),
+        dict(area="Actual strategy intent / execution",step="63–71",status="DISABLED",
+            detail="Actual strategy claim, reservation, release, retry and order route are not implemented.",
+            next="No execution action available in this review."),
+    ]
+    # Compact independent fictional head projection, not combined positions.
+    heads=[]
+    if history[-1]["verified"]:
+        for h in records["71"][1]["heads"]:
+            heads.append(dict(history=h["history_id"],revision=h["revision"],phase=h["phase"],active=h["active"],
+                owned=h["owned"],entry=h["entry_review"],exit=h["exit_review"]))
+    return dict(account_status="VERIFIED OBSERVATION" if account_verified else "REVIEW REQUIRED",
+        historical_count=sum(x["verified"] for x in history),history=history,heads=heads,controls=controls,
+        control_status=control_status,flags_off=flags_off,rows=rows,positions=positions,
+        authority="DISABLED",ownership="NOT ESTABLISHED",source_counts=src if account_verified else None,
+        fee_counts=fee if account_verified else None)
+
+
+def safety72_load(credentials):
+    """One explicit paper evidence scan; read-only RPCs; independent final
+    control observation, identity and five-minute expiration. No writes."""
+    if not journal_access(credentials):raise Safety72Blocked("Unlock the desk first.")
+    context=baseline61_load(credentials,integrated72=True)
+    ref=context["ref"];binding=context["binding"]
+    if (binding!=account_binding(credentials) or not JOURNAL_REF.fullmatch(ref)
+        or not journal_access(credentials)):raise Safety72Blocked("Account scope changed.")
+    records={}
+    for step,factory in (("64",IntentRegistry64DB),("65",IntentLifecycle65DB),("71",ExecutionRecovery71DB)):
+        try:records[step]=(True,factory().read(ref))
+        except Exception:records[step]=(False,None)
+    try:
+        c,g=supervised_parents(ref);s=SupervisedDB().read(ref)
+        final=safety72_control_summary((c,g,s),ref)
+    except Exception:final=None
+    observed=read_paper("journal_identity",*credentials);flags_end=fill_audit_flags_off()
+    finished=datetime.now(timezone.utc)
+    if (observed!=ref or binding!=account_binding(credentials) or not journal_access(credentials)
+        or not risk_snapshot_fresh(context["started"],finished,finished)):
+        raise Safety72Blocked("Review scope or observation expired. Refresh.")
+    report=safety72_build(context,final,flags_end,records,finished)
+    return dict(binding=binding,started=context["started"],finished=finished,report=report)
+
+
+def show_execution_safety72(credentials):
+    with st.expander("Step 72 · Integrated strategy execution safety review (READ ONLY)",expanded=True):
+        st.caption("One explicit current evidence scan plus independent immutable synthetic receipt checks. No new records, orders, ownership transfers or scheduler actions.")
+        if st.button("Load / refresh integrated safety review",key="safety72_load",use_container_width=True):
+            st.session_state.pop(SAFETY72_STATE,None)
+            try:
+                with st.spinner("Reverifying current paper evidence, receipt chain and control states…"):
+                    st.session_state[SAFETY72_STATE]=safety72_load(credentials)
+            except Exception:st.error("Integrated review unavailable or expired. Reload; no writes or orders attempted.")
+        h=st.session_state.get(SAFETY72_STATE);now=datetime.now(timezone.utc)
+        if (not isinstance(h,dict) or h.get("binding")!=account_binding(credentials) or not journal_access(credentials)
+            or not risk_snapshot_fresh(h.get("started"),h.get("finished"),now)):
+            st.session_state.pop(SAFETY72_STATE,None);st.info("Load the integrated review. No current or historical checks inferred.");return
+        r=h["report"];flags_now=fill_audit_flags_off()
+        verified=r["account_status"]=="VERIFIED OBSERVATION" and flags_now
+        a,b,c,d=st.columns(4)
+        card(a,"Current account evidence","VERIFIED OBSERVATION" if verified else "REVIEW REQUIRED",GREEN if verified else AMBER,
+            "Bounded non-atomic observation" if verified else "Current evidence incomplete or flags changed")
+        card(b,"Synthetic receipt chain",f"{r['historical_count']} / 3",GREEN if r["historical_count"]==3 else AMBER,
+            "Independent historical evidence only")
+        card(c,"Actual strategy ownership","NOT ESTABLISHED",AMBER,"All actual holdings unassigned")
+        card(d,"Actual strategy execution","DISABLED",RED,"No actual strategy intent or order authority")
+        st.caption(f"Review {history27_display_time(h['started'],True)} – {history27_display_time(h['finished'],True)} · five-minute expiry. "
+            "Separate bounded reads, not continuous monitoring or an atomic snapshot.")
+        if not flags_now:st.warning("Execution flags are no longer verified OFF. Refresh; earlier current evidence is withheld.")
+        elif not verified:st.warning("Some current evidence is incomplete or changed. Inspect the individual checks; no current quantity inferred.")
+        else:st.info("Current account-level evidence is reconciled. This does not establish actual strategy ownership, fee attribution or permission to trade.")
+        st.markdown("**Current paper-account evidence and boundaries**")
+        rows=r["rows"] if flags_now else [({**x,"status":"REFRESH REQUIRED","detail":"Current flag state no longer verifies the earlier observation."}
+            if x["area"] not in ("Actual strategy ownership","Actual strategy intent / execution") else x) for x in r["rows"]]
+        analytics_table([{"Area":x["area"],"Step":x["step"],"Status":x["status"],"Evidence / boundary":x["detail"],"Review":x["next"]} for x in rows])
+        if flags_now:
+            st.markdown("**Control observations · initial and final**")
+            analytics_table([{"Control":x["label"],"Initial mode":x["initial"],"Initial revision":x["initial_revision"],
+                "Final mode":x["final"],"Final revision":x["final_revision"],"Final active records":x["active"]} for x in r["controls"]])
+        if verified and r["positions"] is not None:
+            st.markdown("**Actual paper inventory · unassigned only**")
+            if r["positions"]:
+                analytics_table([{"Asset":x["symbol"],"Observed unassigned qty":x["qty"],"Strategy sell authority":"DISABLED"} for x in r["positions"]])
+            else:st.info("No open holdings in the verified bounded observation.")
+        st.markdown("**Immutable synthetic receipt chain · historical proof only**")
+        analytics_table([{"Step":x["step"],"Historical evidence":x["label"],"Readback":x["status"],"Checks":x["checks"],
+            "Fixed records":x["records"],"Recorded (LA)":history27_display_time(x["recorded"],True) if x["recorded"] else None}
+            for x in r["history"]])
+        if r["heads"]:
+            st.markdown("**Step 71 reconstructed fictional heads · independent alternatives**")
+            analytics_table([{"History":x["history"],"Revision":x["revision"],"Phase":x["phase"],"Unresolved intent":x["active"],
+                "Fictional owned qty":x["owned"],"Entry review":x["entry"],"Exit review":x["exit"]} for x in r["heads"]])
+        st.info("Historical synthetic success never satisfies current account evidence or creates ownership. Unresolved fictional claims remain blocked; "
+            "unallocated actual fees stay unallocated. Model performance and forward collection remain separate reviews. No readiness score or automatic promotion.")
+
+
 # Phase 11 Step 41 — deterministic, synthetic-only position lifecycle.
 LIFE41_STATE="_alpaca_lifecycle_rehearsal"
 LIFE41_VERSION="STEP41_SYNTHETIC_LIFECYCLE_V1"
@@ -16554,6 +16793,7 @@ def show_snapshot(snapshot, credentials=None):
         show_unallocated_ownership69()
         show_execution_recovery70()
         show_execution_recovery71(credentials)
+        show_execution_safety72(credentials)
         show_strategy_scanner(credentials)
         show_strategy_backtest(credentials)
         show_adaptive_research(credentials)
@@ -16723,6 +16963,7 @@ def main():
         st.session_state.pop(REGISTRY64_STATE, None)
         st.session_state.pop(LIFECYCLE65_STATE, None)
         st.session_state.pop(RECOVERY71_STATE, None)
+        st.session_state.pop(SAFETY72_STATE, None)
         st.session_state.pop(COMPAT67_STATE, None)
         st.session_state.pop(LIFE41_STATE, None)
         st.session_state.pop(REPLAY42_STATE, None)
