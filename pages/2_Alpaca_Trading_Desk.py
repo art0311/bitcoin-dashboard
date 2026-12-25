@@ -1,4 +1,4 @@
-"""Phase 11 Steps 6–62 — paper trading desk with optional manual paper LIMIT orders.
+"""Phase 11 Steps 6–63 — paper trading desk with optional manual paper LIMIT orders.
 
 GET-only by default; separately gated POST routes to the fixed PAPER origin.
 No live orders, cancellations or automated submissions. Step 16 explicitly saves
@@ -44,6 +44,7 @@ Step 59 rehearses independent synthetic ownership reconciliation, with no real i
 Step 60 rehearses append-once ownership checkpoint recovery and independent readback using a simulated store only.
 Step 61 permits one explicitly confirmed immutable unassigned paper inventory baseline per account; no strategy ownership.
 Step 62 reconciles opening-to-current unassigned quantities using exact Step61 and Step22 source identity partitions; read-only.
+Step 63 rehearses account, original target, intent identity and current ownership checkpoint isolation using fixed synthetic fixtures only.
 Snapshots are session-local. Except for explicit virtual checkpoint writes, the Step 43 review is read-only. Keep the app private and use a separate desk passphrase.
 """
 from __future__ import annotations
@@ -11302,6 +11303,232 @@ def show_ownership_bridge62(credentials):
             "Newly present source identities are not proof of later execution, actual strategy ownership or trading permission.")
 
 
+# Phase 11 Step 63 — invented intent identity / current ownership head contract.
+# No adapter, real account identifier, order payload, reservation write or dispatch.
+ISOLATION63_VERSION="STEP63_SYNTHETIC_INTENT_ISOLATION_V1"
+
+
+def isolation63_request(account,sleeve,asset,action,target,review_id,head,intent_id):
+    payload=dict(version=ISOLATION63_VERSION,account=account,sleeve=sleeve,asset=asset,
+        action=action,target=target,review_id=review_id,head=head,id=intent_id)
+    return {**payload,"digest":recovery60_digest(payload)}
+
+
+def isolation63_request_valid(req):
+    if not isinstance(req,dict) or set(req)!={"version","account","sleeve","asset","action","target","review_id","head","id","digest"}:
+        return False
+    if req["version"]!=ISOLATION63_VERSION or req["sleeve"] not in ("Macro BTC","Swing") or req["asset"] not in PREVIEW_ASSETS or req["action"] not in ("ENTRY","EXIT"):
+        return False
+    for key,pattern in (("account",r"SIM-A[0-9]{2}"),("target",r"SIM-T[0-9]{2}"),("review_id",r"SIM-R[0-9]{2}"),
+                        ("id",r"SIM-O[0-9]{2}"),("head",r"[0-9a-f]{64}"),("digest",r"[0-9a-f]{64}")):
+        if not isinstance(req[key],str) or not re.fullmatch(pattern,req[key]):return False
+    return recovery60_digest({k:v for k,v in req.items() if k!="digest"})==req["digest"]
+
+
+def isolation63_scope(sleeve,asset):
+    return (sleeve=="Macro BTC" and asset=="BTC/USD") or (sleeve=="Swing" and asset in CONTROL_SWING)
+
+
+def isolation63_review(fixture):
+    """Pure, non-executable review of an invented request against independent fixtures.
+
+    A successful check does not create an intent, reserve a quantity, or make
+    an order. The synthetic history is a supplied complete-read assertion;
+    it is not a real reservation store or evidence of broker resolution.
+    """
+    def result(code,decision=None,owned=None,head=None):
+        return dict(result=code,decision=decision,owned=owned,head=head,
+            new_intents=0,actual_authority="DISABLED")
+    try:
+        if not isinstance(fixture,dict) or set(fixture)!={"account","request","review","history","history_complete","checkpoint","checkpoint_account","readback"}:
+            return result("INVALID_FIXTURE")
+        req=fixture["request"];account=fixture["account"];v=fixture["review"]
+        if not isolation63_request_valid(req):return result("INVALID_INTENT_IDENTITY")
+        if not isinstance(account,str) or not re.fullmatch(r"SIM-A[0-9]{2}",account) or req["account"]!=account:
+            return result("ACCOUNT_MISMATCH")
+        if not isolation63_scope(req["sleeve"],req["asset"]):return result("SCOPE_MISMATCH")
+        history=fixture["history"]
+        if fixture["history_complete"] is not True or history is None:return result("HISTORY_UNAVAILABLE")
+        if not isinstance(history,list) or len(history)>60:return result("INVALID_HISTORY")
+        ids=set();targets=set();reviews=set()
+        def target_key(x):return (x["sleeve"],x["asset"],x["target"])
+        # Verify the complete invented account history before deduplication.
+        for row in history:
+            if not isinstance(row,dict) or set(row)!={"request","resolution"} or row["resolution"] not in ("UNRESOLVED","RESOLVED"):
+                return result("INVALID_HISTORY")
+            prior=row["request"]
+            if (not isolation63_request_valid(prior) or prior["account"]!=account or not isolation63_scope(prior["sleeve"],prior["asset"])
+                or prior["id"] in ids or target_key(prior) in targets or prior["review_id"] in reviews):
+                return result("INVALID_HISTORY")
+            ids.add(prior["id"]);targets.add(target_key(prior));reviews.add(prior["review_id"])
+        for row in history:
+            prior=row["request"]
+            if prior["id"]==req["id"]:
+                return result("ALREADY_RECORDED" if prior==req else "INTENT_ID_CONFLICT")
+        if req["review_id"] in reviews:return result("REVIEW_ALREADY_USED")
+        if target_key(req) in targets:return result("TARGET_ALREADY_USED")
+        # Unresolved intent at this account+asset blocks even a different
+        # target or opposite action; other symbols do not lend ownership.
+        if any(row["resolution"]=="UNRESOLVED" and row["request"]["asset"]==req["asset"] for row in history):
+            return result("UNRESOLVED_SAME_ASSET")
+        if not isinstance(v,dict) or set(v)!={"account","sleeve","asset","action","target","review_id","signal","target_current",
+             "context","risk","selected","enabled","sources"}:
+            return result("REVIEW_UNAVAILABLE")
+        if any(v[k]!=req[k] for k in ("account","sleeve","asset","action","target","review_id")) or v["signal"]!=req["action"]:
+            return result("REVIEW_BINDING_MISMATCH")
+        if not all(type(v[k]) is bool for k in ("target_current","context","risk","selected","enabled","sources")):
+            return result("REVIEW_UNAVAILABLE")
+        if not v["target_current"]:return result("STALE_TARGET")
+        if fixture["checkpoint_account"]!=account:return result("CHECKPOINT_ACCOUNT_MISMATCH")
+        store=fixture["checkpoint"];proof=fixture["readback"]
+        if store is None or proof is None:return result("CHECKPOINT_UNAVAILABLE")
+        # Never trust a client-supplied state or quantity. Re-run the full
+        # Step60 history validation and exact readback against the supplied
+        # checkpoint identity; historical confirmations withhold quantity.
+        rb=recovery60_readback(store,proof)
+        if rb["readback"]!="CONFIRMED_HEAD":return result("CHECKPOINT_"+rb["readback"])
+        if req["head"]!=store["head"]:return result("STALE_OWNERSHIP_HEAD")
+        owned_case=store["records"][-1]["case"]
+        if owned_case["sleeve"]!=req["sleeve"] or owned_case["asset"]!=req["asset"]:
+            return result("CHECKPOINT_SCOPE_MISMATCH")
+        d,_=strategy_decision_review(req["sleeve"],req["asset"],req["action"],rb["state"],
+            v["context"],v["risk"],v["selected"],v["enabled"],v["sources"])
+        if d not in ("ENTRY_REVIEW","EXIT_REVIEW"):return result(d,d)
+        return result("SYNTHETIC_"+d, d,rb["owned"],store["revision"])
+    except (ValueError,TypeError,KeyError,AttributeError,DecimalException):
+        return result("INVALID_FIXTURE")
+
+
+def isolation63_cases():
+    """Independent expected outcomes; all account IDs, targets and receipts invented."""
+    cases=[]
+    by={n:c for n,c,_ in boundary59_cases()}
+    def chain(*names):
+        store=recovery60_empty()
+        for n,name in enumerate(names):
+            p=recovery60_proposal(store,f"SIM-C{n:02}",by[name])
+            code,store=recovery60_append(store,p)
+            if code!="RECORDED":raise ValueError("Invalid synthetic fixture chain")
+        return store,p
+    empty,p0=chain("Verified empty inventory")
+    owned,p1=chain("Verified empty inventory","Matched entry less coin fee")
+    mixed,pm=chain("Verified empty inventory","Matched entry less coin fee","Manual buy into owned symbol")
+    btc,pb=chain("Existing BTC stays unassigned")
+    mk=isolation63_request
+    def fixture(store,proof,action="ENTRY",asset="ETH/USD",sleeve="Swing",**kwargs):
+        req=mk("SIM-A01",sleeve,asset,action,"SIM-T02","SIM-R02",store["head"],"SIM-O02")
+        v={k:req[k] for k in ("account","sleeve","asset","action","target","review_id")}
+        v.update(signal=action,target_current=True,context=True,risk=True,selected=True,enabled=True,sources=True)
+        return dict(account="SIM-A01",request=req,review=v,history=[],history_complete=True,checkpoint=store,
+            checkpoint_account="SIM-A01",readback=proof,**kwargs)
+    def alter(f,**updates):
+        req={**f["request"],**updates};req.pop("digest")
+        return {**f,"request":{**req,"digest":recovery60_digest(req)}}
+    def change_review(f,**updates):return {**f,"review":{**f["review"],**updates}}
+    def history(f,prior,resolution="RESOLVED"):return {**f,"history":[dict(request=prior,resolution=resolution)]}
+    def add(name,f,code,decision=None,owned_qty=None,revision=None):
+        expected=dict(result=code,decision=decision,owned=owned_qty,head=revision,new_intents=0,actual_authority="DISABLED")
+        cases.append((name,f,expected))
+    entry=fixture(empty,p0);exit=fixture(owned,p1,"EXIT")
+    add("Verified flat Swing entry review",entry,"SYNTHETIC_ENTRY_REVIEW","ENTRY_REVIEW","0",1)
+    add("Verified fictional owned exit review",exit,"SYNTHETIC_EXIT_REVIEW","EXIT_REVIEW","1.99",2)
+    add("Existing opening BTC cannot become strategy inventory",fixture(btc,pb,"EXIT","BTC/USD","Macro BTC"),"BLOCK_UNASSIGNED","BLOCK_UNASSIGNED")
+    add("Existing opening BTC also blocks new entry",fixture(btc,pb,"ENTRY","BTC/USD","Macro BTC"),"BLOCK_UNASSIGNED","BLOCK_UNASSIGNED")
+    add("Mixed manual and fictional owned inventory",fixture(mixed,pm,"EXIT"),"BLOCK_UNASSIGNED","BLOCK_UNASSIGNED")
+    add("Flat exit cannot create a short",fixture(empty,p0,"EXIT"),"WAIT_NO_POSITION","WAIT_NO_POSITION")
+    add("Owned entry cannot add another lot",fixture(owned,p1),"HOLD_NO_ADD","HOLD_NO_ADD")
+    add("Other account request",alter(entry,account="SIM-A02"),"ACCOUNT_MISMATCH")
+    add("Swing request for Macro BTC",alter(entry,asset="BTC/USD"),"SCOPE_MISMATCH")
+    add("Macro request for Swing ETH",alter(entry,sleeve="Macro BTC"),"SCOPE_MISMATCH")
+    add("Review account differs",change_review(entry,account="SIM-A02"),"REVIEW_BINDING_MISMATCH")
+    add("Review target differs",change_review(entry,target="SIM-T03"),"REVIEW_BINDING_MISMATCH")
+    add("Review side differs",change_review(entry,signal="EXIT"),"REVIEW_BINDING_MISMATCH")
+    add("Review asset differs",change_review(entry,asset="SOL/USD"),"REVIEW_BINDING_MISMATCH")
+    add("Prior original target expired",change_review(entry,target_current=False),"STALE_TARGET")
+    add("Missing review evidence",{**entry,"review":None},"REVIEW_UNAVAILABLE")
+    add("Incomplete intent history",{**entry,"history_complete":False},"HISTORY_UNAVAILABLE")
+    add("Checkpoint read unavailable",{**exit,"checkpoint":None},"CHECKPOINT_UNAVAILABLE")
+    add("Exact checkpoint readback absent",{**exit,"readback":None},"CHECKPOINT_UNAVAILABLE")
+    add("Empty checkpoint history cannot establish flat",{**entry,"checkpoint":recovery60_empty()},"CHECKPOINT_NOT_CONFIRMED")
+    add("Checkpoint belongs to another account",{**exit,"checkpoint_account":"SIM-A02"},"CHECKPOINT_ACCOUNT_MISMATCH")
+    add("Checkpoint belongs to a different asset",{**exit,"checkpoint":btc,"readback":pb,
+        "request":alter(exit,head=btc["head"])["request"]},"CHECKPOINT_SCOPE_MISMATCH")
+    add("Historical ownership readback is not current",{**exit,"readback":p0},"CHECKPOINT_CONFIRMED_HISTORICAL")
+    add("Prior ownership head in current request",alter(exit,head=empty["head"]),"STALE_OWNERSHIP_HEAD")
+    corrupt=recovery60_copy(owned);corrupt["head"]="f"*64
+    add("Corrupt immutable checkpoint chain",{**exit,"checkpoint":corrupt},"CHECKPOINT_INVALID_HISTORY")
+    add("Altered request digest",{**entry,"request":{**entry["request"],"digest":"f"*64}},"INVALID_INTENT_IDENTITY")
+    add("Exact request repeated after resolution",history(entry,entry["request"]),"ALREADY_RECORDED")
+    add("Exact request repeated while unresolved",history(entry,entry["request"],"UNRESOLVED"),"ALREADY_RECORDED")
+    prior=mk("SIM-A01","Swing","ETH/USD","EXIT","SIM-T01","SIM-R01",owned["head"],"SIM-O02")
+    add("Same intent ID with altered binding",history(entry,prior),"INTENT_ID_CONFLICT")
+    prior=mk("SIM-A01","Swing","ETH/USD","EXIT","SIM-T01","SIM-R02",owned["head"],"SIM-O01")
+    add("Same original review under different intent",history(entry,prior),"REVIEW_ALREADY_USED")
+    prior=mk("SIM-A01","Swing","ETH/USD","EXIT","SIM-T02","SIM-R01",owned["head"],"SIM-O01")
+    add("Same original target under different intent",history(entry,prior),"TARGET_ALREADY_USED")
+    prior=mk("SIM-A01","Swing","ETH/USD","ENTRY","SIM-T01","SIM-R01",empty["head"],"SIM-O01")
+    add("Unresolved same-asset intent blocks opposite action",history(exit,prior,"UNRESOLVED"),"UNRESOLVED_SAME_ASSET")
+    add("Resolved earlier target does not reuse its identity",history(entry,prior),"SYNTHETIC_ENTRY_REVIEW","ENTRY_REVIEW","0",1)
+    sol_empty=recovery60_empty()
+    sol_baseline={**by["Verified empty inventory"],"asset":"SOL/USD"}
+    sol_proposal=recovery60_proposal(sol_empty,"SIM-C00",sol_baseline)
+    code,sol_store=recovery60_append(sol_empty,sol_proposal)
+    if code!="RECORDED":raise ValueError("Invalid unrelated-asset synthetic fixture")
+    other=mk("SIM-A01","Swing","SOL/USD","ENTRY","SIM-T01","SIM-R01",sol_store["head"],"SIM-O01")
+    add("Unrelated asset intent does not transfer ownership",history(exit,other,"UNRESOLVED"),"SYNTHETIC_EXIT_REVIEW","EXIT_REVIEW","1.99",2)
+    wrong=mk("SIM-A02","Swing","ETH/USD","ENTRY","SIM-T01","SIM-R01",empty["head"],"SIM-O01")
+    add("Foreign account in complete-history fixture",history(entry,wrong),"INVALID_HISTORY")
+    add("Duplicate historical identities",{**entry,"history":[{"request":prior,"resolution":"RESOLVED"}]*2},"INVALID_HISTORY")
+    add("Altered historical request digest",history(entry,{**prior,"digest":"f"*64}),"INVALID_HISTORY")
+    add("Incomplete account context",change_review(exit,context=False),"BLOCK_CONTEXT","BLOCK_CONTEXT")
+    add("Entry risk did not pass",change_review(entry,risk=False),"BLOCK_ENTRY_RISK","BLOCK_ENTRY_RISK")
+    add("Source unavailable",change_review(entry,sources=False),"BLOCK_ENABLED_SOURCE","BLOCK_ENABLED_SOURCE")
+    add("Entry not selected",change_review(entry,selected=False),"WAIT_SLOT_LIMIT","WAIT_SLOT_LIMIT")
+    add("Entry sleeve disabled",change_review(entry,enabled=False),"WAIT_DISABLED","WAIT_DISABLED")
+    return cases
+
+
+def isolation63_run():
+    rows=[]
+    for name,fixture,expected in isolation63_cases():
+        actual=isolation63_review(fixture)
+        rows.append(dict(name=name,fixture=fixture,expected=expected,actual=actual,passed=actual==expected))
+    return rows
+
+
+def show_intent_isolation63():
+    with st.expander("Step 63 · Strategy ownership and order-intent isolation (SYNTHETIC ONLY)",expanded=True):
+        st.caption("Fixed fictional account, target, review and intent identities; independent Step 60 checkpoint readback. "
+            "No real account, saved paper baseline, broker order, virtual lots or database records enter these tests.")
+        try:rows=isolation63_run()
+        except (ValueError,TypeError,KeyError,DecimalException):
+            st.error("Synthetic isolation rehearsal failed. No intent or order created.");return
+        passed=sum(x["passed"] for x in rows);eligible=sum(x["actual"]["result"].startswith("SYNTHETIC_") for x in rows)
+        a,b,c=st.columns(3)
+        card(a,"Intent isolation checks",f"{passed} / {len(rows)}",GREEN if passed==len(rows) else RED,"Independent expected results")
+        card(b,"Review-only scenarios",str(eligible),BLUE,"All other scenarios withhold a new review")
+        card(c,"Actual strategy execution","DISABLED",RED,"No intent creation, reservation or order route")
+        if passed==len(rows):st.success("All invented intent isolation scenarios match their specified outcomes.")
+        else:st.error("One or more synthetic isolation scenarios failed.")
+        analytics_table([{"Scenario":x["name"],"Result":x["actual"]["result"],"Fictional owned qty":x["actual"]["owned"],
+            "Confirmed head revision":x["actual"]["head"],"New intents":x["actual"]["new_intents"],
+            "Test":"PASS" if x["passed"] else "FAIL"} for x in rows])
+        names=[x["name"] for x in rows];chosen=st.selectbox("Inspect synthetic intent scenario",names,key="isolation63_case")
+        x=next((x for x in rows if x["name"]==chosen),rows[0]);f=x["fixture"];q=f["request"]
+        analytics_table([{"Fictional account":q["account"],"Sleeve":q["sleeve"],"Asset":q["asset"],"Review action":q["action"],
+            "Original target":q["target"],"Review ID":q["review_id"],"Intent ID":q["id"],
+            "Expected head digest":q["head"]}])
+        if f["history"]:
+            analytics_table([{"Prior fictional intent":h["request"]["id"],"Account":h["request"]["account"],
+                "Asset":h["request"]["asset"],"Target":h["request"]["target"],"Review":h["request"]["review_id"],
+                "Rehearsal resolution":h["resolution"]} for h in f["history"]])
+        st.caption("Expected: "+x["expected"]["result"]+" · Actual: "+x["actual"]["result"]+
+            " · Actual authority: DISABLED. Prior requests and checkpoint histories are fixed fixture data, not live reservations.")
+        st.info("No production order intent, quantity reservation or dispatch is implemented by this step. "
+            "An identical recorded request is not a new review; a historical checkpoint cannot establish current ownership. "
+            "All actual paper inventory remains unassigned.")
+
+
 # Phase 11 Step 41 — deterministic, synthetic-only position lifecycle.
 LIFE41_STATE="_alpaca_lifecycle_rehearsal"
 LIFE41_VERSION="STEP41_SYNTHETIC_LIFECYCLE_V1"
@@ -13934,6 +14161,7 @@ def show_snapshot(snapshot, credentials=None):
         show_executive_overview(credentials)
         show_ownership_baseline61(credentials)
         show_ownership_bridge62(credentials)
+        show_intent_isolation63()
         show_strategy_scanner(credentials)
         show_strategy_backtest(credentials)
         show_adaptive_research(credentials)
