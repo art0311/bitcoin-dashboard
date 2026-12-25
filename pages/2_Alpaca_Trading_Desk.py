@@ -1,4 +1,4 @@
-"""Phase 11 Steps 6–49 — paper trading desk with optional manual paper LIMIT orders.
+"""Phase 11 Steps 6–50 — paper trading desk with optional manual paper LIMIT orders.
 
 GET-only by default; separately gated POST routes to the fixed PAPER origin.
 No live orders, cancellations or automated submissions. Step 16 explicitly saves
@@ -34,6 +34,7 @@ Step 46 compares audited continuous virtual history to aligned passive and cash 
 Step 47 diagnoses durable checkpoint progression without writes or scheduler attribution.
 Step 48 extends the executive overview with aligned durable virtual portfolio evidence; read-only.
 Step 49 measures audited virtual endpoint capital exposure and lot concentration without writes.
+Step 50 pairs audited virtual receipts and attributes closed/open trade outcomes without writes.
 Snapshots are session-local. Except for explicit virtual checkpoint writes, the Step 43 review is read-only. Keep the app private and use a separate desk passphrase.
 """
 from __future__ import annotations
@@ -310,6 +311,7 @@ def clear_desk():
     st.session_state.pop(COMP46_STATE, None)
     st.session_state.pop(HEALTH47_STATE, None)
     st.session_state.pop(EXPOSURE49_STATE, None)
+    st.session_state.pop(TRADE50_STATE, None)
 
 
 def fingerprint(access_token):
@@ -11779,9 +11781,13 @@ def exposure49_history_chart(q):
         fig.add_trace(go.Scatter(x=[x["stamp"] for x in rows],y=[float(x[key]) for x in rows],
             name=label,mode="markers",marker=dict(color=color,size=8),
             hovertemplate="%{x}<br>%{y:.2f}% of marked equity<extra></extra>"))
+    axis=dict(title="Completed original UTC endpoints",type="date",tickformat="%b %d\n%H:%M")
+    if len(rows)==1:
+        at=rows[0]["stamp"]
+        axis.update(range=[at-timedelta(hours=12),at+timedelta(hours=12)],tickmode="array",tickvals=[at])
     fig.update_layout(height=310,margin=dict(l=8,r=8,t=35,b=35),legend=dict(orientation="h",y=1.13),
         hovermode="x unified",yaxis=dict(title="% of fictional equity",range=[-3,103],ticksuffix="%"),
-        xaxis=dict(title="Completed original UTC endpoints"))
+        xaxis=axis)
     return fig
 
 
@@ -11849,6 +11855,229 @@ def show_virtual_exposure(credentials):
                 "Entries":x["entries"],"Exits":x["exits"],"Worst endpoint drawdown":f"{x['drawdown']:+.2f}%"}
                 for x in q["rows"][-60:][::-1]])
         st.caption("Exposure is marked holdings divided by marked equity; cash is the remainder. Mean and peak use completed saved endpoints, with equal weight per sample; no continuous exposure, intrabar drawdown, VaR, risk acceptance or trade readiness inferred. Market portfolios are separate. No live quotes, unsaved intervals, new storage or actual broker inventory.")
+
+
+# Phase 11 Step 50 — audited round-trip attribution from exact saved receipts.
+TRADE50_STATE="_alpaca_virtual_trade_journal"
+
+
+def trade50_hours(start,end):
+    delta=end-start
+    if delta<=timedelta(0):raise ValueError("Invalid holding duration")
+    return (Decimal(delta.days*86400+delta.seconds)+Decimal(delta.microseconds)/Decimal(1000000))/Decimal(3600)
+
+
+def trade50_market(archive):
+    """Match independently audited full entry/exit receipts, never actual fills.
+
+    Closed round-trips alone contribute to realized outcome statistics. Open
+    lots retain their entry cost and exact saved mark, not an assumed exit.
+    """
+    a=audit45_reconcile(archive);market=archive["market"];count=a["count"]
+    base=dict(market=market,status=a["status"],reason=a["reason"],count=count,closed=[],open_lots=[])
+    if a["status"]!="RECONCILED":return base
+    if count<1 or a["checked"]!=count:raise ValueError("Incomplete trade audit")
+    r=archive["result"];assets=REPLAY42_ASSETS[market]
+    with localcontext() as ctx:
+        ctx.prec=60
+        zero=Decimal(0);one=Decimal(1);hundred=Decimal(100)
+        fee,slip=(Decimal(".0025"),Decimal(".001")) if market=="Crypto" else (Decimal(".001"),Decimal(".0005"))
+        active={};closed=[];entries=0
+        for e in r["events"]:
+            action=e["action"]
+            if action=="NO CHANGE":continue
+            asset=e["asset"];target=e["target"];qty=e["qty"];price=e["price"];basis=e["basis"]
+            if asset not in assets or not archive["anchor"]<=target<a["last"]:
+                raise ValueError("Trade outside exact archived evidence")
+            if any(not isinstance(v,Decimal) or not v.is_finite() or v<=zero for v in (qty,price,basis)):
+                raise ValueError("Invalid virtual receipt amounts")
+            raw=qty*price
+            if action=="VIRTUAL ENTRY":
+                if asset in active:raise ValueError("Duplicate open lot")
+                s=raw*slip;f=(raw+s)*fee
+                if not audit45_match(raw+s+f,basis):raise ValueError("Entry costs do not reconcile")
+                active[asset]=dict(asset=asset,entry=target,entry_price=price,qty=qty,basis=basis,
+                    raw_entry=raw,entry_fee=f,entry_slip=s)
+                entries+=1
+            elif action=="VIRTUAL EXIT":
+                lot=active.pop(asset,None)
+                if lot is None or not audit45_match(qty,lot["qty"]) or not audit45_match(basis,lot["basis"]):
+                    raise ValueError("Exit does not match full original entry")
+                s=raw*slip;f=(raw-s)*fee
+                net=e["proceeds"]-lot["basis"];gross=raw-lot["raw_entry"]
+                total_fee=lot["entry_fee"]+f;total_slip=lot["entry_slip"]+s
+                if (not audit45_match(raw-s-f,e["proceeds"]) or not audit45_match(net,e["realized"])
+                    or not audit45_match(gross-total_fee-total_slip,net)):
+                    raise ValueError("Round-trip attribution does not reconcile")
+                outcome="BREAKEVEN" if audit45_match(net,zero) else "WIN" if net>zero else "LOSS"
+                closed.append({**lot,"exit":target,"exit_price":price,"proceeds":e["proceeds"],
+                    "gross":gross,"fees":total_fee,"slippage":total_slip,"cost":total_fee+total_slip,
+                    "net":net,"return_pct":net/lot["basis"]*hundred,
+                    "hours":trade50_hours(lot["entry"],target),"outcome":outcome})
+            else:raise ValueError("Unknown virtual receipt")
+        open_lots=[]
+        positions={x["asset"]:x for x in r["positions"]}
+        if set(positions)!=set(active) or len(positions)!=len(r["positions"]):
+            raise ValueError("Open trades and final inventory do not reconcile")
+        for asset,lot in sorted(active.items()):
+            p=positions[asset]
+            if (p["entry"]!=lot["entry"] or not audit45_match(p["qty"],lot["qty"])
+                or not audit45_match(p["basis"],lot["basis"])):
+                raise ValueError("Open lot identity mismatch")
+            gross=p["value"]-lot["raw_entry"];cost=lot["entry_fee"]+lot["entry_slip"]
+            net=p["value"]-lot["basis"]
+            if not audit45_match(net,p["unrealized"]) or not audit45_match(gross-cost,net):
+                raise ValueError("Open mark attribution mismatch")
+            open_lots.append({**lot,"mark":p["mark"],"value":p["value"],"gross":gross,
+                "fees":lot["entry_fee"],"slippage":lot["entry_slip"],"cost":cost,"net":net,
+                "return_pct":net/lot["basis"]*hundred,"hours":trade50_hours(lot["entry"],a["last"])})
+        total_fee=sum((x["fees"] for x in closed+open_lots),zero)
+        total_slip=sum((x["slippage"] for x in closed+open_lots),zero)
+        realized=sum((x["net"] for x in closed),zero);unrealized=sum((x["net"] for x in open_lots),zero)
+        if (entries!=a["entries"] or len(closed)!=a["exits"] or entries!=len(closed)+len(open_lots)
+            or not audit45_match(realized,a["realized"]) or not audit45_match(unrealized,a["unrealized"])
+            or not audit45_match(total_fee,a["fee"]) or not audit45_match(total_slip,a["slippage"])
+            or not audit45_match(total_fee+total_slip,a["drag"])):
+            raise ValueError("Trade journal totals do not reconcile with accounting audit")
+        wins=sum(x["outcome"]=="WIN" for x in closed);losses=sum(x["outcome"]=="LOSS" for x in closed)
+        n=len(closed);breakeven=n-wins-losses
+        by_asset=[]
+        for asset in assets:
+            past=[x for x in closed if x["asset"]==asset];opened=[x for x in open_lots if x["asset"]==asset]
+            if not past and not opened:continue
+            by_asset.append(dict(asset=asset,closed=len(past),open=len(opened),
+                wins=sum(x["outcome"]=="WIN" for x in past),
+                realized=sum((x["net"] for x in past),zero),
+                unrealized=sum((x["net"] for x in opened),zero),
+                cost=sum((x["cost"] for x in past+opened),zero)))
+        return {**base,"status":"AUDITED","reason":"Round-trips, open inventory, costs and P/L reconcile.",
+            "anchor":a["anchor"],"last":a["last"],"latest_capture":a["latest_capture"],
+            "entries":entries,"closed":closed,"open_lots":open_lots,"wins":wins,"losses":losses,"breakeven":breakeven,
+            "win_rate":Decimal(wins)/n*hundred if n else None,"mean_net":realized/n if n else None,
+            "mean_hours":sum((x["hours"] for x in closed),zero)/n if n else None,
+            "realized":realized,"unrealized":unrealized,"fee":total_fee,"slippage":total_slip,
+            "closed_cost":sum((x["cost"] for x in closed),zero),
+            "open_cost":sum((x["cost"] for x in open_lots),zero),"by_asset":by_asset}
+
+
+def trade50_load(credentials,db=None):
+    """On-demand read of both saved virtual histories, with verified heads."""
+    if not journal_access(credentials):raise ValueError("Desk access expired")
+    started=datetime.now(timezone.utc);binding=account_binding(credentials)
+    ref=read_paper("journal_identity",*credentials)
+    if not isinstance(ref,str) or not JOURNAL_REF.fullmatch(ref):raise ValueError("Unknown paper account")
+    db=db if db is not None else Audit45ReadDB();markets=[]
+    for market in REPLAY42_ASSETS:
+        if read_paper("journal_identity",*credentials)!=ref or not journal_access(credentials):
+            raise ValueError("Trade journal account or access changed")
+        try:archive=durable43_restore(db,ref,market)
+        except Exception:
+            markets.append(dict(market=market,status="BLOCKED",reason="Durable history unavailable or invalid.",count=None))
+            continue
+        try:q=trade50_market(archive)
+        except Exception:
+            markets.append(dict(market=market,status="BLOCKED",reason="Accounting or trade attribution did not reconcile.",count=archive["count"]))
+            continue
+        try:
+            head=durable43_page(db.read_page(ref,market,0),ref,market,0,datetime.now(timezone.utc))
+            if (head["count"],head["anchor"],head["saved"],head["earliest"])!=(archive["count"],archive["anchor"],archive["anchor_saved"],archive["earliest"]):
+                q=dict(market=market,status="REFRESH REQUIRED",reason="Archive changed during the review; refresh.",count=None)
+        except Exception:
+            q=dict(market=market,status="BLOCKED",reason="Archive head could not be rechecked.",count=None)
+        markets.append(q)
+    if read_paper("journal_identity",*credentials)!=ref or not journal_access(credentials) or account_binding(credentials)!=binding:
+        raise ValueError("Trade journal account or access changed")
+    finished=datetime.now(timezone.utc)
+    if not risk_snapshot_fresh(started,finished,finished):raise ValueError("Trade journal review expired")
+    return dict(binding=binding,ref=ref,started=started,finished=finished,markets=markets)
+
+
+def trade50_chart(q):
+    n=len(q["closed"]);rows=q["closed"][-60:];fig=go.Figure()
+    labels=[f"{i+1} · {x['asset']}" for i,x in enumerate(rows,n-len(rows))]
+    fig.add_trace(go.Bar(x=labels,y=[float(x["net"]) for x in rows],
+        marker_color=[GREEN if x["outcome"]=="WIN" else RED if x["outcome"]=="LOSS" else GRAY for x in rows],
+        customdata=[history27_display_time(x["exit"],True) for x in rows],
+        hovertemplate="%{x}<br>Exit (LA): %{customdata}<br>Net virtual P/L: $%{y:,.2f}<extra></extra>"))
+    fig.update_layout(height=330,margin=dict(l=8,r=8,t=20,b=60),showlegend=False,
+        xaxis=dict(title="Closed round-trip # · asset",type="category"),
+        yaxis=dict(title="Fictional USD · net of modeled costs",zeroline=True))
+    return fig
+
+
+def show_virtual_trade_journal(credentials):
+    with st.expander("Step 50 · Audited virtual trade journal (READ ONLY)",expanded=False):
+        st.caption("Pairs exact Step 43 fictional entry and full-exit receipts after Step 45 accounting reconciliation. No actual broker trades or unsaved previews.")
+        if st.button("Load / refresh virtual trade journal",key="trade50_load",use_container_width=True):
+            st.session_state.pop(TRADE50_STATE,None)
+            try:
+                with st.spinner("Revalidating archived virtual receipt pairs and attributing costs…"):
+                    st.session_state[TRADE50_STATE]=trade50_load(credentials)
+            except Exception:st.error("Virtual trade journal unavailable. Refresh authorized access and retry; no writes attempted.")
+        h=st.session_state.get(TRADE50_STATE)
+        if (not isinstance(h,dict) or h.get("binding")!=account_binding(credentials) or not journal_access(credentials)
+            or not risk_snapshot_fresh(h.get("started"),h.get("finished"),datetime.now(timezone.utc))):
+            st.session_state.pop(TRADE50_STATE,None);st.info("Load a fresh trade journal. No background requests.");return
+        markets=h["markets"];cols=st.columns(3)
+        for i,q in enumerate(markets):
+            status=q["status"];audited=status=="AUDITED"
+            detail=f"{len(q['closed'])} closed round-trips · {len(q['open_lots'])} open lots" if audited else q["reason"]
+            card(cols[i],q["market"]+" trade journal",status,GREEN if audited else RED if status=="BLOCKED" else AMBER,detail)
+        card(cols[2],"Strategy execution","DISABLED",RED,"Fictional receipts only; no order route")
+        stamp=lambda v:history27_display_time(v,True)
+        st.caption(f"Read {stamp(h['started'])} – {stamp(h['finished'])} · separate non-atomic reads · archive heads rechecked · five-minute expiry.")
+        market=st.selectbox("Inspect virtual trade journal",list(REPLAY42_ASSETS),key="trade50_market")
+        q=next(x for x in markets if x["market"]==market)
+        if q["status"]!="AUDITED":
+            if q["status"] in ("BLOCKED","REFRESH REQUIRED"):st.warning(q["reason"]+" No partial trade metrics inferred.")
+            else:st.info("No completed audited interval yet. Trade counts and outcome statistics not inferred.")
+            return
+        closed=q["closed"];open_lots=q["open_lots"];n=len(closed)
+        a,b,c,d=st.columns(4)
+        card(a,"Completed virtual round-trips",str(n),BLUE,f"{q['entries']} entries · {len(open_lots)} still open")
+        card(b,"Net realized virtual P/L",dec_money(q["realized"]),amount_color(q["realized"]),"Completed full exits only; costs included")
+        card(c,"Closed-trade win rate",f"{q['win_rate']:.2f}%" if n else "—",GRAY,
+            f"{q['wins']} wins · {q['losses']} losses · {q['breakeven']} breakeven" if n else "Not applicable: no completed trades")
+        card(d,"Mean net P/L per closed trade",dec_money(q["mean_net"]),GRAY,
+            f"{q['mean_hours']:.1f} mean elapsed calendar hours" if n else "Not applicable: no completed trades")
+        st.caption(f"Anchor {stamp(q['anchor'])} · latest saved endpoint {stamp(q['last'])} · checkpoint captured {stamp(q['latest_capture'])}.")
+        a,b,c,d=st.columns(4)
+        card(a,"Open modeled unrealized P/L",dec_money(q["unrealized"]),amount_color(q["unrealized"]),"Saved mark minus all-in basis")
+        card(b,"Modeled commissions",dec_money(q["fee"]),GRAY,"All applied receipts")
+        card(c,"Modeled adverse slippage",dec_money(q["slippage"]),GRAY,"All applied receipts")
+        card(d,"Total modeled cost",dec_money(q["closed_cost"]+q["open_cost"]),GRAY,
+            f"Closed {dec_money(q['closed_cost'])} · open {dec_money(q['open_cost'])}")
+        if not q["entries"]:
+            st.info("No virtual entries in saved history. Zero realized P/L and costs are verified flat accounting; win rate and trade quality are not established.")
+        elif not n:
+            st.info("Virtual entries exist, but none has closed. Open-lot marks are unrealized; closed-trade statistics remain unavailable.")
+        if n:
+            st.markdown("**Closed round-trip net P/L · latest 60**")
+            st.plotly_chart(trade50_chart(q),use_container_width=True,key="trade50_net_chart")
+            st.markdown("**Completed virtual trades · latest 60**")
+            analytics_table([{"Asset":x["asset"],"Original entry (LA)":stamp(x["entry"]),"Original exit (LA)":stamp(x["exit"]),
+                "Entry research price":x["entry_price"],"Exit research price":x["exit_price"],"Virtual quantity":x["qty"],
+                "All-in basis":dec_money(x["basis"]),"Net proceeds":dec_money(x["proceeds"]),
+                "Gross price P/L":dec_money(x["gross"]),"Fees":dec_money(x["fees"]),"Slippage":dec_money(x["slippage"]),
+                "Net P/L":dec_money(x["net"]),"Net return":f"{x['return_pct']:+.2f}%",
+                "Elapsed calendar hours":f"{x['hours']:.2f}","Outcome":x["outcome"]} for x in closed[-60:][::-1]])
+        st.markdown("**Open virtual lots · latest saved endpoint**")
+        if open_lots:
+            analytics_table([{"Asset":x["asset"],"Original entry (LA)":stamp(x["entry"]),"Entry research price":x["entry_price"],
+                "Saved research mark":x["mark"],"Virtual quantity":x["qty"],"All-in basis":dec_money(x["basis"]),
+                "Marked value":dec_money(x["value"]),"Entry cost":dec_money(x["cost"]),
+                "Unrealized P/L":dec_money(x["net"]),"Modeled mark return":f"{x['return_pct']:+.2f}%",
+                "Elapsed calendar hours":f"{x['hours']:.2f}"} for x in open_lots])
+        else:st.caption("No open virtual lots.")
+        if q["by_asset"]:
+            with st.expander("Trade attribution by asset · all saved intervals",expanded=False):
+                analytics_table([{"Asset":x["asset"],"Closed trades":x["closed"],"Open lots":x["open"],"Closed wins":x["wins"],
+                    "Realized net P/L":dec_money(x["realized"]),"Open unrealized P/L":dec_money(x["unrealized"]),
+                    "Modeled costs":dec_money(x["cost"])} for x in q["by_asset"]])
+        st.caption("Gross price P/L is unadjusted research-price movement; net includes modeled costs already reflected in virtual equity. "
+            "Open marks include entry costs only; no hypothetical exit cost or terminal liquidation is applied. Win rate counts positive net closed round-trips over all closed round-trips, including breakeven in the denominator (audit precision tolerance only). "
+            "Counts and averages cover all audited saved intervals; tables and chart are bounded displays. Elapsed calendar hours are not market-hours exposure. "
+            "Separate markets; no actual fills, orders, taxes, return forecasts or validated trading edge.")
 
 
 def show_snapshot(snapshot, credentials=None):
@@ -11922,6 +12151,7 @@ def show_snapshot(snapshot, credentials=None):
         show_virtual_portfolio_comparison(credentials)
         show_virtual_checkpoint_health(credentials)
         show_virtual_exposure(credentials)
+        show_virtual_trade_journal(credentials)
         show_portfolio_analytics(credentials)
         show_order_preview(credentials)
         show_order_status_lookup(credentials)
@@ -12055,6 +12285,7 @@ def main():
         st.session_state.pop(COMP46_STATE, None)
         st.session_state.pop(HEALTH47_STATE, None)
         st.session_state.pop(EXPOSURE49_STATE, None)
+        st.session_state.pop(TRADE50_STATE, None)
         # Refresh consumes a prepared draft; new preview required.
         st.session_state.pop(DRAFT_STATE, None)
         # Never leave an earlier snapshot visible as though it were the latest one.
