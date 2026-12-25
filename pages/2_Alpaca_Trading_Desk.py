@@ -1,4 +1,4 @@
-"""Phase 11 Steps 6–63 — paper trading desk with optional manual paper LIMIT orders.
+"""Phase 11 Steps 6–64 — paper trading desk with optional manual paper LIMIT orders.
 
 GET-only by default; separately gated POST routes to the fixed PAPER origin.
 No live orders, cancellations or automated submissions. Step 16 explicitly saves
@@ -45,6 +45,7 @@ Step 60 rehearses append-once ownership checkpoint recovery and independent read
 Step 61 permits one explicitly confirmed immutable unassigned paper inventory baseline per account; no strategy ownership.
 Step 62 reconciles opening-to-current unassigned quantities using exact Step61 and Step22 source identity partitions; read-only.
 Step 63 rehearses account, original target, intent identity and current ownership checkpoint isolation using fixed synthetic fixtures only.
+Step 64 records one explicitly confirmed fixed synthetic intent uniqueness suite per account; no actual intent or order.
 Snapshots are session-local. Except for explicit virtual checkpoint writes, the Step 43 review is read-only. Keep the app private and use a separate desk passphrase.
 """
 from __future__ import annotations
@@ -315,6 +316,7 @@ def clear_desk():
     st.session_state.pop(FWD39_STATE, None)
     st.session_state.pop(EXEC40_STATE, None)
     st.session_state.pop(BASELINE61_STATE, None)
+    st.session_state.pop(REGISTRY64_STATE, None)
     st.session_state.pop(LIFE41_STATE, None)
     st.session_state.pop(REPLAY42_STATE, None)
     st.session_state.pop(DURABLE43_STATE, None)
@@ -11529,6 +11531,216 @@ def show_intent_isolation63():
             "All actual paper inventory remains unassigned.")
 
 
+# Phase 11 Step 64 — fixed durable synthetic registry performance receipt.
+# Real DB constraints, invented identity rows only, no execution/admission route.
+REGISTRY64_STATE="_alpaca_intent_registry64"
+REGISTRY64_VERSION="STEP64_SYNTHETIC_REGISTRY_V1"
+REGISTRY64_CHECKS=(
+    ("initial","Insert initial resolved fixture","INSERTED"),
+    ("exact_retry","Repeat exact initial identity","DUPLICATE_EXACT"),
+    ("intent_collision","Alter binding under same intent ID","INTENT_ID_CONFLICT"),
+    ("review_collision","Reuse review with different intent","REVIEW_ID_CONFLICT"),
+    ("target_collision","Reuse same sleeve / asset / target","TARGET_CONFLICT"),
+    ("separate_scope","Same target label in separate scope","INSERTED"),
+    ("unresolved_asset","Second unresolved fixture for same asset","UNRESOLVED_ASSET_CONFLICT"),
+    ("unresolved_retry","Repeat exact unresolved identity","DUPLICATE_EXACT"),
+    ("later_target","Distinct target after resolved fixture","INSERTED"),
+    ("later_retry","Repeat exact later target","DUPLICATE_EXACT"),
+)
+
+
+class Registry64Blocked(ValueError):
+    pass
+
+
+def registry64_fixtures():
+    return [
+        dict(intent_id="SIM-O01",review_id="SIM-R01",target_id="SIM-T01",sleeve="Swing",asset="ETH/USD",action="ENTRY",resolution="RESOLVED"),
+        dict(intent_id="SIM-O02",review_id="SIM-R02",target_id="SIM-T01",sleeve="Macro BTC",asset="BTC/USD",action="EXIT",resolution="UNRESOLVED"),
+        dict(intent_id="SIM-O03",review_id="SIM-R03",target_id="SIM-T03",sleeve="Swing",asset="ETH/USD",action="EXIT",resolution="UNRESOLVED"),
+    ]
+
+
+def registry64_expected_checks():
+    return [{"check_id":i,"result":r} for i,_,r in REGISTRY64_CHECKS]
+
+
+def registry64_validate(raw,ref):
+    """Require exact canonical 3 rows and 10 observed results, or verified absence."""
+    if (not isinstance(ref,str) or not JOURNAL_REF.fullmatch(ref) or not isinstance(raw,dict)
+        or set(raw)!={"account_ref","server_now","receipt","fixtures"} or raw["account_ref"]!=ref):
+        raise Registry64Blocked("Invalid registry account response")
+    now=utc_stamp(raw["server_now"]);receipt=raw["receipt"];rows=raw["fixtures"]
+    if now is None or not isinstance(rows,list) or len(rows)>3:
+        raise Registry64Blocked("Unexpected registry receipt or row bound")
+    if receipt is None:
+        if rows:raise Registry64Blocked("Identity rows exist without the immutable suite receipt")
+        return None
+    if (not isinstance(receipt,dict) or set(receipt)!={"version","baseline_recorded_at","recorded_at","checks"}
+        or receipt["version"]!=REGISTRY64_VERSION or receipt["checks"]!=registry64_expected_checks() or len(rows)!=3):
+        raise Registry64Blocked("Stored test results or identity count differ from the fixed expectations")
+    baseline=utc_stamp(receipt["baseline_recorded_at"]);recorded=utc_stamp(receipt["recorded_at"])
+    if baseline is None or recorded is None or not baseline<=recorded<=now:raise Registry64Blocked("Invalid receipt chronology")
+    normalized=[]
+    for expected,row in zip(registry64_fixtures(),rows):
+        if not isinstance(row,dict) or set(row)!=set(expected)|{"captured_at"} or any(row[k]!=v for k,v in expected.items()):
+            raise Registry64Blocked("Stored identity bindings differ from the fixed suite")
+        stamp=utc_stamp(row["captured_at"])
+        if stamp is None or not baseline<=stamp<=recorded:raise Registry64Blocked("Invalid fixture capture chronology")
+        normalized.append({**expected,"captured_at":stamp})
+    if any(a["captured_at"]>b["captured_at"] for a,b in zip(normalized,normalized[1:])):
+        raise Registry64Blocked("Unexpected identity capture order")
+    return dict(version=REGISTRY64_VERSION,baseline_recorded_at=baseline,recorded_at=recorded,
+        checks=registry64_expected_checks(),fixtures=normalized)
+
+
+class IntentRegistry64DB:
+    def __init__(self):
+        from strategy_shadow_core import Ledger
+        cfg=Ledger(journal_secret("SUPABASE_URL"),journal_secret("STRATEGY_SHADOW_SUPABASE_KEY") or journal_secret("SUPABASE_KEY"))
+        self.base=cfg.base+"rpc/";self.headers=cfg.headers
+
+    def _rpc(self,name,body):
+        if name not in ("strategy_intent64_read","strategy_intent64_rehearse"):raise ValueError("Unknown registry RPC")
+        try:
+            url=self.base+name
+            req=Request(url,headers=self.headers,method="POST",data=json.dumps(body,allow_nan=False,separators=(",",":")).encode())
+            with build_opener(NoRedirect()).open(req,timeout=15) as response:
+                if response.geturl()!=url:raise ValueError("Unexpected registry RPC URL")
+                raw=response.read(MAX_RESPONSE_BYTES+1)
+            if len(raw)>MAX_RESPONSE_BYTES:raise ValueError("Oversized registry response")
+            value=json.loads(raw)
+            if not isinstance(value,dict):raise ValueError("Invalid registry RPC result")
+            return value
+        except Exception:raise RuntimeError("Registry result unavailable or unconfirmed. Refresh; no broker order sent.") from None
+
+    def read(self,ref):
+        if not isinstance(ref,str) or not JOURNAL_REF.fullmatch(ref):raise Registry64Blocked("Invalid account scope")
+        return registry64_validate(self._rpc("strategy_intent64_read",dict(p_account_ref=ref)),ref)
+
+    def rehearse(self,ref,baseline,revisions,finished):
+        now=datetime.now(timezone.utc)
+        if (not isinstance(ref,str) or not JOURNAL_REF.fullmatch(ref) or not baseline61_revisions(revisions)
+            or not isinstance(baseline,datetime) or baseline.tzinfo is None or not isinstance(finished,datetime)
+            or finished.tzinfo is None or not baseline<=finished<=now or now-finished>=timedelta(seconds=120)):
+            raise Registry64Blocked("Registry observation expired or invalid")
+        c,g,s=revisions
+        r=self._rpc("strategy_intent64_rehearse",dict(p_account_ref=ref,p_baseline_recorded_at=baseline.isoformat(),
+            p_control_revision=c,p_gateway_revision=g,p_supervised_revision=s,p_read_finished=finished.isoformat()))
+        if set(r)!={"code"} or r["code"] not in ("RECORDED","ALREADY_RECORDED","BLOCKED_CONTROLS","BASELINE_REQUIRED","EXPIRED","INCONSISTENT"):
+            raise RuntimeError("Registry rehearsal response unconfirmed")
+        return r["code"]
+
+
+def registry64_load(credentials,db=None):
+    """Explicit registry review; reuse Step61's exact current context validator."""
+    if not journal_access(credentials):raise Registry64Blocked("Unlock the desk first")
+    h=baseline61_load(credentials)
+    if h["binding"]!=account_binding(credentials):raise Registry64Blocked("Account binding changed")
+    db=db if db is not None else IntentRegistry64DB()
+    saved=db.read(h["ref"]);observed_ref=read_paper("journal_identity",*credentials)
+    finished=datetime.now(timezone.utc)
+    if (observed_ref!=h["ref"] or not journal_access(credentials)
+        or account_binding(credentials)!=h["binding"] or not risk_snapshot_fresh(h["started"],finished,finished)):
+        raise Registry64Blocked("Registry account or review expired")
+    baseline=h["saved"]["recorded_at"] if h["saved"] is not None else None
+    if saved is not None and saved["baseline_recorded_at"]!=baseline:
+        raise Registry64Blocked("Registry receipt does not match the permanent baseline")
+    current=h["current"]
+    verified=bool(baseline is not None and current is not None and h["bridge62"]["status"] in ("UNCHANGED","RECONCILED")
+        and fill_audit_flags_off() and baseline61_revisions(current["revisions"]))
+    # Compare a fresh confirmation to the exact preceding review (including
+    # source digest, quantities, manifest and stopped-control revisions).
+    # No additional real position/receipt data retained or written.
+    fingerprint=recovery60_digest(current) if verified else None
+    return dict(ref=h["ref"],binding=h["binding"],started=h["started"],finished=finished,
+        context_finished=h["finished"],baseline=baseline,saved=saved,ready=verified and saved is None,
+        fingerprint=fingerprint,revisions=current["revisions"] if verified else None)
+
+
+def registry64_confirm(preview,credentials,confirmed,db=None):
+    now=datetime.now(timezone.utc)
+    if (confirmed is not True or not isinstance(preview,dict) or preview.get("ready") is not True
+        or preview.get("saved") is not None or preview.get("binding")!=account_binding(credentials)
+        or not journal_access(credentials) or not fill_audit_flags_off()
+        or not risk_snapshot_fresh(preview.get("started"),preview.get("finished"),now)):
+        raise Registry64Blocked("Load and explicitly confirm a fresh eligible registry review")
+    db=db if db is not None else IntentRegistry64DB()
+    fresh=registry64_load(credentials,db)
+    if (any(fresh[k]!=preview[k] for k in ("ref","binding","baseline","fingerprint","revisions"))
+        or fresh["fingerprint"] is None or not journal_access(credentials) or not fill_audit_flags_off()):
+        raise Registry64Blocked("Baseline, inventory evidence, controls or access changed. Reload; no rehearsal recorded.")
+    if fresh["saved"] is not None:
+        # A competing session may have completed it; the independent validated
+        # read already confirmed exact identity, so never re-run the suite.
+        return {**fresh,"ready":False,"capture_code":"ALREADY_RECORDED"}
+    if not fresh["ready"] or not risk_snapshot_fresh(fresh["started"],fresh["finished"],datetime.now(timezone.utc)):
+        raise Registry64Blocked("Registry confirmation expired")
+    code=db.rehearse(fresh["ref"],fresh["baseline"],fresh["revisions"],fresh["context_finished"])
+    if code not in ("RECORDED","ALREADY_RECORDED"):
+        raise Registry64Blocked("Database blocked synthetic rehearsal: "+code+". Reload.")
+    # An insert response alone is not proof. Never auto-retry an uncertain call.
+    saved=db.read(fresh["ref"])
+    if (saved is None or saved["baseline_recorded_at"]!=fresh["baseline"]
+        or (code=="RECORDED" and saved["recorded_at"]<fresh["context_finished"])
+        or read_paper("journal_identity",*credentials)!=fresh["ref"] or not journal_access(credentials)
+        or account_binding(credentials)!=fresh["binding"]):
+        raise RuntimeError("Registry readback unconfirmed. Reload; do not assume success or retry blindly.")
+    return {**fresh,"saved":saved,"ready":False,"capture_code":code}
+
+
+def show_intent_registry64(credentials):
+    with st.expander("Step 64 · Durable strategy intent registry (SYNTHETIC ONLY · NO ORDERS)",expanded=True):
+        st.caption("One explicitly confirmed database constraint rehearsal per paper-account namespace. "
+            "All identities, targets and resolution markers are invented; no actual strategy intent or ownership is created.")
+        if st.button("Load / refresh synthetic registry",key="registry64_load",use_container_width=True):
+            st.session_state.pop(REGISTRY64_STATE,None)
+            try:
+                with st.spinner("Reading registry and reverifying opening baseline context…"):
+                    st.session_state[REGISTRY64_STATE]=registry64_load(credentials)
+            except Exception:st.error("Registry review unavailable or inconsistent. Verify Step 64 SQL and existing baseline/database access. No write attempted.")
+        h=st.session_state.get(REGISTRY64_STATE); now=datetime.now(timezone.utc)
+        if (not isinstance(h,dict) or h.get("binding")!=account_binding(credentials) or not journal_access(credentials)
+            or not risk_snapshot_fresh(h.get("started"),h.get("finished"),now)):
+            st.session_state.pop(REGISTRY64_STATE,None);st.info("Load the registry review. No records are created on refresh.");return
+        saved=h["saved"];ready=h["ready"] and fill_audit_flags_off()
+        a,b,c=st.columns(3)
+        card(a,"Durable synthetic registry","RECORDED" if saved else "READY TO REHEARSE" if ready else "NOT VERIFIED",
+            GREEN if saved or ready else AMBER,"Exact immutable readback" if saved else "Explicit one-time confirmation")
+        card(b,"Database uniqueness checks","10 / 10" if saved else "—",GREEN if saved else GRAY,
+            "3 fictional identity rows · 1 immutable receipt" if saved else "No saved results inferred")
+        card(c,"Actual strategy execution","DISABLED",RED,"No actual intents, quantity or orders")
+        if h.get("capture_code") in ("RECORDED","ALREADY_RECORDED"):
+            st.success("Fixed synthetic registry suite independently read back. No actual strategy order intent created.")
+        st.caption(f"Latest read {history27_display_time(h['started'],True)} – {history27_display_time(h['finished'],True)} · five-minute expiry.")
+        if saved is not None:
+            st.caption(f"Permanent rehearsal receipt recorded {history27_display_time(saved['recorded_at'],True)}. Historical proof only.")
+        analytics_table([{"Database check":name,"Expected":expected,"Saved result":saved["checks"][i]["result"] if saved else "—"}
+            for i,(_,name,expected) in enumerate(REGISTRY64_CHECKS)])
+        if saved is not None:
+            analytics_table([{"Fictional intent ID":r["intent_id"],"Review ID":r["review_id"],"Target label":r["target_id"],
+                "Sleeve":r["sleeve"],"Asset":r["asset"],"Review action":r["action"],"Fixture resolution":r["resolution"],
+                "Recorded (LA)":history27_display_time(r["captured_at"],True)} for r in saved["fixtures"]])
+        elif ready:
+            st.warning("The suite is permanent and bounded. DEV and PROD may share the paper account and database; run it once only.")
+            suffix=hashlib.sha256((h["ref"]+h["finished"].isoformat()+h["fingerprint"]).encode()).hexdigest()
+            yes=st.checkbox("I confirm recording the fixed SYNTHETIC uniqueness rehearsal only.",key="registry64_confirm_"+suffix)
+            if st.button("Record confirmed synthetic registry rehearsal (no orders)",key="registry64_record",use_container_width=True,disabled=not yes):
+                try:
+                    with st.spinner("Rechecking current context and recording fixed database checks…"):
+                        st.session_state[REGISTRY64_STATE]=registry64_confirm(h,credentials,yes)
+                except Registry64Blocked as exc:
+                    st.session_state.pop(REGISTRY64_STATE,None);st.warning(str(exc));return
+                except Exception:
+                    st.session_state.pop(REGISTRY64_STATE,None);st.error("Registry outcome unconfirmed. Refresh to independently read it; do not blindly retry.");return
+                else:st.rerun()
+        else:st.info("A recorded Step 61 baseline, verified Step 62 bridge and stopped controls are required for the one-time rehearsal.")
+        st.info("Database uniqueness applies only to these fixed invented markers, not actual broker reservations or strategy ownership. "
+            "All actual holdings remain unassigned. No scheduled capture, actual intent lifecycle, order submission or sell authority.")
+        st.caption("The database locks and rechecks existing stopped controls and the immutable baseline. "
+            "Broker and database observations are non-atomic. The partial unique index covers unresolved fictional markers; the full Step 63 review logic remains a separate synthetic contract.")
+
+
 # Phase 11 Step 41 — deterministic, synthetic-only position lifecycle.
 LIFE41_STATE="_alpaca_lifecycle_rehearsal"
 LIFE41_VERSION="STEP41_SYNTHETIC_LIFECYCLE_V1"
@@ -14162,6 +14374,7 @@ def show_snapshot(snapshot, credentials=None):
         show_ownership_baseline61(credentials)
         show_ownership_bridge62(credentials)
         show_intent_isolation63()
+        show_intent_registry64(credentials)
         show_strategy_scanner(credentials)
         show_strategy_backtest(credentials)
         show_adaptive_research(credentials)
@@ -14328,6 +14541,7 @@ def main():
         st.session_state.pop(FWD39_STATE, None)
         st.session_state.pop(EXEC40_STATE, None)
         st.session_state.pop(BASELINE61_STATE, None)
+        st.session_state.pop(REGISTRY64_STATE, None)
         st.session_state.pop(LIFE41_STATE, None)
         st.session_state.pop(REPLAY42_STATE, None)
         st.session_state.pop(DURABLE43_STATE, None)
