@@ -1,4 +1,4 @@
-"""Phase 11 Steps 6–52 — paper trading desk with optional manual paper LIMIT orders.
+"""Phase 11 Steps 6–53 — paper trading desk with optional manual paper LIMIT orders.
 
 GET-only by default; separately gated POST routes to the fixed PAPER origin.
 No live orders, cancellations or automated submissions. Step 16 explicitly saves
@@ -37,6 +37,7 @@ Step 49 measures audited virtual endpoint capital exposure and lot concentration
 Step 50 pairs audited virtual receipts and attributes closed/open trade outcomes without writes.
 Step 51 explains audited saved Swing decision counts and entry-batch constraints without writes.
 Step 52 matches original audited Swing signal agreements to exact saved directional price outcomes without writes.
+Step 53 compares individual original model direction on the same audited Step52 asset-targets without writes.
 Snapshots are session-local. Except for explicit virtual checkpoint writes, the Step 43 review is read-only. Keep the app private and use a separate desk passphrase.
 """
 from __future__ import annotations
@@ -12457,6 +12458,7 @@ def show_direction_outcomes(credentials):
         if q["status"]!="AUDITED":
             if q["status"] in ("BLOCKED","REFRESH REQUIRED"):st.warning(q["reason"]+" No partial outcome metrics inferred.")
             else:st.info("No completed audited interval yet. No directional performance inferred.")
+            show_individual_model_comparison(q)
             return
         t=q["totals"];buy,sell=q["groups"][:2]
         a,b,c,d=st.columns(4)
@@ -12494,6 +12496,178 @@ def show_direction_outcomes(credentials):
         st.caption("BUY/BUY matches a strictly higher next open; SELL/SELL matches a strictly lower next open. Unchanged price is a separate non-match included in the directional denominator. HOLD/HOLD and differing signals are not scored. "
             "Price changes are raw saved research-mark changes before costs, not actual returns, avoided losses, short trades, unrealized P/L or trading recommendations. "
             "Asset-targets may be correlated; descriptive matches are not statistical validation. Separate markets, no BTC Macro, unsaved targets, backfill, new storage or execution authority.")
+        show_individual_model_comparison(q)
+
+
+# Phase 11 Step 53 — paired individual model outcomes from the SAME Step52 read.
+def model53_scored(action,move):
+    if action not in ("BUY","SELL","HOLD") or move not in ("UP","DOWN","FLAT"):
+        raise ValueError("Invalid saved signal or movement")
+    if action=="HOLD":return "NOT SCORED"
+    if move=="FLAT":return "FLAT"
+    return "MATCH" if (action=="BUY" and move=="UP") or (action=="SELL" and move=="DOWN") else "OPPOSITE"
+
+
+def model53_stats(rows,key):
+    if key not in ("v1","v2"):raise ValueError("Unknown original model")
+    n=len(rows);scored=[x for x in rows if x[key]!="HOLD"]
+    results=[model53_scored(x[key],x["move"]) for x in rows]
+    matches=results.count("MATCH");opposite=results.count("OPPOSITE");flat=results.count("FLAT")
+    holds=results.count("NOT SCORED")
+    buy=sum(x[key]=="BUY" for x in rows);sell=sum(x[key]=="SELL" for x in rows)
+    if len(scored)!=matches+opposite+flat or n!=buy+sell+holds or len(scored)!=buy+sell:
+        raise ValueError("Model outcome counts do not reconcile")
+    return dict(count=n,targets=len({x["target"] for x in rows}),directional=len(scored),
+        directional_targets=len({x["target"] for x in scored}),buy=buy,sell=sell,hold=holds,
+        matches=matches,opposite=opposite,flat=flat,
+        coverage=Decimal(len(scored))/n*100 if n else None,
+        match_rate=Decimal(matches)/len(scored)*100 if scored else None)
+
+
+def model53_partition(rows):
+    """Separate common directional rows from each model's exclusive coverage."""
+    all_v1=model53_stats(rows,"v1");all_v2=model53_stats(rows,"v2")
+    paired=[];only1=[];only2=[];neither=[]
+    for x in rows:
+        a=x["v1"]!="HOLD";b=x["v2"]!="HOLD"
+        (paired if a and b else only1 if a else only2 if b else neither).append(x)
+    p1=model53_stats(paired,"v1");p2=model53_stats(paired,"v2")
+    e1=model53_stats(only1,"v1");e2=model53_stats(only2,"v2")
+    both_match=v1_match=v2_match=neither_match=0
+    for x in paired:
+        a=model53_scored(x["v1"],x["move"])=="MATCH";b=model53_scored(x["v2"],x["move"])=="MATCH"
+        if a and b:both_match+=1
+        elif a:v1_match+=1
+        elif b:v2_match+=1
+        else:neither_match+=1
+    same=sum(x["v1"]==x["v2"] for x in paired);conflict=len(paired)-same
+    if (len(rows)!=len(paired)+len(only1)+len(only2)+len(neither)
+        or p1["matches"]!=both_match+v1_match or p2["matches"]!=both_match+v2_match
+        or len(paired)!=both_match+v1_match+v2_match+neither_match
+        or v1_match+v2_match>conflict):
+        raise ValueError("Paired model partition inconsistent")
+    for a,p,e in ((all_v1,p1,e1),(all_v2,p2,e2)):
+        if any(a[k]!=p[k]+e[k] for k in ("directional","buy","sell","matches","opposite","flat")):
+            raise ValueError("Individual and paired samples do not reconcile")
+    return dict(count=len(rows),v1=all_v1,v2=all_v2,pair_v1=p1,pair_v2=p2,exclusive_v1=e1,exclusive_v2=e2,
+        paired=len(paired),paired_targets=p1["targets"],same=same,conflict=conflict,
+        neither=len(neither),both_match=both_match,v1_match=v1_match,v2_match=v2_match,neither_match=neither_match,
+        gap=(Decimal(p1["matches"]-p2["matches"])/len(paired)*100 if paired else None))
+
+
+def model53_report(q):
+    """Pure projection of current verified Step52 evidence; no new read/write.
+
+    Same asset-target identities, exact saved marks, and original signal labels.
+    Own-sample match rates have distinct denominators; only the common
+    directional subset permits a paired descriptive comparison.
+    """
+    if q["status"]!="AUDITED":return dict(status=q["status"],reason=q["reason"])
+    market=q["market"];assets=REPLAY42_ASSETS[market];rows=q["rows"];n=q["count"]
+    if type(n) is not int or n<=0 or len(rows)!=n*len(assets) or q["totals"]["count"]!=len(rows):
+        raise ValueError("Incomplete audited model comparison")
+    tmap={};identities=set()
+    for x in rows:
+        key=(x["target"],x["asset"])
+        if key in identities or x["asset"] not in assets or not q["anchor"]<=x["target"]<x["end"]<=q["last"]:
+            raise ValueError("Invalid exact model identity")
+        identities.add(key);start=x["start"];end=x["mark"]
+        if (not isinstance(start,Decimal) or not isinstance(end,Decimal) or not start.is_finite() or not end.is_finite()
+            or start<=0 or end<=0 or x["move"]!=("UP" if end>start else "DOWN" if end<start else "FLAT")):
+            raise ValueError("Model outcome mark inconsistent")
+        agreement=x["v1"]+"/"+x["v2"] if x["v1"]==x["v2"] else "MODELS DIFFER"
+        if agreement!=x["agreement"] or (x["outcome"]!=model53_scored(x["v1"],x["move"]) if agreement in ("BUY/BUY","SELL/SELL") else x["outcome"]!="NOT SCORED"):
+            raise ValueError("Original agreement and model outcome inconsistent")
+        model53_scored(x["v1"],x["move"]);model53_scored(x["v2"],x["move"])
+        tmap.setdefault(x["target"],[]).append(x)
+    if len(tmap)!=n or any({x["asset"] for x in group}!=set(assets) for group in tmap.values()):
+        raise ValueError("Model comparison target coverage differs")
+    # Verify each partition against Step52's own consensus totals. A common
+    # sample includes agreements AND directly opposing directional calls.
+    with localcontext() as ctx:
+        ctx.prec=60
+        full=model53_partition(rows)
+        if (full["same"]!=q["totals"]["scored"] or full["both_match"]!=q["totals"]["matches"]
+            or full["neither"]!=next(x["count"] for x in q["groups"] if x["agreement"]=="HOLD/HOLD")):
+            raise ValueError("Consensus and individual counts do not reconcile")
+        targets=[dict(target=t,**model53_partition(group)) for t,group in sorted(tmap.items())]
+        for k in ("count","paired","same","conflict","neither","both_match","v1_match","v2_match","neither_match"):
+            if full[k]!=sum(x[k] for x in targets):raise ValueError("Per-target model counts do not reconcile")
+        return dict(status="AUDITED",market=market,count=n,summary=full,targets=targets)
+
+
+def model53_chart(r):
+    s=r["summary"];fig=go.Figure()
+    for key,label,color in (("matches","Match",GREEN),("opposite","Opposite",RED),("flat","Unchanged",GRAY)):
+        fig.add_trace(go.Bar(x=["V1","V2"],y=[s["pair_v1"][key],s["pair_v2"][key]],
+            name=label,marker_color=color,hovertemplate="%{x}<br>"+label+": %{y}<extra></extra>"))
+    fig.update_layout(height=270,margin=dict(l=8,r=8,t=35,b=25),barmode="stack",
+        legend=dict(orientation="h",y=1.15),yaxis=dict(title="Common directional asset-targets",rangemode="tozero",
+            dtick=1 if s["paired"]<10 else None),xaxis=dict(type="category"))
+    return fig
+
+
+def show_individual_model_comparison(q):
+    with st.expander("Step 53 · Audited V1 vs V2 paired model review (READ ONLY)",expanded=False):
+        st.caption("Uses the same verified Step 52 snapshot and selected market above; no separate refresh or additional requests.")
+        try:r=model53_report(q)
+        except Exception:st.warning("Model comparison could not be reconciled to the audited outcomes. Refresh Step 52; no partial metrics inferred.");return
+        if r["status"]!="AUDITED":
+            if r["status"] in ("BLOCKED","REFRESH REQUIRED"):
+                st.warning("Verified outcome evidence unavailable. No individual model performance inferred.")
+            else:st.info("No completed audited interval yet. No individual model performance inferred.")
+            return
+        s=r["summary"];v1=s["v1"];v2=s["v2"];p1=s["pair_v1"];p2=s["pair_v2"]
+        pct=lambda v:f"{v:.2f}%" if v is not None else "—"
+        pp=lambda v:f"{v:+.2f} pp" if v is not None else "—"
+        a,b,c,d=st.columns(4)
+        card(a,"V1 directional match rate",pct(v1["match_rate"]),BLUE,
+            f"{v1['matches']} / {v1['directional']} directional · coverage {pct(v1['coverage'])}" if v1["directional"] else "No directional V1 calls")
+        card(b,"V2 directional match rate",pct(v2["match_rate"]),PURPLE,
+            f"{v2['matches']} / {v2['directional']} directional · coverage {pct(v2['coverage'])}" if v2["directional"] else "No directional V2 calls")
+        card(c,"Both directional",str(s["paired"]),BLUE,
+            f"{s['paired_targets']} distinct targets · {s['same']} agree · {s['conflict']} oppose")
+        card(d,"Paired V1 minus V2",pp(s["gap"]),GRAY,
+            "Same asset-target denominator · descriptive only" if s["paired"] else "No common directional calls")
+        if r["count"]<2:
+            st.info("Only one distinct original target is audited. Asset outcomes may be correlated; neither model's quality or incremental value is established.")
+        elif not s["paired"]:
+            st.info("The models have no common directional asset-targets in saved intervals; a paired directional comparison is unavailable.")
+        st.markdown("**Individual original model coverage · own samples**")
+        analytics_table([{"Model":name,"BUY":x["buy"],"SELL":x["sell"],"HOLD":x["hold"],
+            "Directional calls":x["directional"],"Directional targets":x["directional_targets"],"Coverage":pct(x["coverage"]),
+            "Matches":x["matches"] if x["directional"] else None,"Opposite":x["opposite"] if x["directional"] else None,
+            "Unchanged":x["flat"] if x["directional"] else None,"Match rate":pct(x["match_rate"])}
+            for name,x in (("V1",v1),("V2",v2))])
+        st.markdown("**Direct comparison · both models directional on identical asset-targets**")
+        if s["paired"]:
+            left,right=st.columns(2)
+            with left:st.plotly_chart(model53_chart(r),use_container_width=True,key="model53_paired")
+            with right:
+                analytics_table([{"Paired outcome":"Both matched","Count":s["both_match"]},
+                    {"Paired outcome":"V1 only matched","Count":s["v1_match"]},
+                    {"Paired outcome":"V2 only matched","Count":s["v2_match"]},
+                    {"Paired outcome":"Neither matched","Count":s["neither_match"]}])
+                st.caption(f"Common-sample match rates: V1 {pct(p1['match_rate'])} · V2 {pct(p2['match_rate'])}. "
+                    "Same-direction agreements necessarily have identical outcomes; only opposing directional calls can distinguish paired matches.")
+        else:st.caption("No common directional observations. No paired match rates or difference inferred.")
+        st.markdown("**Exclusive directional calls · other model HOLD**")
+        analytics_table([{"Model":"V1 only" if key=="exclusive_v1" else "V2 only",
+            "Calls":x["directional"],"Distinct targets":x["directional_targets"],
+            "Matches":x["matches"] if x["directional"] else None,"Opposite":x["opposite"] if x["directional"] else None,
+            "Unchanged":x["flat"] if x["directional"] else None,"Match rate":pct(x["match_rate"])}
+            for key in ("exclusive_v1","exclusive_v2") for x in (s[key],)])
+        st.caption(f"Both models HOLD: {s['neither']} saved asset-targets, not scored. Exclusive calls are different samples, not a head-to-head comparison.")
+        st.markdown("**Model outcomes by original target · latest 60**")
+        analytics_table([{"Target (LA)":history27_display_time(x["target"],True),
+            "V1 calls":x["v1"]["directional"],"V1 matches":x["v1"]["matches"] if x["v1"]["directional"] else None,
+            "V2 calls":x["v2"]["directional"],"V2 matches":x["v2"]["matches"] if x["v2"]["directional"] else None,
+            "Common directional":x["paired"],"Paired V1 − V2":pp(x["gap"]),
+            "Opposing calls":x["conflict"],"V1 only calls":x["exclusive_v1"]["directional"],"V2 only calls":x["exclusive_v2"]["directional"]}
+            for x in r["targets"][-60:][::-1]])
+        st.caption("A BUY matches a higher saved next open; SELL matches a lower one; unchanged is a non-match, HOLD is excluded from directional rates. "
+            "Each original asset-target is counted once. Coverage and distinct targets are reported with denominators; correlations, sample selection and differing coverage limit interpretation. "
+            "No current signals, return estimates, automatic model selection, parameter changes, statistical significance, or execution authority.")
 
 
 def show_snapshot(snapshot, credentials=None):
