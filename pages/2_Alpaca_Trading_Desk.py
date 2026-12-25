@@ -187,7 +187,7 @@ def read_paper(name: str, key: str, secret: str, *, symbol: str | None = None,
         path = "/v2/account/portfolio/history?" + urlencode({
             "period": period, "timeframe": timeframe,
             "intraday_reporting": "continuous", "pnl_reset": "no_reset"})
-    elif (name == "analytics_activities" and symbol is None and client_id is None and history_range is None
+    elif (name in ("analytics_activities","compat67_activities") and symbol is None and client_id is None and history_range is None
           and (page_token is None or valid_activity_token(page_token))):
         params = {"page_size": ACTIVITY_PAGE_SIZE, "direction": "desc"}
         if page_token is not None:
@@ -229,7 +229,7 @@ def read_paper(name: str, key: str, secret: str, *, symbol: str | None = None,
             return sanitize_backtest_calendar(payload, calendar_start, calendar_end)
         if name in ("order_lookup","control_test_lookup"):
             return sanitize_order_record(payload, client_id)
-        if name in ("portfolio_history", "analytics_activities"):
+        if name in ("portfolio_history", "analytics_activities", "compat67_activities"):
             return sanitize_analytics_response(name, payload)
         return sanitize_response(name, payload)
     except HTTPError as err:
@@ -320,6 +320,7 @@ def clear_desk():
     st.session_state.pop(BASELINE61_STATE, None)
     st.session_state.pop(REGISTRY64_STATE, None)
     st.session_state.pop(LIFECYCLE65_STATE, None)
+    st.session_state.pop(COMPAT67_STATE, None)
     st.session_state.pop(LIFE41_STATE, None)
     st.session_state.pop(REPLAY42_STATE, None)
     st.session_state.pop(DURABLE43_STATE, None)
@@ -1246,24 +1247,29 @@ def sanitize_analytics_response(name, payload):
         result = {k: [_scalar(v) for v in payload[k]] for k in fields}
         result.update({k: _scalar(payload.get(k)) for k in ("timeframe", "base_value", "base_value_asof")})
         return result
-    if name == "analytics_activities":
+    if name in ("analytics_activities","compat67_activities"):
         if not isinstance(payload, list) or len(payload) > ACTIVITY_PAGE_SIZE:
             raise PaperReadError("Invalid account activity page.")
         for row in payload:
             if (not isinstance(row, dict) or not valid_activity_token(row.get("id"))
                 or not isinstance(row.get("activity_type"), str) or not row["activity_type"]):
                 raise PaperReadError("Invalid account activity record.")
-        return [{k: _scalar(row.get(k)) for k in ACTIVITY_FIELDS} for row in payload]
+        rows=[{k:_scalar(row.get(k)) for k in ACTIVITY_FIELDS} for row in payload]
+        if name=="compat67_activities":
+            for original,sanitized in zip(payload,rows):
+                if original["activity_type"] in ("FEE","CFEE"):
+                    sanitized["_compat67"]=compat67_observed_fee_fields(original)
+        return rows
     raise PaperReadError("Unknown analytics response.")
 
 
-def get_activity_history(credentials):
+def get_activity_history(credentials,*,compatibility67=False):
     """Read from newest to oldest, bounded pages. No false complete-history claims."""
     rows, seen = [], set()
     token = None
     for _ in range(ACTIVITY_MAX_PAGES):
         try:
-            page = read_paper("analytics_activities", *credentials, page_token=token)
+            page = read_paper("compat67_activities" if compatibility67 else "analytics_activities", *credentials, page_token=token)
         except PaperReadError as err:
             return rows, False, str(err)
         if any(row["id"] in seen for row in page) or len({r["id"] for r in page}) != len(page):
@@ -6395,7 +6401,8 @@ def fill_audit_sources(ref,manual=None,supervised=None):
     return sources,pending,s
 
 
-def fill_audit_load(credentials,db=None,manual=None,supervised=None,controls=None,gateway=None,*,monitor=False):
+def fill_audit_load(credentials,db=None,manual=None,supervised=None,controls=None,gateway=None,*,monitor=False,compatibility67=False):
+    if monitor and compatibility67:raise FillAuditBlocked("Compatibility review requires interactive access.")
     access=monitor25_read_access if monitor else journal_access
     if not access(credentials):raise FillAuditBlocked("Unlock the desk first.")
     started=datetime.now(timezone.utc);ref=read_paper("journal_identity",*credentials)
@@ -6413,7 +6420,7 @@ def fill_audit_load(credentials,db=None,manual=None,supervised=None,controls=Non
             # An existing immutable record must never be silently replaced by changed evidence.
             issues.append({"Client order ID":src["record"]["client_order_id"],"Check":"Unavailable / mismatch","Details":str(exc) if isinstance(exc,(PaperReadError,ValueError)) else "Invalid source data"})
             if src["oid"] in saved["bundles"]:conflicts.append("Prior order could not be independently reverified.")
-    activities,complete,issue=get_activity_history(credentials)
+    activities,complete,issue=get_activity_history(credentials,compatibility67=True) if compatibility67 else get_activity_history(credentials)
     positions=read_paper("positions",*credentials);open_orders=read_paper("open_orders",*credentials)
     if read_paper("journal_identity",*credentials)!=ref or not access(credentials):raise FillAuditBlocked("Paper account or access changed.")
     finished=datetime.now(timezone.utc)
@@ -12297,6 +12304,274 @@ def show_broker_correlation66():
             "This deliberately requires fee links/timing that an actual broker may not provide. All real paper holdings remain unassigned; actual execution disabled.")
 
 
+# Phase 11 Step 67 — actual paper evidence compatibility, READ ONLY.
+# Only an explicit Step67 load calls the existing Step22 read path with
+# the additional bounded raw-field projection. No capture or ownership.
+COMPAT67_STATE="_alpaca_broker_compat67"
+COMPAT67_FILL_FIELDS=("fill_activity_id","fill_id","execution_id","related_activity_id")
+COMPAT67_FIELDS=("order_id","client_order_id",*COMPAT67_FILL_FIELDS,"transaction_time","date")
+
+
+def compat67_observed_fee_fields(raw):
+    """Capture presence and allowlisted scalar candidates, not raw responses.
+
+    Candidate field names are diagnostic hypotheses, NOT a claim that Alpaca
+    guarantees these names or their semantics. Unknown fields' values are
+    never retained. Missing and explicit null are distinct observations.
+    """
+    fields={}
+    for key in COMPAT67_FIELDS:
+        value=raw.get(key)
+        if key not in raw:state="ABSENT";candidate=None
+        elif value is None or value=="":state="EMPTY";candidate=None
+        else:
+            candidate=None
+            if key=="order_id":
+                try:candidate=journal_uuid(value)
+                except (ValueError,TypeError,AttributeError):pass
+            elif key=="transaction_time":
+                t=utc_stamp(value)
+                if t is not None:candidate=t.isoformat()
+            elif key=="date":
+                try:
+                    day=date.fromisoformat(value)
+                    if day.isoformat()==value:candidate=value
+                except (ValueError,TypeError):pass
+            elif valid_activity_token(value):candidate=value
+            state="OBSERVED" if candidate is not None else "INVALID"
+        fields[key]=dict(state=state,value=candidate)
+    # Bounded names only (no unknown field values, account IDs or headers).
+    keys=sorted(k for k in raw if isinstance(k,str) and re.fullmatch(r"[A-Za-z0-9_]{1,64}",k)
+        and any(word in k.lower() for word in ("order","fill","execution","transaction","activity","time","date","trade","reference","ref_id")))
+    return dict(fields=fields,other_keys=[k for k in keys if k not in COMPAT67_FIELDS][:32],
+        other_keys_truncated=len([k for k in keys if k not in COMPAT67_FIELDS])>32)
+
+
+def compat67_empty(status,reason):
+    return dict(status=status,reason=reason,counts=None,orders=[],fills=[],fees=[],field_coverage=[],
+        fee_state="NOT ASSESSED",unknown_fields=[])
+
+
+def compat67_fee_class(row,normalized,orders,fills,finished):
+    """No matching by date/asset/amount. Even a token match is candidate only."""
+    meta=row.get("_compat67")
+    if (not isinstance(meta,dict) or set(meta)!={"fields","other_keys","other_keys_truncated"}
+        or not isinstance(meta["fields"],dict) or set(meta["fields"])!=set(COMPAT67_FIELDS)
+        or not isinstance(meta["other_keys"],list) or len(meta["other_keys"])>32
+        or type(meta["other_keys_truncated"]) is not bool
+        or any(not isinstance(k,str) or re.fullmatch(r"[A-Za-z0-9_]{1,64}",k) is None for k in meta["other_keys"])):
+        raise ValueError("Raw fee field projection unavailable")
+    fields=meta["fields"]
+    for key,f in fields.items():
+        if not isinstance(f,dict) or set(f)!={"state","value"} or f["state"] not in ("ABSENT","EMPTY","INVALID","OBSERVED"):
+            raise ValueError("Invalid fee field presence")
+        if f["state"]=="OBSERVED":
+            # Independently revalidate type/format; do not admit arbitrary values.
+            check=compat67_observed_fee_fields({key:f["value"]})["fields"][key]
+            if check!=f:raise ValueError("Invalid observed fee value")
+        elif f["value"] is not None:raise ValueError("Unexpected fee candidate")
+    # These fields are also carried in the ordinary sanitized activity; verify
+    # the special projection is bound to the exact same returned row.
+    for key in ("order_id","transaction_time","date"):
+        observed=compat67_observed_fee_fields({key:row.get(key)})["fields"][key]
+        expected=fields[key]
+        # Ordinary sanitizer maps non-scalars and missing fields to null.
+        if expected["state"]=="OBSERVED" and observed!=expected:raise ValueError("Fee projection binding mismatch")
+        if observed["state"]=="OBSERVED" and observed!=expected:raise ValueError("Fee projection binding mismatch")
+    order_id=fields["order_id"]["value"];client=fields["client_order_id"]["value"]
+    order_match=orders.get(order_id)
+    order_state=("EXACT VERIFIED ORDER ID" if order_match is not None else "UNMATCHED ORDER ID" if order_id is not None
+        else "INVALID ORDER ID" if fields["order_id"]["state"]=="INVALID" else "NO ORDER ID OBSERVED")
+    # Compare literal identifiers only. Even equal tokens in alternative
+    # fields require semantic verification before any use as actual fill IDs.
+    candidates=[(k,fields[k]["value"]) for k in COMPAT67_FILL_FIELDS if fields[k]["state"]=="OBSERVED"]
+    invalid_candidate=any(fields[k]["state"]=="INVALID" for k in COMPAT67_FILL_FIELDS)
+    hits={value for _,value in candidates if value in fills};misses={value for _,value in candidates if value not in fills}
+    fill_id=next(iter(hits)) if len(hits)==1 and not misses and not invalid_candidate else None
+    fill=fills.get(fill_id)
+    if len(hits)>1 or (hits and (misses or invalid_candidate)):fill_state="CONFLICTING / AMBIGUOUS FILL TOKENS"
+    elif fill is not None:fill_state="EXACT TOKEN MATCH · SEMANTICS UNVERIFIED"
+    elif candidates:fill_state="NO EXACT FILL TOKEN MATCH"
+    elif invalid_candidate:fill_state="INVALID FILL TOKEN"
+    else:fill_state="NO FILL ID FIELD OBSERVED"
+    fee_stamp=utc_stamp(fields["transaction_time"]["value"])
+    execution_stamp=utc_stamp(fill["transaction_utc"]) if fill is not None else None
+    if fee_stamp is None:timing="NO EXACT FEE TRANSACTION TIME"
+    elif execution_stamp is None:timing="NO MATCHED FILL FOR TIME COMPARISON"
+    elif fee_stamp>finished:timing="FEE TIME AFTER REVIEW"
+    elif fee_stamp==execution_stamp:timing="PARSED UTC TIMESTAMP MATCH"
+    elif fee_stamp>execution_stamp:timing="FEE TIME AFTER FILL"
+    else:timing="FEE TIME BEFORE FILL"
+    # Independently identify quantity effect by existing Step22 fee convention.
+    _,adjustments=fee_activity_rows([normalized]);symbol=activity_symbol(normalized["symbol"])
+    signed=adjustments.get(symbol,Decimal(0));cash=decimal_number(normalized["net_amount"])
+    if adjustments:kind="COIN QUANTITY ADJUSTMENT"
+    elif cash is not None and (normalized["activity_type"]=="FEE" or cash!=0):kind="USD CASH ONLY"
+    elif cash==0 and decimal_number(normalized["qty"])==0:kind="ZERO REPORTED"
+    else:kind="AMOUNT / EFFECT UNRESOLVED"
+    same_order=fill is not None and order_match is not None and fill["order_id"]==order_id
+    same_asset=fill is not None and symbol==fill["symbol"]
+    client_ok=(fields["client_order_id"]["state"] in ("ABSENT","EMPTY") or
+        (order_match is not None and client is not None and client==order_match["order"]["client_order_id"]))
+    timing_ok=(execution_stamp is not None and fee_stamp is not None and fee_stamp<=finished and
+        (fee_stamp==execution_stamp if adjustments else fee_stamp>=execution_stamp))
+    coin_supported=not adjustments or (signed<0 and fill is not None and fill["side"]=="buy" and -signed<Decimal(fill["qty"]))
+    # A candidate chain is descriptive only: semantics of alternative raw
+    # fields, actual fee allocation and ordering are NOT established.
+    chain=bool(same_order and same_asset and client_ok and timing_ok and coin_supported and (bool(adjustments) or (kind=="USD CASH ONLY" and cash is not None and cash<0)))
+    if chain:status="EXACT CANDIDATE CHAIN · REVIEW ONLY"
+    elif (len(hits)>1 or (hits and (misses or invalid_candidate)) or
+          (fill is not None and order_match is not None and (not same_order or not same_asset or not client_ok))):
+        status="CONFLICT / REVIEW REQUIRED"
+    elif order_match is not None and fill is not None:status="LINKS PRESENT · TIMING / EFFECT UNVERIFIED"
+    elif order_match is not None:status="ORDER LINK ONLY"
+    elif fill is not None:status="FILL TOKEN ONLY"
+    else:status="NO EXACT LINK OBSERVED"
+    return dict(id=normalized["activity_id"],asset=normalized["symbol"] or "—",activity=normalized["activity_type"],
+        date=normalized["date"],effect=kind,coin_qty=signed if adjustments else None,
+        order_state=order_state,order_id=order_id,fill_state=fill_state,fill_id=fill_id,
+        fill_fields=", ".join(k for k,_ in candidates) or "—",timing=timing,status=status,
+        order_match=order_match is not None,fill_match=fill is not None,chain=chain,fields=fields,
+        other_keys=meta["other_keys"],other_keys_truncated=meta["other_keys_truncated"])
+
+
+def compat67_report(audit):
+    """Use only exact, freshly reverified Step22 saved paper evidence."""
+    try:
+        report=fill_audit_report(audit);counts,exact=ownership_actual_summary(audit,report)
+        if not exact:
+            if not audit["complete"]:reason="Bounded activity scan incomplete; do not infer absent links or zero records."
+            elif audit["conflicts"]:reason="Stored order or fee evidence conflicts with current broker records."
+            elif audit["new_orders"] or audit["new_fees"]:reason="New evidence is not in the immutable Step 22 ledger. Review Step 22 separately; Step 67 never captures."
+            elif audit["invalid_fills"] or audit["invalid_fees"] or audit["issues"]:reason="Some source, order, fill or fee evidence could not be independently reverified."
+            elif not report["matched"] or report["unlinked"]:reason="Inventory or exact fill provenance is not fully reconciled."
+            else:reason="Stopped controls, complete pending-order evidence or exact saved source state not verified."
+            return compat67_empty("SOURCE REVIEW REQUIRED",reason)
+        orders=report["verified"];fills={f["activity_id"]:f for b in orders.values() for f in b["fills"]}
+        if len(orders)!=counts["orders"] or len(fills)!=counts["fills"]:return compat67_empty("SOURCE REVIEW REQUIRED","Saved source counts differ.")
+        raw_fees={r["id"]:r for r in audit["activities"] if r.get("activity_type") in ("FEE","CFEE")}
+        if len(raw_fees)!=counts["fees"] or set(raw_fees)!=set(audit["saved"]["fees"]):
+            return compat67_empty("SOURCE REVIEW REQUIRED","Raw fee observations do not match saved normalized identities.")
+        fee_rows=[]
+        for fid,n in sorted(audit["saved"]["fees"].items()):
+            raw=raw_fees[fid]
+            if fill_audit_fee(raw,audit["finished"])!=n:raise ValueError("Fee amount / identity changed")
+            fee_rows.append(compat67_fee_class(raw,n,orders,fills,audit["finished"]))
+        # Several candidate fees referencing the same fill are not independent
+        # allocation evidence. Suppress complete chains when the aggregate debit
+        # is inconsistent with the underlying filled quantity.
+        with localcontext() as ctx:
+            ctx.prec=60
+            per_fill={}
+            for r in fee_rows:
+                if r["fill_id"] is not None and r["coin_qty"] is not None:
+                    per_fill.setdefault(r["fill_id"],[]).append(r)
+            for fid,group in per_fill.items():
+                if any(r["coin_qty"]>=0 for r in group) or -sum((r["coin_qty"] for r in group),Decimal(0))>=Decimal(fills[fid]["qty"]):
+                    for r in group:r["chain"]=False;r["status"]="CONFLICT / REVIEW REQUIRED"
+        fill_details=[dict(id=f["activity_id"],order=f["order_id"],asset=f["symbol"],side=f["side"],qty=f["qty"],utc=f["transaction_utc"])
+            for f in sorted(fills.values(),key=lambda f:(f["transaction_utc"],f["activity_id"]),reverse=True)]
+        details=[]
+        for oid,b in sorted(orders.items()):
+            o=b["order"];fs=b["fills"]
+            # Existing Step22 bundle verification already established exact
+            # terminal quantities, side/symbol, client ID and every execution.
+            details.append(dict(id=oid,client=o["client_order_id"],source=o["provenance"],asset=o["symbol"],side=o["side"],
+                status=o["status"],requested=o["qty"],filled=o["filled_qty"],fills=len(fs),
+                fees=sum(r["order_match"] and r["order_id"]==oid for r in fee_rows)))
+        coverage=[]
+        for key in COMPAT67_FIELDS:
+            coverage.append({"Raw candidate field":key,"Observed":sum(r["fields"][key]["state"]=="OBSERVED" for r in fee_rows),
+                "Absent":sum(r["fields"][key]["state"]=="ABSENT" for r in fee_rows),
+                "Empty":sum(r["fields"][key]["state"]=="EMPTY" for r in fee_rows),
+                "Invalid":sum(r["fields"][key]["state"]=="INVALID" for r in fee_rows)})
+        total=len(fee_rows);chains=sum(r["chain"] for r in fee_rows)
+        return dict(status="SOURCE EVIDENCE REVERIFIED",reason="Exact stored terminal orders, individual fills and posted fee identities reverified.",
+            counts={**counts,"order_matches":sum(r["order_match"] for r in fee_rows),"fill_matches":sum(r["fill_match"] for r in fee_rows),
+                "chains":chains,"coin_fees":sum(r["effect"]=="COIN QUANTITY ADJUSTMENT" for r in fee_rows)},
+            orders=details,fills=fill_details,fees=fee_rows,field_coverage=coverage if total else [],
+            fee_state="NO POSTED FEE SAMPLE" if not total else "CANDIDATE LINKS ONLY" if chains else "FULL LINK NOT OBSERVED",
+            unknown_fields=sorted({k for r in fee_rows for k in r["other_keys"]}))
+    except (ValueError,TypeError,KeyError,AttributeError,DecimalException):
+        return compat67_empty("SOURCE REVIEW REQUIRED","Raw fee-field projection or exact saved evidence could not be independently verified.")
+
+
+def compat67_load(credentials):
+    """Same Step22 broker and existing journal reads, with a bounded projection."""
+    if not journal_access(credentials):raise FillAuditBlocked("Unlock the desk first.")
+    audit=fill_audit_load(credentials,compatibility67=True)
+    now=datetime.now(timezone.utc)
+    if (audit["binding"]!=account_binding(credentials) or not journal_access(credentials)
+        or not risk_snapshot_fresh(audit.get("started"),audit.get("finished"),now)):
+        raise FillAuditBlocked("Evidence scope or review expired.")
+    # Do not keep raw account activity or duplicate the Step22 ledger in session.
+    return dict(binding=audit["binding"],started=audit["started"],finished=audit["finished"],report=compat67_report(audit))
+
+
+def show_broker_compatibility67(credentials):
+    with st.expander("Step 67 · Actual paper broker evidence compatibility audit (READ ONLY)",expanded=True):
+        st.caption("Uses the existing exact Step 22 paper-order and bounded activity reads. "
+            "Only this explicit refresh inspects raw posted-fee field presence and literal candidate identifiers. "
+            "No database records, actual ownership or broker orders are created.")
+        if st.button("Load / refresh broker evidence compatibility",key="compat67_load",use_container_width=True):
+            st.session_state.pop(COMPAT67_STATE,None)
+            try:
+                with st.spinner("Reverifying saved paper evidence and inspecting fee fields…"):
+                    st.session_state[COMPAT67_STATE]=compat67_load(credentials)
+            except Exception:st.error("Broker evidence compatibility review unavailable. Verify paper access and Step 22 ledger; no writes attempted.")
+        h=st.session_state.get(COMPAT67_STATE);now=datetime.now(timezone.utc)
+        if (not isinstance(h,dict) or h.get("binding")!=account_binding(credentials) or not journal_access(credentials)
+            or not risk_snapshot_fresh(h.get("started"),h.get("finished"),now)):
+            st.session_state.pop(COMPAT67_STATE,None);st.info("Load the current paper evidence review. No records are written on refresh.");return
+        r=h["report"];counts=r["counts"] if fill_audit_flags_off() else None
+        a,b,c,d=st.columns(4)
+        card(a,"Saved source evidence",r["status"] if fill_audit_flags_off() else "SOURCE REVIEW REQUIRED",
+            GREEN if counts is not None else AMBER,"Existing Step 22 exact stored identities")
+        card(b,"Exact terminal orders / fills",f"{counts['orders']} / {counts['fills']}" if counts is not None else "—",
+            BLUE if counts is not None else GRAY,"Manual and supervised provenance only")
+        card(c,"Complete fee candidate chains",f"{counts['chains']} / {counts['fees']}" if counts is not None and counts["fees"] else "—",
+            PURPLE if counts is not None else GRAY,r["fee_state"] if counts is not None else "Not assessed")
+        card(d,"Actual strategy execution","DISABLED",RED,"No ownership or order authority")
+        st.caption(f"Read {history27_display_time(h['started'],True)} – {history27_display_time(h['finished'],True)} · "
+            "bounded non-atomic broker / database reads · five-minute expiry.")
+        if counts is None:
+            st.warning(r["reason"] if fill_audit_flags_off() else "Both execution flags must be OFF for verified inventory evidence.")
+            return
+        if not counts["orders"] and not counts["fills"]:st.info("No saved order/fill sample yet. No compatibility inferred.")
+        if r["orders"]:
+            st.markdown("**Independently reverified exact order and fill identities**")
+            analytics_table([{"Order ID":o["id"],"Client ID":o["client"],"Provenance":o["source"],"Asset":o["asset"],
+                "Side":o["side"],"Terminal status":o["status"],"Requested qty":o["requested"],"Filled qty":o["filled"],
+                "Verified individual fills":o["fills"],"Fee order ID matches":o["fees"]} for o in r["orders"]])
+        if r["fills"]:
+            st.markdown("**Verified individual fill activity IDs · latest 60**")
+            analytics_table([{"Fill activity ID":f["id"],"Order ID":f["order"],"Asset":f["asset"],"Side":f["side"],"Fill qty":f["qty"],"UTC":f["utc"]} for f in r["fills"][:60]])
+        if not counts["fees"]:st.info("No posted fee sample was observed. Fee linkage is not assessed.")
+        else:
+            st.markdown("**Posted fee compatibility · current returned records**")
+            st.caption(f"{counts['fees']} reverified posted fee identities · {counts['coin_fees']} quantity adjustments · "
+                f"{counts['order_matches']} exact order ID matches · {counts['fill_matches']} exact fill token matches.")
+            analytics_table([{"Fee activity ID":f["id"],"Type":f["activity"],"Asset":f["asset"],"Posted date":f["date"],
+                "Quantity effect":f["effect"],"Signed coin qty":f["coin_qty"],"Order ID evidence":f["order_state"],
+                "Fill token evidence":f["fill_state"],"Parsed UTC time comparison":f["timing"],"Compatibility":f["status"]} for f in r["fees"]])
+            st.markdown("**Raw candidate field presence · posted fees only**")
+            analytics_table(r["field_coverage"])
+            if r["unknown_fields"]:st.caption("Other observed identity/time-related field names (values not retained): "+", ".join(r["unknown_fields"])+".")
+            ids=[f["id"] for f in r["fees"]]
+            chosen=st.selectbox("Inspect exact posted-fee evidence",ids,key="compat67_fee")
+            f=next((row for row in r["fees"] if row["id"]==chosen),r["fees"][0])
+            analytics_table([{"Raw candidate field":key,"Presence":f["fields"][key]["state"],"Observed candidate value":f["fields"][key]["value"]}
+                for key in COMPAT67_FIELDS])
+            st.caption("Other field names on this returned record: "+(", ".join(f["other_keys"]) or "None in the inspected name set")+
+                (" (bounded list)." if f["other_keys_truncated"] else "."))
+            if r["fee_state"]=="FULL LINK NOT OBSERVED":
+                st.warning("No complete candidate order + fill + compatible parsed timing chain was observed in these posted fee records. "
+                    "Do not infer an allocation from symbol, posting date, fee amount or aggregate inventory.")
+            else:st.info("Any exact candidate tokens still require independent verification of broker field semantics and fee allocation. Timestamp comparisons use the existing parsed UTC precision.")
+        st.info("This audit establishes only compatibility observations about returned evidence. Missing fields in this sample do not establish that the broker never provides them. "
+            "No existing manual/supervised paper holdings become strategy-owned; actual strategy execution remains disabled.")
+
+
 # Phase 11 Step 41 — deterministic, synthetic-only position lifecycle.
 LIFE41_STATE="_alpaca_lifecycle_rehearsal"
 LIFE41_VERSION="STEP41_SYNTHETIC_LIFECYCLE_V1"
@@ -14933,6 +15208,7 @@ def show_snapshot(snapshot, credentials=None):
         show_intent_registry64(credentials)
         show_intent_lifecycle65(credentials)
         show_broker_correlation66()
+        show_broker_compatibility67(credentials)
         show_strategy_scanner(credentials)
         show_strategy_backtest(credentials)
         show_adaptive_research(credentials)
@@ -15101,6 +15377,7 @@ def main():
         st.session_state.pop(BASELINE61_STATE, None)
         st.session_state.pop(REGISTRY64_STATE, None)
         st.session_state.pop(LIFECYCLE65_STATE, None)
+        st.session_state.pop(COMPAT67_STATE, None)
         st.session_state.pop(LIFE41_STATE, None)
         st.session_state.pop(REPLAY42_STATE, None)
         st.session_state.pop(DURABLE43_STATE, None)
