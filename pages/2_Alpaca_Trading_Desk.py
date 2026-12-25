@@ -1,4 +1,4 @@
-"""Phase 11 Steps 6–53 — paper trading desk with optional manual paper LIMIT orders.
+"""Phase 11 Steps 6–54 — paper trading desk with optional manual paper LIMIT orders.
 
 GET-only by default; separately gated POST routes to the fixed PAPER origin.
 No live orders, cancellations or automated submissions. Step 16 explicitly saves
@@ -38,6 +38,7 @@ Step 50 pairs audited virtual receipts and attributes closed/open trade outcomes
 Step 51 explains audited saved Swing decision counts and entry-batch constraints without writes.
 Step 52 matches original audited Swing signal agreements to exact saved directional price outcomes without writes.
 Step 53 compares individual original model direction on the same audited Step52 asset-targets without writes.
+Step 54 consolidates existing executive evidence milestones and external receipt review without new reads or writes.
 Snapshots are session-local. Except for explicit virtual checkpoint writes, the Step 43 review is read-only. Keep the app private and use a separate desk passphrase.
 """
 from __future__ import annotations
@@ -9990,7 +9991,7 @@ def exec40_tone(state):
 
 def show_executive_overview(credentials):
     st.subheader("Executive Trading Desk")
-    st.caption("Steps 40 / 48 · Paper account, research and audited virtual portfolios · no strategy order route")
+    st.caption("Steps 40 / 48 / 54 · Paper account, research and audited virtual portfolios · no strategy order route")
     if st.button("Refresh executive overview",use_container_width=True,key="exec40_refresh"):
         st.session_state.pop(EXEC40_STATE,None)
         try:
@@ -10040,6 +10041,7 @@ def show_executive_overview(credentials):
                 if q["issues"]:st.warning(f"{q['issues']} cohort evidence issue(s); inspect Steps 32–35.")
     st.caption("Progress bars show the existing distinct-date collection floor only; reaching it does not establish profitability, "
         "a statistically validated edge or readiness to trade. Macro BTC effectiveness is reviewed separately.")
+    show_evidence_roadmap54(r)
     st.markdown("**Operator follow-up**")
     follow=[]
     if r["account"]!="VERIFIED":follow.append("Account / reconciliation: inspect Steps 14, 17, 20–24 and 29.")
@@ -10077,6 +10079,116 @@ def show_executive_overview(credentials):
     st.caption("Strategy effectiveness: NOT ESTABLISHED · Actual strategy-owned inventory: NOT IMPLEMENTED. "
         "Detailed evidence and existing controls remain in the sections below.")
     st.divider()
+
+
+# Phase 11 Step 54 — executive evidence collection roadmap (projection only).
+# No new acceptance threshold, scheduler attribution, IO, or execution decision.
+def roadmap54_report(report):
+    """Translate the already validated executive report into operator milestones.
+
+    Existing Step35/38 statuses are authoritative; the observations of first
+    saved interval and first virtual receipts are descriptive, not new gates.
+    In particular a saved archive alone cannot prove who initiated capture.
+    """
+    rows=[]
+    def add(area,milestone,status,evidence,next_review):
+        rows.append(dict(Area=area,Milestone=milestone,Status=status,
+            Evidence=evidence,**{"Next review":next_review}))
+    stamp=lambda v:history27_display_time(v,True)
+    ops=report["legacy"]
+    old=next((x for x in report["legacy_rows"] if x["Check"]=="Latest 47 completed hourly slots"),None)
+    add("Operations","Existing Step 35 operational review",ops,
+        old["Evidence"] if old else "Hourly coverage unavailable." if ops=="UNAVAILABLE" else "Review existing operational checks.",
+        "Step 35 details; resolve flagged checks." if ops!="VERIFIED" else "Continue recorded monitoring.")
+    s=report["stab"]
+    if s is None:
+        add("Operations","Post-change 48-hour evidence","UNAVAILABLE","No fresh Step 38 window.","Refresh executive overview.")
+    else:
+        w=s["window"]
+        evidence=f"{w['saved']} / {STAB38_REQUIRED} completed hours saved; {w['context']} verified context."
+        remaining=max(0,STAB38_REQUIRED-w["saved"])
+        if s["status"]=="EVIDENCE MET":
+            action="Continue recorded monitoring; not proof of uptime."
+        elif s["status"]=="COLLECTING":
+            action=f"{remaining} more saved hours needed in the window; earliest initial window end {stamp(s['first_end'])}."
+        else:
+            action="Inspect Step 38 gaps/context and scheduler receipts; do not backfill."
+        add("Operations","Post-change 48-hour evidence",s["status"],evidence,action)
+    f=report["forward"]
+    if f is None:
+        add("Research sources","Original signal / evaluation health","UNAVAILABLE","No fresh Step 39 read.","Refresh executive overview.")
+    else:
+        add("Research sources","Original signal / evaluation health",f["status"],
+            f"{f['evaluated']} / {f['count']} saved intervals evaluated; {f['awaiting']} eligible awaiting save; {f['overdue']} overdue.",
+            "Inspect Step 39 and Step 13 writer receipts." if f["status"]!="NO FLAGGED GAPS" or f["overdue"] else
+            "Await original evaluations; inspect Step 13 receipts if delayed." if f["awaiting"] else "Continue original source collection.")
+    research={q["market"]:q for q in report["markets"]}
+    virtual={q["market"]:q for q in (report["virtual"] or [])}
+    for market in REPLAY42_ASSETS:
+        q=research.get(market)
+        if q is None or q["status"]=="UNAVAILABLE" or any(q.get(k) is None for k in ("paired","dates","assets")):
+            add(market,"Step 35 paired research floor","UNAVAILABLE","No verified paired sample.","Refresh or inspect Steps 31–35.")
+        else:
+            deficits=(max(0,ACCEPT35_TARGETS-q["paired"]),max(0,ACCEPT35_DATES-q["dates"]),
+                max(0,ACCEPT35_ASSETS[market]-q["assets"]))
+            evidence=(f"{q['paired']} / {ACCEPT35_TARGETS} full-coverage paired cohorts; "
+                f"{q['dates']} / {ACCEPT35_DATES} dates; {q['assets']} / {ACCEPT35_ASSETS[market]} selected assets.")
+            if q["status"]=="BLOCKED":
+                action="Review Step 35 evidence issues before interpreting results."
+            elif q["status"]=="SAMPLE FLOOR MET":
+                action="Continue collection and research review; not validation of an edge."
+            elif any(deficits):
+                action=f"Additional minimum coverage: {deficits[0]} paired cohorts, {deficits[1]} dates, {deficits[2]} selected assets."
+                if q["due"]:action+=" Review due evaluations."
+            else:
+                action="Review due or incomplete evidence in Step 35; counts alone do not meet the review."
+            add(market,"Step 35 paired research floor",q["status"],evidence,action)
+        v=virtual.get(market)
+        if v is None or v["count"] is None:
+            add(market,"Durable checkpoint and accounting",v["status"] if v else "UNAVAILABLE",
+                "No verified saved archive count.","Refresh or inspect Steps 43–47.")
+            add(market,"First virtual entry / full exit","UNAVAILABLE","No reconciled aligned lifecycle evidence.","Refresh or inspect Steps 45–50.")
+            continue
+        count=v["count"];status=v["status"];comparison=v["comparison"];audit=v["audit"] or "UNAVAILABLE"
+        detail=f"{count} saved intervals; audit {audit}; comparison {comparison}."
+        if v["last"] is not None:detail+=f" Last saved endpoint {stamp(v['last'])}."
+        if status in EXEC48_REVIEW or comparison in ("BLOCKED","UNAVAILABLE"):
+            action="Inspect Steps 43–47; do not skip or restart a missing interval."
+        elif status=="READY TO CAPTURE":
+            action="Eligible prefix awaiting capture; review Step 44 job receipt."
+        elif status=="AWAITING EVALUATION":
+            action="Await original Step 13 evaluation; inspect Step 39 if delayed."
+        elif status in EXEC48_WAITS:
+            action=f"Next writer eligibility: {stamp(v['policy_eligible'])}." if v["policy_eligible"] is not None else "Await next exact source / endpoint in Step 47."
+        else:
+            action="Continue exact checkpoint collection; inspect Step 47."
+        add(market,"Durable checkpoint and accounting",status,detail,action)
+        if count==0 and comparison=="COLLECTING" and audit=="COLLECTING":
+            add(market,"First virtual entry / full exit","COLLECTING","No completed saved interval; receipt counts not inferred.","Await first complete audited interval.")
+        elif comparison!="ALIGNED" or audit!="RECONCILED" or v["entries"] is None or v["exits"] is None:
+            add(market,"First virtual entry / full exit","UNAVAILABLE","No reconciled aligned lifecycle evidence.","Refresh or inspect Steps 45–50.")
+        else:
+            entries,exits=v["entries"],v["exits"]
+            # These are audited fictional receipts, not manual or broker orders.
+            life="ENTRY & EXIT OBSERVED" if exits else "ENTRY OBSERVED" if entries else "NO ENTRIES YET"
+            action=("Continue audited collection; one round-trip is not effectiveness evidence." if exits else
+                "Await a policy-driven full exit; inspect Step 50." if entries else
+                "Await an original eligible BUY/BUY decision; do not change the policy to force a trade.")
+            add(market,"First virtual entry / full exit",life,
+                f"{entries} virtual entries / {exits} full exits across {count} saved intervals.",action)
+    add("External verification","Step 44 scheduled checkpoint append","LOG REVIEW REQUIRED",
+        "Archive captures do not identify the initiator.",
+        "In scheduled GitHub Actions run, verify AUTO_CAPTURE_ENABLED, RECORDED with inserted > 0 and readback endpoint for each market. A no-op is not append proof.")
+    return rows
+
+
+def show_evidence_roadmap54(report):
+    with st.expander("Step 54 · Evidence collection milestones (READ ONLY)",expanded=True):
+        st.caption("Uses this executive refresh only. Existing collection goals remain unchanged; first virtual entry/exit observations are descriptive milestones, not new authorization gates.")
+        analytics_table(roadmap54_report(report))
+        st.info("Keep collecting immutable evidence. There is no readiness score or automatic promotion; actual strategy ownership is not implemented and strategy execution remains disabled.")
+        st.caption("Separate markets; Step 35 paired cohort samples are not the Step 43 durable checkpoint counts. "
+            "The dashboard cannot verify scheduler initiation from archive data. Check the actual scheduled run receipt separately; a manual workflow dispatch can verify the runner but does not prove automatic scheduling.")
 
 
 # Phase 11 Step 41 — deterministic, synthetic-only position lifecycle.
