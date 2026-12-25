@@ -366,6 +366,7 @@ def clear_desk():
     st.session_state.pop(FAST93_STATE, None)
     st.session_state.pop(FAST94_STATE, None)
     st.session_state.pop(RUNTIME95_STATE, None)
+    st.session_state.pop(RUNTIME96_STATE, None)
     st.session_state.pop(COMPAT67_STATE, None)
     st.session_state.pop(LIFE41_STATE, None)
     st.session_state.pop(REPLAY42_STATE, None)
@@ -22461,6 +22462,462 @@ def show_runtime95(credentials):
 
 
 
+# Phase 11 Step 96 — durable fixed synthetic runtime overlay of Step 94 prefixes.
+RUNTIME96_STATE="_alpaca_runtime96"
+RUNTIME96_VERSION="STEP96_DURABLE_SYNTHETIC_RUNTIME_V1"
+RUNTIME96_HISTORIES=10
+RUNTIME96_LABELS={
+ "SIM-U01":"Exact entry review; independently matched open label",
+ "SIM-U02":"Review write acknowledgement lost after commit; restart cannot review again",
+ "SIM-U03":"Timeout; empty read then a new exact partial pair",
+ "SIM-U04":"Original marker acknowledgement uncertain despite exact receipt",
+ "SIM-U05":"Late exact receipt exceeds candidate budget",
+ "SIM-U06":"Lost review acknowledgement before commit; interrupted candidate",
+ "SIM-U07":"Conflicting outcome remains quarantined after later exact reads",
+ "SIM-U08":"Historical terminal label withheld by later missing lookup",
+ "SIM-U09":"Final critical revision changed; receipt retained without review",
+ "SIM-U10":"Historical parent prefix is not a current marker receipt"}
+
+
+def runtime96_bases():
+    plan=fast94_plan();_,proof=fast94_replay(plan)
+    reqs=[a["request"] for a in plan if a["op"]=="TRY" and a["expected"]=="RECORDED"]
+    result={}
+    choices=(1,2,3,1,2,3,1,2,3,1)
+    for i,(hid,label) in enumerate(RUNTIME96_LABELS.items()):
+        rev=choices[i];events=deepcopy(proof["events"][:rev]);r=deepcopy(reqs[rev-1])
+        base={"history":hid,"scenario":label,"parent_revision":rev,"parent_head":events[-1]["digest"],
+            "marker":r["marker"],"reservation":events[-1]["reservation"],"request":r,
+            "proof":{"events":events,"revision":rev,"head":events[-1]["digest"]},"budget":80}
+        result[hid]={**base,"genesis":fast93_hash(base)}
+    return result,proof
+
+
+def runtime96_event(base,history,kind,tick,payload,event_id=None):
+    e={"version":RUNTIME96_VERSION,"history":base["history"],"base_digest":base["genesis"],
+        "parent_head":base["parent_head"],"marker":base["marker"],
+        "event_id":event_id or f"SIM-E96-{len(history)+1:02d}","expected_revision":len(history),
+        "expected_head":history[-1]["digest"] if history else base["genesis"],"kind":kind,
+        "tick":tick,"payload":deepcopy(payload)}
+    return {**e,"digest":fast93_hash(e)}
+
+
+def runtime96_reseal(e,**changes):
+    r={**e,**changes};return {**r,"digest":fast93_hash({k:v for k,v in r.items() if k!="digest"})}
+
+
+def runtime96_receipt(base,*,arrival=137,ack="RECORDED",proof=None):
+    return {"ack":ack,"receipt_id":"SIM-R96-R","capture":arrival,"arrival":arrival,
+        "proof":deepcopy(base["proof"] if proof is None else proof)}
+
+
+def runtime96_review_payload(base,receipt,*,first=139,last=141,edit="EXACT",truth_edit="EXACT"):
+    c=base["request"]["boundary"]["critical"];asset=c["asset"]
+    a=fast93_observation("SIM-R96-P1",first,c,fast93_quote(asset,9,first-1,1002))
+    b=fast93_observation("SIM-R96-P2",last,c,fast93_quote(asset,10,last-1,1003))
+    runtime95_edit_observation(b,edit,a);truth=deepcopy(b);runtime95_edit_observation(truth,truth_edit,a)
+    return {"receipt_id":receipt["receipt_id"],"post":[a,b],"truth":truth}
+
+
+def runtime96_read_ids(e):
+    p=e["payload"];kind=e["kind"]
+    if kind=="RECEIPT":return [p["receipt_id"]]
+    if kind=="REVIEW":return [o["id"] for o in p["post"]]
+    if kind=="LOOKUP":return [p["id"]]
+    return []
+
+
+def runtime96_receipt_status(base,receipt):
+    try:
+        if (set(receipt)!={"ack","receipt_id","capture","arrival","proof"} or receipt["ack"] not in ("RECORDED","ACK_LOST")
+                or not fast93_id(receipt["receipt_id"]) or not fast93_uint(receipt["capture"])
+                or not fast93_uint(receipt["arrival"]) or not base["request"]["boundary"]["tick"]<=receipt["capture"]<=receipt["arrival"]):
+            return "RECEIPT_TIME_INVALID"
+        status=fast93_readback(receipt["proof"],base["request"],receipt["receipt_id"])
+        if status=="CONFIRMED_HEAD" and receipt["proof"]!=base["proof"]:return "INVALID_HISTORY"
+        return status
+    except (KeyError,TypeError,ValueError):return "INVALID_HISTORY"
+
+
+def runtime96_gate(base,events,p,tick):
+    receipt=next((e["payload"] for e in events if e["kind"]=="RECEIPT"),None)
+    if any(e["kind"]=="REVIEW" for e in events):return "HANDOFF_ALREADY_REVIEWED"
+    if any(e["kind"]=="INTERRUPT" for e in events):return "CANDIDATE_INTERRUPTED"
+    if receipt is None:return "RECEIPT_REQUIRED"
+    if receipt["ack"]!="RECORDED":return "APPEND_OUTCOME_UNCERTAIN"
+    if runtime96_receipt_status(base,receipt)!="CONFIRMED_HEAD":return "RECEIPT_UNCONFIRMED"
+    r=base["request"];deadline=r["decision"]["issued"]+base["budget"]
+    if tick>deadline:return "CANDIDATE_BUDGET_EXPIRED"
+    if tick-r["decision"]["issued"]>FAST93_POLICY["decision_max_age"]:return "DECISION_EXPIRED"
+    if (set(p)!={"receipt_id","post","truth"} or p["receipt_id"]!=receipt["receipt_id"]
+            or not isinstance(p["post"],list) or len(p["post"])!=2
+            or not receipt["arrival"]<p["post"][0]["tick"]<p["post"][1]["tick"]<=tick):
+        return "POST_TIME_INVALID"
+    verdict=runtime95_post_gate(r,p["post"],p["truth"],tick,receipt["receipt_id"])
+    if verdict!="POST_GATE_CONFIRMED_FIXTURE":return verdict
+    if tick-receipt["capture"]>RUNTIME95_RECEIPT_AGE:return "RECEIPT_EVIDENCE_EXPIRED"
+    return "HANDOFF_REVIEW_ONLY"
+
+
+def runtime96_project(base,events,clock):
+    """Rebuild from raw immutable events; only fictional evidence, never permission."""
+    receipt=None;review=None;ack=None;lookups=[];interrupted=False;sticky=False
+    phase="NOT_STARTED";label=None;used={x for e in base["proof"]["events"] for x in e["read_ids"]}
+    binding=runtime95_outcome_binding(base["request"],base["proof"])
+    for e in events:
+        p=e["payload"];kind=e["kind"]
+        if kind=="RECEIPT":receipt=p;used.add(p["receipt_id"])
+        elif kind=="REVIEW":
+            review=e;used.update(o["id"] for o in p["post"])
+        elif kind=="INTERRUPT":interrupted=True
+        elif kind=="ACK":ack=p
+        elif kind=="LOOKUP":
+            lookups.append(p)
+            a=ack or {"kind":"ABSENT","provider":None,"tick":review["tick"]}
+            prior=used|{o["id"] for o in lookups[:-2]}
+            check,_=runtime95_recovery(binding,prior,a,lookups[-2:],e["tick"])
+            if check=="CONFLICT_QUARANTINED":sticky=True
+    if review is not None:
+        if sticky:phase="CONFLICT_QUARANTINED"
+        elif ack is None and not lookups:phase="HANDOFF_REVIEW_OUTCOME_UNKNOWN"
+        else:
+            a=ack or {"kind":"ABSENT","provider":None,"tick":review["tick"]}
+            phase,label=runtime95_recovery(binding,used|{o["id"] for o in lookups[:-2]},a,lookups[-2:],clock)
+    elif interrupted:phase="CANDIDATE_INTERRUPTED"
+    elif receipt is not None:
+        if receipt["ack"]!="RECORDED":phase="APPEND_OUTCOME_UNCERTAIN"
+        elif runtime96_receipt_status(base,receipt)!="CONFIRMED_HEAD":phase="RECEIPT_UNCONFIRMED"
+        elif clock>base["request"]["decision"]["issued"]+base["budget"]:phase="CANDIDATE_BUDGET_EXPIRED"
+        elif clock-base["request"]["decision"]["issued"]>FAST93_POLICY["decision_max_age"]:phase="DECISION_EXPIRED"
+        else:phase="RECEIPT_ONLY_UNREVIEWED"
+    return {"phase":phase,"label":label,"review_count":int(review is not None),"interrupted":interrupted,
+        "hold":"RETAINED_FIXTURE","retry":"DISABLED","release":"DISABLED","authority":"DISABLED"}
+
+
+def runtime96_check(base,history,e):
+    """Pure compare-and-append semantics independent of SQL persistence."""
+    try:
+        if (not isinstance(e,dict) or set(e)!={"version","history","base_digest","parent_head","marker","event_id",
+                "expected_revision","expected_head","kind","tick","payload","digest"}
+                or e["version"]!=RUNTIME96_VERSION or not fast93_id(e["event_id"]) or not fast93_uint(e["tick"])
+                or e["digest"]!=fast93_hash({k:v for k,v in e.items() if k!="digest"})):
+            return "INVALID_EVENT"
+        if e["history"]!=base["history"] or e["base_digest"]!=base["genesis"] or e["parent_head"]!=base["parent_head"] or e["marker"]!=base["marker"]:
+            return "PARENT_MANIFEST_MISMATCH"
+        old=next((x for x in history if x["event_id"]==e["event_id"]),None)
+        if old is not None:return "ALREADY_RECORDED" if old==e else "EVENT_ID_CONFLICT"
+        expected=history[-1]["digest"] if history else base["genesis"]
+        if type(e["expected_revision"]) is not int or e["expected_revision"]!=len(history) or e["expected_head"]!=expected:
+            return "STALE_RUNTIME_HEAD"
+        if history and e["tick"]<=history[-1]["tick"]:return "EVENT_TIME_INVALID"
+        kind=e["kind"];p=e["payload"];kinds={x["kind"] for x in history}
+        if kind=="RECEIPT":
+            if "RECEIPT" in kinds:return "RECEIPT_ALREADY_RECORDED"
+            if not isinstance(p,dict) or p.get("arrival")!=e["tick"] or runtime96_receipt_status(base,p) not in ("CONFIRMED_HEAD","CONFIRMED_HISTORICAL"):
+                return "RECEIPT_INVALID"
+        elif kind=="REVIEW":
+            result=runtime96_gate(base,history,p,e["tick"])
+            if result!="HANDOFF_REVIEW_ONLY":return result
+        elif kind=="INTERRUPT":
+            if not history:return "RECEIPT_REQUIRED"
+            if "INTERRUPT" in kinds:return "INTERRUPTION_ALREADY_RECORDED"
+            if p!={"reason":"SIM_WORKER_INTERRUPTED"}:return "INVALID_EVENT"
+        elif kind=="ACK":
+            if "REVIEW" not in kinds:return "HANDOFF_REQUIRED"
+            if "ACK" in kinds:return "ACK_ALREADY_RECORDED"
+            if "LOOKUP" in kinds:return "ACK_AFTER_LOOKUP"
+            if (not isinstance(p,dict) or set(p)!={"kind","provider","tick"} or p["tick"]!=e["tick"]
+                    or p["kind"] not in ("ACK_ACCEPTED","ACK_REJECTED","TIMEOUT","CONNECTION_UNCERTAIN","NOT_SENT_ASSERTED","ABSENT")
+                    or (p["provider"] is not None and not fast93_id(p["provider"]))):return "INVALID_EVENT"
+        elif kind=="LOOKUP":
+            if "REVIEW" not in kinds:return "HANDOFF_REQUIRED"
+            if (not isinstance(p,dict) or set(p)!={"id","tick","lookup","complete","identity_complete","row"}
+                    or p["tick"]!=e["tick"] or not fast93_id(p["id"])):return "INVALID_EVENT"
+        else:return "INVALID_EVENT"
+        ids=runtime96_read_ids(e);used={x for row in base["proof"]["events"] for x in row["read_ids"]}
+        used.update(x for prior in history for x in runtime96_read_ids(prior))
+        if len(ids)!=len(set(ids)) or set(ids)&used:return "READ_NOT_INDEPENDENT"
+        return "RECORDED"
+    except (KeyError,TypeError,ValueError,OverflowError):return "INVALID_EVENT"
+
+
+def runtime96_probe(history,e):
+    old=next((x for x in history if x["event_id"]==e["event_id"]),None)
+    if old is None:return "NOT_CONFIRMED"
+    if old!=e:return "EVENT_ID_CONFLICT"
+    return "CONFIRMED_HEAD" if old==history[-1] else "CONFIRMED_HISTORICAL"
+
+
+def runtime96_fixture():
+    """Finite fixed transaction with independent literal expected outcomes."""
+    bases,parent=runtime96_bases();hist={h:[] for h in bases};plan=[]
+    def add(h,label,op,e,expected,fault="NONE",phase=None):
+        got=runtime96_check(bases[h],hist[h],e) if op=="TRY" else runtime96_probe(hist[h],e)
+        if op=="TRY" and got=="RECORDED":
+            if fault!="LOST_BEFORE":hist[h].append(e)
+            if fault in ("LOST_BEFORE","LOST_AFTER"):got="ACK_LOST"
+        if got!=expected:raise ValueError("Independent fixture disagrees: "+label+" "+got)
+        clock=hist[h][-1]["tick"] if hist[h] else e["tick"]
+        projection=runtime96_project(bases[h],hist[h],clock)
+        if phase is not None and projection["phase"]!=phase:raise ValueError("Independent phase differs: "+label)
+        plan.append({"id":f"C{len(plan)+1:03d}","history":h,"label":label,"op":op,"event":deepcopy(e),
+            "fault":fault,"expected":expected,"projection":projection})
+        return e
+    def ev(h,kind,tick,p,event_id=None):return runtime96_event(bases[h],hist[h],kind,tick,p,event_id)
+    def receipt(h,**kw):
+        p=runtime96_receipt(bases[h],**kw);e=ev(h,"RECEIPT",p["arrival"],p)
+        return add(h,h+": exact original prefix receipt","TRY",e,"RECORDED")
+    def review(h,tick=143,fault="NONE",**kw):
+        p=runtime96_review_payload(bases[h],hist[h][0]["payload"],**kw)
+        e=ev(h,"REVIEW",tick,p)
+        return add(h,h+": one fictional handoff review","TRY",e,"ACK_LOST" if fault!="NONE" else "RECORDED",fault)
+    def ack(h,kind="ACK_ACCEPTED",tick=173):
+        p={"kind":kind,"provider":"SIM-P95-1" if kind in ("ACK_ACCEPTED","ACK_REJECTED") else None,"tick":tick}
+        return add(h,h+": invented response label","TRY",ev(h,"ACK",tick,p),"RECORDED")
+    def look(h,read_id,tick,status="OPEN",rev=1,provider="SIM-P95-1",empty=False):
+        bind=runtime95_outcome_binding(bases[h]["request"],bases[h]["proof"])
+        p=runtime95_lookup(bind,read_id,tick,status,rev,provider)
+        if empty:p.update(lookup="NOT_FOUND",row=None)
+        return ev(h,"LOOKUP",tick,p)
+    def interrupt(h,tick,event_id=None):return add(h,h+": fictional interruption marker","TRY",ev(h,"INTERRUPT",tick,{"reason":"SIM_WORKER_INTERRUPTED"},event_id),"RECORDED")
+    h="SIM-U01";first=receipt(h)
+    add(h,"Exact receipt delivery is idempotent","TRY",first,"ALREADY_RECORDED")
+    add(h,"Restart exact receipt head","PROBE",first,"CONFIRMED_HEAD",phase="RECEIPT_ONLY_UNREVIEWED")
+    add(h,"Changed content under identical receipt ID","TRY",runtime96_reseal(first,tick=138),"EVENT_ID_CONFLICT")
+    r=ev(h,"REVIEW",143,runtime96_review_payload(bases[h],first["payload"]))
+    add(h,"Competing worker has stale revision","TRY",runtime96_reseal(r,event_id="SIM-E96-20",expected_revision=0),"STALE_RUNTIME_HEAD")
+    add(h,"Competing worker has wrong head digest","TRY",runtime96_reseal(r,event_id="SIM-E96-21",expected_head=FAST93_ZERO),"STALE_RUNTIME_HEAD")
+    add(h,"Unrelated parent head is rejected","TRY",runtime96_reseal(r,event_id="SIM-E96-22",parent_head=FAST93_ZERO),"PARENT_MANIFEST_MISMATCH")
+    add(h,"Final review record consumes one fictional handoff","TRY",r,"RECORDED",phase="HANDOFF_REVIEW_OUTCOME_UNKNOWN")
+    add(h,"Competing exact retry reads existing review","TRY",r,"ALREADY_RECORDED")
+    add(h,"New candidate ID cannot review same marker again","TRY",ev(h,"REVIEW",144,r["payload"],"SIM-E96-23"),"HANDOFF_ALREADY_REVIEWED")
+    add(h,"Original receipt now historical only","PROBE",first,"CONFIRMED_HISTORICAL")
+    add(h,"Restart reads exact review, no response inferred","PROBE",r,"CONFIRMED_HEAD",phase="HANDOFF_REVIEW_OUTCOME_UNKNOWN")
+    a=ack(h)
+    add(h,"Changed acknowledgement under same event ID","TRY",runtime96_reseal(a,payload={**a["payload"],"kind":"TIMEOUT"}),"EVENT_ID_CONFLICT")
+    add(h,"Second acknowledgement is rejected","TRY",ev(h,"ACK",174,{**a["payload"],"tick":174},"SIM-E96-24"),"ACK_ALREADY_RECORDED")
+    one=add(h,"First exact lookup alone withholds label","TRY",look(h,"SIM-R96-L1",183),"RECORDED",phase="SUBMISSION_UNCERTAIN")
+    duplicate=runtime96_reseal(look(h,"SIM-R96-L1",184),event_id="SIM-E96-25")
+    add(h,"Database lookup identity collision rolls back attempted event","TRY",duplicate,"READ_NOT_INDEPENDENT")
+    add(h,"Rejected lookup not in immutable history","PROBE",duplicate,"NOT_CONFIRMED")
+    two=add(h,"Second independent exact OPEN lookup","TRY",look(h,"SIM-R96-L2",185),"RECORDED",phase="NONTERMINAL_LABEL_REVIEW_ONLY")
+    add(h,"Restart exact current outcome head","PROBE",two,"CONFIRMED_HEAD",phase="NONTERMINAL_LABEL_REVIEW_ONLY")
+    add(h,"Earlier lookup is historical only","PROBE",one,"CONFIRMED_HISTORICAL")
+    h="SIM-U02";receipt(h);r=review(h,fault="LOST_AFTER")
+    add(h,"Lost acknowledgement after commit: exact review recovered","PROBE",r,"CONFIRMED_HEAD",phase="HANDOFF_REVIEW_OUTCOME_UNKNOWN")
+    i=interrupt(h,145)
+    add(h,"Restart after interruption retains uncertain review","PROBE",i,"CONFIRMED_HEAD",phase="HANDOFF_REVIEW_OUTCOME_UNKNOWN")
+    add(h,"New worker cannot repeat consumed review","TRY",ev(h,"REVIEW",146,r["payload"]),"HANDOFF_ALREADY_REVIEWED")
+    h="SIM-U03";receipt(h);review(h);ack(h,"TIMEOUT")
+    add(h,"Empty lookup after timeout remains uncertain","TRY",look(h,"SIM-R96-L1",183,empty=True),"RECORDED",phase="SUBMISSION_UNCERTAIN")
+    add(h,"A new exact partial observation is not an exact pair","TRY",look(h,"SIM-R96-L2",185,"PARTIAL"),"RECORDED",phase="SUBMISSION_UNCERTAIN")
+    e=add(h,"Second new exact partial observation","TRY",look(h,"SIM-R96-L3",187,"PARTIAL"),"RECORDED",phase="NONTERMINAL_LABEL_REVIEW_ONLY")
+    add(h,"Restart exact partial label, hold retained","PROBE",e,"CONFIRMED_HEAD")
+    h="SIM-U04";r=receipt(h,ack="ACK_LOST")
+    add(h,"Exact receipt cannot turn lost acknowledgement into review","TRY",ev(h,"REVIEW",143,runtime96_review_payload(bases[h],r["payload"])),"APPEND_OUTCOME_UNCERTAIN")
+    add(h,"Restart uncertain marker evidence","PROBE",r,"CONFIRMED_HEAD",phase="APPEND_OUTCOME_UNCERTAIN")
+    h="SIM-U05";r=receipt(h,arrival=205)
+    post=runtime96_review_payload(bases[h],r["payload"],first=207,last=209)
+    add(h,"Late receipt cannot revive expired candidate","TRY",ev(h,"REVIEW",211,post),"CANDIDATE_BUDGET_EXPIRED")
+    add(h,"Restart exact late receipt only","PROBE",r,"CONFIRMED_HEAD",phase="CANDIDATE_BUDGET_EXPIRED")
+    h="SIM-U06";receipt(h);r=review(h,fault="LOST_BEFORE")
+    add(h,"Lost acknowledgement before commit: review absent","PROBE",r,"NOT_CONFIRMED",phase="RECEIPT_ONLY_UNREVIEWED")
+    i=interrupt(h,144,"SIM-E96-09")
+    add(h,"Lost pre-commit review remains absent after restart","PROBE",r,"NOT_CONFIRMED",phase="CANDIDATE_INTERRUPTED")
+    add(h,"Interrupted candidate cannot be resumed automatically","TRY",ev(h,"REVIEW",145,r["payload"],"SIM-E96-20"),"CANDIDATE_INTERRUPTED")
+    add(h,"Restart interrupted candidate, no review inferred","PROBE",i,"CONFIRMED_HEAD",phase="CANDIDATE_INTERRUPTED")
+    h="SIM-U07";receipt(h);review(h);ack(h)
+    add(h,"First exact provider identity","TRY",look(h,"SIM-R96-L1",183),"RECORDED",phase="SUBMISSION_UNCERTAIN")
+    add(h,"Conflicting provider identity is quarantined","TRY",look(h,"SIM-R96-L2",185,provider="SIM-P95-2"),"RECORDED",phase="CONFLICT_QUARANTINED")
+    add(h,"Later exact lookup cannot erase sticky conflict","TRY",look(h,"SIM-R96-L3",187),"RECORDED",phase="CONFLICT_QUARANTINED")
+    e=add(h,"Later exact pair still quarantined","TRY",look(h,"SIM-R96-L4",189),"RECORDED",phase="CONFLICT_QUARANTINED")
+    add(h,"Restart reconstructs sticky conflict","PROBE",e,"CONFIRMED_HEAD",phase="CONFLICT_QUARANTINED")
+    h="SIM-U08";receipt(h);review(h);ack(h)
+    add(h,"First terminal label alone is unconfirmed","TRY",look(h,"SIM-R96-L1",183,"CANCELED"),"RECORDED",phase="SUBMISSION_UNCERTAIN")
+    e=add(h,"Two exact canceled labels are review only","TRY",look(h,"SIM-R96-L2",185,"CANCELED"),"RECORDED",phase="TERMINAL_LABEL_REVIEW_ONLY")
+    add(h,"Terminal historical receipt does not release hold","PROBE",e,"CONFIRMED_HEAD")
+    e2=add(h,"Later missing lookup withholds terminal label","TRY",look(h,"SIM-R96-L3",187,empty=True),"RECORDED",phase="SUBMISSION_UNCERTAIN")
+    add(h,"Earlier terminal label becomes historical","PROBE",e,"CONFIRMED_HISTORICAL")
+    add(h,"Restart preserves hold and uncertain outcome","PROBE",e2,"CONFIRMED_HEAD",phase="SUBMISSION_UNCERTAIN")
+    h="SIM-U09";r=receipt(h)
+    post=runtime96_review_payload(bases[h],r["payload"],edit="RISK_REVISION")
+    add(h,"Final independent post-marker risk change blocks review","TRY",ev(h,"REVIEW",143,post,"SIM-E96-20"),"CRITICAL_STATE_CHANGED")
+    post=runtime96_review_payload(bases[h],r["payload"],truth_edit="RISK_REVISION")
+    add(h,"Final locked truth mismatch blocks review","TRY",ev(h,"REVIEW",144,post,"SIM-E96-21"),"BOUNDARY_TRUTH_MISMATCH")
+    add(h,"No acknowledgement without a recorded review","TRY",ev(h,"ACK",173,{"kind":"ACK_ACCEPTED","provider":"SIM-P95-1","tick":173},"SIM-E96-22"),"HANDOFF_REQUIRED")
+    add(h,"Receipt still the only current event","PROBE",r,"CONFIRMED_HEAD",phase="RECEIPT_ONLY_UNREVIEWED")
+    h="SIM-U10";r=receipt(h,proof=parent)
+    add(h,"Exact historical original marker cannot authorize review","TRY",ev(h,"REVIEW",143,runtime96_review_payload(bases[h],r["payload"])),"RECEIPT_UNCONFIRMED")
+    add(h,"Restart retains historical parent receipt only","PROBE",r,"CONFIRMED_HEAD",phase="RECEIPT_UNCONFIRMED")
+    histories={h:{"events":events,"projections":[runtime96_project(bases[h],events[:i],e["tick"]) for i,e in enumerate(events,1)]}
+        for h,events in hist.items()}
+    heads=[{"history":h,"revision":len(hist[h]),"head":hist[h][-1]["digest"],"parent_revision":bases[h]["parent_revision"],
+        "parent_head":bases[h]["parent_head"],"marker":bases[h]["marker"],"reservation":bases[h]["reservation"],
+        "tick":hist[h][-1]["tick"],"projection":histories[h]["projections"][-1]} for h in bases]
+    return {"bases":bases,"parent_proof":parent,"plan":plan,"histories":histories,"heads":heads}
+
+
+def runtime96_validate(raw,ref,parent):
+    if (not isinstance(raw,dict) or set(raw)!={"account_ref","server_now","receipt","events","reads"}
+            or raw["account_ref"]!=ref or not JOURNAL_REF.fullmatch(ref)):
+        raise ValueError("Invalid runtime scope")
+    now=utc_stamp(raw["server_now"]);r=raw["receipt"]
+    if now is None or not isinstance(raw["events"],list) or not isinstance(raw["reads"],list):raise ValueError("Invalid runtime read")
+    if r is None:
+        if raw["events"] or raw["reads"]:raise ValueError("Incomplete runtime receipt")
+        return None
+    f=runtime96_fixture();at=utc_stamp(r["recorded_at"]);parent_at=parent["recorded_at"]
+    checks=[{"id":x["id"],"result":x["expected"],"projection":x["projection"]} for x in f["plan"]]
+    if (set(r)!={"version","parent_recorded_at","parent_digest","parent_head","recorded_at","checks","heads"}
+            or r["version"]!=RUNTIME96_VERSION or utc_stamp(r["parent_recorded_at"])!=parent_at
+            or r["parent_digest"]!=parent["digest"] or r["parent_head"]!=f["parent_proof"]["head"]
+            or at is None or not parent_at<=at<=now or r["checks"]!=checks or r["heads"]!=f["heads"]):
+        raise ValueError("Runtime receipt differs")
+    pos=read_pos=0;prior=parent_at
+    for h,spec in f["histories"].items():
+        base=f["bases"][h];history=[]
+        for i,e in enumerate(spec["events"],1):
+            if pos>=len(raw["events"]):raise ValueError("Missing runtime event")
+            row=raw["events"][pos];pos+=1
+            expected={"history":h,"revision":i,"event":e,"projection":spec["projections"][i-1]}
+            if not isinstance(row,dict) or set(row)!=set(expected)|{"captured_at"} or {k:row[k] for k in expected}!=expected:
+                raise ValueError("Runtime raw event differs")
+            captured=utc_stamp(row["captured_at"])
+            if captured is None or not prior<=captured<=at:raise ValueError("Runtime recording chronology")
+            prior=captured
+            if runtime96_check(base,history,e)!="RECORDED":raise ValueError("Independent runtime append replay differs")
+            history.append(e)
+            if runtime96_project(base,history,e["tick"])!=row["projection"]:raise ValueError("Independent Step95 projection differs")
+            for rid in sorted(runtime96_read_ids(e)):
+                if read_pos>=len(raw["reads"]):raise ValueError("Missing read identity")
+                rd=raw["reads"][read_pos];read_pos+=1
+                expected_rd={"history":h,"revision":i,"read_id":rid}
+                if not isinstance(rd,dict) or set(rd)!=set(expected_rd)|{"captured_at"} or {k:rd[k] for k in expected_rd}!=expected_rd or utc_stamp(rd["captured_at"])!=captured:
+                    raise ValueError("Runtime read identity differs")
+    if pos!=len(raw["events"]) or read_pos!=len(raw["reads"]):raise ValueError("Unexpected runtime rows")
+    return {"recorded_at":at,"receipt":r,"events":raw["events"],"reads":raw["reads"]}
+
+
+class StrategyRuntime96DB:
+    def __init__(self):
+        from strategy_shadow_core import Ledger
+        cfg=Ledger(journal_secret("SUPABASE_URL"),journal_secret("STRATEGY_SHADOW_SUPABASE_KEY") or journal_secret("SUPABASE_KEY"))
+        self.base=cfg.base+"rpc/";self.headers=cfg.headers
+    def rpc(self,name,body):
+        if name not in ("strategy_runtime96_read","strategy_runtime96_rehearse"):raise ValueError("Unknown runtime RPC")
+        try:
+            url=self.base+name;req=Request(url,headers=self.headers,method="POST",data=json.dumps(body,allow_nan=False,separators=(",",":")).encode())
+            with build_opener(NoRedirect()).open(req,timeout=20) as response:
+                if response.geturl()!=url:raise ValueError("Unexpected RPC URL")
+                raw=response.read(MAX_RESPONSE_BYTES+1)
+            if len(raw)>MAX_RESPONSE_BYTES:raise ValueError("Oversized runtime response")
+            value=json.loads(raw)
+            if not isinstance(value,dict):raise ValueError("Invalid runtime RPC")
+            return value
+        except Exception:raise RuntimeError("Synthetic runtime RPC unavailable or uncertain. Reload; no order sent.") from None
+    def parent(self,ref):
+        db=StrategyFast94DB();step91,_=db.parent(ref);saved,_,_=db.read(ref,step91)
+        if saved is None:raise ValueError("Exact Step94 receipt required")
+        return saved
+    def read(self,ref,parent):
+        return runtime96_validate(self.rpc("strategy_runtime96_read",{"p_account_ref":ref}),ref,parent)
+    def rehearse(self,ref,parent,revisions,finished):
+        if not baseline61_revisions(revisions):raise ValueError("Invalid controls")
+        c,g,s=revisions
+        r=self.rpc("strategy_runtime96_rehearse",{"p_account_ref":ref,"p_parent_recorded_at":parent["recorded_at"].isoformat(),
+            "p_parent_digest":parent["digest"],"p_control_revision":c,"p_gateway_revision":g,"p_supervised_revision":s,
+            "p_read_finished":finished.isoformat()})
+        if set(r)!={"code"} or r["code"] not in ("RECORDED","ALREADY_RECORDED","BLOCKED_CONTROLS","PARENT_REQUIRED","EXPIRED","INCONSISTENT"):
+            raise ValueError("Unconfirmed runtime write")
+        return r["code"]
+
+
+def runtime96_load(credentials,db=None):
+    if not journal_access(credentials):raise ValueError("Access expired")
+    started=datetime.now(timezone.utc);binding=account_binding(credentials)
+    db=db if db is not None else StrategyRuntime96DB()
+    ref=read_paper("journal_identity",*credentials);parent=db.parent(ref);saved=db.read(ref,parent)
+    flags=fill_audit_flags_off();revisions=fast94_controls(ref);pending=read_paper("open_orders",*credentials)
+    if (read_paper("journal_identity",*credentials)!=ref or not journal_access(credentials) or account_binding(credentials)!=binding):
+        raise ValueError("Account scope changed")
+    finished=datetime.now(timezone.utc)
+    if not risk_snapshot_fresh(started,finished,finished):raise ValueError("Review expired")
+    ready=bool(saved is None and flags and fill_audit_flags_off() and revisions is not None and isinstance(pending,list) and not pending)
+    return {"ref":ref,"binding":binding,"started":started,"finished":finished,"parent":parent,"revisions":revisions,"saved":saved,"ready":ready}
+
+
+def runtime96_confirm(h,credentials,confirmed,db=None):
+    if (confirmed is not True or h.get("ready") is not True or h.get("saved") is not None or h.get("binding")!=account_binding(credentials)
+            or not journal_access(credentials) or not fill_audit_flags_off()
+            or not risk_snapshot_fresh(h["started"],h["finished"],datetime.now(timezone.utc))):raise ValueError("Fresh explicit confirmation required")
+    db=db if db is not None else StrategyRuntime96DB();fresh=runtime96_load(credentials,db)
+    if (any(fresh[k]!=h[k] for k in ("ref","binding","revisions")) or fresh["parent"]["digest"]!=h["parent"]["digest"]
+            or fresh["parent"]["recorded_at"]!=h["parent"]["recorded_at"]):raise ValueError("Runtime parent or controls changed")
+    if fresh["saved"] is not None:return {**fresh,"capture_code":"ALREADY_RECORDED"}
+    if not fresh["ready"] or not journal_access(credentials) or not fill_audit_flags_off():raise ValueError("Runtime rehearsal blocked")
+    code=db.rehearse(fresh["ref"],fresh["parent"],fresh["revisions"],fresh["finished"])
+    if code not in ("RECORDED","ALREADY_RECORDED"):raise ValueError("Runtime write blocked")
+    saved=db.read(fresh["ref"],fresh["parent"])
+    if (saved is None or (code=="RECORDED" and saved["recorded_at"]<fresh["finished"])
+            or read_paper("journal_identity",*credentials)!=fresh["ref"] or not journal_access(credentials)
+            or account_binding(credentials)!=fresh["binding"]):raise ValueError("Write readback uncertain; reload")
+    return {**fresh,"finished":datetime.now(timezone.utc),"saved":saved,"ready":False,"capture_code":code}
+
+
+def show_runtime96(credentials):
+    with st.expander("Step 96 · Durable synthetic runtime orchestration and restart recovery (SYNTHETIC ONLY · NO ORDERS)",expanded=True):
+        st.caption("One fixed append-only rehearsal bound to the exact immutable Step 94 receipt. Independent Step 95-rule replay of separate original-prefix alternatives. "
+            "Simulated interruptions, competing CAS attempts and restart readbacks; no actual handoff, retry, release, worker, broker route or order.")
+        if st.button("Load / refresh durable synthetic runtime review",key="runtime96_load",use_container_width=True):
+            st.session_state.pop(RUNTIME96_STATE,None)
+            try:
+                with st.spinner("Verifying exact Step 94 parent and reading runtime evidence…"):
+                    st.session_state[RUNTIME96_STATE]=runtime96_load(credentials)
+            except Exception:st.error("Synthetic runtime review unavailable. Verify Step 96 SQL and exact Step 94 receipt. No write attempted.")
+        h=st.session_state.get(RUNTIME96_STATE)
+        if (not isinstance(h,dict) or h.get("binding")!=account_binding(credentials) or not journal_access(credentials)
+                or not risk_snapshot_fresh(h.get("started"),h.get("finished"),datetime.now(timezone.utc))):
+            st.session_state.pop(RUNTIME96_STATE,None);st.info("Load the synthetic review explicitly. No writes on refresh.");return
+        f=runtime96_fixture();saved=h["saved"];ready=h["ready"] and fill_audit_flags_off()
+        a,b,c,d=st.columns(4)
+        card(a,"Durable synthetic runtime","RECORDED" if saved else "READY TO REHEARSE" if ready else "NOT VERIFIED",GREEN if saved or ready else AMBER,
+            "Independent exact history replay" if saved else "Explicit one-time confirmation")
+        card(b,"Database runtime checks",f"{len(f['plan'])} / {len(f['plan'])}" if saved else "—",GREEN if saved else GRAY,"Immutable receipt independently verified")
+        card(c,"Independent fictional histories",str(len(f["histories"])) if saved else "—",BLUE if saved else GRAY,
+            f"{len(saved['events'])} immutable events · {sum(x['projection']['review_count'] for x in saved['receipt']['heads'])} reviews" if saved else "No saved histories inferred")
+        card(d,"Actual strategy execution","DISABLED",RED,"No actual handoff, retry, release or order")
+        st.caption(f"Latest review {history27_display_time(h['started'],True)} – {history27_display_time(h['finished'],True)} · five-minute expiry.")
+        if saved:
+            st.success("Fixed synthetic runtime suite independently read back. No actual inventory, reservation or order changed.")
+            st.caption(f"Permanent rehearsal receipt recorded {history27_display_time(saved['recorded_at'],True)}. Historical invented ticks only.")
+            st.markdown("**Reconstructed fictional runtime heads · independent alternatives**")
+            analytics_table([{"History":x["history"],"Scenario":RUNTIME96_LABELS[x["history"]],"Parent prefix revision":x["parent_revision"],"Original marker":x["marker"],
+                "Revision":x["revision"],"Fictional phase":x["projection"]["phase"],"Review count":x["projection"]["review_count"],
+                "Provider label":x["projection"]["label"],"Hold":x["projection"]["hold"],"Actual authority":x["projection"]["authority"]} for x in saved["receipt"]["heads"]])
+            st.info("One review maximum per invented alternative. An interrupted review with no response remains uncertain; an interrupted candidate cannot resume automatically. "
+                "Late or historical receipt evidence does not qualify a review. Terminal labels never release a hold. The Step 94 original markers remain unchanged.")
+            selected=st.selectbox("Inspect independently reconstructed runtime history",[x["history"] for x in saved["receipt"]["heads"]],key="runtime96_history")
+            rows=[x for x in saved["events"] if x["history"]==selected]
+            analytics_table([{"Revision":x["revision"],"Event":x["event"]["event_id"],"Kind":x["event"]["kind"],"Invented tick":x["event"]["tick"],
+                "Fictional phase":x["projection"]["phase"],"Label":x["projection"]["label"],"Review count":x["projection"]["review_count"],
+                "Digest":x["event"]["digest"],"Recorded (LA)":history27_display_time(utc_stamp(x["captured_at"]),True)} for x in rows])
+            analytics_table([{"Revision":x["revision"],"Independent read identity":x["read_id"]} for x in saved["reads"] if x["history"]==selected])
+        analytics_table([{"Database check":x["label"],"Expected":x["expected"],"Saved result":saved["receipt"]["checks"][i]["result"] if saved else "—"} for i,x in enumerate(f["plan"])])
+        if not saved and ready:
+            st.warning("Permanent bounded suite. DEV and PROD may share the paper account and database; run once only.")
+            confirmed=st.checkbox("I confirm recording only the fixed synthetic runtime suite (no orders)",key="runtime96_confirm")
+            if st.button("Record fixed synthetic runtime rehearsal",key="runtime96_record",disabled=not confirmed,use_container_width=True):
+                st.session_state.pop(RUNTIME96_STATE,None)
+                try:
+                    with st.spinner("Recording fixed suite and independently reading it back…"):
+                        st.session_state[RUNTIME96_STATE]=runtime96_confirm(h,credentials,confirmed)
+                    st.rerun()
+                except Exception:st.error("Synthetic write unavailable or unconfirmed. Load fresh readback; do not retry blindly.")
+        st.caption("The permanent write is a single atomic database transaction. Interrupted writes, competing workers and restart reads are fixed alternative tests, not actual process crashes or separate concurrent RPCs. "
+            "Invented ticks are not real timeout settings; no actual handoff, execution worker or retry capability has been implemented.")
+
+
+
 # Phase 11 Step 41 — deterministic, synthetic-only position lifecycle.
 LIFE41_STATE="_alpaca_lifecycle_rehearsal"
 LIFE41_VERSION="STEP41_SYNTHETIC_LIFECYCLE_V1"
@@ -25126,6 +25583,7 @@ def show_snapshot(snapshot, credentials=None):
         show_fast93(credentials)
         show_fast94(credentials)
         show_runtime95(credentials)
+        show_runtime96(credentials)
         show_strategy_scanner(credentials)
         show_strategy_backtest(credentials)
         show_adaptive_research(credentials)
@@ -25311,6 +25769,7 @@ def main():
         st.session_state.pop(FAST93_STATE, None)
         st.session_state.pop(FAST94_STATE, None)
         st.session_state.pop(RUNTIME95_STATE, None)
+        st.session_state.pop(RUNTIME96_STATE, None)
         st.session_state.pop(COMPAT67_STATE, None)
         st.session_state.pop(LIFE41_STATE, None)
         st.session_state.pop(REPLAY42_STATE, None)
