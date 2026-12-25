@@ -320,6 +320,7 @@ def clear_desk():
     st.session_state.pop(BASELINE61_STATE, None)
     st.session_state.pop(REGISTRY64_STATE, None)
     st.session_state.pop(LIFECYCLE65_STATE, None)
+    st.session_state.pop(RECOVERY71_STATE, None)
     st.session_state.pop(COMPAT67_STATE, None)
     st.session_state.pop(LIFE41_STATE, None)
     st.session_state.pop(REPLAY42_STATE, None)
@@ -13687,6 +13688,231 @@ def show_execution_recovery70():
             "All checks are in-memory fixtures, not real durable storage, broker semantics, or actual authorization.")
 
 
+# Phase 11 Step 71 — durable, fixed synthetic recovery histories.
+# No real account order, fee, ownership, reservation or submission records.
+RECOVERY71_STATE="_alpaca_recovery71"
+RECOVERY71_VERSION="STEP71_DURABLE_SYNTHETIC_RECOVERY_V1"
+RECOVERY71_CHECKS=(('baseline', 'Append fixed empty opening baseline', 'RECORDED'), ('exact_retry', 'Exact baseline retry is idempotent', 'ALREADY_RECORDED'), ('baseline_head', 'Read current baseline', 'CONFIRMED_HEAD'), ('event_collision', 'Changed digest under same event identity', 'EVENT_ID_CONFLICT'), ('stale_revision', 'Reject stale compare-and-append revision', 'STALE_HEAD'), ('stale_digest', 'Reject wrong expected head digest', 'STALE_HEAD'), ('nonfixture', 'Reject nonfixture event with otherwise current CAS', 'FIXTURE_NOT_ALLOWED'), ('claim', 'Append unresolved fictional claim', 'RECORDED'), ('claim_head', 'Read current unresolved claim', 'CONFIRMED_HEAD'), ('unknown_outcome', 'Retain fictional uncertain outcome', 'RECORDED'), ('historical_claim', 'Read historical claim, not current head', 'CONFIRMED_HISTORICAL'), ('unallocated_terminal', 'Append exact account match with unallocated coin fee', 'RECORDED'), ('unallocated_head', 'Read current unresolved terminal evidence', 'CONFIRMED_HEAD'), ('premature_resolution', 'Reject resolution before exact fee supplement', 'FIXTURE_NOT_ALLOWED'), ('repeat_terminal', 'Identical terminal observation is idempotent', 'ALREADY_RECORDED'), ('supplement', 'Append separate independent fee-link supplement', 'RECORDED'), ('supplement_head', 'Read supplement requiring fresh observation', 'CONFIRMED_HEAD'), ('premature_reobserve', 'Reject resolution before independent reobservation', 'FIXTURE_NOT_ALLOWED'), ('fresh_observation', 'Append independent fresh terminal observation', 'RECORDED'), ('reviewed_head', 'Read terminal-reviewed but still unresolved claim', 'CONFIRMED_HEAD'), ('resolve', 'Append explicit fictional resolution', 'RECORDED'), ('resolved_head', 'Read resolved fictional head', 'CONFIRMED_HEAD'), ('historical_terminal', 'Read historical unresolved terminal event', 'CONFIRMED_HISTORICAL'), ('historical_retry', 'Earlier exact claim append remains idempotent', 'ALREADY_RECORDED'), ('missing_event', 'Probe absent event identity', 'NOT_RECORDED'), ('read_collision', 'Probe current identity with changed digest', 'IDENTITY_CONFLICT'), ('held_1', 'Separate unresolved history: baseline', 'RECORDED'), ('held_2', 'Separate unresolved history: claim', 'RECORDED'), ('held_3', 'Separate unresolved history: unknown outcome', 'RECORDED'), ('held_4', 'Separate unresolved history: unallocated terminal observation', 'RECORDED'), ('held_head', 'Read separately retained unresolved reservation', 'CONFIRMED_HEAD'), ('held_no_resolution', 'Resolved event from other history not present here', 'NOT_RECORDED'), ('resolved_still_head', 'First history remains independently resolved', 'CONFIRMED_HEAD'), ('late_1', 'Separate late-fee history: baseline', 'RECORDED'), ('late_2', 'Separate late-fee history: claim', 'RECORDED'), ('late_3', 'Separate late-fee history: unknown outcome', 'RECORDED'), ('late_4', 'Separate late-fee history: unallocated terminal', 'RECORDED'), ('late_5', 'Separate late-fee history: supplement', 'RECORDED'), ('late_6', 'Separate late-fee history: fresh observation', 'RECORDED'), ('late_7', 'Separate late-fee history: resolution', 'RECORDED'), ('late_8', 'Separate late-fee history: late unallocated fee observation', 'RECORDED'), ('late_head', 'Read late fee invalidation as current head', 'CONFIRMED_HEAD'), ('late_old_resolved', 'Previously resolved quantity is historical', 'CONFIRMED_HISTORICAL'), ('cross_history_attempt', 'Reject later fixture outside fixed unresolved history', 'FIXTURE_NOT_ALLOWED'), ('held_still_head', 'Unresolved history unchanged after rejected cross-history append', 'CONFIRMED_HEAD'))
+
+RECOVERY71_HISTORIES=(
+    ("SIM-H01","Explicitly resolved fictional entry","Explicit fictional resolution after fresh reverified evidence",
+     7,"FICTIONAL_RESOLVED",None,"OWNED","1.99","0","HOLD_NO_ADD","EXIT_REVIEW"),
+    ("SIM-H02","Unallocated fee; reservation retained","Exact account match with coin fee unallocated remains unresolved",
+     4,"OWNERSHIP_UNRESOLVED","SIM-I01","UNKNOWN",None,None,"BLOCK_UNRESOLVED_INTENT","BLOCK_UNRESOLVED_INTENT"),
+    ("SIM-H03","Later fee invalidates prior resolution","New unallocated coin fee invalidates earlier resolved quantity",
+     8,"OWNERSHIP_UNKNOWN_NO_ACTIVE",None,"UNKNOWN",None,None,"BLOCK_OWNERSHIP_UNKNOWN","BLOCK_OWNERSHIP_UNKNOWN"),
+)
+
+
+class Recovery71Blocked(ValueError):
+    pass
+
+
+def recovery71_expected_checks():
+    return [{"check_id":i,"result":r} for i,_,r in RECOVERY71_CHECKS]
+
+
+def recovery71_expected_histories():
+    by={x["name"]:x for x in fee70_cases()}
+    return {hid:recovery60_copy([*by[name]["store"]["events"],by[name]["event"]])
+        for hid,_,name,*_ in RECOVERY71_HISTORIES}
+
+
+def recovery71_validate(raw,ref):
+    """Validate exact fixed receipt and every immutable event, then independently
+    replay Step70 from the returned histories. Do not trust a stored quantity."""
+    if (not isinstance(ref,str) or not JOURNAL_REF.fullmatch(ref) or not isinstance(raw,dict)
+        or set(raw)!={"account_ref","server_now","receipt","events"} or raw["account_ref"]!=ref):
+        raise Recovery71Blocked("Invalid recovery account response")
+    now=utc_stamp(raw["server_now"]);receipt=raw["receipt"];events=raw["events"]
+    if now is None or not isinstance(events,list) or len(events)>19:
+        raise Recovery71Blocked("Unexpected recovery receipt or event bound")
+    if receipt is None:
+        if events:raise Recovery71Blocked("Recovery events exist without an immutable suite receipt")
+        return None
+    if (not isinstance(receipt,dict) or set(receipt)!={"version","lifecycle_recorded_at","recorded_at","checks","heads"}
+        or receipt["version"]!=RECOVERY71_VERSION or receipt["checks"]!=recovery71_expected_checks() or len(events)!=19):
+        raise Recovery71Blocked("Recovery receipt or checks do not match the fixed suite")
+    parent=utc_stamp(receipt["lifecycle_recorded_at"]);recorded=utc_stamp(receipt["recorded_at"])
+    if parent is None or recorded is None or not parent<=recorded<=now:
+        raise Recovery71Blocked("Invalid recovery receipt chronology")
+    histories=recovery71_expected_histories()
+    manifest=[dict(history_id=hid,revision=len(history),digest=history[-1]["digest"]) for hid,history in histories.items()]
+    if (not isinstance(receipt["heads"],list) or any(not isinstance(h,dict) or type(h.get("revision")) is not int for h in receipt["heads"])
+        or receipt["heads"]!=manifest):raise Recovery71Blocked("Recovery head manifest is different")
+    rows=[];heads=[];last=parent
+    for i,(hid,label,_,rev,phase,active,state,owned,unassigned,entry,exit_review) in enumerate(RECOVERY71_HISTORIES):
+        history=histories[hid];actual=[]
+        if len(history)!=rev:raise Recovery71Blocked("Fixed history length differs")
+        for j,expected in enumerate(history,1):
+            e=events[len(rows)]
+            if (not isinstance(e,dict) or set(e)!={"history_id","revision","event_id","event_digest","event","captured_at"}
+                or e["history_id"]!=hid or type(e["revision"]) is not int or e["revision"]!=j
+                or e["event_id"]!=expected["id"] or e["event_digest"]!=expected["digest"]
+                or recovery60_digest(e["event"])!=recovery60_digest(expected)):
+                raise Recovery71Blocked("Stored recovery event identity differs from fixed history")
+            stamp=utc_stamp(e["captured_at"])
+            if stamp is None or not last<=stamp<=recorded:raise Recovery71Blocked("Invalid event capture chronology")
+            last=stamp;actual.append(e["event"]);rows.append({**e,"captured_at":stamp})
+        store=dict(version=FEE70_VERSION,revision=rev,head=manifest[i]["digest"],events=actual)
+        result=fee70_readback(store,actual[-1])
+        expected_result=dict(readback="CONFIRMED_HEAD",revision=rev,phase=phase,active=active,observed_state=state,
+            owned=owned,unassigned=unassigned,entry_review=entry,exit_review=exit_review,actual_authority="DISABLED")
+        if result!=expected_result:raise Recovery71Blocked("Replayed fictional head does not match independent expectations")
+        heads.append(dict(history_id=hid,label=label,event_id=actual[-1]["id"],digest=manifest[i]["digest"],**result))
+    return dict(version=RECOVERY71_VERSION,lifecycle_recorded_at=parent,recorded_at=recorded,
+        checks=recovery71_expected_checks(),events=rows,heads=heads)
+
+
+class ExecutionRecovery71DB:
+    def __init__(self):
+        from strategy_shadow_core import Ledger
+        cfg=Ledger(journal_secret("SUPABASE_URL"),journal_secret("STRATEGY_SHADOW_SUPABASE_KEY") or journal_secret("SUPABASE_KEY"))
+        self.base=cfg.base+"rpc/";self.headers=cfg.headers
+
+    def _rpc(self,name,body):
+        if name not in ("strategy_recovery71_read","strategy_recovery71_rehearse"):raise ValueError("Unknown recovery RPC")
+        try:
+            url=self.base+name
+            req=Request(url,headers=self.headers,method="POST",data=json.dumps(body,allow_nan=False,separators=(",",":")).encode())
+            with build_opener(NoRedirect()).open(req,timeout=15) as response:
+                if response.geturl()!=url:raise ValueError("Unexpected recovery RPC URL")
+                raw=response.read(MAX_RESPONSE_BYTES+1)
+            if len(raw)>MAX_RESPONSE_BYTES:raise ValueError("Oversized recovery response")
+            value=json.loads(raw)
+            if not isinstance(value,dict):raise ValueError("Invalid recovery RPC result")
+            return value
+        except Exception:raise RuntimeError("Recovery result unavailable or unconfirmed. Refresh; no broker order sent.") from None
+
+    def read(self,ref):
+        if not isinstance(ref,str) or not JOURNAL_REF.fullmatch(ref):raise Recovery71Blocked("Invalid account scope")
+        return recovery71_validate(self._rpc("strategy_recovery71_read",dict(p_account_ref=ref)),ref)
+
+    def rehearse(self,ref,lifecycle,revisions,finished):
+        now=datetime.now(timezone.utc)
+        if (not isinstance(ref,str) or not JOURNAL_REF.fullmatch(ref) or not baseline61_revisions(revisions)
+            or not isinstance(lifecycle,datetime) or lifecycle.tzinfo is None or not isinstance(finished,datetime)
+            or finished.tzinfo is None or not lifecycle<=finished<=now or now-finished>=timedelta(seconds=120)):
+            raise Recovery71Blocked("Recovery observation expired or invalid")
+        c,g,s=revisions
+        r=self._rpc("strategy_recovery71_rehearse",dict(p_account_ref=ref,p_lifecycle_recorded_at=lifecycle.isoformat(),
+            p_control_revision=c,p_gateway_revision=g,p_supervised_revision=s,p_read_finished=finished.isoformat()))
+        if set(r)!={"code"} or r["code"] not in ("RECORDED","ALREADY_RECORDED","BLOCKED_CONTROLS","LIFECYCLE_REQUIRED","EXPIRED","INCONSISTENT"):
+            raise RuntimeError("Recovery rehearsal response unconfirmed")
+        return r["code"]
+
+
+def recovery71_load(credentials,db=None):
+    if not journal_access(credentials):raise Recovery71Blocked("Unlock the desk first")
+    h=lifecycle65_load(credentials)
+    if h["binding"]!=account_binding(credentials):raise Recovery71Blocked("Account binding changed")
+    db=db if db is not None else ExecutionRecovery71DB()
+    saved=db.read(h["ref"]);observed_ref=read_paper("journal_identity",*credentials);finished=datetime.now(timezone.utc)
+    if (observed_ref!=h["ref"] or not journal_access(credentials) or account_binding(credentials)!=h["binding"]
+        or not risk_snapshot_fresh(h["started"],finished,finished)):
+        raise Recovery71Blocked("Recovery account or review expired")
+    lifecycle=h["saved"]["recorded_at"] if h["saved"] is not None else None
+    if saved is not None and saved["lifecycle_recorded_at"]!=lifecycle:
+        raise Recovery71Blocked("Recovery receipt does not match independently verified Step 65 lifecycle")
+    verified=bool(lifecycle is not None and lifecycle<=h["context_finished"] and h["fingerprint"] is not None
+        and baseline61_revisions(h["revisions"]) and fill_audit_flags_off())
+    return dict(ref=h["ref"],binding=h["binding"],started=h["started"],finished=finished,
+        context_finished=h["context_finished"],lifecycle=lifecycle,registry=h["registry"],baseline=h["baseline"],saved=saved,
+        ready=verified and saved is None,fingerprint=h["fingerprint"] if verified else None,
+        revisions=h["revisions"] if verified else None)
+
+
+def recovery71_confirm(preview,credentials,confirmed,db=None):
+    now=datetime.now(timezone.utc)
+    if (confirmed is not True or not isinstance(preview,dict) or preview.get("ready") is not True
+        or preview.get("saved") is not None or preview.get("binding")!=account_binding(credentials)
+        or not journal_access(credentials) or not fill_audit_flags_off()
+        or not risk_snapshot_fresh(preview.get("started"),preview.get("finished"),now)):
+        raise Recovery71Blocked("Load and explicitly confirm a fresh eligible recovery review")
+    db=db if db is not None else ExecutionRecovery71DB()
+    fresh=recovery71_load(credentials,db)
+    if (any(fresh[k]!=preview[k] for k in ("ref","binding","lifecycle","registry","baseline","fingerprint","revisions"))
+        or fresh["fingerprint"] is None or not journal_access(credentials) or not fill_audit_flags_off()):
+        raise Recovery71Blocked("Lifecycle, inventory evidence, controls or access changed. Reload; no rehearsal recorded.")
+    if fresh["saved"] is not None:return {**fresh,"ready":False,"capture_code":"ALREADY_RECORDED"}
+    if not fresh["ready"] or not risk_snapshot_fresh(fresh["started"],fresh["finished"],datetime.now(timezone.utc)):
+        raise Recovery71Blocked("Recovery confirmation expired")
+    code=db.rehearse(fresh["ref"],fresh["lifecycle"],fresh["revisions"],fresh["context_finished"])
+    if code not in ("RECORDED","ALREADY_RECORDED"):
+        raise Recovery71Blocked("Database blocked synthetic recovery: "+code+". Reload.")
+    # Even an acknowledged transaction is not treated as independent evidence.
+    # Unknown responses require explicit refresh, never automatic retry.
+    saved=db.read(fresh["ref"])
+    if (saved is None or saved["lifecycle_recorded_at"]!=fresh["lifecycle"]
+        or (code=="RECORDED" and saved["recorded_at"]<fresh["context_finished"])
+        or read_paper("journal_identity",*credentials)!=fresh["ref"] or not journal_access(credentials)
+        or account_binding(credentials)!=fresh["binding"]):
+        raise RuntimeError("Recovery readback unconfirmed. Reload; do not assume success or retry blindly.")
+    return {**fresh,"saved":saved,"ready":False,"capture_code":code}
+
+
+def show_execution_recovery71(credentials):
+    with st.expander("Step 71 · Durable recovery with unresolved ownership (SYNTHETIC ONLY · NO ORDERS)",expanded=True):
+        st.caption("One fixed append-only database rehearsal of three independent alternative fictional histories. "
+            "Exact post-commit readback replays Step 70; no actual order, ownership, fee allocation or reservation.")
+        if st.button("Load / refresh durable synthetic recovery",key="recovery71_load",use_container_width=True):
+            st.session_state.pop(RECOVERY71_STATE,None)
+            try:
+                with st.spinner("Reading recovery, lifecycle and verified baseline context…"):
+                    st.session_state[RECOVERY71_STATE]=recovery71_load(credentials)
+            except Exception:st.error("Recovery review unavailable or inconsistent. Verify Step 71 SQL and Step 65 receipt. No write attempted.")
+        h=st.session_state.get(RECOVERY71_STATE);now=datetime.now(timezone.utc)
+        if (not isinstance(h,dict) or h.get("binding")!=account_binding(credentials) or not journal_access(credentials)
+            or not risk_snapshot_fresh(h.get("started"),h.get("finished"),now)):
+            st.session_state.pop(RECOVERY71_STATE,None);st.info("Load the recovery review. No events are created on refresh.");return
+        saved=h["saved"];ready=h["ready"] and fill_audit_flags_off()
+        a,b,c,d=st.columns(4)
+        card(a,"Durable synthetic recovery","RECORDED" if saved else "READY TO REHEARSE" if ready else "NOT VERIFIED",
+            GREEN if saved or ready else AMBER,"Independent exact history replay" if saved else "Explicit one-time confirmation")
+        card(b,"Database recovery checks",f"{len(RECOVERY71_CHECKS)} / {len(RECOVERY71_CHECKS)}" if saved else "—",GREEN if saved else GRAY,
+            "Immutable receipt independently verified" if saved else "No saved results inferred")
+        card(c,"Independent fictional histories","3" if saved else "—",BLUE if saved else GRAY,
+            "19 immutable events · 2 quantities withheld" if saved else "No saved events inferred")
+        card(d,"Actual strategy execution","DISABLED",RED,"No actual intent, quantity or orders")
+        if h.get("capture_code") in ("RECORDED","ALREADY_RECORDED"):
+            st.success("Fixed synthetic recovery suite independently read back. No actual action or reservation changed.")
+        st.caption(f"Latest read {history27_display_time(h['started'],True)} – {history27_display_time(h['finished'],True)} · five-minute expiry.")
+        if saved is not None:
+            st.caption(f"Permanent rehearsal receipt recorded {history27_display_time(saved['recorded_at'],True)}. Historical proof only.")
+            st.markdown("**Reconstructed fictional recovery heads · independent alternatives**")
+            analytics_table([{"History":x["history_id"],"Scenario":x["label"],"Revision":x["revision"],"Exact head":x["event_id"],
+                "Fictional phase":x["phase"],"Unresolved intent":x["active"],"Observed state":x["observed_state"],
+                "Owned qty":x["owned"],"Unassigned qty":x["unassigned"],"Hypothetical entry review":x["entry_review"],
+                "Hypothetical exit review":x["exit_review"],"Actual authority":x["actual_authority"]} for x in saved["heads"]])
+            st.info("The second history retains its fictional reservation. The third withholds quantity after a later unallocated fee, "
+                "even though a historical revision had resolved ownership. These alternatives are not combined positions.")
+        analytics_table([{"Database check":name,"Expected":expected,"Saved result":saved["checks"][i]["result"] if saved else "—"}
+            for i,(_,name,expected) in enumerate(RECOVERY71_CHECKS)])
+        if saved is not None:
+            st.markdown("**Immutable fictional event history**")
+            analytics_table([{"History":e["history_id"],"Revision":e["revision"],"Event ID":e["event_id"],"Event":e["event"]["kind"],
+                "Intent":e["event"]["payload"].get("intent_id"),"Evidence":e["event"]["payload"].get("fee_id") or e["event"]["payload"].get("observation_id"),
+                "Digest":e["event_digest"],"Recorded (LA)":history27_display_time(e["captured_at"],True)} for e in saved["events"]])
+        elif ready:
+            st.warning("Permanent bounded suite. DEV and PROD may share the paper account and database; run it once only.")
+            suffix=hashlib.sha256((h["ref"]+h["finished"].isoformat()+h["fingerprint"]).encode()).hexdigest()
+            yes=st.checkbox("I confirm recording the fixed SYNTHETIC recovery rehearsal only.",key="recovery71_confirm_"+suffix)
+            if st.button("Record confirmed synthetic recovery rehearsal (no orders)",key="recovery71_record",use_container_width=True,disabled=not yes):
+                try:
+                    with st.spinner("Rechecking context, appending fixed events and independently replaying…"):
+                        st.session_state[RECOVERY71_STATE]=recovery71_confirm(h,credentials,yes)
+                except Recovery71Blocked as exc:
+                    st.session_state.pop(RECOVERY71_STATE,None);st.warning(str(exc));return
+                except Exception:
+                    st.session_state.pop(RECOVERY71_STATE,None);st.error("Recovery outcome unconfirmed. Reload to independently read it; do not blindly retry.");return
+                else:st.rerun()
+        else:st.info("An independently verified Step 65 receipt, existing baseline review and stopped controls are required.")
+        st.info("All actual holdings remain unassigned. No real reservation, fee allocation, recovery submission, scheduled capture or order authority.")
+        st.caption("Fixed database append/probe checks execute in one transaction, followed by independent exact full-history readback and Step 70 replay. "
+            "No general-purpose SQL ownership engine or actual broker evidence is tested. SQL rechecks stopped controls and the immutable parent receipt; "
+            "external broker and database reads are non-atomic.")
+
+
 # Phase 11 Step 41 — deterministic, synthetic-only position lifecycle.
 LIFE41_STATE="_alpaca_lifecycle_rehearsal"
 LIFE41_VERSION="STEP41_SYNTHETIC_LIFECYCLE_V1"
@@ -16327,6 +16553,7 @@ def show_snapshot(snapshot, credentials=None):
         show_unallocated_fees68(credentials)
         show_unallocated_ownership69()
         show_execution_recovery70()
+        show_execution_recovery71(credentials)
         show_strategy_scanner(credentials)
         show_strategy_backtest(credentials)
         show_adaptive_research(credentials)
@@ -16495,6 +16722,7 @@ def main():
         st.session_state.pop(BASELINE61_STATE, None)
         st.session_state.pop(REGISTRY64_STATE, None)
         st.session_state.pop(LIFECYCLE65_STATE, None)
+        st.session_state.pop(RECOVERY71_STATE, None)
         st.session_state.pop(COMPAT67_STATE, None)
         st.session_state.pop(LIFE41_STATE, None)
         st.session_state.pop(REPLAY42_STATE, None)
