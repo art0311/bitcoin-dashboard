@@ -1,4 +1,4 @@
-"""Steps 44 / 55: same-hour shadow capture, cohort archive, optional virtual checkpoints and capture receipt. No broker submission."""
+"""Steps 44 / 55 / 57: same-hour shadow capture, cohort archive, optional virtual checkpoints and run receipts. No broker submission."""
 from __future__ import annotations
 import argparse
 import importlib.util
@@ -177,7 +177,7 @@ def virtual44_after(desk,ref,creds,mode,virtual_sync):
         return 1
 
 
-def run(desk,mode,recorder=record,archiver=None,*,expected_ref=None,virtual_sync=None):
+def run(desk,mode,recorder=record,archiver=None,*,expected_ref=None,virtual_sync=None,monitor_receipt=None):
     if mode not in ("dry_run","save"):raise ValueError("Invalid monitor mode")
     creds=tuple(os.environ.get(k,"").strip() for k in desk.CREDENTIALS[:2])
     if not desk.monitor25_read_access(creds):
@@ -206,20 +206,26 @@ def run(desk,mode,recorder=record,archiver=None,*,expected_ref=None,virtual_sync
         except Exception:
             payload=desk.monitor25_payload();failed=True
     payload=desk.monitor25_validate(payload)
+    capture57_observe(monitor_receipt,"evaluation_seen",observed,payload,mode)
     print(json.dumps({"mode":mode,"observed_utc":observed.isoformat(),"policy":payload["policy"],
         "context":payload["context"],"entries":payload["entries"],"source_ok":payload["source_ok"],
         "blocked_gates":payload["blocked_gates"],"asset_count":len(payload["decisions"]),
         "waiting_source_or_target":sum(x["signal"] in ("UNAVAILABLE","STALE_TARGET") for x in payload["decisions"])},indent=2))
     if mode=="save":
+        capture57_observe(monitor_receipt,"shadow_started")
         status=recorder(desk,ref,observed,payload)
+        capture57_observe(monitor_receipt,"shadow_seen",status)
         print("Shadow history:",status)
         if archiver is not None:
             try:
                 if desk.read_paper("journal_identity",*creds)!=ref or not desk.monitor25_read_access(creds):
                     raise ValueError("Paper account or archive job access changed")
+                capture57_observe(monitor_receipt,"archive_started")
                 receipt=archiver(desk,ref)
+                capture57_observe(monitor_receipt,"archive_seen",receipt)
                 print("Cohort archive:",json.dumps(receipt,sort_keys=True))
             except Exception:
+                capture57_observe(monitor_receipt,"archive_error")
                 # Step 25 capture is already committed. Missing archive migration
                 # or ambiguous receipt must not roll back/recreate that snapshot.
                 print("Cohort archive sync unconfirmed; Step 25 shadow history was confirmed. Check Step 31 SQL and rerun the normal save job; no automatic retry.")
@@ -232,7 +238,7 @@ def run(desk,mode,recorder=record,archiver=None,*,expected_ref=None,virtual_sync
     print("No broker orders submitted; no strategy ownership or execution authority.")
     return 1 if failed or virtual_result else 0
 
-def ensure_current(desk,recorder=record,archiver=None,*,reader=None,virtual_sync=None):
+def ensure_current(desk,recorder=record,archiver=None,*,reader=None,virtual_sync=None,monitor_receipt=None):
     """Check the exact actual UTC hour, never the nominal scheduled hour.
 
     The first saved observation wins, even when blocked. A separate invocation
@@ -263,6 +269,8 @@ def ensure_current(desk,recorder=record,archiver=None,*,reader=None,virtual_sync
         and desk.prep_current_time(report["asof"],checked,timedelta(minutes=5))
         and report["timeline"][-1]["slot"]==current
         and report["timeline"][-1]["state"]=="RECORDED"):
+        capture57_observe(monitor_receipt,"preflight_seen",checked,current,"USE EXISTING",True)
+        capture57_observe(monitor_receipt,"existing_seen",current,report["timeline"][-1]["evidence"]["observed"],report["timeline"][-1]["recorded"],checked)
         print(json.dumps({"mode":"ensure_current","slot_utc":current.isoformat(),
             "checked_utc":checked.isoformat(),"capture":"SKIPPED_ALREADY_RECORDED",
             "saved_observed_utc":report["timeline"][-1]["evidence"]["observed"].isoformat(),
@@ -272,9 +280,12 @@ def ensure_current(desk,recorder=record,archiver=None,*,reader=None,virtual_sync
             try:
                 if desk.read_paper("journal_identity",*creds)!=ref or not desk.monitor25_read_access(creds):
                     raise ValueError("Paper account or archive job access changed")
+                capture57_observe(monitor_receipt,"archive_started")
                 receipt=archiver(desk,ref)
+                capture57_observe(monitor_receipt,"archive_seen",receipt)
                 print("Cohort archive:",json.dumps(receipt,sort_keys=True))
             except Exception:
+                capture57_observe(monitor_receipt,"archive_error")
                 print("Cohort archive sync unconfirmed; existing shadow history retained. No automatic retry.")
                 print("No broker orders submitted; no strategy ownership or execution authority.")
                 # Independent virtual evidence can still be checked after the
@@ -285,11 +296,12 @@ def ensure_current(desk,recorder=record,archiver=None,*,reader=None,virtual_sync
         print("No broker orders submitted; no strategy ownership or execution authority.")
         return virtual_result
 
+    capture57_observe(monitor_receipt,"preflight_seen",checked,current,"EVALUATE ACTUAL HOUR",report is not None)
     print(json.dumps({"mode":"ensure_current","checked_utc":checked.isoformat(),
         "slot_utc":current.isoformat(),"capture":"ATTEMPT_FRESH_CURRENT"},indent=2))
     # Recheck identity inside the original save; its observation time comes from
     # the actual evaluation, including when the hour changes during job startup.
-    return run(desk,"save",recorder,archiver,expected_ref=ref,virtual_sync=virtual_sync)
+    return run(desk,"save",recorder,archiver,expected_ref=ref,virtual_sync=virtual_sync,monitor_receipt=monitor_receipt)
 
 
 # Step 55: bounded, non-authorizing GitHub job summary. No database or API IO.
@@ -454,20 +466,193 @@ def capture55_observe(report,method,*args):
         print("Step 55 receipt observation incomplete; existing job logic unchanged.")
 
 
+# Step 57: one invocation's existing Step25 and Step31 evidence. These
+# fields do not participate in capture decisions, account scope, or retries.
+def monitor57_utc(value):
+    if value.tzinfo is None or value.utcoffset()!=timedelta(0):
+        raise ValueError("Timestamp is not UTC")
+    return value.isoformat(timespec="seconds")
+
+
+def monitor57_payload_state(payload):
+    if (type(payload["context"]) is not bool or type(payload["source_ok"]) is not bool
+        or not isinstance(payload["blocked_gates"],list)
+        or type(payload["entries"]) is not int or not 0<=payload["entries"]<=4):
+        raise ValueError("Unexpected validated payload")
+    state=("CONTEXT BLOCK" if not payload["context"] else "SOURCE BLOCK" if not payload["source_ok"] else
+        "OTHER GATE BLOCK" if payload["blocked_gates"] else "CHECKS RECORDED")
+    if payload["entries"] and not (payload["context"] and payload["source_ok"]):
+        raise ValueError("Inconsistent candidate count")
+    return state,payload["entries"]
+
+
+class Capture57Receipt(Capture55Receipt):
+    """Extend the existing virtual receipt with independently scoped stages.
+
+    A successful insert RPC acknowledges a new hourly record; it is NOT a
+    fresh independent read of the record. A duplicate RPC acknowledges no
+    insert; the attempted payload must never be presented as saved evidence.
+    A validated current-slot read is separate and can identify the saved state.
+    """
+    def __init__(self,mode,env=None):
+        super().__init__(mode,env)
+        self.monitor_invalid=False
+        self.archive_invalid=False
+        self.preflight=None
+        self.preflight_at=None
+        self.preflight_slot=None
+        self.preflight_read=None
+        self.slot=None
+        self.observed=None
+        self.observation_kind=None
+        self.shadow_state="NOT REACHED"
+        self.shadow_outcome=None
+        self.hypothetical_entries=None
+        self.new_shadow=None
+        self.archive_state="NOT REACHED"
+        self.considered=None
+        self.inserted=None
+
+    def preflight_seen(self,checked,current,decision,read_returned):
+        if (self.mode!="ensure_current" or self.preflight is not None
+            or type(read_returned) is not bool or decision not in ("USE EXISTING","EVALUATE ACTUAL HOUR")
+            or current!=checked.replace(minute=0,second=0,microsecond=0)
+            or (decision=="USE EXISTING" and not read_returned)):
+            raise ValueError("Invalid current-slot preflight evidence")
+        self.preflight_at=monitor57_utc(checked);self.preflight_slot=monitor57_utc(current)
+        self.preflight=decision
+        self.preflight_read="READ RETURNED" if read_returned else "READ UNCONFIRMED"
+
+    def existing_seen(self,current,observed,recorded,checked):
+        if (self.mode!="ensure_current" or self.preflight!="USE EXISTING"
+            or self.shadow_state!="NOT REACHED" or current!=observed.replace(minute=0,second=0,microsecond=0)
+            or observed>checked or monitor57_utc(current)!=self.preflight_slot
+            or recorded not in ("CHECKS RECORDED","CONTEXT BLOCK","SOURCE BLOCK","OTHER GATE BLOCK")):
+            raise ValueError("Invalid saved hour observation")
+        self.slot=monitor57_utc(current);self.observed=monitor57_utc(observed)
+        self.observation_kind="Verified existing saved observation"
+        self.shadow_state="EXISTING SLOT VERIFIED"
+        self.shadow_outcome=recorded;self.new_shadow=0
+
+    def evaluation_seen(self,observed,payload,mode):
+        if (self.shadow_state!="NOT REACHED" or mode not in ("dry_run","save")
+            or mode!=("dry_run" if self.mode=="dry_run" else "save")
+            or (self.mode=="ensure_current" and self.preflight!="EVALUATE ACTUAL HOUR")):
+            raise ValueError("Unexpected monitor evaluation")
+        state,entries=monitor57_payload_state(payload)
+        self.slot=monitor57_utc(observed.replace(minute=0,second=0,microsecond=0))
+        self.observed=monitor57_utc(observed)
+        self.observation_kind="Current evaluation (not a saved read)"
+        self.shadow_outcome=state;self.hypothetical_entries=entries
+        self.shadow_state="PREVIEW ONLY" if mode=="dry_run" else "EVALUATED · INSERT NOT REACHED"
+        self.new_shadow=0 if mode=="dry_run" else None
+
+    def shadow_started(self):
+        if self.shadow_state!="EVALUATED · INSERT NOT REACHED":raise ValueError("Unexpected shadow insert")
+        self.shadow_state="INSERT ATTEMPTED · UNCONFIRMED"
+
+    def shadow_seen(self,status):
+        if self.shadow_state!="INSERT ATTEMPTED · UNCONFIRMED":raise ValueError("Unexpected shadow acknowledgement")
+        if status=="RECORDED":
+            self.shadow_state="NEW RECORD ACKNOWLEDGED";self.new_shadow=1
+            self.observation_kind="Acknowledged new observation (not independent readback)"
+        elif status=="ALREADY_RECORDED":
+            self.shadow_state="DUPLICATE ACKNOWLEDGED";self.new_shadow=0
+            self.observation_kind="Attempted evaluation; existing observation not read"
+            # This evaluation's values may differ from the immutable winner.
+            self.shadow_outcome=None;self.hypothetical_entries=None
+        else:raise ValueError("Unconfirmed shadow insert")
+
+    def archive_started(self):
+        # The actual runner calls this only after confirmed shadow capture
+        # or verified preflight. Do not depend on unrelated telemetry state.
+        if self.mode=="dry_run" or self.archive_state!="NOT REACHED":
+            raise ValueError("Unexpected cohort archive stage")
+        self.archive_state="SYNC ATTEMPTED · UNCONFIRMED"
+
+    def archive_seen(self,receipt):
+        if (self.archive_state!="SYNC ATTEMPTED · UNCONFIRMED"
+            or not isinstance(receipt,dict) or set(receipt)!={"code","considered","inserted"} or receipt["code"]!="SYNCED"
+            or type(receipt["considered"]) is not int or type(receipt["inserted"]) is not int
+            or not 0<=receipt["inserted"]<=receipt["considered"]<=1008):
+            raise ValueError("Invalid cohort archive receipt")
+        self.considered=receipt["considered"];self.inserted=receipt["inserted"]
+        self.archive_state="SYNC ACKNOWLEDGED" if self.inserted else "NO NEW COHORTS ACKNOWLEDGED"
+
+    def archive_error(self):
+        if self.archive_state=="NOT REACHED":self.archive_state="NOT ATTEMPTED · REVIEW REQUIRED"
+        elif self.archive_state=="SYNC ATTEMPTED · UNCONFIRMED":pass
+        else:raise ValueError("Inconsistent archive error")
+
+    def monitor_markdown(self):
+        def val(v):return "—" if v is None else str(v)
+        shadow="RECEIPT UNCONFIRMED" if self.monitor_invalid else self.shadow_state
+        archive=("RECEIPT UNCONFIRMED" if self.archive_invalid else "SKIPPED DRY RUN" if self.mode=="dry_run" else self.archive_state)
+        lines=["","## Step 57 · Hourly shadow and cohort archive receipt","",
+            "| Stage | Result | New records in this invocation |",
+            "| --- | --- | ---: |",
+            f"| Step 25 hourly shadow | {shadow} | {val(None if self.monitor_invalid else self.new_shadow)} |",
+            f"| Step 31 cohort archive | {archive} | {val(None if self.archive_invalid else 0 if self.mode=='dry_run' else self.inserted)} |",
+            ""]
+        if self.monitor_invalid:
+            lines.append("- **Hourly receipt inconsistent; inspect original logs.** No hourly evidence inferred.")
+        else:
+            if self.preflight is not None:
+                lines.append(f"- Current-hour preflight: **{self.preflight}** ({self.preflight_read}) · checked {self.preflight_at} · slot {self.preflight_slot}.")
+            if self.slot is not None:
+                lines.append(f"- Actual UTC observation slot: **{self.slot}** · observed {self.observed} · {self.observation_kind}.")
+            if self.preflight_slot is not None and self.slot is not None and self.preflight_slot!=self.slot:
+                lines.append("- Hour rolled between preflight and evaluation; only the actual observation slot is reported as the capture slot.")
+            if self.shadow_outcome is not None:
+                prefix=("Saved checks" if self.shadow_state=="EXISTING SLOT VERIFIED" else
+                    "Acknowledged checks" if self.shadow_state=="NEW RECORD ACKNOWLEDGED" else "Evaluated checks (not confirmed saved)")
+                state=("NO FLAGGED GATES" if self.shadow_outcome=="CHECKS RECORDED" and self.shadow_state not in
+                    ("EXISTING SLOT VERIFIED","NEW RECORD ACKNOWLEDGED") else self.shadow_outcome)
+                lines.append(f"- {prefix}: **{state}**.")
+                if self.hypothetical_entries is not None:
+                    lines.append(f"- Hypothetical entry candidates in that evaluation: {self.hypothetical_entries}; no broker orders.")
+            if self.shadow_state=="DUPLICATE ACKNOWLEDGED":
+                lines.append("- Existing slot won the insert race or was already recorded; saved observation and saved checks were not independently read.")
+        if self.archive_invalid:
+            lines.append("- **Cohort receipt inconsistent; inspect original logs.** No archive count inferred.")
+        elif self.considered is not None:
+            lines.append(f"- Cohort archive RPC: {self.considered} considered, {self.inserted} newly acknowledged.")
+        elif archive=="SYNC ATTEMPTED · UNCONFIRMED":
+            lines.append("- Archive response unconfirmed; new cohort count unknown. Do not infer zero or retry in the same run.")
+        lines.extend(["","The existing hourly slot is not overwritten. An acknowledged insert is not a fresh independent ledger read. "
+            "The saved context/source review may be blocked even when capture succeeds. The three stages (hourly shadow, cohort archive, virtual checkpoint) are separate; "
+            "a failure in one does not erase earlier confirmed evidence. This receipt describes only this invocation. "
+            "Use Step 38 for retained monitoring coverage and Step 55 above for virtual checkpoint readback. No scheduler-origin inference from timestamps, strategy ownership, or order authority.",""])
+        return "\n".join(lines)
+
+    def markdown(self,result):
+        return super().markdown(result)+self.monitor_markdown()
+
+
+def capture57_observe(receipt,method,*args):
+    if receipt is None:return
+    try:getattr(receipt,method)(*args)
+    except Exception:
+        # Do not invalidate valid Step55 evidence or change any job outcome.
+        if method.startswith("archive_"):receipt.archive_invalid=True
+        else:receipt.monitor_invalid=True
+        print("Step 57 receipt observation incomplete; existing job logic unchanged.")
+
+
 def main():
     p=argparse.ArgumentParser(description=__doc__)
     p.add_argument("--mode",choices=("dry_run","save","ensure_current"),default="dry_run")
     args=p.parse_args()
-    report=Capture55Receipt(args.mode)
+    report=Capture57Receipt(args.mode)
     def collector(desk,ref,creds,*,write):
         return virtual44_sync(desk,ref,creds,write=write,report=report)
     result=1
     try:
         desk=load_desk()
         if args.mode=="ensure_current":
-            result=ensure_current(desk,archiver=archive_cohorts,virtual_sync=collector)
+            result=ensure_current(desk,archiver=archive_cohorts,virtual_sync=collector,monitor_receipt=report)
         else:
-            result=run(desk,args.mode,archiver=archive_cohorts,virtual_sync=collector)
+            result=run(desk,args.mode,archiver=archive_cohorts,virtual_sync=collector,monitor_receipt=report)
         return result
     except Exception:
         print("Shadow job failed safely. Check paper credentials, source code and database setup; no broker orders submitted.")
