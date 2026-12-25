@@ -12505,7 +12505,9 @@ def compat67_load(credentials):
         or not risk_snapshot_fresh(audit.get("started"),audit.get("finished"),now)):
         raise FillAuditBlocked("Evidence scope or review expired.")
     # Do not keep raw account activity or duplicate the Step22 ledger in session.
-    return dict(binding=audit["binding"],started=audit["started"],finished=audit["finished"],report=compat67_report(audit))
+    report=compat67_report(audit)
+    return dict(binding=audit["binding"],started=audit["started"],finished=audit["finished"],report=report,
+        fee68=fee68_report(audit,report))
 
 
 def show_broker_compatibility67(credentials):
@@ -12570,6 +12572,225 @@ def show_broker_compatibility67(credentials):
             else:st.info("Any exact candidate tokens still require independent verification of broker field semantics and fee allocation. Timestamp comparisons use the existing parsed UTC precision.")
         st.info("This audit establishes only compatibility observations about returned evidence. Missing fields in this sample do not establish that the broker never provides them. "
             "No existing manual/supervised paper holdings become strategy-owned; actual strategy execution remains disabled.")
+
+
+# Phase 11 Step 68 — actual account quantity reconciliation with unallocated fees.
+# Derived from the same Step67 explicit bounded review. No new read, write,
+# trade-level fee allocation, cost basis, strategy inventory or authorization.
+def fee68_empty(reason):
+    return dict(status="SOURCE REVIEW REQUIRED",reason=reason,counts=None,rows=[],fees=[],cash_net=None,
+        cash_debits=None,cash_credits=None,cash_scope="NOT ASSESSED",actual_authority="DISABLED")
+
+
+def fee68_classify(fee,link):
+    """Classify observed amount effects, independently of candidate linkage.
+
+    Keep the existing Step22 quantity convention exactly. Mixed or unresolved
+    amount fields never establish a complete fee effect. Even supported exact
+    identifier candidates stay unallocated; no historical execution is changed.
+    """
+    if fee["activity_id"]!=link["id"] or fee["status"]!="executed":
+        raise ValueError("Fee identity/status differs")
+    qty,cash,price=(decimal_number(fee[k]) for k in ("qty","net_amount","price"))
+    if any(fee[k] is not None and value is None for k,value in zip(("qty","net_amount","price"),(qty,cash,price))):
+        raise ValueError("Fee amount invalid")
+    if price is not None and price<0:raise ValueError("Fee price invalid")
+    symbol=activity_symbol(fee["symbol"]);kind=fee["activity_type"]
+    if kind not in ("FEE","CFEE"):raise ValueError("Unsupported fee type")
+    _,adjustments=fee_activity_rows([fee])
+    coin=None;direct=None;equiv=None
+    # Do not independently reinterpret a mixed cash and quantity payload as
+    # coin units, or combine both amounts into a fee allocation.
+    if qty is not None and qty!=0 and cash is not None and cash!=0:
+        effect="UNRESOLVED MIXED AMOUNTS"
+    elif adjustments:
+        if set(adjustments)!={symbol} or kind!="CFEE" or symbol not in PREVIEW_ASSETS or PREVIEW_ASSETS[symbol][1]!="crypto":
+            raise ValueError("Unsupported quantity adjustment")
+        coin=adjustments[symbol]
+        if coin!=qty or cash!=0:raise ValueError("Quantity adjustment differs")
+        effect="COIN QUANTITY DEBIT" if coin<0 else "COIN QUANTITY CREDIT"
+        if price is not None and price>0:equiv=-coin*price
+    elif cash is not None and (kind=="FEE" or cash!=0) and (qty is None or qty==0):
+        direct=cash
+        effect="USD CASH DEBIT" if cash<0 else "USD CASH CREDIT" if cash>0 else "USD CASH ZERO"
+    elif cash==0 and qty==0:
+        effect="EXPLICIT ZERO AMOUNTS"
+    else:
+        effect="UNRESOLVED AMOUNT EFFECT"
+    unresolved=effect.startswith("UNRESOLVED")
+    # Quantity calculation must use the identical existing Step22 convention,
+    # not a new fee model. If we cannot explain a nonzero known adjustment,
+    # invalidate this projection rather than silently dropping it.
+    if adjustments and coin is None:raise ValueError("Known coin adjustment not represented")
+    return dict(id=fee["activity_id"],asset=fee["symbol"] or "—",date=fee["date"],kind=kind,
+        reported_qty=qty,reported_cash=cash,activity_price=price,coin=coin,cash=direct,
+        coin_usd_cost=equiv,effect=effect,unresolved=unresolved,candidate=link["status"],
+        allocation="UNALLOCATED"),adjustments
+
+
+def fee68_report(audit,compatibility):
+    """Separate gross fills, account coin adjustments and USD cash fee evidence.
+
+    This is an accounting identity over currently reverified immutable receipt
+    data, NOT a fee-to-fill mapping, cash balance reconciliation or ownership.
+    """
+    blocked=lambda why:fee68_empty(why)
+    try:
+        if not isinstance(compatibility,dict) or compatibility.get("status")!="SOURCE EVIDENCE REVERIFIED" or compatibility.get("counts") is None:
+            return blocked("Step 67 source evidence and existing Step 22 inventory reconciliation must be reverified. "+str((compatibility or {}).get("reason","")))
+        if (not audit["complete"] or not audit["capture_ok"] or audit["conflicts"] or audit["issues"]
+            or audit["invalid_fills"] or audit["invalid_fees"] or audit["new_orders"] or audit["new_fees"]
+            or audit["open_orders"]!=[] or audit["bundles"]!=audit["saved"]["bundles"] or audit["fee_rows"]!=audit["saved"]["fees"]):
+            return blocked("Complete stopped, exact saved source evidence is not verified.")
+        # Bind the new projection to the identical exact source rows and
+        # verify every saved fill and fee identity, including zero-fill orders.
+        saved=audit["saved"];orders=saved["bundles"];fees=saved["fees"];counts=compatibility["counts"]
+        order_ids={o["id"] for o in compatibility["orders"]}
+        fill_links={f["id"]:f for f in compatibility["fills"]}
+        fee_links={f["id"]:f for f in compatibility["fees"]}
+        if (len(order_ids)!=len(compatibility["orders"]) or order_ids!=set(orders)
+            or len(fill_links)!=len(compatibility["fills"]) or len(fee_links)!=len(compatibility["fees"])
+            or set(fee_links)!=set(fees) or counts["orders"]!=len(orders) or counts["fees"]!=len(fees)
+            or counts["fills"]!=len(fill_links) or audit["source_count"]!=len(orders)):
+            return blocked("Step 67 source identity counts differ from the current saved evidence.")
+        if set(fill_links)&set(fees):return blocked("Conflicting fill and fee identities.")
+        raw_fees=[r for r in audit["activities"] if r["activity_type"] in ("FEE","CFEE")]
+        raw_fills=[r for r in audit["activities"] if r["activity_type"]=="FILL"]
+        if (len(raw_fees)!=len(fees) or len(raw_fills)!=len(fill_links)
+            or len({r["id"] for r in raw_fees})!=len(raw_fees)
+            or len({r["id"] for r in raw_fills})!=len(raw_fills)
+            or any(r["activity_type"] not in KNOWN_CASH_ONLY|{"FILL"} for r in audit["activities"])
+            or {r["id"]:fill_audit_fee(r,audit["finished"]) for r in raw_fees}!=fees
+            or {r["id"]:fill_audit_event(r,audit["finished"]) for r in raw_fills}!=audit["all_events"]):
+            return blocked("Returned receipt identities or immutable normalized facts differ.")
+        with localcontext() as ctx:
+            ctx.prec=60;z=Decimal(0);by={};seen={}
+            for oid,b in sorted(orders.items()):
+                o=b["order"]
+                if o["order_id"]!=oid or o["provenance"] not in FILL_PROVENANCE or fill_audit_bundle(o,b["fills"])!=b:
+                    return blocked("Terminal order bundle is not independently consistent.")
+                for f in b["fills"]:
+                    fid=f["activity_id"];link=fill_links.get(fid)
+                    if fid in seen or link is None or link!={"id":fid,"order":oid,"asset":f["symbol"],"side":f["side"],"qty":f["qty"],"utc":f["transaction_utc"]}:
+                        return blocked("Verified fill identity/quantity differs from the same Step 67 snapshot.")
+                    seen[fid]=f
+                    row=by.setdefault(f["symbol"],dict(buy=z,sell=z))
+                    row[f["side"]]+=Decimal(f["qty"])
+            if set(seen)!=set(fill_links) or seen!=audit["all_events"]:
+                return blocked("Complete individual fill provenance is not verified.")
+            details=[];coin_by={};coin_counts={}
+            for fid,fee in sorted(fees.items()):
+                link=fee_links[fid]
+                # Raw metadata is already validated by Step67. Recheck its
+                # classification and identity with the exact normalized records.
+                detail,adj=fee68_classify(fee,link)
+                details.append(detail)
+                for asset,amount in adj.items():
+                    coin_by[asset]=coin_by.get(asset,z)+amount
+                    coin_counts[asset]=coin_counts.get(asset,0)+1
+            _,step22_coin=fee_activity_rows(audit["activities"])
+            if coin_by!=step22_coin:
+                return blocked("Coin quantity effects disagree with the existing Step 22 convention.")
+            gross={symbol:v["buy"]-v["sell"] for symbol,v in by.items()}
+            rec,matched=reconcile_quantities(gross,coin_by,audit["positions"])
+            if rec is None or not matched:
+                return blocked("Observed positions do not reconcile within the existing Step 22 tolerance. Inspect Step 22 and reload Step 67.")
+            unresolved=sum(f["unresolved"] for f in details)
+            rows=[]
+            for x in rec:
+                asset=x["Asset"];v=by.get(asset,dict(buy=z,sell=z))
+                rows.append(dict(asset=asset,buy=v["buy"],sell=v["sell"],gross=x["Gross fill qty"],
+                    gross_gap=x["Broker position qty"]-x["Gross fill qty"],coin=x["Posted coin fee qty"],
+                    coin_records=coin_counts.get(asset,0),expected=x["Expected qty after posted fees"],
+                    observed=x["Broker position qty"],residual=x["Difference"],
+                    check="KNOWN EFFECTS MATCH · REVIEW REQUIRED" if unresolved else
+                    "EXACT QUANTITY MATCH" if x["Difference"]==0 else "MATCHED WITHIN TOLERANCE",
+                    ownership="UNASSIGNED" if x["Broker position qty"]>0 else "NO OPEN HOLDING / UNASSIGNED"))
+            direct=[f["cash"] for f in details if f["cash"] is not None]
+            cash_net=sum(direct,z) if direct else None
+            cash_debits=sum((-v for v in direct if v<0),z) if direct else None
+            cash_credits=sum((v for v in direct if v>0),z) if direct else None
+            coin_count=sum(f["coin"] is not None for f in details)
+            zeros=sum(f["effect"]=="EXPLICIT ZERO AMOUNTS" for f in details)
+            if len(details)!=coin_count+len(direct)+zeros+unresolved:
+                return blocked("Fee effect counts do not reconcile.")
+            status="FEE EFFECT REVIEW REQUIRED" if unresolved else "MATCHED" if rows else "NO ASSET ROWS"
+            reason=("Known quantity effects match within the existing tolerance, but at least one posted fee effect is unresolved."
+                if unresolved else "Gross execution quantities plus posted coin quantity effects match independently observed broker positions."
+                if rows else "No asset quantity rows in this complete reverified observation.")
+            return dict(status=status,reason=reason,counts=dict(orders=len(orders),fills=len(seen),fees=len(details),
+                unallocated=len(details),coin=coin_count,cash=len(direct),zero=zeros,unresolved=unresolved,
+                assets=len(rows),candidate_chains=counts["chains"]),rows=rows,fees=details,cash_net=cash_net,
+                cash_debits=cash_debits,cash_credits=cash_credits,
+                cash_scope="PARTIAL CLASSIFIED CASH ONLY" if unresolved and direct else
+                "CLASSIFIED CASH RECORDS ONLY" if direct else "NO CLASSIFIED USD CASH FEE SAMPLE",
+                actual_authority="DISABLED")
+    except (ValueError,TypeError,KeyError,AttributeError,DecimalException):
+        return blocked("Exact source facts or posted fee amount effects could not be independently reconciled.")
+
+
+def show_unallocated_fees68(credentials):
+    with st.expander("Step 68 · Unallocated posted fee and inventory reconciliation (READ ONLY)",expanded=True):
+        st.caption("Uses the same Step 67 refresh and exact saved Step 22 evidence. No additional request, capture, allocation or order route.")
+        h=st.session_state.get(COMPAT67_STATE)
+        if (not isinstance(h,dict) or h.get("binding")!=account_binding(credentials) or not journal_access(credentials)
+            or not risk_snapshot_fresh(h.get("started"),h.get("finished"),datetime.now(timezone.utc))):
+            st.info("Load / refresh Step 67 above to inspect the same current evidence here.");return
+        r=h.get("fee68")
+        if not isinstance(r,dict):
+            st.info("Refresh Step 67 above for the new fee reconciliation projection.");return
+        counts=r["counts"] if fill_audit_flags_off() else None
+        a,b,c,d=st.columns(4)
+        card(a,"Account quantity reconciliation",r["status"] if counts is not None else "SOURCE REVIEW REQUIRED",
+            GREEN if counts is not None and r["status"]=="MATCHED" else AMBER,
+            f"{counts['assets']} asset rows · {counts['fills']} verified individual fills" if counts is not None else "No quantity conclusions")
+        card(b,"Posted fees · unallocated",f"{counts['unallocated']} / {counts['fees']}" if counts is not None and counts["fees"] else "—",
+            PURPLE if counts is not None and counts["fees"] else GRAY,
+            f"{counts['coin']} coin · {counts['cash']} cash · {counts['zero']} zero · {counts['unresolved']} unresolved" if counts is not None and counts["fees"] else "No posted sample established")
+        card(c,"Reported USD cash fee net",
+            f"{dec_text(r['cash_net'])} USD" if counts is not None and r["cash_net"] is not None else "—",
+            BLUE if counts is not None and r["cash_net"] is not None else GRAY,
+            r["cash_scope"] if counts is not None else "Not assessed")
+        card(d,"Actual strategy execution","DISABLED",RED,"All paper holdings remain unassigned")
+        st.caption(f"Same read {history27_display_time(h['started'],True)} – {history27_display_time(h['finished'],True)} · "
+            "non-atomic broker / database reads · five-minute expiry.")
+        if counts is None:
+            st.warning(r["reason"] if fill_audit_flags_off() else "Both execution flags must be OFF for verified evidence.")
+            return
+        if r["status"]=="FEE EFFECT REVIEW REQUIRED":st.warning(r["reason"])
+        elif r["status"]=="MATCHED":st.success(r["reason"])
+        else:st.info(r["reason"])
+        if r["rows"]:
+            st.markdown("**Gross execution quantities → observed net inventory**")
+            analytics_table([{"Asset":x["asset"],"Gross bought":x["buy"],"Gross sold":x["sell"],"Gross net":x["gross"],
+                "Observed − gross":x["gross_gap"],"Unallocated coin fee qty":x["coin"],
+                "Expected net":x["expected"],"Observed broker qty":x["observed"],"Residual":x["residual"],"Check":x["check"]} for x in r["rows"]])
+            st.caption("Gross net = bought − sold; expected net = gross net + signed posted coin quantity. Residual = observed − expected. "
+                "Existing Step 22 tolerance: 0.000000001 units. A match is an account-level arithmetic check, not a fee-to-fill or ownership link.")
+        if r["fees"]:
+            st.markdown("**Actual posted fee evidence · all unallocated**")
+            analytics_table([{"Fee activity ID":f["id"],"Asset":f["asset"],"Quantity effect":f["effect"],
+                "Signed coin qty":f["coin"],"Classified USD cash net":f["cash"],"Allocation":f["allocation"],
+                "Posted date":f["date"],"Type":f["kind"],"Reported qty":f["reported_qty"],
+                "Reported USD net":f["reported_cash"],"Step 67 candidate evidence":f["candidate"]} for f in r["fees"]])
+            if r["cash_net"] is not None:
+                st.caption(f"Classified reported USD cash fees: {dec_text(r['cash_debits'])} USD debit magnitude · "
+                    f"{dec_text(r['cash_credits'])} USD credits · {dec_text(r['cash_net'])} USD signed net. "
+                    "No position-quantity effect under the existing fee convention; this is not a cash balance reconciliation.")
+            coin=[f for f in r["fees"] if f["coin"] is not None]
+            if coin:
+                st.markdown("**Coin fees · own activity price only**")
+                analytics_table([{"Fee activity ID":f["id"],"Asset":f["asset"],"Signed coin qty":f["coin"],
+                    "Reported activity price":f["activity_price"],"Signed USD-equivalent cost":f["coin_usd_cost"],
+                    "Allocation":f["allocation"]} for f in coin])
+                st.caption("USD-equivalent cost = −signed coin quantity × its positive reported activity price. "
+                    "Missing prices are not estimated; these equivalents are not added to reported USD cash amounts.")
+            st.info(f"{counts['candidate_chains']} complete candidate chains in Step 67; {counts['unallocated']} posted fee records remain unallocated. "
+                "Neither exact candidate IDs nor matching account quantities establish actual fill-level allocation.")
+        else:
+            st.info("No posted fee records in this bounded reverified sample. No zero-fee assumption or fee attribution follows.")
+        st.warning("No net trade or strategy P/L, adjusted lot basis, strategy-owned quantity or sell authority established. "
+            "The recorded Step 61 unassigned baseline and all other ledgers are unchanged.")
 
 
 # Phase 11 Step 41 — deterministic, synthetic-only position lifecycle.
@@ -15209,6 +15430,7 @@ def show_snapshot(snapshot, credentials=None):
         show_intent_lifecycle65(credentials)
         show_broker_correlation66()
         show_broker_compatibility67(credentials)
+        show_unallocated_fees68(credentials)
         show_strategy_scanner(credentials)
         show_strategy_backtest(credentials)
         show_adaptive_research(credentials)
