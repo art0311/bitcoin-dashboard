@@ -324,6 +324,7 @@ def clear_desk():
     st.session_state.pop(SAFETY72_STATE, None)
     st.session_state.pop(HANDOFF74_STATE, None)
     st.session_state.pop(CLAIM76_STATE, None)
+    st.session_state.pop(RELEASE78_STATE, None)
     st.session_state.pop(COMPAT67_STATE, None)
     st.session_state.pop(LIFE41_STATE, None)
     st.session_state.pop(REPLAY42_STATE, None)
@@ -15870,6 +15871,249 @@ def show_synthetic_release77():
             "No new claim, conversion, reservation, sizing, scheduler, database mutation or actual broker authority is introduced.")
 
 
+# Phase 11 Step 78 — fixed durable synthetic release overlay; no actual authority.
+RELEASE78_STATE="_alpaca_release78"
+RELEASE78_VERSION="STEP78_DURABLE_SYNTHETIC_RELEASE_V1"
+RELEASE78_CHECKS=(('first_observation', 'Append exact fictional terminal observation', 'RECORDED'), ('repeat_observation', 'Exact observation repeat is idempotent', 'ALREADY_RECORDED'), ('observation_head', 'Read observation as current overlay head', 'CONFIRMED_HEAD'), ('event_conflict', 'Changed digest under same observation identity', 'EVENT_ID_CONFLICT'), ('stale_revision', 'Reject stale compare-and-append revision', 'STALE_RELEASE_HEAD'), ('stale_digest', 'Reject wrong compare-and-append digest', 'STALE_RELEASE_HEAD'), ('wrong_parent', 'Reject unrelated immutable parent head', 'PARENT_HEAD_MISMATCH'), ('nonfixture', 'Reject altered release at otherwise current CAS', 'FIXTURE_NOT_ALLOWED'), ('release_first', 'Append explicit first fictional release', 'RECORDED'), ('release_head', 'Read first release as current overlay head', 'CONFIRMED_HEAD'), ('old_observation', 'Original observation is historical', 'CONFIRMED_HISTORICAL'), ('repeat_release', 'Exact release retry is idempotent', 'ALREADY_RECORDED'), ('unique_release', 'Database rejects second release of same marker under distinct event ID', 'MARKER_ALREADY_RELEASED'), ('release_still_head', 'Rejected duplicate release leaves head unchanged', 'CONFIRMED_HEAD'), ('second_observation', 'Append independent second asset observation', 'RECORDED'), ('second_observation_head', 'Read second asset observation; not yet released', 'CONFIRMED_HEAD'), ('release_second', 'Append second distinct marker release', 'RECORDED'), ('second_release_head', 'Read second release as exact head', 'CONFIRMED_HEAD'), ('first_release_historical', 'First release now historical, not current head', 'CONFIRMED_HISTORICAL'), ('absent', 'Probe absent overlay event identity', 'NOT_RECORDED'), ('probe_conflict', 'Probe existing head with different digest', 'IDENTITY_CONFLICT'), ('held_observation', 'Separate history: append unallocated fee evidence', 'RECORDED'), ('held_reject_release', 'Reject release without exact fee reconciliation', 'FIXTURE_NOT_ALLOWED'), ('held_supplement', 'Append exact link supplement requiring reobservation', 'RECORDED'), ('held_head', 'Read separately retained unresolved marker', 'CONFIRMED_HEAD'), ('held_reject_after_supplement', 'Reject release before independent new observation', 'FIXTURE_NOT_ALLOWED'), ('held_still_head', 'Rejected release leaves unresolved history unchanged', 'CONFIRMED_HEAD'), ('late_observation', 'Separate history: append exact terminal observation', 'RECORDED'), ('late_release', 'Separate history: append explicit fictional release', 'RECORDED'), ('late_fee', 'Append late unallocated fee observation', 'RECORDED'), ('late_head', 'Read late fee invalidation as exact current fixture head', 'CONFIRMED_HEAD'), ('late_old_release', 'Earlier release is historical after new fee', 'CONFIRMED_HISTORICAL'), ('late_replay_release', 'Earlier exact release replay is idempotent', 'ALREADY_RECORDED'), ('first_unchanged', 'First history remains independent of late fee alternative', 'CONFIRMED_HEAD'), ('held_unchanged', 'Unresolved history remains independent of other releases', 'CONFIRMED_HEAD'))
+# Independent expected head outcomes at the original invented fixture tick.
+RELEASE78_HISTORIES=(
+    ("SIM-H01","Two fictional releases; BTC marker retained","Second distinct marker release leaves third marker unresolved",4,
+        ("SIM-I03","SIM-I04"),"SIM-I04","RELEASED_REVIEW_ONLY",True,1,"0","0","ENTRY_REVIEW","WAIT_NO_POSITION"),
+    ("SIM-H02","Unallocated fee; supplement needs reobservation","Exact fee supplement alone still needs fresh observation",2,
+        (),"SIM-I03","UNRESOLVED_MARKER",False,2,None,None,"BLOCK_UNRESOLVED_MARKER","BLOCK_UNRESOLVED_MARKER"),
+    ("SIM-H03","Later fee invalidates earlier release evidence","Later unallocated fee withholds inventory without undoing release",3,
+        ("SIM-I03",),"SIM-I03","RELEASED_REVIEW_WITHHELD",True,2,None,None,"BLOCK_OWNERSHIP_UNKNOWN","BLOCK_OWNERSHIP_UNKNOWN"),
+)
+
+
+class Release78Blocked(ValueError):
+    pass
+
+
+def release78_expected_checks():
+    return [dict(check_id=i,result=r) for i,_,r in RELEASE78_CHECKS]
+
+
+def release78_expected():
+    by={x["name"]:x for x in release77_cases()}
+    parent=by[RELEASE78_HISTORIES[0][2]]["store"]["parent"]
+    histories={}
+    for hid,_,name,rev,*_ in RELEASE78_HISTORIES:
+        x=by[name]
+        if x["store"]["parent"]!=parent or len(x["store"]["events"])!=rev-1:
+            raise Release78Blocked("Unexpected independent release fixture")
+        histories[hid]=[*x["store"]["events"],x["event"]]
+    if parent["events"]!=claim76_expected_events():
+        raise Release78Blocked("Unexpected Step 76 parent fixture")
+    return recovery60_copy(parent),recovery60_copy(histories)
+
+
+def release78_validate(raw,ref):
+    """Exact immutable fixed histories, independent Step77 replay, no live quantity.
+    All alternative heads refer only to the original invented clock."""
+    if (not isinstance(ref,str) or not JOURNAL_REF.fullmatch(ref) or not isinstance(raw,dict)
+        or set(raw)!={"account_ref","server_now","receipt","events"} or raw["account_ref"]!=ref):
+        raise Release78Blocked("Invalid synthetic release account scope")
+    now=utc_stamp(raw["server_now"]);receipt=raw["receipt"];events=raw["events"]
+    if now is None or not isinstance(events,list) or len(events)>9:
+        raise Release78Blocked("Invalid synthetic release history bound")
+    if receipt is None:
+        if events:raise Release78Blocked("Release overlay exists without immutable receipt")
+        return None
+    if (not isinstance(receipt,dict) or set(receipt)!={"version","claim_recorded_at","parent_head","recorded_at","checks","heads"}
+        or receipt["version"]!=RELEASE78_VERSION or receipt["checks"]!=release78_expected_checks() or len(events)!=9):
+        raise Release78Blocked("Synthetic release receipt differs from fixed suite")
+    claim=utc_stamp(receipt["claim_recorded_at"]);recorded=utc_stamp(receipt["recorded_at"])
+    if claim is None or recorded is None or not claim<=recorded<=now:
+        raise Release78Blocked("Invalid synthetic release receipt chronology")
+    parent,expected=release78_expected()
+    heads_manifest=[dict(history_id=h,revision=len(es),digest=es[-1]["digest"]) for h,es in expected.items()]
+    if (receipt["parent_head"]!=parent["head"] or receipt["heads"]!=heads_manifest
+        or any(type(x["revision"]) is not int for x in receipt["heads"])):
+        raise Release78Blocked("Unexpected parent or overlay head manifest")
+    rows=[];heads=[];markers=[];last=claim;offset=0
+    all_marker_ids=tuple(sorted(x["intent_id"] for x in claim75_rebuild(parent)))
+    for hid,label,_,rev,released,marker,phase,is_released,other,owned,unassigned,entry,exit_review in RELEASE78_HISTORIES:
+        actual=[]
+        for i,e in enumerate(expected[hid],1):
+            row=events[offset];offset+=1
+            fields=dict(history_id=hid,revision=i,event_id=e["id"],event_digest=e["digest"],parent_head=parent["head"],
+                marker_id=e["marker_id"],kind=e["kind"])
+            if (not isinstance(row,dict) or set(row)!=set(fields)|{"event","captured_at"}
+                or type(row.get("revision")) is not int or any(row[k]!=v for k,v in fields.items())
+                or recovery60_digest(row["event"])!=recovery60_digest(e)):
+                raise Release78Blocked("Stored overlay differs from exact Step 77 fixture")
+            stamp=utc_stamp(row["captured_at"])
+            if stamp is None or not last<=stamp<=recorded:
+                raise Release78Blocked("Invalid overlay capture chronology")
+            last=stamp;actual.append(row["event"]);rows.append({**row,"captured_at":stamp})
+        e=actual[-1];store=dict(version=RELEASE77_VERSION,parent=recovery60_copy(parent),revision=rev,head=e["digest"],events=actual)
+        states=release77_rebuild(store)
+        read=release77_readback(store,e,e["tick"])
+        expected_read=dict(readback="CONFIRMED_HEAD",revision=rev,marker=marker,phase=phase,released=is_released,
+            other_unresolved=other,owned=owned,unassigned=unassigned,entry=entry,exit=exit_review,
+            new_actual_intents=0,new_actual_orders=0,actual_authority="DISABLED")
+        if (tuple(sorted(states))!=all_marker_ids or tuple(sorted(k for k,v in states.items() if v["released"]))!=released
+            or read!=expected_read
+            or any(release77_readback(store,old,e["tick"])["readback"]!="CONFIRMED_HISTORICAL" for old in actual[:-1])):
+            raise Release78Blocked("Independent fictional release replay differs from specified outcome")
+        heads.append(dict(history_id=hid,label=label,head_event=e["id"],digest=e["digest"],fixture_tick=e["tick"],
+            released_markers=list(released),unresolved_markers=[k for k in all_marker_ids if k not in released],**read))
+        for mid in all_marker_ids:
+            mark=next(x for x in claim75_rebuild(parent) if x["intent_id"]==mid)
+            markers.append(dict(history_id=hid,marker=mid,asset=mark["asset"],state="RELEASED_FIXTURE" if mid in released else "UNRESOLVED_FIXTURE"))
+    return dict(version=RELEASE78_VERSION,claim_recorded_at=claim,parent_head=parent["head"],recorded_at=recorded,
+        checks=release78_expected_checks(),heads=heads,events=rows,markers=markers)
+
+
+class StrategyRelease78DB:
+    def __init__(self):
+        from strategy_shadow_core import Ledger
+        cfg=Ledger(journal_secret("SUPABASE_URL"),journal_secret("STRATEGY_SHADOW_SUPABASE_KEY") or journal_secret("SUPABASE_KEY"))
+        self.base=cfg.base+"rpc/";self.headers=cfg.headers
+
+    def _rpc(self,name,body):
+        if name not in ("strategy_release78_read","strategy_release78_rehearse"):raise ValueError("Unknown release rehearsal RPC")
+        try:
+            url=self.base+name
+            req=Request(url,headers=self.headers,method="POST",data=json.dumps(body,allow_nan=False,separators=(",",":")).encode())
+            with build_opener(NoRedirect()).open(req,timeout=15) as response:
+                if response.geturl()!=url:raise ValueError("Unexpected release RPC URL")
+                raw=response.read(MAX_RESPONSE_BYTES+1)
+            if len(raw)>MAX_RESPONSE_BYTES:raise ValueError("Oversized synthetic release response")
+            value=json.loads(raw)
+            if not isinstance(value,dict):raise ValueError("Invalid release RPC result")
+            return value
+        except Exception:raise RuntimeError("Synthetic release result unavailable or unconfirmed. Refresh; no broker order sent.") from None
+
+    def read(self,ref):
+        if not isinstance(ref,str) or not JOURNAL_REF.fullmatch(ref):raise Release78Blocked("Invalid account scope")
+        return release78_validate(self._rpc("strategy_release78_read",dict(p_account_ref=ref)),ref)
+
+    def rehearse(self,ref,claim,revisions,finished):
+        now=datetime.now(timezone.utc)
+        if (not isinstance(ref,str) or not JOURNAL_REF.fullmatch(ref) or not baseline61_revisions(revisions)
+            or not isinstance(claim,datetime) or claim.tzinfo is None or not isinstance(finished,datetime)
+            or finished.tzinfo is None or not claim<=finished<=now or now-finished>=timedelta(seconds=120)):
+            raise Release78Blocked("Synthetic release context expired or invalid")
+        c,g,s=revisions
+        r=self._rpc("strategy_release78_rehearse",dict(p_account_ref=ref,p_claim_recorded_at=claim.isoformat(),
+            p_control_revision=c,p_gateway_revision=g,p_supervised_revision=s,p_read_finished=finished.isoformat()))
+        if set(r)!={"code"} or r["code"] not in ("RECORDED","ALREADY_RECORDED","BLOCKED_CONTROLS","CLAIM_REQUIRED","EXPIRED","INCONSISTENT"):
+            raise RuntimeError("Synthetic release rehearsal response unconfirmed")
+        return r["code"]
+
+
+def release78_load(credentials,db=None):
+    if not journal_access(credentials):raise Release78Blocked("Unlock the desk first")
+    h=claim76_load(credentials)
+    db=db if db is not None else StrategyRelease78DB()
+    parent=h["saved"];claim=parent["recorded_at"] if parent else None;head=parent["head_digest"] if parent else None
+    saved=db.read(h["ref"]);finished=datetime.now(timezone.utc)
+    if (read_paper("journal_identity",*credentials)!=h["ref"] or not journal_access(credentials)
+        or account_binding(credentials)!=h["binding"] or not risk_snapshot_fresh(h["started"],finished,finished)):
+        raise Release78Blocked("Release account or review expired")
+    if saved is not None and (saved["claim_recorded_at"]!=claim or saved["parent_head"]!=head):
+        raise Release78Blocked("Saved release history does not match independently verified Step 76 receipt")
+    verified=bool(claim is not None and claim<=h["finished"] and baseline61_revisions(h["revisions"])
+        and handoff73_hash(h["inventory_fingerprint"]) and handoff73_hash(h["receipt_fingerprint"]) and fill_audit_flags_off())
+    return dict(ref=h["ref"],binding=h["binding"],started=h["started"],finished=finished,context_finished=h["finished"],
+        claim=claim,parent_head=head,inventory_fingerprint=h["inventory_fingerprint"] if verified else None,
+        receipt_fingerprint=h["receipt_fingerprint"] if verified else None,revisions=h["revisions"] if verified else None,
+        saved=saved,ready=verified and saved is None)
+
+
+def release78_confirm(preview,credentials,confirmed,db=None):
+    if (confirmed is not True or not isinstance(preview,dict) or preview.get("ready") is not True
+        or preview.get("saved") is not None or preview.get("binding")!=account_binding(credentials)
+        or not journal_access(credentials) or not fill_audit_flags_off()
+        or not risk_snapshot_fresh(preview.get("started"),preview.get("finished"),datetime.now(timezone.utc))):
+        raise Release78Blocked("Load and explicitly confirm a fresh eligible synthetic release review")
+    db=db if db is not None else StrategyRelease78DB()
+    fresh=release78_load(credentials,db)
+    if (any(fresh[k]!=preview[k] for k in ("ref","binding","claim","parent_head","inventory_fingerprint","receipt_fingerprint","revisions"))
+        or fresh["inventory_fingerprint"] is None or not journal_access(credentials) or not fill_audit_flags_off()):
+        raise Release78Blocked("Account evidence, exact parent, controls or access changed. Reload; no rehearsal recorded.")
+    if fresh["saved"] is not None:return {**fresh,"ready":False,"capture_code":"ALREADY_RECORDED"}
+    if not fresh["ready"] or not risk_snapshot_fresh(fresh["started"],fresh["finished"],datetime.now(timezone.utc)):
+        raise Release78Blocked("Synthetic release review expired")
+    code=db.rehearse(fresh["ref"],fresh["claim"],fresh["revisions"],fresh["context_finished"])
+    if code not in ("RECORDED","ALREADY_RECORDED"):
+        raise Release78Blocked("Database blocked synthetic release rehearsal: "+code+". Reload.")
+    saved=db.read(fresh["ref"])
+    if (saved is None or saved["claim_recorded_at"]!=fresh["claim"] or saved["parent_head"]!=fresh["parent_head"]
+        or (code=="RECORDED" and saved["recorded_at"]<fresh["context_finished"])
+        or read_paper("journal_identity",*credentials)!=fresh["ref"] or not journal_access(credentials)
+        or account_binding(credentials)!=fresh["binding"]):
+        raise RuntimeError("Synthetic release readback unconfirmed. Reload; do not assume success or retry blindly.")
+    return {**fresh,"saved":saved,"ready":False,"capture_code":code}
+
+
+def show_durable_release78(credentials):
+    with st.expander("Step 78 · Durable synthetic claim resolution and release (SYNTHETIC ONLY · NO ORDERS)",expanded=True):
+        st.caption("One fixed append-only database suite bound to the exact immutable Step 76 registry. "
+            "Independent replay of three alternative Step 77 histories; no actual claim, release, quantity, reservation or order.")
+        if st.button("Load / refresh durable synthetic release",key="release78_load",use_container_width=True):
+            st.session_state.pop(RELEASE78_STATE,None)
+            try:
+                with st.spinner("Reverifying Step 76 parent and reading synthetic release histories…"):
+                    st.session_state[RELEASE78_STATE]=release78_load(credentials)
+            except Exception:st.error("Synthetic release review unavailable or inconsistent. Verify Step 78 SQL and Step 76 receipt. No write attempted.")
+        h=st.session_state.get(RELEASE78_STATE);now=datetime.now(timezone.utc)
+        if (not isinstance(h,dict) or h.get("binding")!=account_binding(credentials) or not journal_access(credentials)
+            or not risk_snapshot_fresh(h.get("started"),h.get("finished"),now)):
+            st.session_state.pop(RELEASE78_STATE,None);st.info("Load the synthetic release review. No new records on refresh.");return
+        saved=h["saved"];ready=h["ready"] and fill_audit_flags_off()
+        a,b,c,d=st.columns(4)
+        card(a,"Durable synthetic release","RECORDED" if saved else "READY TO REHEARSE" if ready else "NOT VERIFIED",
+            GREEN if saved or ready else AMBER,"Independent exact history replay" if saved else "Explicit one-time confirmation")
+        card(b,"Database release checks",f"{len(RELEASE78_CHECKS)} / {len(RELEASE78_CHECKS)}" if saved else "—",
+            GREEN if saved else GRAY,"Immutable receipt independently verified" if saved else "No saved results inferred")
+        card(c,"Independent fictional histories","3" if saved else "—",BLUE if saved else GRAY,
+            "9 immutable events · 3 fictional releases" if saved else "No saved histories inferred")
+        card(d,"Actual strategy execution","DISABLED",RED,"No actual release, quantity or orders")
+        if h.get("capture_code") in ("RECORDED","ALREADY_RECORDED"):
+            st.success("Fixed synthetic release suite independently read back. No actual action, claim or reservation changed.")
+        st.caption(f"Latest read {history27_display_time(h['started'],True)} – {history27_display_time(h['finished'],True)} · five-minute expiry.")
+        if saved:
+            st.caption(f"Permanent rehearsal receipt recorded {history27_display_time(saved['recorded_at'],True)}. Historical proof only.")
+            st.markdown("**Reconstructed fictional release heads · independent alternatives**")
+            analytics_table([{"History":x["history_id"],"Scenario":x["label"],"Revision":x["revision"],"Exact head":x["head_event"],
+                "Fictional phase":x["phase"],"Released markers":", ".join(x["released_markers"]) or "—",
+                "Retained markers":", ".join(x["unresolved_markers"]) or "—","Head marker":x["marker"],
+                "Fictional owned qty at fixture tick":x["owned"],"Fictional unassigned qty at fixture tick":x["unassigned"],
+                "Entry review at fixture tick":x["entry"],"Exit review at fixture tick":x["exit"],"Actual authority":"DISABLED"} for x in saved["heads"]])
+            st.info("History 1 releases two distinct fictional markers and retains BTC. History 2 retains all three markers despite the fee supplement. "
+                "History 3 retains its historical fictional release but a later unallocated fee withholds inventory and review. "
+                "These alternatives are never combined; all three original Step 76 marker records remain unchanged.")
+            st.markdown("**Marker dispositions inside each fictional alternative**")
+            analytics_table([{"History":x["history_id"],"Marker":x["marker"],"Asset":x["asset"],"Fictional disposition":x["state"],
+                "Actual authority":"DISABLED"} for x in saved["markers"]])
+        analytics_table([{"Database check":name,"Expected":expected,"Saved result":saved["checks"][i]["result"] if saved else "—"}
+            for i,(_,name,expected) in enumerate(RELEASE78_CHECKS)])
+        if saved:
+            st.markdown("**Immutable fictional release overlay events**")
+            analytics_table([{"History":x["history_id"],"Revision":x["revision"],"Event":x["event_id"],"Marker":x["marker_id"],
+                "Kind":x["kind"],"Invented tick":x["event"]["tick"],"Digest":x["event_digest"],"Recorded (LA)":history27_display_time(x["captured_at"],True)} for x in saved["events"]])
+        elif ready:
+            st.warning("Permanent bounded suite. DEV and PROD may share the paper account and database; run once only.")
+            suffix=hashlib.sha256((h["ref"]+h["finished"].isoformat()+h["inventory_fingerprint"]).encode()).hexdigest()
+            yes=st.checkbox("I confirm recording the fixed SYNTHETIC release rehearsal only.",key="release78_confirm_"+suffix)
+            if st.button("Record confirmed synthetic release rehearsal (no orders)",key="release78_record",use_container_width=True,disabled=not yes):
+                try:
+                    with st.spinner("Rechecking exact parent and controls; recording and independently replaying fixed histories…"):
+                        st.session_state[RELEASE78_STATE]=release78_confirm(h,credentials,yes)
+                except (Release78Blocked,Claim76Blocked) as exc:
+                    st.session_state.pop(RELEASE78_STATE,None);st.warning(str(exc));return
+                except Exception:
+                    st.session_state.pop(RELEASE78_STATE,None);st.error("Release rehearsal outcome unconfirmed. Reload to independently read it; do not blindly retry.");return
+                else:st.rerun()
+        else:st.info("A fresh verified Step 72 account observation, exact Step 76 receipt and stopped controls are required.")
+        st.caption("Database checks exercise fixed compare-and-append, idempotency and per-alternative release uniqueness. "
+            "Replay evaluates the original invented clock only, not current holdings. External observations are non-atomic. "
+            "No actual release, ownership transfer, sizing, scheduling, new claim or broker dispatch is implemented.")
+
+
 # Phase 11 Step 41 — deterministic, synthetic-only position lifecycle.
 LIFE41_STATE="_alpaca_lifecycle_rehearsal"
 LIFE41_VERSION="STEP41_SYNTHETIC_LIFECYCLE_V1"
@@ -18517,6 +18761,7 @@ def show_snapshot(snapshot, credentials=None):
         show_synthetic_claim75()
         show_durable_claim76(credentials)
         show_synthetic_release77()
+        show_durable_release78(credentials)
         show_strategy_scanner(credentials)
         show_strategy_backtest(credentials)
         show_adaptive_research(credentials)
@@ -18689,6 +18934,7 @@ def main():
         st.session_state.pop(SAFETY72_STATE, None)
         st.session_state.pop(HANDOFF74_STATE, None)
         st.session_state.pop(CLAIM76_STATE, None)
+        st.session_state.pop(RELEASE78_STATE, None)
         st.session_state.pop(COMPAT67_STATE, None)
         st.session_state.pop(LIFE41_STATE, None)
         st.session_state.pop(REPLAY42_STATE, None)
