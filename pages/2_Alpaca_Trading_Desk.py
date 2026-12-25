@@ -1,4 +1,4 @@
-"""Phase 11 Steps 6–50 — paper trading desk with optional manual paper LIMIT orders.
+"""Phase 11 Steps 6–51 — paper trading desk with optional manual paper LIMIT orders.
 
 GET-only by default; separately gated POST routes to the fixed PAPER origin.
 No live orders, cancellations or automated submissions. Step 16 explicitly saves
@@ -35,6 +35,7 @@ Step 47 diagnoses durable checkpoint progression without writes or scheduler att
 Step 48 extends the executive overview with aligned durable virtual portfolio evidence; read-only.
 Step 49 measures audited virtual endpoint capital exposure and lot concentration without writes.
 Step 50 pairs audited virtual receipts and attributes closed/open trade outcomes without writes.
+Step 51 explains audited saved Swing decision counts and entry-batch constraints without writes.
 Snapshots are session-local. Except for explicit virtual checkpoint writes, the Step 43 review is read-only. Keep the app private and use a separate desk passphrase.
 """
 from __future__ import annotations
@@ -312,6 +313,7 @@ def clear_desk():
     st.session_state.pop(HEALTH47_STATE, None)
     st.session_state.pop(EXPOSURE49_STATE, None)
     st.session_state.pop(TRADE50_STATE, None)
+    st.session_state.pop(FUNNEL51_STATE, None)
 
 
 def fingerprint(access_token):
@@ -12080,6 +12082,225 @@ def show_virtual_trade_journal(credentials):
             "Separate markets; no actual fills, orders, taxes, return forecasts or validated trading edge.")
 
 
+# Phase 11 Step 51 — audited saved Swing decision funnel and constraint attribution.
+FUNNEL51_STATE="_alpaca_virtual_decision_funnel"
+FUNNEL51_DECISIONS={
+    "ENTRY_REVIEW":"Virtual entry",
+    "HOLD_NO_ADD":"Already held · no add",
+    "WAIT_SLOT_LIMIT":"Outside top three candidates",
+    "BLOCK_ENTRY_RISK":"Selected batch · insufficient pre-open cash",
+    "EXIT_REVIEW":"Full virtual exit",
+    "WAIT_NO_POSITION":"SELL/SELL · no owned lot",
+    "HOLD_REVIEW":"Neutral · retain owned lot",
+    "WAIT_NO_SIGNAL":"Neutral · remain flat",
+}
+FUNNEL51_FIELDS=("total","buy","sell","hold","disagree","held_buy","flat_buy","selected","slots",
+    "cash_block","entries","exits","unowned_sell","neutral_hold","neutral_flat")
+
+
+def funnel51_counts(events):
+    """Disjoint original agreement and audited decision partitions."""
+    q={k:0 for k in FUNNEL51_FIELDS}
+    for e in events:
+        v1,v2=e["v1"],e["v2"];d=e["decision"];owned=e["before"]>0
+        if v1 not in ("BUY","HOLD","SELL") or v2 not in ("BUY","HOLD","SELL"):
+            raise ValueError("Unknown original signal")
+        q["total"]+=1
+        if v1==v2=="BUY":
+            q["buy"]+=1;signal="ENTRY"
+            if owned:
+                if d!="HOLD_NO_ADD":raise ValueError("Owned buy decision inconsistent")
+                q["held_buy"]+=1
+            else:
+                q["flat_buy"]+=1
+                if d=="ENTRY_REVIEW":q["selected"]+=1;q["entries"]+=1
+                elif d=="BLOCK_ENTRY_RISK":q["selected"]+=1;q["cash_block"]+=1
+                elif d=="WAIT_SLOT_LIMIT":q["slots"]+=1
+                else:raise ValueError("Flat buy decision inconsistent")
+        elif v1==v2=="SELL":
+            q["sell"]+=1;signal="EXIT"
+            if d!=("EXIT_REVIEW" if owned else "WAIT_NO_POSITION"):raise ValueError("Sell decision inconsistent")
+            q["exits" if owned else "unowned_sell"]+=1
+        else:
+            q["hold" if v1==v2=="HOLD" else "disagree"]+=1;signal="NEUTRAL"
+            if d!=("HOLD_REVIEW" if owned else "WAIT_NO_SIGNAL"):raise ValueError("Neutral decision inconsistent")
+            q["neutral_hold" if owned else "neutral_flat"]+=1
+        if e["signal"]!=signal or e["action"]!=("VIRTUAL ENTRY" if d=="ENTRY_REVIEW" else "VIRTUAL EXIT" if d=="EXIT_REVIEW" else "NO CHANGE"):
+            raise ValueError("Receipt or agreement inconsistent")
+    if (q["total"]!=q["buy"]+q["sell"]+q["hold"]+q["disagree"]
+        or q["buy"]!=q["held_buy"]+q["flat_buy"] or q["flat_buy"]!=q["slots"]+q["selected"]
+        or q["selected"]!=q["entries"]+q["cash_block"] or q["sell"]!=q["exits"]+q["unowned_sell"]
+        or q["hold"]+q["disagree"]!=q["neutral_hold"]+q["neutral_flat"]):
+        raise ValueError("Decision counts do not reconcile")
+    return q
+
+
+def funnel51_market(archive):
+    """Explain only historical decisions in the continuous, audited archive."""
+    audit=audit45_reconcile(archive);market=archive["market"];count=audit["count"]
+    base=dict(market=market,status=audit["status"],reason=audit["reason"],count=count,rows=[],assets=[])
+    if audit["status"]!="RECONCILED":return base
+    assets=REPLAY42_ASSETS[market];n_assets=len(assets);events=archive["result"]["events"]
+    if count<=0 or audit["checked"]!=count or len(events)!=count*n_assets:
+        raise ValueError("Incomplete audited decision coverage")
+    rows=[];cash=Decimal(1500);budget=Decimal(500);all_events=[]
+    with localcontext() as ctx:
+        ctx.prec=60
+        for i,ar in enumerate(audit["rows"]):
+            block=events[i*n_assets:(i+1)*n_assets];target=ar["target"]
+            if len(block)!=n_assets or {e["asset"] for e in block}!=set(assets) or any(e["target"]!=target for e in block):
+                raise ValueError("Incomplete exact target decision batch")
+            q=funnel51_counts(block)
+            ranked=sorted((e for e in block if e["signal"]=="ENTRY" and e["before"]==0),
+                key=lambda e:(-e["score"],e["asset"]))
+            ranks={e["asset"]:i+1 for i,e in enumerate(ranked)}
+            selected=ranked[:3];required=budget*len(selected);funded=cash>=required
+            # Same fixed Step42/45 whole-batch policy; prior cash not proceeds
+            # from exits on this target. This is attribution, not a new gate.
+            if (q["selected"]!=len(selected) or q["flat_buy"]!=len(ranked)
+                or q["entries"]!=ar["entries"] or q["exits"]!=ar["exits"]
+                or any(e["decision"]!=("ENTRY_REVIEW" if funded else "BLOCK_ENTRY_RISK") for e in selected)
+                or any(e["decision"]!="WAIT_SLOT_LIMIT" for e in ranked[3:])):
+                raise ValueError("Selected-batch attribution inconsistent")
+            detail=[dict(asset=e["asset"],issued=e["issued"],v1=e["v1"],v2=e["v2"],score=e["score"],
+                owned=e["before"]>0,rank=ranks.get(e["asset"]),decision=e["decision"],action=e["action"]) for e in block]
+            rows.append(dict(target=target,end=ar["end"],captured=ar["captured"],pre_cash=cash,
+                required=required,batch_ready=funded if selected else None,counts=q,detail=detail))
+            all_events.extend(block);cash=ar["cash"]
+        totals=funnel51_counts(all_events)
+        if (totals["total"]!=audit["decisions"] or totals["entries"]!=audit["entries"] or totals["exits"]!=audit["exits"]
+            or any(totals[k]!=sum(x["counts"][k] for x in rows) for k in FUNNEL51_FIELDS)):
+            raise ValueError("Full decision funnel counts do not reconcile")
+        by_asset=[dict(asset=a,**funnel51_counts([e for e in all_events if e["asset"]==a])) for a in assets]
+        if any(x["total"]!=count for x in by_asset) or any(totals[k]!=sum(x[k] for x in by_asset) for k in FUNNEL51_FIELDS):
+            raise ValueError("Asset decision attribution mismatch")
+        return {**base,"status":"AUDITED","reason":"Original agreements, batch selection, decisions and receipts reconcile.",
+            "anchor":audit["anchor"],"last":audit["last"],"latest_capture":audit["latest_capture"],"rows":rows,
+            "assets":by_asset,"totals":totals,"funding_blocked_targets":sum(x["batch_ready"] is False for x in rows)}
+
+
+def funnel51_load(credentials,db=None):
+    """On-demand, read-only saved archive review with market-isolated failures."""
+    if not journal_access(credentials):raise ValueError("Desk access expired")
+    started=datetime.now(timezone.utc);binding=account_binding(credentials)
+    ref=read_paper("journal_identity",*credentials)
+    if not isinstance(ref,str) or not JOURNAL_REF.fullmatch(ref):raise ValueError("Unknown paper account")
+    db=db if db is not None else Audit45ReadDB();markets=[]
+    for market in REPLAY42_ASSETS:
+        if read_paper("journal_identity",*credentials)!=ref or not journal_access(credentials):
+            raise ValueError("Decision funnel account or access changed")
+        try:archive=durable43_restore(db,ref,market)
+        except Exception:
+            markets.append(dict(market=market,status="BLOCKED",reason="Durable history unavailable or invalid.",count=None))
+            continue
+        try:q=funnel51_market(archive)
+        except Exception:
+            markets.append(dict(market=market,status="BLOCKED",reason="Accounting or decision attribution did not reconcile.",count=archive["count"]))
+            continue
+        try:
+            head=durable43_page(db.read_page(ref,market,0),ref,market,0,datetime.now(timezone.utc))
+            if (head["count"],head["anchor"],head["saved"],head["earliest"])!=(archive["count"],archive["anchor"],archive["anchor_saved"],archive["earliest"]):
+                q=dict(market=market,status="REFRESH REQUIRED",reason="Archive changed during the review; refresh.",count=None)
+        except Exception:
+            q=dict(market=market,status="BLOCKED",reason="Archive head could not be rechecked.",count=None)
+        markets.append(q)
+    if read_paper("journal_identity",*credentials)!=ref or not journal_access(credentials) or account_binding(credentials)!=binding:
+        raise ValueError("Decision funnel account or access changed")
+    finished=datetime.now(timezone.utc)
+    if not risk_snapshot_fresh(started,finished,finished):raise ValueError("Decision funnel review expired")
+    return dict(binding=binding,ref=ref,started=started,finished=finished,markets=markets)
+
+
+def funnel51_chart(t):
+    labels=["BUY/BUY agreements","Flat BUY/BUY candidates","Selected in top three","Virtual entries"]
+    counts=[t[k] for k in ("buy","flat_buy","selected","entries")]
+    fig=go.Figure(go.Bar(x=counts,y=labels,orientation="h",marker_color=[PURPLE,BLUE,BLUE,GREEN],
+        text=counts,textposition="outside",cliponaxis=False,
+        hovertemplate="%{y}: %{x} saved asset decisions<extra></extra>"))
+    fig.update_layout(height=270,margin=dict(l=8,r=30,t=10,b=25),showlegend=False,
+        xaxis=dict(title="Saved asset decisions",range=[0,max(1,max(counts))*1.17],rangemode="tozero",dtick=1 if max(counts)<10 else None),
+        yaxis=dict(autorange="reversed"))
+    return fig
+
+
+def show_virtual_decision_funnel(credentials):
+    with st.expander("Step 51 · Audited virtual decision funnel (READ ONLY)",expanded=False):
+        st.caption("Explains original Step 43 Swing decisions from saved, independently audited intervals—not live signals, Step 25 selections or actual trade authorization.")
+        if st.button("Load / refresh virtual decision funnel",key="funnel51_load",use_container_width=True):
+            st.session_state.pop(FUNNEL51_STATE,None)
+            try:
+                with st.spinner("Revalidating saved decisions and attributing entry and exit constraints…"):
+                    st.session_state[FUNNEL51_STATE]=funnel51_load(credentials)
+            except Exception:st.error("Decision funnel unavailable. Refresh authorized access and retry; no writes attempted.")
+        h=st.session_state.get(FUNNEL51_STATE)
+        if (not isinstance(h,dict) or h.get("binding")!=account_binding(credentials) or not journal_access(credentials)
+            or not risk_snapshot_fresh(h.get("started"),h.get("finished"),datetime.now(timezone.utc))):
+            st.session_state.pop(FUNNEL51_STATE,None);st.info("Load a fresh decision funnel. No background requests.");return
+        markets=h["markets"];cols=st.columns(3)
+        for i,q in enumerate(markets):
+            status=q["status"];audited=status=="AUDITED"
+            detail=f"{q['totals']['total']} audited asset decisions · {q['totals']['entries']} virtual entries" if audited else q["reason"]
+            card(cols[i],q["market"]+" decisions",status,GREEN if audited else RED if status=="BLOCKED" else AMBER,detail)
+        card(cols[2],"Strategy execution","DISABLED",RED,"Saved virtual policy only; no order route")
+        stamp=lambda v:history27_display_time(v,True)
+        st.caption(f"Read {stamp(h['started'])} – {stamp(h['finished'])} · separate non-atomic reads · archive heads rechecked · five-minute expiry.")
+        market=st.selectbox("Inspect virtual decisions",list(REPLAY42_ASSETS),key="funnel51_market")
+        q=next(x for x in markets if x["market"]==market)
+        if q["status"]!="AUDITED":
+            if q["status"] in ("BLOCKED","REFRESH REQUIRED"):st.warning(q["reason"]+" No partial decision counts inferred.")
+            else:st.info("No completed audited interval yet. Decision counts and constraints not inferred.")
+            return
+        t=q["totals"];a,b,c,d=st.columns(4)
+        card(a,"Audited asset decisions",str(t["total"]),BLUE,f"{q['count']} saved intervals · {len(REPLAY42_ASSETS[market])} assets each")
+        card(b,"BUY/BUY agreements",str(t["buy"]),PURPLE,"Both original models agree on BUY")
+        card(c,"Virtual entries",str(t["entries"]),GREEN if t["entries"] else GRAY,"Applied fictional entry receipts")
+        card(d,"Virtual exits",str(t["exits"]),BLUE if t["exits"] else GRAY,"Applied fictional full exits")
+        st.caption(f"Anchor {stamp(q['anchor'])} · latest saved endpoint {stamp(q['last'])} · checkpoint captured {stamp(q['latest_capture'])}.")
+        if not t["buy"]:
+            st.info("No original BUY/BUY agreement in the audited saved intervals. No virtual entry was eligible under this fixed policy.")
+        elif not t["entries"]:
+            st.info("BUY/BUY evidence exists but no virtual entry was applied. Inspect the disjoint funnel outcomes and exact saved decisions below.")
+        a,b=st.columns(2)
+        with a:
+            st.markdown("**Entry decision funnel · all audited intervals**")
+            st.plotly_chart(funnel51_chart(t),use_container_width=True,key="funnel51_chart")
+        with b:
+            st.markdown("**Original signal agreements**")
+            analytics_table([{"Original signal pair":"BUY / BUY","Saved decisions":t["buy"]},
+                {"Original signal pair":"SELL / SELL","Saved decisions":t["sell"]},
+                {"Original signal pair":"HOLD / HOLD","Saved decisions":t["hold"]},
+                {"Original signal pair":"Models differ","Saved decisions":t["disagree"]}])
+        st.markdown("**Where BUY/BUY decisions ended**")
+        a,b,c,d=st.columns(4)
+        card(a,"Already held · no add",str(t["held_buy"]),PURPLE,"Existing virtual position")
+        card(b,"Outside top three",str(t["slots"]),AMBER,"Lower original score / symbol rank")
+        card(c,"Selected · cash blocked",str(t["cash_block"]),AMBER if t["cash_block"] else GRAY,
+            f"{q['funding_blocked_targets']} target batches blocked · pre-open cash")
+        card(d,"Applied virtual entries",str(t["entries"]),GREEN if t["entries"] else GRAY,"Disjoint BUY/BUY outcomes reconcile")
+        st.caption(f"SELL/SELL: {t['exits']} full exits · {t['unowned_sell']} with no owned lot. HOLD/HOLD or differing signals: "
+            f"{t['neutral_hold']} retain holdings · {t['neutral_flat']} remain flat.")
+        st.markdown("**Inspect exact original target · saved intervals only**")
+        target=st.selectbox("Original target (LA)",[x["target"] for x in reversed(q["rows"])],
+            format_func=stamp,key="funnel51_target_"+("crypto" if market=="Crypto" else "equity"))
+        row=next(x for x in q["rows"] if x["target"]==target)
+        a,b,c=st.columns(3)
+        card(a,"Pre-open virtual cash",dec_money(row["pre_cash"]),BLUE,"Before any same-target exits or entries")
+        card(b,"Selected entry batch cost",dec_money(row["required"]),GRAY,f"{row['counts']['selected']} selected · $500 all-in each")
+        card(c,"Selected batch funding","NOT APPLICABLE" if row["batch_ready"] is None else "SUFFICIENT" if row["batch_ready"] else "BLOCKED",
+            GRAY if row["batch_ready"] is None else BLUE if row["batch_ready"] else AMBER,
+            "No flat BUY/BUY candidates" if row["batch_ready"] is None else "Historical pre-open cash rule")
+        analytics_table([{"Asset":e["asset"],"Original issue (LA)":stamp(e["issued"]),"V1":e["v1"],"V2":e["v2"],
+            "V1 score":e["score"],"Owned before":"YES" if e["owned"] else "NO","Flat buy rank":e["rank"],
+            "Audited decision":FUNNEL51_DECISIONS[e["decision"]],"Virtual receipt":e["action"]} for e in sorted(row["detail"],key=lambda x:x["asset"])])
+        with st.expander("Decision counts by asset · all audited intervals",expanded=False):
+            analytics_table([{"Asset":x["asset"],"Decisions":x["total"],"BUY/BUY":x["buy"],"SELL/SELL":x["sell"],
+                "HOLD/HOLD":x["hold"],"Different models":x["disagree"],"Already held":x["held_buy"],
+                "Outside top three":x["slots"],"Cash blocked":x["cash_block"],"Virtual entries":x["entries"],
+                "Virtual exits":x["exits"]} for x in q["assets"]])
+        st.caption("One asset decision per completed saved interval; counts are not distinct assets or trading frequency. Top three candidates are ranked by original V1 score then symbol; all selected entries require $500 each from pre-open fictional cash, with no same-target exit funding or adding to existing lots. "
+            "This describes the unchanged retrospective virtual policy and does not imply missed real trades, a validated edge, broker risk acceptance, or current actionable signals. No missing or unsaved intervals inferred.")
+
+
 def show_snapshot(snapshot, credentials=None):
     account = snapshot["account"]
     currency = text(account.get("currency"), "")
@@ -12152,6 +12373,7 @@ def show_snapshot(snapshot, credentials=None):
         show_virtual_checkpoint_health(credentials)
         show_virtual_exposure(credentials)
         show_virtual_trade_journal(credentials)
+        show_virtual_decision_funnel(credentials)
         show_portfolio_analytics(credentials)
         show_order_preview(credentials)
         show_order_status_lookup(credentials)
@@ -12286,6 +12508,7 @@ def main():
         st.session_state.pop(HEALTH47_STATE, None)
         st.session_state.pop(EXPOSURE49_STATE, None)
         st.session_state.pop(TRADE50_STATE, None)
+        st.session_state.pop(FUNNEL51_STATE, None)
         # Refresh consumes a prepared draft; new preview required.
         st.session_state.pop(DRAFT_STATE, None)
         # Never leave an earlier snapshot visible as though it were the latest one.
