@@ -17156,6 +17156,486 @@ def safety82_show_inventory(report):
     st.caption("Historical proof of fixed lot replay only. No real allocation policy, current actual lot, ownership, sizing or sell authorization is established.")
 
 
+# Phase 11 Step 83 — pure synthetic sizing and reservation foundation.
+# No real account, market quote, strategy order, database, scheduler, or authority.
+RESERVE83_VERSION="STEP83_SYNTHETIC_RESERVATION_V1"
+RESERVE83_CONTEXT="STEP83_SYNTHETIC_SIZING_CONTEXT_V1"
+RESERVE83_REGISTRY="STEP83_SYNTHETIC_RESERVATION_REGISTRY_V1"
+RESERVE83_MAX_AGE=5
+RESERVE83_QUOTE_AGE=3
+# Invented policy only: not broker increments, fees, risk policy or market prices.
+RESERVE83_RULES={"BTC/USD":("0.0001","10"),"ETH/USD":("0.01","10"),"DIS":("1","10")}
+RESERVE83_SLEEVE_CAP={"Macro BTC":"400","Swing":"500"}
+RESERVE83_PORTFOLIO_CAP="700"
+RESERVE83_ENTRY_CAP="500"
+RESERVE83_CASH_FACTOR=Decimal("1.01")
+RESERVE83_CENT=Decimal("0.01")
+
+
+class Reserve83Blocked(ValueError):
+    pass
+
+
+def reserve83_need(ok,code):
+    if not ok:raise Reserve83Blocked(code)
+
+
+def reserve83_money(value,positive=False):
+    d=correlation66_quantity(value,positive)
+    reserve83_need(d==d.quantize(RESERVE83_CENT),"INVALID_CASH_PRECISION")
+    return d
+
+
+def reserve83_genesis(context_digest,account):
+    return recovery60_digest(dict(version=RESERVE83_REGISTRY,account=account,context_digest=context_digest))
+
+
+def reserve83_context(ctx,clock):
+    """Independently replay exact invented Step80 evidence; a changed price,
+    capacity, control, ownership or read identity is a different context."""
+    fields={"version","account","read_id","tick","complete","cash","cash_complete","flags_off","controls",
+        "pending","entry_risk","unresolved_assets","ledger","prior","quotes"}
+    reserve83_need(isinstance(ctx,dict) and set(ctx)==fields and ctx["version"]==RESERVE83_CONTEXT
+        and correlation66_token(ctx["account"],"A") and correlation66_token(ctx["read_id"],"Q")
+        and handoff73_tick(ctx["tick"]) and handoff73_tick(clock),"INVALID_CONTEXT")
+    reserve83_need(0<=clock-ctx["tick"]<=RESERVE83_MAX_AGE,"CONTEXT_STALE")
+    reserve83_need(all(type(ctx[k]) is bool for k in ("complete","cash_complete","flags_off","entry_risk"))
+        and ctx["complete"] and ctx["cash_complete"],"CONTEXT_INCOMPLETE")
+    reserve83_need(ctx["flags_off"],"FLAGS_NOT_OFF")
+    controls=ctx["controls"]
+    reserve83_need(isinstance(controls,list) and len(controls)==3 and all(isinstance(c,dict) and set(c)=={"mode","revision","active"}
+        and type(c["active"]) is int and c["active"]>=0 for c in controls)
+        and baseline61_revisions([c["revision"] for c in controls]),"INVALID_CONTROLS")
+    reserve83_need(all(c["mode"]=="STOPPED" and c["active"]==0 for c in controls),"CONTROLS_NOT_CLEAR")
+    reserve83_need(type(ctx["pending"]) is int and ctx["pending"]>=0,"INVALID_PENDING")
+    reserve83_need(ctx["pending"]==0,"PENDING_ORDERS")
+    blocked=ctx["unresolved_assets"]
+    reserve83_need(isinstance(blocked,list) and len(blocked)<=3 and all(isinstance(a,str) and a in RESERVE83_RULES for a in blocked)
+        and len(set(blocked))==len(blocked),"INVALID_UNRESOLVED_SCOPE")
+    cash=reserve83_money(ctx["cash"])
+    ledger=ctx["ledger"]
+    reserve83_need(isinstance(ledger,dict) and ledger.get("account")==ctx["account"] and ledger.get("observed_tick")==ctx["tick"]
+        and ledger.get("read_id")!=ctx["read_id"],"LEDGER_SCOPE_OR_TICK")
+    result=inventory80_review(ledger,ctx["prior"])
+    reserve83_need(result["status"]=="VERIFIED_FIXTURE" and result["authority"]=="DISABLED","LEDGER_WITHHELD")
+    quotes=ctx["quotes"];prices={};fee_modes={}
+    reserve83_need(isinstance(quotes,list) and len(quotes)==len(RESERVE83_RULES),"QUOTE_MANIFEST_MISMATCH")
+    for q in quotes:
+        reserve83_need(isinstance(q,dict) and set(q)=={"asset","source_id","tick","price","exit_fee_mode"}
+            and isinstance(q["asset"],str) and q["asset"] in RESERVE83_RULES and q["asset"] not in prices
+            and correlation66_token(q["source_id"],"S") and handoff73_tick(q["tick"]),"INVALID_QUOTE")
+        reserve83_need(0<=ctx["tick"]-q["tick"] and 0<=clock-q["tick"]<=RESERVE83_QUOTE_AGE,"QUOTE_STALE")
+        prices[q["asset"]]=correlation66_quantity(q["price"],True)
+        fee_modes[q["asset"]]=q["exit_fee_mode"]
+        reserve83_need(q["exit_fee_mode"] in ("CASH_ONLY_FIXTURE","COIN_UNKNOWN","UNKNOWN"),"INVALID_EXIT_FEE_MODE")
+    reserve83_need(len({q["source_id"] for q in quotes})==len(quotes),"QUOTE_ID_REUSED")
+    # Only a fictional strategy capital ceiling, not account-wide portfolio
+    # risk. Opening/unassigned inventory is never used as strategy capacity.
+    scopes={(x["sleeve"],x["asset"]):x for x in result["scopes"]}
+    lots={x["lot"]:x for x in result["lots"]}
+    marked={k:Decimal(0) for k in RESERVE83_SLEEVE_CAP}
+    for x in result["scopes"]:marked[x["sleeve"]]+=Decimal(x["owned"])*prices[x["asset"]]
+    return dict(digest=recovery60_digest(ctx),account=ctx["account"],cash=cash,scopes=scopes,lots=lots,prices=prices,
+        fee_modes=fee_modes,marked=marked,blocked=set(blocked),entry_risk=ctx["entry_risk"])
+
+
+def reserve83_validate_request(req,ctx):
+    required={"version","account","sleeve","asset","side","target_id","review_id","reservation_id","context_digest",
+        "expected_revision","expected_head","amount","allocations","digest"}
+    reserve83_need(isinstance(req,dict) and set(req)==required and req["version"]==RESERVE83_VERSION
+        and correlation66_token(req["account"],"A") and (req["sleeve"],req["asset"]) in INVENTORY80_SCOPES
+        and req["side"] in ("ENTRY","EXIT")
+        and all(correlation66_token(req[k],prefix) for k,prefix in (("target_id","T"),("review_id","R"),("reservation_id","Z")))
+        and all(handoff73_hash(req[k]) for k in ("context_digest","expected_head","digest"))
+        and type(req["expected_revision"]) is int and 0<=req["expected_revision"]<=3
+        and isinstance(req["allocations"],list) and len(req["allocations"])<=60,"INVALID_REQUEST")
+    reserve83_need(req["digest"]==recovery60_digest({k:v for k,v in req.items() if k!="digest"}),"REQUEST_DIGEST_MISMATCH")
+    reserve83_need(req["account"]==ctx["account"],"ACCOUNT_MISMATCH")
+    reserve83_need(req["context_digest"]==ctx["digest"],"CONTEXT_CHANGED")
+    amount=correlation66_quantity(req["amount"],True)
+    return amount
+
+
+def reserve83_size(req,amount,ctx,prior,head):
+    """Pure candidate evaluation after a verified read of the full registry.
+    No proceeds credit, no FIFO, no adoption, no auto-resize to fit a limit."""
+    reserve83_need(req["expected_revision"]==len(prior) and req["expected_head"]==head,"STALE_REGISTRY_HEAD")
+    for old,p in prior:
+        reserve83_need(old["reservation_id"]!=req["reservation_id"],"RESERVATION_ID_CONFLICT")
+        reserve83_need(old["review_id"]!=req["review_id"],"REVIEW_ID_ALREADY_USED")
+        reserve83_need((old["sleeve"],old["asset"],old["target_id"])!=(req["sleeve"],req["asset"],req["target_id"]),
+            "TARGET_ALREADY_USED")
+        reserve83_need(old["asset"]!=req["asset"],"ASSET_ALREADY_RESERVED")
+    asset=req["asset"];sleeve=req["sleeve"];scope=ctx["scopes"][(sleeve,asset)]
+    reserve83_need(asset not in ctx["blocked"],"UNRESOLVED_MARKER")
+    reserve83_need(scope["state"] not in ("UNASSIGNED","MIXED"),"UNASSIGNED_INVENTORY")
+    price=ctx["prices"][asset];inc,minimum=map(Decimal,RESERVE83_RULES[asset])
+    previous_cash=sum((Decimal(p["cash_debit"]) for _,p in prior),Decimal(0))
+    sleeve_cash=sum((Decimal(p["cash_debit"]) for old,p in prior if old["sleeve"]==sleeve),Decimal(0))
+    zero=Decimal(0);debit=zero;links=[]
+    if req["side"]=="ENTRY":
+        reserve83_need(scope["state"]=="FLAT","OWNED_NO_ADD")
+        reserve83_need(ctx["entry_risk"],"ENTRY_RISK_BLOCKED")
+        reserve83_need(not req["allocations"],"ENTRY_LOT_LINKS_NOT_ALLOWED")
+        budget=reserve83_money(req["amount"],True)
+        reserve83_need(budget<=Decimal(RESERVE83_ENTRY_CAP),"PROPOSAL_CAP_EXCEEDED")
+        # Requested inclusive USD budget; round quantity down and cash
+        # requirement up. The invented 1% cushion is not a fee prediction.
+        units=(budget/(price*RESERVE83_CASH_FACTOR*inc)).to_integral_value(rounding=ROUND_FLOOR)*inc
+        reserve83_need(units>0,"BELOW_QUANTITY_INCREMENT")
+        notional=units*price
+        reserve83_need(notional>=minimum,"BELOW_MIN_NOTIONAL")
+        debit=(notional*RESERVE83_CASH_FACTOR).quantize(RESERVE83_CENT,rounding=ROUND_CEILING)
+        reserve83_need(debit<=budget,"BUDGET_ROUNDING_EXCEEDED")
+        reserve83_need(previous_cash+debit<=ctx["cash"],"CASH_CAPACITY_EXCEEDED")
+        reserve83_need(ctx["marked"][sleeve]+sleeve_cash+debit<=Decimal(RESERVE83_SLEEVE_CAP[sleeve]),"SLEEVE_CAPACITY_EXCEEDED")
+        reserve83_need(sum(ctx["marked"].values(),zero)+previous_cash+debit<=Decimal(RESERVE83_PORTFOLIO_CAP),"PORTFOLIO_CAPACITY_EXCEEDED")
+    else:
+        reserve83_need(scope["state"]=="OWNED","NO_OWNED_POSITION")
+        reserve83_need(ctx["fee_modes"][asset]=="CASH_ONLY_FIXTURE","EXIT_FEE_UNCERTAIN")
+        units=amount;notional=units*price
+        reserve83_need(units%inc==zero,"QUANTITY_INCREMENT_MISMATCH")
+        reserve83_need(notional>=minimum,"BELOW_MIN_NOTIONAL")
+        reserve83_need(units<=Decimal(scope["owned"]),"OWNED_QUANTITY_EXCEEDED")
+        reserve83_need(bool(req["allocations"]),"EXPLICIT_LOTS_REQUIRED")
+        seen=set();allocated=zero
+        # Even though a second reservation for the same asset is forbidden,
+        # retain exact per-lot accounting. Never reserve a closed/foreign lot.
+        used={}
+        for old,p in prior:
+            for link in p["lot_links"]:used[link["lot"]]=used.get(link["lot"],zero)+Decimal(link["qty"])
+        for link in req["allocations"]:
+            reserve83_need(isinstance(link,dict) and set(link)=={"lot","qty"} and correlation66_token(link["lot"],"F"),"INVALID_LOT_LINK")
+            lot_id=link["lot"]
+            reserve83_need(lot_id not in seen,"DUPLICATE_LOT_LINK");seen.add(lot_id)
+            lot=ctx["lots"].get(lot_id)
+            reserve83_need(lot is not None and (lot["sleeve"],lot["asset"])==(sleeve,asset),"LOT_NOT_IN_SCOPE")
+            reserve83_need(lot["state"]=="OPEN_FIXTURE","LOT_CLOSED")
+            q=correlation66_quantity(link["qty"],True)
+            reserve83_need(q%inc==zero,"LOT_INCREMENT_MISMATCH")
+            available=Decimal(lot["remaining"])-used.get(lot_id,zero)
+            reserve83_need(q<=available,"LOT_QUANTITY_EXCEEDED")
+            allocated+=q
+            links.append(dict(lot=lot_id,qty=dec_text(q),before=dec_text(available),after=dec_text(available-q)))
+        reserve83_need(allocated==units,"LOT_TOTAL_MISMATCH")
+        # No sale proceeds or capacity release is inferred from a reservation.
+    return dict(qty=dec_text(units),notional=dec_text(notional),cash_debit=dec_text(debit),
+        lot_links=links,prior_cash_reserved=dec_text(previous_cash),cash_reserved=dec_text(previous_cash+debit),
+        cash_unreserved=dec_text(ctx["cash"]-previous_cash-debit),sleeve_marked=dec_text(ctx["marked"][sleeve]),
+        sleeve_cash_reserved=dec_text(sleeve_cash+debit),portfolio_marked=dec_text(sum(ctx["marked"].values(),zero)),
+        authority="DISABLED")
+
+
+def reserve83_review(context,history,proof,request,clock):
+    """Pure compare-and-reserve rehearsal. The independent invented registry
+    proof is not real atomicity or durable storage. No release or dispatch."""
+    def out(code,**kw):
+        return dict(code=code,prior_revision=None,revision=None,head=None,new_reservations=0,proposal=None,
+            actual_authority="DISABLED",new_actual_claims=0,new_actual_reservations=0,new_actual_orders=0)|kw
+    confirmed=None;head=None
+    try:
+        with localcontext() as precision:
+            precision.prec=60
+            ctx=reserve83_context(context,clock)
+            reserve83_need(isinstance(history,list) and len(history)<=3,"INVALID_HISTORY")
+            reserve83_need(isinstance(proof,dict) and set(proof)=={"version","account","context_digest","revision","head","read_id","tick"}
+                and proof["version"]==RESERVE83_REGISTRY and type(proof["revision"]) is int and 0<=proof["revision"]<=3
+                and handoff73_hash(proof["head"]) and handoff73_hash(proof["context_digest"])
+                and correlation66_token(proof["read_id"],"Q") and handoff73_tick(proof["tick"]),"INVALID_REGISTRY_PROOF")
+            reserve83_need(proof["account"]==ctx["account"] and proof["context_digest"]==ctx["digest"],"REGISTRY_CONTEXT_CHANGED")
+            reserve83_need(proof["read_id"] not in (context["read_id"],context["ledger"]["read_id"])
+                and context["tick"]<=proof["tick"]<=clock and clock-proof["tick"]<=RESERVE83_QUOTE_AGE,"REGISTRY_READ_NOT_FRESH")
+            # Independent proof must cover the complete history; never infer
+            # an empty registry from a missing or shortened returned list.
+            reserve83_need(proof["revision"]==len(history),"REGISTRY_PROOF_MISMATCH")
+            prior=[];head=reserve83_genesis(ctx["digest"],ctx["account"])
+            for req in history:
+                try:
+                    amount=reserve83_validate_request(req,ctx)
+                    projection=reserve83_size(req,amount,ctx,prior,head)
+                except (Reserve83Blocked,ValueError,TypeError,KeyError,DecimalException,OverflowError):
+                    raise Reserve83Blocked("INVALID_RESERVATION_HISTORY") from None
+                prior.append((req,projection));head=req["digest"]
+            reserve83_need(proof["head"]==head,"REGISTRY_PROOF_MISMATCH")
+            confirmed=len(prior)
+            amount=reserve83_validate_request(request,ctx)
+            # A historical identity is never fresh authority. Exact replay is
+            # idempotent, with no new unit or cash proposal.
+            for old,_ in prior:
+                if old["reservation_id"]==request["reservation_id"]:
+                    if recovery60_digest(old)==recovery60_digest(request):
+                        return out("ALREADY_RESERVED",prior_revision=confirmed,revision=confirmed,head=head)
+                    raise Reserve83Blocked("RESERVATION_ID_CONFLICT")
+            projection=reserve83_size(request,amount,ctx,prior,head)
+            return out("RESERVED_FIXTURE",prior_revision=confirmed,revision=confirmed+1,head=request["digest"],
+                new_reservations=1,proposal=projection)
+    except Reserve83Blocked as exc:return out(str(exc),prior_revision=confirmed,revision=confirmed,head=head if confirmed is not None else None)
+    except (ValueError,TypeError,KeyError,AttributeError,DecimalException,OverflowError,IndexError):
+        return out("INVALID_EVIDENCE_OR_AMOUNT",prior_revision=confirmed,revision=confirmed,head=head if confirmed is not None else None)
+
+
+def reserve83_fixture_context(ledger,prior=None,*,cash="750"):
+    tick=ledger["observed_tick"]
+    return dict(version=RESERVE83_CONTEXT,account=ledger["account"],read_id="SIM-Q80",tick=tick,complete=True,
+        cash=cash,cash_complete=True,flags_off=True,controls=[dict(mode="STOPPED",revision=n,active=0) for n in (4,7,3)],
+        pending=0,entry_risk=True,unresolved_assets=[],ledger=recovery60_copy(ledger),prior=recovery60_copy(prior),
+        quotes=[dict(asset=a,source_id=f"SIM-S{80+i:02}",tick=tick,price=p,exit_fee_mode="CASH_ONLY_FIXTURE")
+            for i,(a,p) in enumerate((("BTC/USD","20000"),("ETH/USD","200"),("DIS","100")))])
+
+
+def reserve83_fixture_request(ctx,history,asset,side,amount,number=1,*,target=None,review=None,allocations=()):
+    cd=recovery60_digest(ctx);head=history[-1]["digest"] if history else reserve83_genesis(cd,ctx["account"])
+    sleeve=next(s for s,a in INVENTORY80_SCOPES if a==asset)
+    return handoff73_seal(dict(version=RESERVE83_VERSION,account=ctx["account"],sleeve=sleeve,asset=asset,side=side,
+        target_id=target or f"SIM-T{number:02}",review_id=review or f"SIM-R{number:02}",reservation_id=f"SIM-Z{number:02}",
+        context_digest=cd,expected_revision=len(history),expected_head=head,amount=amount,
+        allocations=[dict(lot=lot,qty=qty) for lot,qty in allocations]))
+
+
+def reserve83_fixture_proof(ctx,history):
+    cd=recovery60_digest(ctx)
+    return dict(version=RESERVE83_REGISTRY,account=ctx["account"],context_digest=cd,revision=len(history),
+        head=history[-1]["digest"] if history else reserve83_genesis(cd,ctx["account"]),read_id="SIM-Q81",tick=ctx["tick"]+1)
+
+
+def reserve83_reseal(req,**changes):
+    return handoff73_seal({**{k:recovery60_copy(v) for k,v in req.items() if k!="digest"},**changes})
+
+
+def reserve83_cases():
+    """All expectations are specified separately from the evaluator. Each
+    scenario is an independent alternative; results are not combined."""
+    source={c["name"]:c for c in inventory80_cases()}
+    def context(name,**kw):
+        c=source[name];return reserve83_fixture_context(c["fixture"],c["prior"],**kw)
+    flat=context("All three independently verified empty scopes")
+    partial=context("Explicit partial exit consumes two named lots, no FIFO inference")
+    opening=context("Opening BTC remains entirely unassigned")
+    reentry=context("New distinct entry after flat creates a new lot, not a reopened lot")
+    owned=context("Exact linked coin debit reduces only its originating lot")
+    mixed=context("Manual addition creates mixed inventory; both reviews block")
+    def change(c,fn):
+        c=recovery60_copy(c);fn(c);return c
+    def req(c,h,a,s,amt,n=1,**kw):return reserve83_fixture_request(c,h,a,s,amt,n,**kw)
+    def buy(c,h,a,b,n=1,**kw):return req(c,h,a,"ENTRY",b,n,**kw)
+    def sell(c,h,a,q,links=(),n=1,**kw):return req(c,h,a,"EXIT",q,n,allocations=links,**kw)
+    rows=[]
+    def add(name,c,h,r,code,*,before=None,qty=None,debit=None,total=None,links=None,proof=None,clock=None):
+        p=reserve83_fixture_proof(c,h) if proof is None else proof
+        rows.append(dict(name=name,context=recovery60_copy(c),history=recovery60_copy(h),proof=recovery60_copy(p),
+            request=recovery60_copy(r),clock=c["tick"]+1 if clock is None else clock,
+            expected=dict(code=code,prior_revision=before,revision=before+1 if code=="RESERVED_FIXTURE" else before,
+                new_reservations=1 if code=="RESERVED_FIXTURE" else 0,qty=qty,debit=debit,total=total,links=links,
+                authority="DISABLED")))
+    def yes(name,c,h,r,qty,debit,total,links=()):
+        add(name,c,h,r,"RESERVED_FIXTURE",before=len(h),qty=qty,debit=debit,total=total,links=tuple(links))
+    def no(name,c,h,r,code,*,before=0,**kw):add(name,c,h,r,code,before=before,**kw)
+    eth=buy(flat,[],"ETH/USD","250")
+    dis=buy(flat,[eth],"DIS","250",2,target="SIM-T01")
+    btc=buy(flat,[eth,dis],"BTC/USD","250",3,target="SIM-T01")
+    yes("Flat ETH: budget inclusive of fictional fee cushion, round down",flat,[],eth,"1.23","248.46","248.46")
+    yes("Second distinct scope shares cash; same target label is scoped",flat,[eth],dis,"2","202","450.46")
+    yes("Third distinct scope fits account and sleeve limits",flat,[eth,dis],btc,"0.0123","248.46","698.92")
+    x=sell(partial,[],"ETH/USD","0.5",(("SIM-F01","0.25"),("SIM-F02","0.25")))
+    yes("Explicit exit reserves two named lots without FIFO",partial,[],x,"0.5","0","0",(("SIM-F01","0.25","0.046"),("SIM-F02","0.25","0.444")))
+    y=sell(partial,[x],"DIS","3",(("SIM-F03","3"),),2)
+    yes("Distinct equity exit remains isolated; no proceeds credit",partial,[x],y,"3","0","0",(("SIM-F03","3","0"),))
+    yes("Distinct reentry lot can be reserved; closed identities retained",reentry,[],sell(reentry,[],"ETH/USD","0.4",(("SIM-F06","0.4"),)),
+        "0.4","0","0",(("SIM-F06","0.4","0"),))
+    yes("Exact smallest permitted equity unit",flat,[],buy(flat,[],"DIS","101"),"1","101","101")
+    yes("Exact crypto minimum notional",flat,[],buy(flat,[],"BTC/USD","10.1"),"0.0005","10.1","10.1")
+    c=change(flat,lambda c:c["quotes"][1].update(price="200.01"))
+    yes("Fractional notional cash cushion rounds up to cents",c,[],buy(c,[],"ETH/USD","250"),"1.23","248.48","248.48")
+    c=change(flat,lambda c:c.update(entry_risk=False))
+    no("Entry risk blocks entry",c,[],buy(c,[],"ETH/USD","250"),"ENTRY_RISK_BLOCKED")
+    c=change(partial,lambda c:c.update(entry_risk=False))
+    yes("Entry-specific risk does not block exact fictional exit",c,[],sell(c,[],"ETH/USD","0.5",(("SIM-F01","0.25"),("SIM-F02","0.25"))),
+        "0.5","0","0",(("SIM-F01","0.25","0.046"),("SIM-F02","0.25","0.444")))
+    no("Flat scope cannot exit",flat,[],sell(flat,[],"ETH/USD","0.5"),"NO_OWNED_POSITION")
+    no("Opening BTC cannot be reserved for entry",opening,[],buy(opening,[],"BTC/USD","200"),"UNASSIGNED_INVENTORY")
+    no("Opening BTC cannot be reserved for exit",opening,[],sell(opening,[],"BTC/USD","0.01"),"UNASSIGNED_INVENTORY")
+    no("Mixed inventory blocks both strategy sides",mixed,[],sell(mixed,[],"ETH/USD","0.5"),"UNASSIGNED_INVENTORY")
+    no("Owned inventory does not permit adding",owned,[],buy(owned,[],"ETH/USD","250"),"OWNED_NO_ADD")
+    no("Owned exposure counts against fictional sleeve cap",owned,[],buy(owned,[],"DIS","250"),"SLEEVE_CAPACITY_EXCEEDED")
+    no("Proposal above fixed invented per-entry cap",flat,[],buy(flat,[],"ETH/USD","501"),"PROPOSAL_CAP_EXCEEDED")
+    no("Macro sleeve cannot spend above its own cap",flat,[],buy(flat,[],"BTC/USD","500"),"SLEEVE_CAPACITY_EXCEEDED")
+    c=reserve83_fixture_context(flat["ledger"],cash="300")
+    a=buy(c,[],"ETH/USD","250")
+    no("Second asset would exceed shared available cash",c,[a],buy(c,[a],"DIS","250",2),"CASH_CAPACITY_EXCEEDED",before=1)
+    a=buy(flat,[],"ETH/USD","400")
+    no("Competing Swing entries exceed combined sleeve cap",flat,[a],buy(flat,[a],"DIS","250",2),"SLEEVE_CAPACITY_EXCEEDED",before=1)
+    c=reserve83_fixture_context(flat["ledger"],cash="1000")
+    a=buy(c,[],"ETH/USD","300");b=buy(c,[a],"DIS","200",2)
+    no("Third sleeve fits its cap but exceeds shared portfolio cap",c,[a,b],buy(c,[a,b],"BTC/USD","400",3),"PORTFOLIO_CAPACITY_EXCEEDED",before=2)
+    no("Whole-unit equity example does not round upward",flat,[],buy(flat,[],"DIS","100"),"BELOW_QUANTITY_INCREMENT")
+    no("Crypto increment cannot meet minimum notional",flat,[],buy(flat,[],"BTC/USD","8"),"BELOW_MIN_NOTIONAL")
+    no("Requested amount must be positive",flat,[],buy(flat,[],"ETH/USD","0"),"INVALID_EVIDENCE_OR_AMOUNT")
+    no("Requested amount must be canonical decimal text",flat,[],buy(flat,[],"ETH/USD","250.00"),"INVALID_EVIDENCE_OR_AMOUNT")
+    no("Entry budget cannot have sub-cent precision",flat,[],buy(flat,[],"ETH/USD","250.001"),"INVALID_CASH_PRECISION")
+    no("Buy cannot associate a sell lot allocation",flat,[],buy(flat,[],"ETH/USD","250",allocations=(("SIM-F01","0.1"),)),"ENTRY_LOT_LINKS_NOT_ALLOWED")
+    no("Exit quantity cannot exceed owned amount",partial,[],sell(partial,[],"ETH/USD","1",(("SIM-F01","1"),)),"OWNED_QUANTITY_EXCEEDED")
+    no("Aggregate may fit but a named lot is oversold",partial,[],sell(partial,[],"ETH/USD","0.5",(("SIM-F01","0.3"),("SIM-F02","0.2"))),"LOT_QUANTITY_EXCEEDED")
+    no("No implicit FIFO or unspecified allocation",partial,[],sell(partial,[],"ETH/USD","0.5"),"EXPLICIT_LOTS_REQUIRED")
+    no("Allocation total must equal proposed exit",partial,[],sell(partial,[],"ETH/USD","0.5",(("SIM-F02","0.4"),)),"LOT_TOTAL_MISMATCH")
+    no("Cannot allocate lot in a different asset",partial,[],sell(partial,[],"ETH/USD","0.5",(("SIM-F03","0.5"),)),"LOT_NOT_IN_SCOPE")
+    no("Cannot allocate unknown lot",partial,[],sell(partial,[],"ETH/USD","0.5",(("SIM-F99","0.5"),)),"LOT_NOT_IN_SCOPE")
+    no("Cannot allocate a closed lot from previous cycle",reentry,[],sell(reentry,[],"ETH/USD","0.1",(("SIM-F01","0.1"),)),"LOT_CLOSED")
+    no("Duplicate lot links are rejected",partial,[],sell(partial,[],"ETH/USD","0.5",(("SIM-F02","0.25"),("SIM-F02","0.25"))),"DUPLICATE_LOT_LINK")
+    no("Exit amount must already align to increment",partial,[],sell(partial,[],"ETH/USD","0.505",(("SIM-F02","0.505"),)),"QUANTITY_INCREMENT_MISMATCH")
+    no("Individual allocation cannot use finer increment",partial,[],sell(partial,[],"ETH/USD","0.5",(("SIM-F01","0.255"),("SIM-F02","0.245"))),"LOT_INCREMENT_MISMATCH")
+    no("Exit below minimum notional is withheld",partial,[],sell(partial,[],"ETH/USD","0.01",(("SIM-F01","0.01"),)),"BELOW_MIN_NOTIONAL")
+    c=change(partial,lambda c:c["quotes"][1].update(exit_fee_mode="COIN_UNKNOWN"))
+    no("Unknown exit fee asset cannot reserve units",c,[],sell(c,[],"ETH/USD","0.5",(("SIM-F02","0.5"),)),"EXIT_FEE_UNCERTAIN")
+    no("Exact first reservation retry is idempotent",flat,[eth],eth,"ALREADY_RESERVED",before=1)
+    no("Historical retry after another scope remains idempotent",flat,[eth,dis],eth,"ALREADY_RESERVED",before=2)
+    no("Changed amount under reused reservation identity",flat,[eth],reserve83_reseal(eth,amount="200"),"RESERVATION_ID_CONFLICT",before=1)
+    no("Review identity cannot be reused in another scope",flat,[eth],buy(flat,[eth],"DIS","250",2,review="SIM-R01"),"REVIEW_ID_ALREADY_USED",before=1)
+    no("Original target cannot be reused in the same scope",flat,[eth],buy(flat,[eth],"ETH/USD","100",2,target="SIM-T01"),"TARGET_ALREADY_USED",before=1)
+    no("Different target cannot reserve occupied asset",flat,[eth],buy(flat,[eth],"ETH/USD","100",2),"ASSET_ALREADY_RESERVED",before=1)
+    no("Competing exit cannot reserve even unused units of same asset",partial,[x],sell(partial,[x],"ETH/USD","0.2",(("SIM-F02","0.2"),),2),"ASSET_ALREADY_RESERVED",before=1)
+    no("Competing append at stale revision",flat,[eth],buy(flat,[],"DIS","250",2),"STALE_REGISTRY_HEAD",before=1)
+    no("Competing append with incorrect head digest",flat,[eth],reserve83_reseal(dis,expected_head="f"*64),"STALE_REGISTRY_HEAD",before=1)
+    no("Edited request digest cannot authorize reservation",flat,[],{**eth,"amount":"200"},"REQUEST_DIGEST_MISMATCH")
+    no("Request scoped to other fictional account",flat,[],reserve83_reseal(eth,account="SIM-A02"),"ACCOUNT_MISMATCH")
+    no("Request cannot use wrong sleeve",flat,[],reserve83_reseal(eth,sleeve="Macro BTC"),"INVALID_REQUEST")
+    no("Request cannot use actual-looking identity",flat,[],reserve83_reseal(eth,reservation_id="order-123"),"INVALID_REQUEST")
+    no("Changed quote invalidates original bound request",change(flat,lambda c:c["quotes"][1].update(price="201")),[],eth,"CONTEXT_CHANGED")
+    c=change(flat,lambda c:c.update(cash="749"))
+    no("Changed context cannot reuse prior active registry",c,[eth],buy(c,[eth],"DIS","250",2),"REGISTRY_CONTEXT_CHANGED",
+        before=None,proof=reserve83_fixture_proof(flat,[eth]))
+    no("Proof rejects missing history despite plausible empty state",flat,[],eth,"REGISTRY_PROOF_MISMATCH",before=None,proof=reserve83_fixture_proof(flat,[eth]))
+    no("Proof head must match exact full replay",flat,[eth],dis,"REGISTRY_PROOF_MISMATCH",before=None,proof={**reserve83_fixture_proof(flat,[eth]),"head":"b"*64})
+    bad=reserve83_reseal(eth,amount="1000")
+    no("Invalid recorded prior reservation cannot be trusted",flat,[bad],buy(flat,[bad],"DIS","250",2),"INVALID_RESERVATION_HISTORY",before=None)
+    bad=buy(flat,[eth],"ETH/USD","100",2)
+    no("Replay rejects previously double-reserved asset",flat,[eth,bad],buy(flat,[eth,bad],"DIS","250",3),"INVALID_RESERVATION_HISTORY",before=None)
+    bad=reserve83_reseal(x,allocations=[dict(lot="SIM-F01",qty="0.5")])
+    no("Replay rejects prior named-lot overconsumption",partial,[bad],sell(partial,[bad],"DIS","1",(("SIM-F03","1"),),2),"INVALID_RESERVATION_HISTORY",before=None)
+    no("Registry proof from unrelated account",flat,[],eth,"REGISTRY_CONTEXT_CHANGED",before=None,proof={**reserve83_fixture_proof(flat,[]),"account":"SIM-A02"})
+    no("Registry proof cannot reuse observation identity",flat,[],eth,"REGISTRY_READ_NOT_FRESH",before=None,proof={**reserve83_fixture_proof(flat,[]),"read_id":flat["read_id"]})
+    no("Registry proof cannot come from future tick",flat,[],eth,"REGISTRY_READ_NOT_FRESH",before=None,proof={**reserve83_fixture_proof(flat,[]),"tick":flat["tick"]+2})
+    no("Registry proof must not be missing",flat,[],eth,"INVALID_REGISTRY_PROOF",before=None,proof={})
+    no("Context observation expires",flat,[],eth,"CONTEXT_STALE",before=None,clock=flat["tick"]+6)
+    no("Quote expires before context",flat,[],eth,"QUOTE_STALE",before=None,clock=flat["tick"]+4)
+    for name,fn,code in [
+        ("Partial cash evidence blocks sizing",lambda c:c.update(cash_complete=False),"CONTEXT_INCOMPLETE"),
+        ("Incomplete observation blocks sizing",lambda c:c.update(complete=False),"CONTEXT_INCOMPLETE"),
+        ("Execution flag not explicitly off",lambda c:c.update(flags_off=False),"FLAGS_NOT_OFF"),
+        ("Active control prevents rehearsal",lambda c:c["controls"][0].update(active=1),"CONTROLS_NOT_CLEAR"),
+        ("Open mode prevents rehearsal",lambda c:c["controls"][1].update(mode="ARMED"),"CONTROLS_NOT_CLEAR"),
+        ("Boolean revision is not an integer revision",lambda c:c["controls"][0].update(revision=True),"INVALID_CONTROLS"),
+        ("Pending orders prevent rehearsal",lambda c:c.update(pending=1),"PENDING_ORDERS"),
+        ("Unknown pending count is not zero",lambda c:c.update(pending=None),"INVALID_PENDING"),
+        ("Missing quote in another scope blocks all sizing",lambda c:c["quotes"].pop(),"QUOTE_MANIFEST_MISMATCH"),
+        ("Duplicate quote cannot replace scope",lambda c:c["quotes"].__setitem__(2,recovery60_copy(c["quotes"][1])),"INVALID_QUOTE"),
+        ("Reused quote identity across assets",lambda c:c["quotes"][2].update(source_id=c["quotes"][1]["source_id"]),"QUOTE_ID_REUSED"),
+        ("Price cannot be zero",lambda c:c["quotes"][1].update(price="0"),"INVALID_EVIDENCE_OR_AMOUNT"),
+        ("Quote cannot come from future observation",lambda c:c["quotes"][1].update(tick=c["tick"]+1),"QUOTE_STALE"),
+        ("Cash cannot be negative",lambda c:c.update(cash="-1"),"INVALID_EVIDENCE_OR_AMOUNT"),
+        ("Ledger must match account",lambda c:c["ledger"].update(account="SIM-A02"),"LEDGER_SCOPE_OR_TICK"),
+        ("Ledger must match observation tick",lambda c:c["ledger"].update(observed_tick=c["tick"]-1),"LEDGER_SCOPE_OR_TICK"),
+        ("Unavailable ledger scope blocks all sizing",lambda c:c["ledger"]["scopes"].pop(),"LEDGER_WITHHELD"),
+        ("Duplicate unresolved scope is invalid",lambda c:c.update(unresolved_assets=["ETH/USD","ETH/USD"]),"INVALID_UNRESOLVED_SCOPE"),
+    ]:
+        c=change(flat,fn);no(name,c,[],buy(c,[],"ETH/USD","250"),code,before=None)
+    c=change(flat,lambda c:c.update(unresolved_assets=["ETH/USD"]))
+    no("Unresolved marker blocks matching scope",c,[],buy(c,[],"ETH/USD","250"),"UNRESOLVED_MARKER")
+    yes("Unrelated marker does not reserve distinct asset",c,[],buy(c,[],"DIS","250"),"2","202","202")
+    c=change(partial,lambda c:c.update(unresolved_assets=["ETH/USD"]))
+    no("Unresolved marker blocks exit even with verified owned lots",c,[],sell(c,[],"ETH/USD","0.5",(("SIM-F02","0.5"),)),"UNRESOLVED_MARKER")
+    for label in ("Later unallocated coin fee withholds previous verified lots","Later exact coin debit leaves account matched but named lot overconsumed",
+        "History disappears despite same flat endpoint"):
+        c=context(label);no(label+"; no new reservation",c,[],sell(c,[],"ETH/USD","0.5"),"LEDGER_WITHHELD",before=None)
+    # A reserved exit never increases available cash or frees marked exposure.
+    c=reserve83_fixture_context(owned["ledger"],cash="50")
+    a=sell(c,[],"ETH/USD","1",(("SIM-F01","1"),))
+    no("Reserved sell proceeds cannot fund a new entry",c,[a],buy(c,[a],"DIS","250",2),"CASH_CAPACITY_EXCEEDED",before=1)
+    return rows
+
+
+def reserve83_result(r):
+    p=r["proposal"]
+    return dict(code=r["code"],prior_revision=r["prior_revision"],revision=r["revision"],new_reservations=r["new_reservations"],
+        qty=p["qty"] if p else None,debit=p["cash_debit"] if p else None,total=p["cash_reserved"] if p else None,
+        links=tuple((x["lot"],x["qty"],x["after"]) for x in p["lot_links"]) if p else None,authority=r["actual_authority"])
+
+
+def reserve83_run():
+    rows=[]
+    for c in reserve83_cases():
+        r=reserve83_review(c["context"],c["history"],c["proof"],c["request"],c["clock"])
+        rows.append({**c,"actual":r,"passed":reserve83_result(r)==c["expected"]
+            and r["new_actual_claims"]==r["new_actual_reservations"]==r["new_actual_orders"]==0})
+    return rows
+
+
+def show_synthetic_reservation83():
+    with st.expander("Step 83 · Synthetic inventory reservation and order-sizing foundation (SYNTHETIC ONLY · NO ORDERS)",expanded=True):
+        st.caption("Independent invented Step 80 lots, cash observations, prices, proposed budget or explicit sell quantity, and a fictional registry read. "
+            "No actual account, market quote, authorization, persisted reservation, quantity or order.")
+        try:rows=reserve83_run()
+        except (ValueError,TypeError,KeyError,AttributeError,DecimalException,OverflowError):
+            st.error("Synthetic reservation suite unavailable. Actual strategy execution remains disabled.");return
+        n=len(rows);passed=sum(x["passed"] for x in rows);accepted=sum(x["actual"]["code"]=="RESERVED_FIXTURE" for x in rows)
+        a,b,c,d=st.columns(4)
+        card(a,"Sizing / reservation checks",f"{passed} / {n}",GREEN if passed==n else RED,"Independent expected outcomes")
+        card(b,"New fictional reservations",str(accepted),BLUE,"Independent alternatives only")
+        card(c,"No new reservation",str(n-accepted),GRAY,"Blocked or exact idempotent retry")
+        card(d,"Actual strategy execution","DISABLED",RED,"No actual sizing, claim, reservation or order")
+        if passed==n:st.success("All fictional sizing, lot allocation, capacity, duplicate and registry proof scenarios match expectations.")
+        else:st.error("At least one synthetic reservation outcome differs from its independent expectation.")
+        analytics_table([{"Scenario":x["name"],"Result":x["actual"]["code"],"Registry read revision":x["actual"]["prior_revision"],
+            "Result revision":x["actual"]["revision"],"New fictional reservations":x["actual"]["new_reservations"],
+            "Fictional qty":x["actual"]["proposal"]["qty"] if x["actual"]["proposal"] else None,
+            "Reserved cash total (fixture)":x["actual"]["proposal"]["cash_reserved"] if x["actual"]["proposal"] else None,
+            "Test":"PASS" if x["passed"] else "FAIL"} for x in rows])
+        name=st.selectbox("Inspect synthetic sizing and reservation evidence",[x["name"] for x in rows],key="reserve83_case")
+        x=next((x for x in rows if x["name"]==name),rows[0]);req=x["request"];obs=x["context"];r=x["actual"];p=r["proposal"]
+        st.markdown("**Original bound fictional request · not an executable order**")
+        analytics_table([{"Account":req.get("account"),"Sleeve":req.get("sleeve"),"Asset":req.get("asset"),"Action":req.get("side"),
+            "Target":req.get("target_id"),"Review":req.get("review_id"),"Reservation ID":req.get("reservation_id"),
+            "Requested fixture budget / units":req.get("amount"),"Expected revision":req.get("expected_revision"),
+            "Expected head":req.get("expected_head"),"Context digest":req.get("context_digest")}])
+        proof=x["proof"]
+        analytics_table([{"Observation":obs.get("read_id"),"Invented tick":obs.get("tick"),"Review tick":x["clock"],
+            "Fixture cash":obs.get("cash"),"Cash complete":obs.get("cash_complete"),"Flags OFF":obs.get("flags_off"),
+            "Pending":obs.get("pending"),"Independent registry read":proof.get("read_id"),"Proof revision":proof.get("revision"),
+            "Proof head":proof.get("head")}])
+        st.caption("Invented policy only: $500 inclusive entry-budget cap, $400 Macro / $500 Swing capacity, $700 combined strategy capital ceiling; "
+            "1% fictional entry cash cushion rounded up to cents. Existing fictional strategy-owned marked exposure counts toward the caps. "
+            "Unassigned inventory is not strategy-owned; no actual risk policy is inferred.")
+        st.markdown("**Invented quote and sizing rules · not broker specifications**")
+        analytics_table([{"Asset":q.get("asset"),"Quote ID":q.get("source_id"),"Tick":q.get("tick"),"Fixture price":q.get("price"),
+            "Fixture increment":RESERVE83_RULES.get(q.get("asset"),(None,None))[0],
+            "Fixture minimum notional":RESERVE83_RULES.get(q.get("asset"),(None,None))[1],"Fixture exit fee mode":q.get("exit_fee_mode")}
+            for q in obs["quotes"]])
+        if x["history"]:
+            st.markdown("**Supplied fictional registry evidence · independently replayed before acceptance**")
+            analytics_table([{"Revision":i,"Reservation ID":h.get("reservation_id"),"Review ID":h.get("review_id"),"Asset":h.get("asset"),
+                "Action":h.get("side"),"Target":h.get("target_id"),"Requested fixture budget / units":h.get("amount"),"Digest":h.get("digest")}
+                for i,h in enumerate(x["history"],1)])
+        if req.get("allocations"):
+            st.markdown("**Requested lot links · not accepted quantities**")
+            analytics_table([{"Acquisition lot":l.get("lot"),"Requested fixture units":l.get("qty")} for l in req["allocations"]])
+        st.markdown("**Independent result · fictional reservation only**")
+        analytics_table([{"Result":r["code"],"Prior revision":r["prior_revision"],"Result revision":r["revision"],
+            "New fictional reserves":r["new_reservations"],"Exact result head":r["head"],"Actual authority":r["actual_authority"]}])
+        if p is not None:
+            analytics_table([{"Proposed fictional qty":p["qty"],"Fixture notional":p["notional"],"New cash debit (fixture)":p["cash_debit"],
+                "Cash already reserved":p["prior_cash_reserved"],"Total reserved cash":p["cash_reserved"],"Unreserved fixture cash":p["cash_unreserved"],
+                "Sleeve marked exposure":p["sleeve_marked"],"Sleeve cash reserved":p["sleeve_cash_reserved"],
+                "Total marked strategy exposure":p["portfolio_marked"],"Actual authority":"DISABLED"}])
+            if p["lot_links"]:
+                analytics_table([{"Named acquisition lot":l["lot"],"Before (fictional)":l["before"],"Reserved units (fictional)":l["qty"],
+                    "Unreserved units (fictional)":l["after"]} for l in p["lot_links"]])
+            st.info("Exact fictional reservation accepted in this independent scenario. No real units or dollars reserved; no exit proceeds credited.")
+        else:
+            st.warning("No new fictional reservation or accepted sizing projection. Existing identities are never released or overwritten by a failed append or exact retry.")
+        st.caption("One unresolved reservation per asset; account-wide reservation/review IDs and scoped target IDs are unique. "
+            "The invented independent registry proof and replay are not real transaction isolation, durable persistence or current broker evidence. "
+            "Only the fixture cash-only exit fee mode is modeled; no future real fee, fill, price, proceeds, release, order or scheduler is implemented.")
+
+
 # Phase 11 Step 41 — deterministic, synthetic-only position lifecycle.
 LIFE41_STATE="_alpaca_lifecycle_rehearsal"
 LIFE41_VERSION="STEP41_SYNTHETIC_LIFECYCLE_V1"
@@ -19808,6 +20288,7 @@ def show_snapshot(snapshot, credentials=None):
         show_synthetic_inventory80()
         show_durable_inventory81(credentials)
         show_inventory_safety82(credentials)
+        show_synthetic_reservation83()
         show_strategy_scanner(credentials)
         show_strategy_backtest(credentials)
         show_adaptive_research(credentials)
