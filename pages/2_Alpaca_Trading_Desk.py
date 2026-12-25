@@ -332,6 +332,7 @@ def clear_desk():
     st.session_state.pop(RESLIFE86_STATE, None)
     st.session_state.pop(SAFETY87_STATE, None)
     st.session_state.pop(DISPATCH89_STATE, None)
+    st.session_state.pop(SUBMIT91_STATE, None)
     st.session_state.pop(COMPAT67_STATE, None)
     st.session_state.pop(LIFE41_STATE, None)
     st.session_state.pop(REPLAY42_STATE, None)
@@ -20480,6 +20481,355 @@ def show_synthetic_submission90():
             "No actual broker call, client order ID, order payload, durable row, claim, quantity, fee reconciliation, release or scheduler route.")
 
 
+# Phase 11 Step 91 — bounded durable fictional submission recovery.
+# Permanent historical proof only; never a broker route, retry, or release.
+SUBMIT91_STATE="_alpaca_submit91"
+SUBMIT91_VERSION="STEP91_DURABLE_SYNTHETIC_SUBMISSION_RECOVERY_V1"
+SUBMIT91_CHECK_COUNT=94
+SUBMIT91_EVENT_COUNT=32
+SUBMIT91_READ_COUNT=25
+SUBMIT91_LABELS={
+    "SIM-P01":"Accepted; OPEN to PARTIAL requires fresh exact pair",
+    "SIM-P02":"Timeout; terminal label later withheld by empty lookup",
+    "SIM-P03":"Named-lot exit; canceled label retains original hold",
+    "SIM-P04":"Equity exit; independently correlated rejection label",
+    "SIM-P05":"Accepted acknowledgement without independent source",
+    "SIM-P06":"Missing response; conflicting provider identity stays quarantined",
+    "SIM-P07":"Timeout and empty lookup remain uncertain",
+    "SIM-P08":"Asserted no-send; later exact label is review only",
+}
+
+class Submit91Blocked(ValueError):
+    pass
+
+
+def submit91_parent_manifest(f=None,canonical=None):
+    canonical=dispatch88_canonical() if canonical is None else canonical
+    f=dispatch89_fixture(canonical) if f is None else f
+    events=[];reads=[]
+    for h,s in f["histories"].items():
+        parent,_=dispatch88_basis(canonical,h)
+        for i,e in enumerate(s["events"],1):
+            r,_=dispatch88_reservation(parent,e["reservation_id"])
+            events.append(dict(history_id=h,revision=i,marker_id=e["marker_id"],marker_digest=e["digest"],parent_digest=parent["digest"],
+                reservation_id=r["reservation_id"],reservation_digest=r["digest"],review_id=r["review_id"],target_id=r["target_id"],
+                sleeve=r["sleeve"],asset=r["asset"],side=r["side"],initial_read_id=e["initial"]["read_id"],boundary_read_id=e["boundary"]["read_id"],event=e))
+            for role,key in (("INITIAL","initial"),("BOUNDARY","boundary")):
+                reads.append(dict(history_id=h,revision=i,marker_id=e["marker_id"],role=role,read_id=e[key]["read_id"]))
+    return dict(parent_digest=f["parent_digest"],checks=dispatch89_expected_checks(f),heads=dispatch89_heads(f,canonical),events=events,reads=reads)
+
+
+def submit91_parent_readback(saved):
+    if not isinstance(saved,dict) or saved.get("version")!=DISPATCH89_VERSION:raise Submit91Blocked("Step 89 receipt unavailable")
+    manifest=dict(parent_digest=saved["parent_digest"],checks=saved["checks"],heads=saved["heads"],
+        events=[{k:v for k,v in x.items() if k not in ("captured_at","readback")} for x in saved["events"]],
+        reads=[{k:v for k,v in x.items() if k!="captured_at"} for x in saved["reads"]])
+    if recovery60_digest(manifest)!=recovery60_digest(submit91_parent_manifest()):
+        raise Submit91Blocked("Step 89 exact immutable manifest mismatch")
+    return recovery60_digest(manifest)
+
+
+def submit91_fixture(canonical=None):
+    canonical=dispatch88_canonical() if canonical is None else canonical
+    f89=dispatch89_fixture(canonical);parents=submit90_parents(canonical);parent=submit91_parent_manifest(f89,canonical)
+    plan=[];histories={};bases={}
+    def step(label,h,op,e,expected,allow=False,projection=None):
+        plan.append(dict(check_id=f"C{len(plan)+1:03}",label=label,history=h,op=op,event=e,expected=expected,allow=allow,projection=projection))
+    for h,label in SUBMIT91_LABELS.items():
+        p,m,r,pr,reads=submit90_basis(canonical,parents,h);s=submit90_empty(canonical,parents,h)
+        start=submit90_start(canonical,parents,s)
+        bases[h]=dict(parent_history=p["parent_history"],parent_revision=p["parent_registry"]["revision"],marker_id=m["marker_id"],marker_digest=m["digest"],
+            reservation_id=r["reservation_id"],reservation_digest=r["digest"],parent_digest=p["digest"],genesis=s["head"],
+            marker_tick=m["commit_tick"],start=start,parent_reads=sorted(reads),account=r["account"])
+        projections=[]
+        def append(e,phase,reason,provider=None,status=None):
+            nonlocal s
+            code,n=submit90_append(canonical,parents,s,e,e["tick"])
+            if code!="RECORDED":raise Submit91Blocked("Step 90 append differs: "+code)
+            state,_=submit90_rebuild(canonical,parents,n);prj=submit90_projection(state,e["tick"])
+            if (prj["phase"],prj["reason"],prj["provider"],prj["status"])!=(phase,reason,provider,status):
+                raise Submit91Blocked("Step 90 independent projection differs")
+            step(f"{h}: record {e['kind'].lower()} {e['event_id']}",h,"TRY",e,"RECORDED",True,prj)
+            s=n;projections.append(prj)
+            probe(e,"CONFIRMED_HEAD")
+        def probe(e,expected):
+            read=submit90_readback(canonical,parents,s,submit90_proof(s,"SIM-Q99",s["events"][-1]["tick"]),e,s["events"][-1]["tick"])
+            if read["readback"]!=expected:raise Submit91Blocked("Step 90 independent probe differs")
+            step(f"{h}: exact {e['event_id']} {'current' if expected=='CONFIRMED_HEAD' else 'historical'} receipt",h,"PROBE",e,expected)
+        def deny(label,e,expected,allow=False):
+            code,_=submit90_append(canonical,parents,s,e,e["tick"])
+            if code!=("RECORDED" if expected=="FIXTURE_NOT_ALLOWED" else expected):
+                raise Submit91Blocked("Step 90 negative fixture differs: "+label+" "+code)
+            step(label,h,"TRY",e,expected,allow)
+        def response(outcome,hint=None):
+            e=submit90_reply(s,start,outcome,hint)
+            append(e,"ACK_REVIEW_PENDING" if outcome in ("ACK_ACCEPTED","ACK_REJECTED") else "SUBMISSION_UNCERTAIN","NO_SOURCE_OBSERVATION")
+        def obs(rows,phase,reason,provider=None,status=None,**kw):
+            e=submit90_observation(s,start,rows,**kw);append(e,phase,reason,provider,status);return e
+        def pair(status,revision=1):
+            row=submit90_provider_row(start,status,revision=revision)
+            first=obs([row],"EXACT_OBSERVATION_ONLY","EXACT_PROVIDER_LABEL")
+            last=obs([row],"TERMINAL_LABEL_REVIEW_ONLY" if status in SUBMIT90_TERMINAL else "NONTERMINAL_LABEL_REVIEW_ONLY",
+                "TWO_EXACT_INDEPENDENT_READS","SIM-B01",status)
+            return first,last
+        append(start,"ATTEMPT_MARKED_UNKNOWN","NO_SOURCE_OBSERVATION")
+        if h=="SIM-P01":
+            deny("Exact attempt retry is idempotent",start,"ALREADY_RECORDED")
+            deny("Same attempt identity with changed correlation",submit90_reseal(start,payload={**start["payload"],"correlation_id":"SIM-C02"}),"EVENT_ID_CONFLICT")
+            deny("Database rejects second consumption of original attempt",submit90_start(canonical,parents,s,correlation="SIM-C02",tick=start["tick"]+1),"ATTEMPT_ALREADY_CONSUMED",True)
+            ack=submit90_reply(s,start,"ACK_ACCEPTED","SIM-B01")
+            deny("Stale competing recovery revision",submit90_reseal(ack,expected_revision=0),"STALE_RECOVERY_HEAD")
+            deny("Wrong compare-and-append recovery digest",submit90_reseal(ack,expected_head="f"*64),"STALE_RECOVERY_HEAD")
+            deny("Unrelated original marker prefix",submit90_reseal(ack,parent_digest="f"*64),"PARENT_MANIFEST_MISMATCH")
+            deny("Changed original attempt identity",submit90_reseal(ack,payload={**ack["payload"],"start_digest":"f"*64}),"ATTEMPT_IDENTITY_MISMATCH")
+            deny("Valid non-suite response is not allowed",submit90_reply(s,start,"CONNECTION_UNCERTAIN"),"FIXTURE_NOT_ALLOWED")
+            response("ACK_ACCEPTED","SIM-B01")
+            row=submit90_provider_row(start)
+            first=obs([row],"EXACT_OBSERVATION_ONLY","EXACT_PROVIDER_LABEL")
+            deny("Database rejects recycled independent source read",submit90_observation(s,start,[row],read_id=first["payload"]["read_id"]),"READ_NOT_INDEPENDENT",True)
+            deny("Parent pre-dispatch read may not be reused",submit90_observation(s,start,[row],read_id=m["initial"]["read_id"]),"READ_NOT_INDEPENDENT")
+            deny("Wrong observation account",submit90_observation(s,start,[row],account="SIM-A02"),"OBSERVATION_SCOPE_MISMATCH")
+            deny("Old observation tick cannot establish new evidence",submit90_observation(s,start,[row],read_tick=first["tick"]),"OBSERVATION_NOT_FRESH")
+            last=obs([row],"NONTERMINAL_LABEL_REVIEW_ONLY","TWO_EXACT_INDEPENDENT_READS","SIM-B01","OPEN")
+            deny("Exact lookup delivery replay records nothing",last,"ALREADY_RECORDED")
+            pair("PARTIAL",2);probe(first,"CONFIRMED_HISTORICAL")
+        elif h=="SIM-P02":
+            response("TIMEOUT");pair("FILLED");obs([],"SUBMISSION_UNCERTAIN","NO_MATCH_UNCERTAIN",lookup="NOT_FOUND")
+        elif h=="SIM-P03":
+            response("TIMEOUT");pair("CANCELED")
+        elif h=="SIM-P04":
+            response("ACK_REJECTED","SIM-B01");pair("REJECTED")
+        elif h=="SIM-P05":
+            response("ACK_ACCEPTED","SIM-B01")
+        elif h=="SIM-P06":
+            row=submit90_provider_row(start)
+            obs([row],"EXACT_OBSERVATION_ONLY","EXACT_PROVIDER_LABEL")
+            obs([row,{**row,"provider_id":"SIM-B02"}],"CONFLICT_QUARANTINED","MULTIPLE_PROVIDER_IDENTITIES")
+            obs([row],"CONFLICT_QUARANTINED","STICKY_CONFLICT")
+        elif h=="SIM-P07":
+            response("TIMEOUT");obs([],"SUBMISSION_UNCERTAIN","NO_MATCH_UNCERTAIN",lookup="NOT_FOUND")
+        elif h=="SIM-P08":
+            response("NOT_SENT_ASSERTED");pair("OPEN")
+        probe(start,"CONFIRMED_HISTORICAL")
+        deny(f"{h}: historical attempt retry adds no event",start,"ALREADY_RECORDED")
+        histories[h]=dict(events=s["events"],projections=projections,label=label)
+    return dict(parent_manifest=parent,parent_digest=recovery60_digest(parent),bases=bases,histories=histories,plan=plan)
+
+
+def submit91_expected_checks(f):
+    return [dict(check_id=x["check_id"],result=x["expected"]) for x in f["plan"]]
+
+
+def submit91_head(h,base,events,projection):
+    return dict(history_id=h,parent_history=base["parent_history"],parent_revision=base["parent_revision"],marker_id=base["marker_id"],
+        reservation_id=base["reservation_id"],revision=len(events),digest=events[-1]["digest"],fixture_tick=events[-1]["tick"],
+        read_count=sum(e["kind"] in ("ATTEMPT","OBSERVATION") for e in events),projection=projection)
+
+
+def submit91_fields(h,base,i,e,projection):
+    return dict(history_id=h,revision=i,parent_history=base["parent_history"],parent_revision=base["parent_revision"],marker_id=base["marker_id"],
+        marker_digest=base["marker_digest"],reservation_id=base["reservation_id"],reservation_digest=base["reservation_digest"],
+        parent_digest=base["parent_digest"],event_id=e["event_id"],event_digest=e["digest"],kind=e["kind"],event=e,projection=projection)
+
+
+def submit91_read_fields(h,i,e):
+    if e["kind"]=="RESPONSE":return None
+    return dict(history_id=h,revision=i,event_id=e["event_id"],role="MARKER" if e["kind"]=="ATTEMPT" else "LOOKUP",
+        read_id=e["payload"]["marker_proof"]["read_id"] if e["kind"]=="ATTEMPT" else e["payload"]["read_id"])
+
+
+def submit91_validate(raw,ref):
+    if (not isinstance(ref,str) or not JOURNAL_REF.fullmatch(ref) or not isinstance(raw,dict)
+        or set(raw)!={"account_ref","server_now","receipt","events","reads"} or raw["account_ref"]!=ref):
+        raise Submit91Blocked("Invalid account scope")
+    now=utc_stamp(raw["server_now"]);receipt=raw["receipt"];rows=raw["events"];reads=raw["reads"]
+    if now is None or not isinstance(rows,list) or len(rows)>SUBMIT91_EVENT_COUNT or not isinstance(reads,list) or len(reads)>SUBMIT91_READ_COUNT:
+        raise Submit91Blocked("Invalid durable recovery bound")
+    if receipt is None:
+        if rows or reads:raise Submit91Blocked("Incomplete durable recovery receipt")
+        return None
+    canonical=dispatch88_canonical();parents=submit90_parents(canonical);f=submit91_fixture(canonical)
+    checks=submit91_expected_checks(f)
+    if (not isinstance(receipt,dict) or set(receipt)!={"version","dispatch_recorded_at","parent_digest","recorded_at","checks","heads"}
+        or receipt["version"]!=SUBMIT91_VERSION or receipt["checks"]!=checks or len(checks)!=SUBMIT91_CHECK_COUNT
+        or receipt["parent_digest"]!=f["parent_digest"] or len(rows)!=SUBMIT91_EVENT_COUNT or len(reads)!=SUBMIT91_READ_COUNT):
+        raise Submit91Blocked("Durable recovery receipt differs from fixed suite")
+    parent_at=utc_stamp(receipt["dispatch_recorded_at"]);at=utc_stamp(receipt["recorded_at"])
+    if parent_at is None or at is None or not parent_at<=at<=now:raise Submit91Blocked("Invalid recording chronology")
+    saved=[];saved_reads=[];heads=[];offset=0;read_offset=0;previous=parent_at
+    for h,spec in f["histories"].items():
+        base=f["bases"][h];state=submit90_empty(canonical,parents,h);history=[]
+        for i,event in enumerate(spec["events"],1):
+            row=rows[offset];offset+=1
+            expected=submit91_fields(h,base,i,event,spec["projections"][i-1])
+            if (not isinstance(row,dict) or set(row)!=set(expected)|{"captured_at"}
+                or recovery60_digest({k:row[k] for k in expected})!=recovery60_digest(expected)):
+                raise Submit91Blocked("Stored fictional recovery event differs")
+            captured=utc_stamp(row["captured_at"])
+            if captured is None or not previous<=captured<=at:raise Submit91Blocked("Invalid recording chronology")
+            previous=captured;history.append(row["event"])
+            state={**state,"revision":i,"head":row["event_digest"],"events":list(history)}
+            rebuilt,_=submit90_rebuild(canonical,parents,state)
+            result=submit90_projection(rebuilt,event["tick"])
+            if recovery60_digest(result)!=recovery60_digest(row["projection"]):raise Submit91Blocked("Independent Step 90 projection differs")
+            rd=submit91_read_fields(h,i,event)
+            if rd is not None:
+                q=reads[read_offset];read_offset+=1
+                if not isinstance(q,dict) or set(q)!=set(rd)|{"captured_at"} or recovery60_digest({k:q[k] for k in rd})!=recovery60_digest(rd) or utc_stamp(q["captured_at"])!=captured:
+                    raise Submit91Blocked("Independent read identity registry mismatch")
+                saved_reads.append({**q,"captured_at":captured})
+            saved.append({**row,"captured_at":captured,"readback":"CONFIRMED_HEAD" if i==len(spec["events"]) else "CONFIRMED_HISTORICAL"})
+        heads.append(submit91_head(h,base,history,result))
+    if offset!=len(rows) or read_offset!=len(reads) or recovery60_digest(heads)!=recovery60_digest(receipt["heads"]):
+        raise Submit91Blocked("Durable recovery head readback mismatch")
+    return dict(version=SUBMIT91_VERSION,dispatch_recorded_at=parent_at,parent_digest=f["parent_digest"],recorded_at=at,
+        checks=checks,heads=heads,events=saved,reads=saved_reads)
+
+
+class StrategySubmit91DB:
+    def __init__(self):
+        from strategy_shadow_core import Ledger
+        cfg=Ledger(journal_secret("SUPABASE_URL"),journal_secret("STRATEGY_SHADOW_SUPABASE_KEY") or journal_secret("SUPABASE_KEY"))
+        self.base=cfg.base+"rpc/";self.headers=cfg.headers
+    def _rpc(self,name,body):
+        if name not in ("strategy_submit91_read","strategy_submit91_rehearse"):raise ValueError("Unknown synthetic rehearsal RPC")
+        try:
+            url=self.base+name;req=Request(url,headers=self.headers,method="POST",data=json.dumps(body,allow_nan=False,separators=(",",":")).encode())
+            with build_opener(NoRedirect()).open(req,timeout=20) as response:
+                if response.geturl()!=url:raise ValueError("Unexpected synthetic RPC URL")
+                raw=response.read(MAX_RESPONSE_BYTES+1)
+            if len(raw)>MAX_RESPONSE_BYTES:raise ValueError("Oversized synthetic recovery response")
+            value=json.loads(raw)
+            if not isinstance(value,dict):raise ValueError("Invalid synthetic recovery response")
+            return value
+        except Exception:raise RuntimeError("Synthetic recovery outcome unavailable or unconfirmed. Reload; no order sent.") from None
+    def read(self,ref):
+        if not isinstance(ref,str) or not JOURNAL_REF.fullmatch(ref):raise Submit91Blocked("Invalid account scope")
+        return submit91_validate(self._rpc("strategy_submit91_read",dict(p_account_ref=ref)),ref)
+    def rehearse(self,ref,dispatch,revisions,finished):
+        now=datetime.now(timezone.utc)
+        if (not isinstance(ref,str) or not JOURNAL_REF.fullmatch(ref) or not baseline61_revisions(revisions)
+            or any(not isinstance(t,datetime) or t.tzinfo is None for t in (dispatch,finished))
+            or not dispatch<=finished<=now or now-finished>=timedelta(seconds=120)):
+            raise Submit91Blocked("Synthetic recovery review expired or invalid")
+        c,g,s=revisions
+        r=self._rpc("strategy_submit91_rehearse",dict(p_account_ref=ref,p_dispatch_recorded_at=dispatch.isoformat(),
+            p_control_revision=c,p_gateway_revision=g,p_supervised_revision=s,p_read_finished=finished.isoformat()))
+        if set(r)!={"code"} or r["code"] not in ("RECORDED","ALREADY_RECORDED","BLOCKED_CONTROLS","DISPATCH_REQUIRED","EXPIRED","INCONSISTENT"):
+            raise RuntimeError("Synthetic recovery response unconfirmed")
+        return r["code"]
+
+
+def submit91_load(credentials,db=None):
+    if not journal_access(credentials):raise Submit91Blocked("Unlock the desk first")
+    h=dispatch89_load(credentials);db=db if db is not None else StrategySubmit91DB()
+    prior=h["saved"];dispatch=prior["recorded_at"] if prior else None;pd=submit91_parent_readback(prior) if prior else None
+    saved=db.read(h["ref"])
+    try:
+        c,g=supervised_parents(h["ref"]);s=SupervisedDB().read(h["ref"])
+        controls=safety72_control_summary((c,g,s),h["ref"])
+    except Exception:controls=None
+    observed=read_paper("journal_identity",*credentials);finished=datetime.now(timezone.utc)
+    if (observed!=h["ref"] or not journal_access(credentials) or account_binding(credentials)!=h["binding"]
+        or not risk_snapshot_fresh(h["started"],finished,finished)):
+        raise Submit91Blocked("Synthetic recovery scope changed or review expired")
+    if saved is not None and (saved["dispatch_recorded_at"]!=dispatch or saved["parent_digest"]!=pd):
+        raise Submit91Blocked("Saved recovery differs from independently verified parent")
+    stable=bool(controls and baseline61_revisions(h["revisions"]) and [x["revision"] for x in controls]==list(h["revisions"])
+        and all(x["mode"]=="STOPPED" and x["active"]==0 for x in controls))
+    eligible=bool(dispatch is not None and dispatch<=h["finished"] and stable and fill_audit_flags_off()
+        and handoff73_hash(h["inventory_fingerprint"]) and handoff73_hash(h["receipt_fingerprint"]))
+    return dict(ref=h["ref"],binding=h["binding"],started=h["started"],finished=finished,context_finished=finished,
+        dispatch=dispatch,parent_digest=pd,inventory_fingerprint=h["inventory_fingerprint"] if eligible else None,
+        receipt_fingerprint=h["receipt_fingerprint"] if eligible else None,revisions=h["revisions"] if eligible else None,
+        saved=saved,ready=eligible and saved is None)
+
+
+def submit91_confirm(preview,credentials,confirmed,db=None):
+    if (confirmed is not True or not isinstance(preview,dict) or preview.get("ready") is not True
+        or preview.get("saved") is not None or preview.get("binding")!=account_binding(credentials)
+        or not journal_access(credentials) or not fill_audit_flags_off()
+        or not risk_snapshot_fresh(preview.get("started"),preview.get("finished"),datetime.now(timezone.utc))):
+        raise Submit91Blocked("Load and explicitly confirm a fresh eligible synthetic recovery review")
+    db=db if db is not None else StrategySubmit91DB();fresh=submit91_load(credentials,db)
+    if (any(fresh[k]!=preview[k] for k in ("ref","binding","dispatch","parent_digest","inventory_fingerprint","receipt_fingerprint","revisions"))
+        or fresh["inventory_fingerprint"] is None or not journal_access(credentials) or not fill_audit_flags_off()):
+        raise Submit91Blocked("Account evidence, exact parent, controls or access changed. Reload.")
+    if fresh["saved"] is not None:return {**fresh,"ready":False,"capture_code":"ALREADY_RECORDED"}
+    if not fresh["ready"] or not risk_snapshot_fresh(fresh["started"],fresh["finished"],datetime.now(timezone.utc)):
+        raise Submit91Blocked("Synthetic recovery review expired")
+    code=db.rehearse(fresh["ref"],fresh["dispatch"],fresh["revisions"],fresh["context_finished"])
+    if code not in ("RECORDED","ALREADY_RECORDED"):raise Submit91Blocked("Database blocked synthetic recovery rehearsal: "+code+". Reload.")
+    saved=db.read(fresh["ref"])
+    if (saved is None or saved["dispatch_recorded_at"]!=fresh["dispatch"] or saved["parent_digest"]!=fresh["parent_digest"]
+        or (code=="RECORDED" and saved["recorded_at"]<fresh["context_finished"])
+        or read_paper("journal_identity",*credentials)!=fresh["ref"] or not journal_access(credentials) or account_binding(credentials)!=fresh["binding"]):
+        raise RuntimeError("Synthetic recovery readback unconfirmed. Reload; do not retry blindly.")
+    return {**fresh,"saved":saved,"ready":False,"capture_code":code}
+
+
+def show_durable_submit91(credentials):
+    with st.expander("Step 91 · Durable synthetic submission recovery registry (SYNTHETIC ONLY · NO ORDERS)",expanded=True):
+        st.caption("One fixed append-only transaction bound to the exact Step 89 historical marker receipt. Independent Step 90 replay; "
+            "fictional attempt consumption, response and lookup evidence remain separate. No actual submission, retry, release or order.")
+        if st.button("Load / refresh durable synthetic submission recovery",key="submit91_load",use_container_width=True):
+            st.session_state.pop(SUBMIT91_STATE,None)
+            try:
+                with st.spinner("Reverifying exact parent receipts and reading synthetic recovery evidence…"):
+                    st.session_state[SUBMIT91_STATE]=submit91_load(credentials)
+            except Exception:st.error("Synthetic recovery review unavailable or inconsistent. Verify Step 91 SQL and parent receipts. No write attempted.")
+        h=st.session_state.get(SUBMIT91_STATE);now=datetime.now(timezone.utc)
+        if (not isinstance(h,dict) or h.get("binding")!=account_binding(credentials) or not journal_access(credentials)
+            or not risk_snapshot_fresh(h.get("started"),h.get("finished"),now)):
+            st.session_state.pop(SUBMIT91_STATE,None);st.info("Load the synthetic submission recovery review. No new records on refresh.");return
+        saved=h["saved"];ready=h["ready"] and fill_audit_flags_off();f=submit91_fixture()
+        a,b,c,d=st.columns(4)
+        card(a,"Durable synthetic submission recovery","RECORDED" if saved else "READY TO REHEARSE" if ready else "NOT VERIFIED",GREEN if saved or ready else AMBER,
+            "Independent exact history replay" if saved else "Explicit one-time confirmation")
+        card(b,"Database recovery checks",f"{SUBMIT91_CHECK_COUNT} / {SUBMIT91_CHECK_COUNT}" if saved else "—",GREEN if saved else GRAY,
+            "Immutable receipt independently verified" if saved else "No saved results inferred")
+        card(c,"Independent fictional histories",str(len(SUBMIT91_LABELS)) if saved else "—",BLUE if saved else GRAY,
+            f"{SUBMIT91_EVENT_COUNT} events · {SUBMIT91_READ_COUNT} read identities" if saved else "No saved histories inferred")
+        card(d,"Actual strategy execution","DISABLED",RED,"No actual submission, retry or release")
+        if h.get("capture_code") in ("RECORDED","ALREADY_RECORDED"):
+            st.success("Fixed synthetic recovery suite independently read back. No actual action, reservation, inventory or order changed.")
+        st.caption(f"Latest read {history27_display_time(h['started'],True)} – {history27_display_time(h['finished'],True)} · five-minute expiry.")
+        if saved:
+            st.caption(f"Permanent rehearsal receipt recorded {history27_display_time(saved['recorded_at'],True)}. Historical proof at invented ticks only.")
+            st.markdown("**Reconstructed fictional recovery heads · independent alternatives**")
+            analytics_table([{"Alternative":x["history_id"],"Scenario":SUBMIT91_LABELS[x["history_id"]],"Original history":x["parent_history"],
+                "Original marker":x["marker_id"],"Reservation":x["reservation_id"],"Revision":x["revision"],"Fictional phase":x["projection"]["phase"],
+                "Provider label at fixture tick":x["projection"]["status"],"Hold":x["projection"]["hold"],"Retry":x["projection"]["retry"],"Actual authority":x["projection"]["authority"]} for x in saved["heads"]])
+            st.info("All original reservations remain retained. A historical terminal label is not exact fill, fee or ownership evidence. A later missing or conflicting lookup withholds correlation. Alternatives are never combined.")
+            hid=st.selectbox("Inspect independently reconstructed fictional recovery history",[x["history_id"] for x in saved["heads"]],key="submit91_history")
+            rows=[x for x in saved["events"] if x["history_id"]==hid]
+            analytics_table([{"Revision":x["revision"],"Event":x["event_id"],"Kind":x["kind"],"Invented tick":x["event"]["tick"],
+                "Response":x["projection"]["response"],"Fictional phase":x["projection"]["phase"],"Assessment":x["projection"]["reason"],
+                "Provider label":x["projection"]["status"],"Readback":x["readback"],"Actual authority":x["projection"]["authority"]} for x in rows])
+            analytics_table([{"Revision":x["revision"],"Event":x["event_id"],"Role":x["role"],"Read ID":x["read_id"],
+                "Recorded (LA)":history27_display_time(x["captured_at"],True)} for x in saved["reads"] if x["history_id"]==hid])
+        analytics_table([{"Database check":p["label"],"Expected":p["expected"],"Saved result":saved["checks"][i]["result"] if saved else "—"} for i,p in enumerate(f["plan"])])
+        if saved:
+            st.markdown("**Immutable fictional recovery events**")
+            analytics_table([{"Alternative":x["history_id"],"Revision":x["revision"],"Event":x["event_id"],"Kind":x["kind"],"Digest":x["event_digest"],
+                "Recorded (LA)":history27_display_time(x["captured_at"],True)} for x in saved["events"]])
+        elif ready:
+            st.warning("Permanent bounded suite. DEV and PROD may share the paper account and database; run once only.")
+            suffix=hashlib.sha256((h["ref"]+h["finished"].isoformat()+h["inventory_fingerprint"]).encode()).hexdigest()
+            confirmed=st.checkbox("I confirm recording the fixed SYNTHETIC submission recovery rehearsal only.",key="submit91_confirm_"+suffix)
+            if st.button("Record confirmed synthetic submission recovery rehearsal (no orders)",key="submit91_record",use_container_width=True,disabled=not confirmed):
+                try:
+                    with st.spinner("Rechecking exact evidence and controls, recording and independently replaying fictional recovery…"):
+                        st.session_state[SUBMIT91_STATE]=submit91_confirm(h,credentials,confirmed)
+                except (Submit91Blocked,Dispatch89Blocked,Reslife86Blocked,Reserve84Blocked,Inventory81Blocked,Release78Blocked,Claim76Blocked) as exc:
+                    st.session_state.pop(SUBMIT91_STATE,None);st.warning(str(exc));return
+                except Exception:
+                    st.session_state.pop(SUBMIT91_STATE,None);st.error("Synthetic recovery outcome unconfirmed. Reload independently; do not blindly retry.");return
+                else:st.rerun()
+        else:st.info("Fresh paper-account evidence, exact Step 89 receipt chain and stopped controls are required.")
+        st.caption("Historical synthetic source labels only. No actual dispatch, client order ID, retries, quantities, fill proof, release, capacity restoration or scheduler route.")
+
+
 # Phase 11 Step 41 — deterministic, synthetic-only position lifecycle.
 LIFE41_STATE="_alpaca_lifecycle_rehearsal"
 LIFE41_VERSION="STEP41_SYNTHETIC_LIFECYCLE_V1"
@@ -23140,6 +23490,7 @@ def show_snapshot(snapshot, credentials=None):
         show_synthetic_dispatch_boundary88()
         show_durable_dispatch89(credentials)
         show_synthetic_submission90()
+        show_durable_submit91(credentials)
         show_strategy_scanner(credentials)
         show_strategy_backtest(credentials)
         show_adaptive_research(credentials)
@@ -23320,6 +23671,7 @@ def main():
         st.session_state.pop(RESLIFE86_STATE, None)
         st.session_state.pop(SAFETY87_STATE, None)
         st.session_state.pop(DISPATCH89_STATE, None)
+        st.session_state.pop(SUBMIT91_STATE, None)
         st.session_state.pop(COMPAT67_STATE, None)
         st.session_state.pop(LIFE41_STATE, None)
         st.session_state.pop(REPLAY42_STATE, None)
