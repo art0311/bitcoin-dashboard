@@ -14779,6 +14779,335 @@ def show_actual_research_handoff74(credentials):
             "Forward model performance remains a separate review.")
 
 
+# Phase 11 Step 75 — atomic fictional preclaim marker, SYNTHETIC ONLY.
+# A separate in-memory append-only registry. It does not append a Step70
+# CLAIM (which includes fictional order/quantity fields), or create actual
+# intents, release claims, reserve units, dispatch orders, or write to a DB.
+CLAIM75_VERSION="STEP75_SYNTHETIC_PRECLAIM_V1"
+CLAIM75_LIMIT=24
+CLAIM75_GENESIS=recovery60_digest(CLAIM75_VERSION)
+
+
+class Claim75Blocked(ValueError):
+    pass
+
+
+def claim75_require(ok,code):
+    if not ok:raise Claim75Blocked(code)
+
+
+def claim75_empty(account="SIM-A01"):
+    claim75_require(correlation66_token(account,"A"),"INVALID_ACCOUNT")
+    return dict(version=CLAIM75_VERSION,account=account,revision=0,head=CLAIM75_GENESIS,events=[])
+
+
+def claim75_proposal(store,event_id,handoff,commit,tick):
+    # Full invented proof is retained, not just a positive boolean. No
+    # actual account or order fields enter this fixed synthetic contract.
+    return handoff73_seal(dict(version=CLAIM75_VERSION,id=event_id,
+        expected_revision=store["revision"],expected_head=store["head"],
+        handoff=recovery60_copy(handoff),commit=recovery60_copy(commit),commit_tick=tick))
+
+
+def claim75_event_valid(event):
+    claim75_require(isinstance(event,dict) and set(event)=={
+        "version","id","expected_revision","expected_head","handoff","commit","commit_tick","digest"}
+        and event["version"]==CLAIM75_VERSION and correlation66_token(event["id"],"E")
+        and type(event["expected_revision"]) is int and 0<=event["expected_revision"]<=CLAIM75_LIMIT
+        and handoff73_hash(event["expected_head"]) and handoff73_tick(event["commit_tick"])
+        and handoff73_hash(event["digest"]),"INVALID_EVENT")
+    claim75_require(event["digest"]==recovery60_digest({k:v for k,v in event.items() if k!="digest"}),"INVALID_EVENT_DIGEST")
+
+
+def claim75_admit(account,prior,event):
+    """Re-evaluate fixed fictional handoff + a third independent observation.
+    The original target, request, recovery head and control revisions must
+    still agree at the simulated atomic append boundary. No trusted positive
+    result or caller-supplied owned quantity can substitute for evidence.
+    """
+    f=event["handoff"];commit=event["commit"];tick=event["commit_tick"]
+    r=handoff73_review(f)
+    claim75_require(r["stage"]=="REVIEW ONLY","HANDOFF_"+r["code"])
+    req=f["request"];first=f["initial"];final=f["final"]
+    claim75_require(req["account"]==account,"ACCOUNT_SCOPE_MISMATCH")
+    claim75_require(isinstance(commit,dict) and handoff73_tick(commit.get("read_tick"))
+        and commit.get("read_id") not in (first["read_id"],final["read_id"])
+        and final["read_tick"]<commit["read_tick"]<=tick and f["now_tick"]<=commit["read_tick"]
+        and tick-first["read_tick"]<=HANDOFF73_MAX_AGE_TICKS,"COMMIT_RECHECK_REQUIRED")
+    observation=handoff73_observation(req,commit,tick)
+    claim75_require(observation["code"] in ("ENTRY_REVIEW","EXIT_REVIEW"),"COMMIT_"+observation["code"])
+    claim75_require(observation["control_revisions"]==[c["revision"] for c in final["controls"]],"CONTROL_REVISION_CHANGED")
+    claim75_require("SYNTHETIC_"+observation["code"]==r["code"] and observation["owned"]==r["fictional_owned"],"REVIEW_CHANGED")
+    # Claim identities are permanent. Review and intent IDs are account-wide;
+    # a target is unique within its sleeve/asset; unresolved markers block
+    # both entry and exit for that asset, regardless of action.
+    for field,code in (("intent_id","INTENT_ID_ALREADY_USED"),("review_id","REVIEW_ID_ALREADY_USED")):
+        claim75_require(all(p[field]!=req[field] for p in prior),code)
+    claim75_require(all((p["sleeve"],p["asset"],p["target_id"])!=(req["sleeve"],req["asset"],req["target_id"]) for p in prior),"TARGET_ALREADY_USED")
+    claim75_require(all(p["asset"]!=req["asset"] for p in prior),"UNRESOLVED_ASSET")
+    return dict(account=account,sleeve=req["sleeve"],asset=req["asset"],action=req["action"],
+        intent_id=req["intent_id"],review_id=req["review_id"],target_id=req["target_id"],
+        request_digest=req["digest"],original_source_digest=req["source_digest"],
+        recovery_head=req["head_digest"],recovery_revision=req["head_revision"],
+        event_id=event["id"],event_digest=event["digest"],commit_tick=tick)
+
+
+def claim75_rebuild(store):
+    """Full serial replay validates identity, chain, proof and all constraints.
+    Replay uses original immutable simulated commit ticks; not refresh time.
+    """
+    claim75_require(isinstance(store,dict) and set(store)=={"version","account","revision","head","events"}
+        and store["version"]==CLAIM75_VERSION and correlation66_token(store["account"],"A")
+        and type(store["revision"]) is int and isinstance(store["events"],list)
+        and 0<=store["revision"]<=CLAIM75_LIMIT and store["revision"]==len(store["events"]),"INVALID_HISTORY")
+    prior=[];ids=set();head=CLAIM75_GENESIS
+    last_tick=-1
+    for rev,event in enumerate(store["events"]):
+        claim75_event_valid(event)
+        claim75_require(event["id"] not in ids and event["expected_revision"]==rev
+            and event["expected_head"]==head and event["commit_tick"]>=last_tick,"INVALID_HISTORY")
+        prior.append(claim75_admit(store["account"],prior,event))
+        ids.add(event["id"]);head=event["digest"];last_tick=event["commit_tick"]
+    claim75_require(store["head"]==head,"INVALID_HISTORY")
+    return prior
+
+
+def claim75_append(store,event,tick):
+    """One simulated serialized compare-and-append, never a real DB write."""
+    try:prior=claim75_rebuild(store)
+    except (ValueError,TypeError,KeyError,AttributeError,DecimalException,OverflowError):return "INVALID_HISTORY",store
+    try:claim75_event_valid(event)
+    except Claim75Blocked as ex:return str(ex),store
+    except (ValueError,TypeError,KeyError,AttributeError,DecimalException,OverflowError):return "INVALID_EVENT",store
+    # Exact duplicate readback is idempotent, not a retry or a new grant.
+    for p in store["events"]:
+        if p["id"]==event["id"]:return ("ALREADY_RECORDED" if p==event else "EVENT_ID_CONFLICT"),store
+    if event["expected_revision"]!=store["revision"] or event["expected_head"]!=store["head"]:return "STALE_REGISTRY_HEAD",store
+    if not handoff73_tick(tick) or tick!=event["commit_tick"] or (prior and tick<prior[-1]["commit_tick"]):return "COMMIT_CLOCK_MISMATCH",store
+    if store["revision"]>=CLAIM75_LIMIT:return "CAPACITY_REACHED",store
+    try:claim75_admit(store["account"],prior,event)
+    except Claim75Blocked as ex:return str(ex),store
+    except (ValueError,TypeError,KeyError,AttributeError,DecimalException,OverflowError):return "INVALID_FIXTURE",store
+    new=dict(version=CLAIM75_VERSION,account=store["account"],revision=store["revision"]+1,
+        head=event["digest"],events=[*recovery60_copy(store["events"]),recovery60_copy(event)])
+    return "RECORDED",new
+
+
+def claim75_readback(store,event):
+    """Independent restart confirmation, not permission to use a marker.
+    Even confirmed history has no executable quantity or routing authority.
+    """
+    def out(code,revision=None,marker=None,count=None):
+        return dict(readback=code,revision=revision,confirmed_marker=marker,unresolved_count=count,
+            current_owned=None,entry_review="BLOCK_UNCONFIRMED" if marker is None else "BLOCK_UNRESOLVED_MARKER",
+            exit_review="BLOCK_UNCONFIRMED" if marker is None else "BLOCK_UNRESOLVED_MARKER",
+            actual_intents=0,actual_orders=0,actual_authority="DISABLED")
+    if store is None:return out("READBACK_UNAVAILABLE")
+    try:prior=claim75_rebuild(store)
+    except (ValueError,TypeError,KeyError,AttributeError,DecimalException,OverflowError):return out("INVALID_HISTORY")
+    rev=store["revision"]
+    try:claim75_event_valid(event)
+    except (ValueError,TypeError,KeyError,AttributeError,DecimalException,OverflowError):return out("INVALID_EVENT",rev)
+    p=next((x for x in store["events"] if x["id"]==event["id"]),None)
+    if p is None:return out("HISTORY_BEHIND" if rev<event["expected_revision"] else "NOT_CONFIRMED",rev)
+    if p!=event:return out("EVENT_ID_CONFLICT",rev)
+    if p["digest"]!=store["head"]:return out("CONFIRMED_HISTORICAL",rev)
+    return out("CONFIRMED_HEAD",rev,prior[-1]["intent_id"],len(prior))
+
+
+def claim75_attempt(store,event,tick,fault="normal",later=None,older=None):
+    """One attempt plus separately deserialized restart; no automatic retry."""
+    claim75_require(fault in ("normal","lost_before","lost_after","unavailable","lost_after_unavailable",
+        "advance","corrupt","truncate","restore_older"),"INVALID_FAULT")
+    if fault=="lost_before":ack="ACK_LOST";committed=store
+    else:
+        ack,committed=claim75_append(store,event,tick)
+        if fault in ("lost_after","lost_after_unavailable"):ack="ACK_LOST"
+    new=len(committed["events"])-len(store["events"])
+    restarted=recovery60_copy(committed)
+    if fault in ("unavailable","lost_after_unavailable"):restarted=None
+    elif fault=="advance":
+        code,restarted=claim75_append(restarted,later,later["commit_tick"])
+        claim75_require(code=="RECORDED","INVALID_COMPETING_APPEND")
+    elif fault=="corrupt":
+        if restarted["events"]:restarted["events"][0]["commit_tick"]+=1
+    elif fault=="truncate":restarted["events"]=restarted["events"][:-1]
+    elif fault=="restore_older":
+        claim75_require(older is not None,"OLDER_HISTORY_REQUIRED")
+        restarted=recovery60_copy(older)
+    return dict(ack=ack,new_events=new,**claim75_readback(restarted,event))
+
+
+def claim75_cases():
+    """Fixed input histories; expected results specified independently."""
+    by={x["name"]:x["fixture"] for x in handoff73_cases()}
+    flat=by["Flat: exact entry handoff remains review only"]
+    owned=by["Owned: exact exit handoff remains review only"]
+    macro=by["Macro BTC flat: review only in its own scope"]
+    equity=by["Equity Swing flat: review only in its own scope"]
+    empty=claim75_empty()
+    rows=[]
+    def fixture(f,identity=None):
+        f=recovery60_copy(f)
+        if identity is not None:
+            req={k:v for k,v in f["request"].items() if k!="digest"}
+            req.update(intent_id=f"SIM-I{identity:02}",review_id=f"SIM-R{identity:02}")
+            f["request"]=handoff73_seal(req)
+        return f
+    def event(store,f,n=20,**changes):
+        c=recovery60_copy(f["final"]);c.update(read_id="SIM-Q03",read_tick=203)
+        c.update(changes)
+        return claim75_proposal(store,f"SIM-E{n:02}",f,c,204)
+    def changed(e,**changes):
+        p={k:recovery60_copy(v) for k,v in e.items() if k!="digest"};p.update(recovery60_copy(changes))
+        return handoff73_seal(p)
+    def commit_patch(e,**kw):return changed(e,commit={**recovery60_copy(e["commit"]),**kw})
+    def add(name,store,e,ack,new,rb,rev,marker=None,count=None,*,tick=204,**opts):
+        rows.append(dict(name=name,store=store,event=e,tick=tick,opts=opts,
+            expected=dict(ack=ack,new_events=new,readback=rb,revision=rev,confirmed_marker=marker,
+                unresolved_count=count,current_owned=None,actual_intents=0,actual_orders=0,actual_authority="DISABLED")))
+    def reject(name,store,e,ack,rb="NOT_CONFIRMED",**kw):
+        add(name,store,e,ack,0,rb,store["revision"],**kw)
+    def advance(store,e):
+        code,new=claim75_append(store,e,e["commit_tick"])
+        if code!="RECORDED":raise Claim75Blocked("INVALID_FIXED_HISTORY")
+        return new
+    a=event(empty,flat);one=advance(empty,a)
+    b=event(one,fixture(equity,4),21);two=advance(one,b)
+    c=event(two,fixture(macro,5),22);three=advance(two,c)
+    add("Flat entry: exact handoff and third read claim one fictional marker",empty,a,"RECORDED",1,"CONFIRMED_HEAD",1,"SIM-I03",1)
+    add("Owned exit: fictional marker only; no quantity or order",empty,event(empty,owned),"RECORDED",1,"CONFIRMED_HEAD",1,"SIM-I03",1)
+    add("Macro BTC: exact flat scope",empty,event(empty,macro),"RECORDED",1,"CONFIRMED_HEAD",1,"SIM-I03",1)
+    add("Different asset may use same target label",one,b,"RECORDED",1,"CONFIRMED_HEAD",2,"SIM-I04",2)
+    add("Third distinct scope with independent identity",two,c,"RECORDED",1,"CONFIRMED_HEAD",3,"SIM-I05",3)
+    for label,fault,ack,new,rb,rev,marker,count in (
+        ("Lost acknowledgement after commit","lost_after","ACK_LOST",1,"CONFIRMED_HEAD",1,"SIM-I03",1),
+        ("Lost acknowledgement before commit","lost_before","ACK_LOST",0,"NOT_CONFIRMED",0,None,None),
+        ("Acknowledged but restart read unavailable","unavailable","RECORDED",1,"READBACK_UNAVAILABLE",None,None,None),
+        ("Lost acknowledgement and restart read unavailable","lost_after_unavailable","ACK_LOST",1,"READBACK_UNAVAILABLE",None,None,None),
+        ("Corrupted serialized history","corrupt","RECORDED",1,"INVALID_HISTORY",None,None,None),
+        ("Truncated serialized history","truncate","RECORDED",1,"INVALID_HISTORY",None,None,None)):
+        add(label,empty,a,ack,new,rb,rev,marker,count,fault=fault)
+    add("Exact duplicate append independently confirms current marker",one,a,"ALREADY_RECORDED",0,"CONFIRMED_HEAD",1,"SIM-I03",1)
+    add("Exact duplicate after original window does not append",one,a,"ALREADY_RECORDED",0,"CONFIRMED_HEAD",1,"SIM-I03",1,tick=220)
+    add("Prior exact duplicate is historical after later independent claim",two,a,"ALREADY_RECORDED",0,"CONFIRMED_HISTORICAL",2)
+    add("Competing distinct append after commit makes prior receipt historical",empty,a,"RECORDED",1,"CONFIRMED_HISTORICAL",2,fault="advance",later=b)
+    add("Restart reads older registry than expected",two,c,"RECORDED",1,"HISTORY_BEHIND",1,fault="restore_older",older=one)
+    reject("Conflicting event ID with changed digest",one,changed(a,commit_tick=205),"EVENT_ID_CONFLICT","EVENT_ID_CONFLICT")
+    reject("Second writer with stale global revision",one,event(empty,fixture(equity,4),21),"STALE_REGISTRY_HEAD")
+    reject("Wrong expected global digest at same revision",one,changed(b,expected_head="0"*64),"STALE_REGISTRY_HEAD")
+    reject("Same intent under different event identity",one,event(one,flat,21),"INTENT_ID_ALREADY_USED")
+    reject("Same intent identity across different assets",one,event(one,equity,21),"INTENT_ID_ALREADY_USED")
+    reused=fixture(equity,4);reused["request"]=handoff73_seal({**{k:v for k,v in reused["request"].items() if k!="digest"},"review_id":"SIM-R03"})
+    reject("Same review identity across different assets",one,event(one,reused,21),"REVIEW_ID_ALREADY_USED")
+    reject("Same scoped target with new review and intent IDs",one,event(one,fixture(flat,4),21),"TARGET_ALREADY_USED")
+    other=fixture(flat,4)
+    for where in ("initial","final"):
+        s=other[where]["source"]
+        other[where]["source"]=handoff73_seal({**{k:v for k,v in s.items() if k!="digest"},"target_id":"SIM-T04"})
+    other["request"]=handoff73_seal({**{k:v for k,v in other["request"].items() if k!="digest"},"target_id":"SIM-T04","source_digest":other["final"]["source"]["digest"]})
+    reject("New target blocked while same asset remains unresolved",one,event(one,other,21),"UNRESOLVED_ASSET")
+    reject("Other account registry cannot accept this proof",claim75_empty("SIM-A02"),a,"ACCOUNT_SCOPE_MISMATCH")
+    reject("No third independent observation",empty,changed(a,commit=None),"COMMIT_RECHECK_REQUIRED")
+    reject("Final observation reused as third",empty,commit_patch(a,read_id="SIM-Q02"),"COMMIT_RECHECK_REQUIRED")
+    reject("Initial read identity reused",empty,commit_patch(a,read_id="SIM-Q01"),"COMMIT_RECHECK_REQUIRED")
+    reject("Third observation is not later than final",empty,commit_patch(a,read_tick=202),"COMMIT_RECHECK_REQUIRED")
+    reject("Third observation from the future",empty,commit_patch(a,read_tick=205),"COMMIT_RECHECK_REQUIRED")
+    reject("Original handoff expires before append",empty,changed(a,commit_tick=206),"COMMIT_RECHECK_REQUIRED",tick=206)
+    reject("Append clock differs from original claim request",empty,a,"COMMIT_CLOCK_MISMATCH",tick=205)
+    reject("Flags no longer off at claim boundary",empty,commit_patch(a,flags_off=False),"COMMIT_BLOCK_FLAGS_NOT_OFF")
+    reject("Broker-style pending marker observed at claim boundary",empty,commit_patch(a,pending=1),"COMMIT_BLOCK_PENDING_ORDER")
+    reject("Account context is no longer verified",empty,commit_patch(a,account_verified=False),"COMMIT_BLOCK_ACCOUNT_CONTEXT")
+    reject("Historical proof missing at claim boundary",empty,commit_patch(a,historical_receipts_verified=False),"COMMIT_BLOCK_HISTORICAL_EVIDENCE")
+    reject("Original source unavailable",empty,commit_patch(a,source_complete=False),"COMMIT_WAIT_SOURCE")
+    reject("Entry risk changed after final review",empty,commit_patch(a,entry_risk=False),"COMMIT_BLOCK_ENTRY_RISK")
+    reject("Candidate no longer selected",empty,commit_patch(a,selected=False),"COMMIT_WAIT_SLOT_LIMIT")
+    reject("Sleeve disabled before claim",empty,commit_patch(a,enabled=False),"COMMIT_WAIT_DISABLED")
+    controls=recovery60_copy(a["commit"]["controls"]);controls[0]["revision"]+=1
+    reject("Control revision changed even while stopped",empty,commit_patch(a,controls=controls),"CONTROL_REVISION_CHANGED")
+    controls[0]["mode"]="TEST_OPEN"
+    reject("Control opened before claim",empty,commit_patch(a,controls=controls),"COMMIT_BLOCK_CONTROLS")
+    changed_source=handoff73_seal({**{k:v for k,v in a["commit"]["source"].items() if k!="digest"},"signal":"NEUTRAL"})
+    reject("Third read sees changed source under original target",empty,commit_patch(a,source=changed_source),"COMMIT_SOURCE_CHANGED")
+    pending=by["Newer claim makes earlier flat head historical"]["final"]["store"]
+    reject("New ownership head supersedes earlier flat proof",empty,commit_patch(a,store=pending,proof=pending["events"][-1]),"COMMIT_HEAD_CHANGED")
+    reject("Historical ownership proof after newer claim",empty,commit_patch(a,store=pending),"COMMIT_HEAD_CONFIRMED_HISTORICAL")
+    reject("Missing exact recovery-head proof",empty,commit_patch(a,proof=None),"COMMIT_HEAD_INVALID_EVENT")
+    reject("Third observation attempts to include quantity",empty,commit_patch(a,qty="1"),"COMMIT_INVALID_OBSERVATION")
+    reject("Third observation attempts to include order payload",empty,commit_patch(a,order_payload={"side":"buy"}),"COMMIT_INVALID_OBSERVATION")
+    for label,case,code in (
+        ("Blocked initial unassigned inventory","Macro BTC opening unassigned inventory stays blocked","BLOCK_UNASSIGNED"),
+        ("Blocked original target already open","Original target already open","WAIT_TARGET"),
+        ("Blocked original final head historical","Late fee makes earlier owned head historical","HEAD_CONFIRMED_HISTORICAL"),
+        ("Blocked original final source changed","Changed exact source under original target","SOURCE_CHANGED"),
+        ("Rejected real-looking account","Actual-looking account identity rejected","INVALID_REQUEST_IDENTITY"),
+        ("Rejected broker payload in original request","Broker payload field cannot enter contract","INVALID_REQUEST_IDENTITY")):
+        reject(label,empty,changed(a,handoff=by[case]),"HANDOFF_"+code)
+    reject("Tampered event digest",empty,{**a,"digest":"f"*64},"INVALID_EVENT_DIGEST","INVALID_EVENT")
+    reject("Event extra real order field",empty,changed(a,order_id="broker-x"),"INVALID_EVENT","INVALID_EVENT")
+    bad=recovery60_copy(one);bad["events"][0]["digest"]="f"*64
+    add("Invalid prior registry blocks append and readback",bad,b,"INVALID_HISTORY",0,"INVALID_HISTORY",None)
+    return rows
+
+
+def claim75_run():
+    rows=[]
+    for x in claim75_cases():
+        actual=claim75_attempt(x["store"],x["event"],x["tick"],**x["opts"])
+        rows.append({**x,"actual":actual,"passed":all(actual[k]==v for k,v in x["expected"].items())})
+    return rows
+
+
+def show_synthetic_claim75():
+    with st.expander("Step 75 · Atomic strategy claim handoff (SYNTHETIC ONLY · NO ORDERS)",expanded=True):
+        st.caption("Fixed invented Step 73 handoffs, a third independent observation at the simulated append boundary, and account-scoped immutable claim markers. "
+            "No Step 74 account evidence, actual intent, order identity, quantity, durable row or broker action enters this rehearsal.")
+        try:rows=claim75_run()
+        except (ValueError,TypeError,KeyError,AttributeError,DecimalException):
+            st.error("Synthetic claim rehearsal unavailable. Actual strategy execution remains disabled.");return
+        passed=sum(x["passed"] for x in rows)
+        confirmed=sum(x["actual"]["readback"]=="CONFIRMED_HEAD" for x in rows)
+        withheld=len(rows)-confirmed
+        a,b,c,d=st.columns(4)
+        card(a,"Atomic claim checks",f"{passed} / {len(rows)}",GREEN if passed==len(rows) else RED,"Independent expected outcomes")
+        card(b,"Confirmed fictional markers",str(confirmed),BLUE,"Current exact restart proof only")
+        card(c,"Current marker confirmation withheld",str(withheld),GRAY,"Includes historical or unavailable evidence")
+        card(d,"Actual strategy execution","DISABLED",RED,"No actual intent, reserved units or orders")
+        if passed==len(rows):st.success("All fictional claim, competing append and restart outcomes match expectations.")
+        else:st.error("At least one fictional claim outcome differs from its specified expectation.")
+        analytics_table([{"Scenario":x["name"],"Append response":x["actual"]["ack"],"New markers (fixture truth)":x["actual"]["new_events"],
+            "Restart readback":x["actual"]["readback"],"Read revision":x["actual"]["revision"],
+            "Confirmed fictional marker":x["actual"]["confirmed_marker"],"Test":"PASS" if x["passed"] else "FAIL"} for x in rows])
+        selected=st.selectbox("Inspect synthetic claim evidence",[x["name"] for x in rows],key="claim75_case")
+        x=next((v for v in rows if v["name"]==selected),rows[0]);e=x["event"];r=x["actual"];f=e.get("handoff") or {};req=f.get("request") or {};ob=e.get("commit") or {}
+        st.markdown("**Original fictional claim request · not an executable intent**")
+        analytics_table([{"Account":req.get("account"),"Sleeve":req.get("sleeve"),"Asset":req.get("asset"),"Action":req.get("action"),
+            "Original target":req.get("target_id"),"Review ID":req.get("review_id"),"Marker identity":req.get("intent_id"),
+            "Recovery revision":req.get("head_revision"),"Registry expected revision":e.get("expected_revision"),
+            "Original request digest":req.get("digest"),"Expected registry head":e.get("expected_head")}])
+        st.markdown("**Three independent fictional observations and append boundary**")
+        observations=[]
+        for label,o in (("Initial",f.get("initial")),("Final",f.get("final")),("Claim boundary",ob)):
+            if not isinstance(o,dict):o={}
+            source=o.get("source") or {};store=o.get("store") or {}
+            observations.append({"Observation":label,"Read identity":o.get("read_id"),"Tick":o.get("read_tick"),
+                "Source target":source.get("target_id"),"Recovery revision":store.get("revision"),"Recovery head":store.get("head"),
+                "Control revisions":"/".join(str(c.get("revision")) for c in (o.get("controls") or [])),
+                "Flags OFF":o.get("flags_off"),"Pending":o.get("pending")})
+        analytics_table(observations)
+        st.caption(f"Simulated append tick {x['tick']} · fault {x['opts'].get('fault','normal')} · no automatic retry.")
+        st.markdown("**Independent restart result**")
+        analytics_table([{"Append response":r["ack"],"Readback":r["readback"],"Registry revision":r["revision"],
+            "Confirmed marker":r["confirmed_marker"],"Confirmed unresolved markers":r["unresolved_count"],
+            "Current owned qty":None,"Hypothetical entry":r["entry_review"],"Hypothetical exit":r["exit_review"],
+            "Actual authority":"DISABLED"}])
+        if r["confirmed_marker"] is not None:st.info("The exact fictional marker is confirmed, but remains unresolved. Both new entry and exit review are blocked for that asset. There is no release or dispatch path.")
+        else:st.warning("No current marker confirmation. Neither an append acknowledgement nor historical readback authorizes another claim or order.")
+        st.caption("Account-wide intent/review identity uniqueness; scoped target uniqueness; one unresolved fictional marker per asset. "
+            "The pure serialized append analogue does not prove real transaction isolation, completeness of external evidence or broker safety. "
+            "Markers are never converted into Step 70 order-style claims or actual reservations. No real quantity or strategy ownership is established.")
+
+
 # Phase 11 Step 41 — deterministic, synthetic-only position lifecycle.
 LIFE41_STATE="_alpaca_lifecycle_rehearsal"
 LIFE41_VERSION="STEP41_SYNTHETIC_LIFECYCLE_V1"
@@ -17423,6 +17752,7 @@ def show_snapshot(snapshot, credentials=None):
         show_execution_safety72(credentials)
         show_preclaim_handoff73()
         show_actual_research_handoff74(credentials)
+        show_synthetic_claim75()
         show_strategy_scanner(credentials)
         show_strategy_backtest(credentials)
         show_adaptive_research(credentials)
