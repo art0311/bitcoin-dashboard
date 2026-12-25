@@ -1,4 +1,4 @@
-"""Phase 11 Steps 6–58 — paper trading desk with optional manual paper LIMIT orders.
+"""Phase 11 Steps 6–59 — paper trading desk with optional manual paper LIMIT orders.
 
 GET-only by default; separately gated POST routes to the fixed PAPER origin.
 No live orders, cancellations or automated submissions. Step 16 explicitly saves
@@ -40,6 +40,7 @@ Step 52 matches original audited Swing signal agreements to exact saved directio
 Step 53 compares individual original model direction on the same audited Step52 asset-targets without writes.
 Step 54 consolidates existing executive evidence milestones and external receipt review without new reads or writes.
 Step 58 isolates current unassigned paper inventory from independently audited saved virtual lots without new reads or writes.
+Step 59 rehearses independent synthetic ownership reconciliation, with no real inventory assignment, new reads or writes.
 Snapshots are session-local. Except for explicit virtual checkpoint writes, the Step 43 review is read-only. Keep the app private and use a separate desk passphrase.
 """
 from __future__ import annotations
@@ -9993,7 +9994,7 @@ def exec40_tone(state):
 
 def show_executive_overview(credentials):
     st.subheader("Executive Trading Desk")
-    st.caption("Steps 40 / 48 / 54 / 58 · Paper account, research and audited virtual portfolios · no strategy order route")
+    st.caption("Steps 40 / 48 / 54 / 58 / 59 · Paper account, research and audited virtual portfolios · no strategy order route")
     if st.button("Refresh executive overview",use_container_width=True,key="exec40_refresh"):
         st.session_state.pop(EXEC40_STATE,None)
         try:
@@ -10045,6 +10046,7 @@ def show_executive_overview(credentials):
         "a statistically validated edge or readiness to trade. Macro BTC effectiveness is reviewed separately.")
     show_evidence_roadmap54(r)
     show_inventory_isolation58(r)
+    show_inventory_boundary59()
     st.markdown("**Operator follow-up**")
     follow=[]
     if r["account"]!="VERIFIED":follow.append("Account / reconciliation: inspect Steps 14, 17, 20–24 and 29.")
@@ -10293,6 +10295,235 @@ def show_inventory_isolation58(report):
         st.caption("Uses the same executive refresh and existing Step 29 / Step 43–46 evidence. "
             "Current paper holdings and historical virtual endpoints are separate, non-atomic observations. "
             "No quantity matching, cash transfers, ownership assignment, missing-interval inference, new requests or writes.")
+
+
+# Phase 11 Step 59 — independent, invented ownership boundary reconciliation.
+# Not an adapter for Alpaca or the durable virtual ledger. All accepted IDs
+# are explicitly fictitious and every scenario begins with zero owned units.
+BOUNDARY59_VERSION="STEP59_SYNTHETIC_OWNERSHIP_BOUNDARY_V1"
+
+
+def boundary59_intent(i,side,qty,asset="ETH/USD",sleeve="Swing",terminal=True,filled=None):
+    return dict(id=i,side=side,max_qty=qty,filled_qty=qty if filled is None else filled,
+        asset=asset,sleeve=sleeve,terminal=terminal)
+
+
+def boundary59_receipt(i,side,qty,*,intent=None,source="STRATEGY",coin="0",asset="ETH/USD"):
+    return dict(id=i,side=side,qty=qty,coin_fee=coin,intent=intent,source=source,asset=asset)
+
+
+def boundary59_reconcile(case):
+    """Replay invented receipts from an explicitly unassigned opening balance.
+
+    Independent intent/receipt identity, cumulative quantity, order finality
+    and complete external quantity checks must all agree. No ownership is
+    inferred from net position changes, virtual history or broker order labels.
+    This function accepts only bounded synthetic fixtures and has no IO.
+    """
+    if (not isinstance(case,dict) or case.get("version")!=BOUNDARY59_VERSION
+        or case.get("sleeve") not in ("Macro BTC","Swing") or case.get("asset") not in PREVIEW_ASSETS
+        or type(case.get("complete")) is not bool or type(case.get("pending")) is not bool
+        or not isinstance(case.get("intents"),list) or len(case["intents"])>30
+        or not isinstance(case.get("receipts"),list) or len(case["receipts"])>60):
+        raise ValueError("Invalid synthetic boundary fixture")
+    sleeve,asset=case["sleeve"],case["asset"]
+    zero=Decimal(0)
+    def amount(value,positive=False):
+        n=Decimal(fill_audit_num(value,positive=positive))
+        if n<zero:raise ValueError("Negative synthetic quantity")
+        return n
+    def result(reason,state="UNKNOWN",owned=None,unassigned=None,applied=None,duplicates=None):
+        decision,_=strategy_decision_review(sleeve,asset,"EXIT",state,True,True)
+        return dict(state=state,reason=reason,owned=owned,unassigned=unassigned,
+            applied=applied,duplicates=duplicates,exit_review=decision,actual_sell_authority="DISABLED")
+    scope=(sleeve=="Macro BTC" and asset=="BTC/USD") or (sleeve=="Swing" and asset in CONTROL_SWING)
+    if not scope:return result("WRONG_SCOPE")
+    if not case["complete"]:return result("INCOMPLETE_EVIDENCE")
+    if case["pending"]:return result("OPEN_ORDER_UNRESOLVED")
+    if case.get("baseline") is None or case.get("observed") is None:return result("MISSING_POSITION_EVIDENCE")
+    with localcontext() as ctx:
+        ctx.prec=60
+        try:
+            unassigned=amount(case["baseline"]);observed=amount(case["observed"])
+            owned=zero;intents={};used={};seen={};dups=0;applied=0;last_intent=None;closed=set()
+            for i in case["intents"]:
+                if (not isinstance(i,dict) or set(i)!={"id","side","max_qty","filled_qty","asset","sleeve","terminal"}
+                    or not isinstance(i["id"],str) or not re.fullmatch(r"SIM-I[0-9]{2}",i["id"])
+                    or i["id"] in intents or i["side"] not in ("buy","sell")
+                    or i["asset"]!=asset or i["sleeve"]!=sleeve or type(i["terminal"]) is not bool):
+                    return result("INTENT_IDENTITY_INVALID")
+                if not i["terminal"]:return result("INTENT_NOT_TERMINAL")
+                cap=amount(i["max_qty"],True);terminal_qty=amount(i["filled_qty"])
+                if terminal_qty>cap:return result("TERMINAL_QUANTITY_INVALID")
+                intents[i["id"]]=(i["side"],cap,terminal_qty)
+            for e in case["receipts"]:
+                if (not isinstance(e,dict) or set(e)!={"id","side","qty","coin_fee","intent","source","asset"}
+                    or not isinstance(e["id"],str) or not re.fullmatch(r"SIM-F[0-9]{2}",e["id"])
+                    or e["asset"]!=asset or e["side"] not in ("buy","sell")
+                    or e["source"] not in ("STRATEGY","MANUAL")):
+                    return result("RECEIPT_IDENTITY_INVALID")
+                q=amount(e["qty"],True);fee=amount(e["coin_fee"])
+                if fee and (e["side"]!="buy" or "/" not in asset or fee>=q):
+                    return result("UNSUPPORTED_COIN_FEE")
+                if e["id"] in seen:
+                    if e!=seen[e["id"]]:return result("CONFLICTING_RECEIPT_ID")
+                    dups+=1;continue
+                seen[e["id"]]=dict(e);side=e["side"];iid=e["intent"]
+                if e["source"]=="MANUAL":
+                    if iid is not None:return result("MANUAL_INTENT_CONFLICT")
+                    if side=="buy":unassigned+=q-fee
+                    else:
+                        # A manual reduction while any attributed lot remains
+                        # is not a verified lot-level allocation, even if the
+                        # manual balance alone could cover that reduction.
+                        if owned>zero:return result("AMBIGUOUS_MANUAL_REDUCTION")
+                        if q>unassigned:return result("UNASSIGNED_UNDERFLOW")
+                        unassigned-=q
+                else:
+                    if not isinstance(iid,str) or iid not in intents:return result("UNMATCHED_STRATEGY_RECEIPT")
+                    allowed_side,cap,terminal_qty=intents[iid]
+                    if side!=allowed_side:return result("INTENT_SIDE_MISMATCH")
+                    prev=used.get(iid,zero)
+                    if prev+q>cap:return result("INTENT_QUANTITY_EXCEEDED")
+                    if prev+q>terminal_qty:return result("TERMINAL_QUANTITY_EXCEEDED")
+                    if iid in closed:return result("INTERLEAVED_INTENT_RECEIPTS")
+                    if last_intent is not None and last_intent!=iid:closed.add(last_intent)
+                    last_intent=iid
+                    if unassigned>zero:return result("UNASSIGNED_INVENTORY_CONFLICT")
+                    if side=="buy":
+                        # Partial executions of one terminal entry are not
+                        # a second entry. Separate intent while owned is blocked.
+                        if owned>zero and prev==zero:return result("REPEATED_ENTRY_INTENT")
+                        owned+=q-fee
+                    else:
+                        if q>owned:return result("OWNED_UNDERFLOW")
+                        owned-=q
+                    used[iid]=prev+q
+                applied+=1
+            if any(used.get(iid,zero)!=terminal_qty for iid,(_,_,terminal_qty) in intents.items()):
+                return result("TERMINAL_RECEIPTS_INCOMPLETE")
+            if owned+unassigned!=observed:return result("BROKER_QUANTITY_MISMATCH")
+            state="MIXED" if owned>zero and unassigned>zero else "OWNED" if owned>zero else "UNASSIGNED" if unassigned>zero else "FLAT"
+            return result("EXACT_QUANTITY_MATCH",state,owned,unassigned,applied,dups)
+        except (ValueError,TypeError,KeyError,DecimalException):
+            return result("INVALID_QUANTITY_EVIDENCE")
+
+
+def boundary59_cases():
+    """Independent expected states, quantities and exit-review results.
+
+    Each row is a separate invented scenario, not a chronological account.
+    No real holdings, prices, user-entered values or source observations.
+    """
+    i=boundary59_intent;f=boundary59_receipt
+    buy=i("SIM-I01","buy","2");sell=i("SIM-I02","sell","2",filled="1")
+    b=f("SIM-F01","buy","2",intent="SIM-I01",coin="0.01")
+    s=f("SIM-F02","sell","1",intent="SIM-I02")
+    manual=f("SIM-F03","buy","0.5",source="MANUAL")
+    manual_sell=f("SIM-F04","sell","0.2",source="MANUAL")
+    cases=[]
+    def add(name,baseline,observed,intents,receipts,expected,owned=None,unassigned=None,
+            reason="EXACT_QUANTITY_MATCH",applied=None,dups=None,exit_review=None,**extra):
+        # Explicit expectations are test data, never derived from the algorithm.
+        exits={"FLAT":"WAIT_NO_POSITION","OWNED":"EXIT_REVIEW","UNASSIGNED":"BLOCK_UNASSIGNED",
+            "MIXED":"BLOCK_UNASSIGNED","UNKNOWN":"BLOCK_OWNERSHIP_UNKNOWN"}
+        case=dict(version=BOUNDARY59_VERSION,sleeve="Swing",asset="ETH/USD",baseline=baseline,
+            observed=observed,intents=intents,receipts=receipts,complete=True,pending=False)
+        case.update(extra)
+        cases.append((name,case,dict(state=expected,owned=owned,unassigned=unassigned,reason=reason,
+            applied=applied,duplicates=dups,exit_review=exit_review or exits[expected],actual_sell_authority="DISABLED")))
+    add("Existing BTC stays unassigned","0.25","0.25",[],[],"UNASSIGNED","0","0.25",
+        applied=0,dups=0,asset="BTC/USD",sleeve="Macro BTC")
+    add("Verified empty inventory","0","0",[],[],"FLAT","0","0",applied=0,dups=0)
+    add("Matched entry less coin fee","0","1.99",[buy],[b],"OWNED","1.99","0",applied=1,dups=0)
+    add("Two partial fills, one terminal entry","0","1.99",[buy],
+        [{**b,"qty":"0.8","coin_fee":"0.004"},f("SIM-F05","buy","1.2",intent="SIM-I01",coin="0.006")],
+        "OWNED","1.99","0",applied=2,dups=0)
+    add("Repeated identical receipt","0","1.99",[buy],[b,dict(b)],"OWNED","1.99","0",applied=1,dups=1)
+    add("Partial owned exit","0","0.99",[buy,sell],[b,s],"OWNED","0.99","0",applied=2,dups=0)
+    add("Full owned exit","0","0",[buy,{**sell,"filled_qty":"1.99"}],[b,{**s,"qty":"1.99"}],"FLAT","0","0",applied=2,dups=0)
+    add("Manual buy into owned symbol","0","2.49",[buy],[b,manual],"MIXED","1.99","0.5",applied=2,dups=0)
+    add("Manual reduction with owned exposure","0","2.29",[buy],[b,manual,manual_sell],"UNKNOWN",reason="AMBIGUOUS_MANUAL_REDUCTION")
+    add("Manual-only reduction","0.5","0.3",[],[manual_sell],"UNASSIGNED","0","0.3",applied=1,dups=0)
+    add("Attempt to sell unassigned position","2","1",[sell],[s],"UNKNOWN",reason="UNASSIGNED_INVENTORY_CONFLICT")
+    add("Strategy entry into preexisting holding","0.5","2.49",[buy],[b],"UNKNOWN",reason="UNASSIGNED_INVENTORY_CONFLICT")
+    add("Duplicate ID with altered receipt","0","1.99",[buy],[b,{**b,"qty":"1.5"}],"UNKNOWN",reason="CONFLICTING_RECEIPT_ID")
+    add("Receipt without matched intent","0","1.99",[],[b],"UNKNOWN",reason="UNMATCHED_STRATEGY_RECEIPT")
+    add("Cumulative fills exceed intent","0","2.1",[buy],[b,f("SIM-F05","buy","0.11",intent="SIM-I01")],
+        "UNKNOWN",reason="INTENT_QUANTITY_EXCEEDED")
+    add("Receipt side conflicts with intent","0","0",[buy],[{**b,"side":"sell","coin_fee":"0"}],"UNKNOWN",reason="INTENT_SIDE_MISMATCH")
+    add("Exit exceeds owned inventory","0","0",[buy,{**sell,"filled_qty":"2"}],[b,{**s,"qty":"2"}],"UNKNOWN",reason="OWNED_UNDERFLOW")
+    add("Second entry intent while owned","0","2.49",[buy,i("SIM-I03","buy","1")],
+        [b,f("SIM-F06","buy","0.5",intent="SIM-I03")],"UNKNOWN",reason="REPEATED_ENTRY_INTENT")
+    add("Terminal order canceled without fills","0","0",[{**buy,"filled_qty":"0"}],[],
+        "FLAT","0","0",applied=0,dups=0)
+    add("Terminal partial entry below requested qty","0","0.79",[{**buy,"filled_qty":"0.8"}],
+        [{**b,"qty":"0.8"}],"OWNED","0.79","0",applied=1,dups=0)
+    add("Missing terminal fill despite matching balance","0","0.79",[buy],[{**b,"qty":"0.8"}],
+        "UNKNOWN",reason="TERMINAL_RECEIPTS_INCOMPLETE")
+    add("Receipt exceeds terminal executed quantity","0","1.99",[{**buy,"filled_qty":"1"}],[b],
+        "UNKNOWN",reason="TERMINAL_QUANTITY_EXCEEDED")
+    add("Impossible terminal executed quantity","0","0",[{**buy,"filled_qty":"3"}],[],
+        "UNKNOWN",reason="TERMINAL_QUANTITY_INVALID")
+    add("Late prior intent receipt after another intent","0","0.99",[buy,sell],
+        [{**b,"qty":"1","coin_fee":"0"},s,f("SIM-F07","buy","1",intent="SIM-I01",coin="0.01")],
+        "UNKNOWN",reason="INTERLEAVED_INTENT_RECEIPTS")
+    add("Broker quantity discrepancy","0","2",[buy],[b],"UNKNOWN",reason="BROKER_QUANTITY_MISMATCH")
+    add("Missing observed position","0",None,[buy],[b],"UNKNOWN",reason="MISSING_POSITION_EVIDENCE")
+    add("Incomplete execution evidence","0","1.99",[buy],[b],"UNKNOWN",reason="INCOMPLETE_EVIDENCE",complete=False)
+    add("Working order unresolved","0","1.99",[buy],[b],"UNKNOWN",reason="OPEN_ORDER_UNRESOLVED",pending=True)
+    add("Intent has not reached terminal state","0","1.99",[{**buy,"terminal":False}],[b],"UNKNOWN",reason="INTENT_NOT_TERMINAL")
+    return cases
+
+
+def boundary59_run():
+    rows=[]
+    for name,case,expected in boundary59_cases():
+        r=boundary59_reconcile(case)
+        actual={**r,"owned":None if r["owned"] is None else dec_text(r["owned"]),
+            "unassigned":None if r["unassigned"] is None else dec_text(r["unassigned"])}
+        rows.append(dict(name=name,case=case,actual=actual,expected=expected,passed=actual==expected))
+    return rows
+
+
+def show_inventory_boundary59():
+    with st.expander("Step 59 · Ownership boundary reconciliation (SYNTHETIC ONLY)",expanded=True):
+        st.caption("Fixed invented receipt and intent sequences, with independently specified expected outcomes. "
+            "No actual account holdings, virtual lot quantities, orders or database records enter these tests.")
+        try:rows=boundary59_run()
+        except (ValueError,TypeError,KeyError,DecimalException):
+            st.error("Synthetic reconciliation failed. No ownership or orders created.");return
+        passed=sum(x["passed"] for x in rows)
+        a,b,c=st.columns(3)
+        card(a,"Scenario checks",f"{passed} / {len(rows)}",GREEN if passed==len(rows) else RED,
+            "Expected state, quantities, reason and exit review")
+        card(b,"Unknown inventory scenarios",str(sum(x["actual"]["state"]=="UNKNOWN" for x in rows)),GRAY,
+            "Unresolved evidence never becomes flat")
+        card(c,"Actual strategy sell authority","DISABLED",RED,"Synthetic exits are review only")
+        if passed==len(rows):st.success("All invented reconciliation scenarios match their specified outcomes.")
+        else:st.error("One or more synthetic reconciliation checks failed.")
+        analytics_table([{"Scenario":x["name"],"Synthetic inventory":x["actual"]["state"],
+            "Owned qty":x["actual"]["owned"] if x["actual"]["owned"] is not None else "—",
+            "Unassigned qty":x["actual"]["unassigned"] if x["actual"]["unassigned"] is not None else "—",
+            "Reconciliation":x["actual"]["reason"],"Hypothetical exit review":x["actual"]["exit_review"],
+            "Test":"PASS" if x["passed"] else "FAIL"} for x in rows])
+        choices=[x["name"] for x in rows]
+        selected=st.selectbox("Inspect synthetic reconciliation evidence",choices,key="boundary59_case")
+        x=next((x for x in rows if x["name"]==selected),rows[0]);case=x["case"];r=x["actual"]
+        st.caption(f"{case['sleeve']} · {case['asset']} · fictional opening unassigned qty {case['baseline']} · "
+            f"independent observed qty {case['observed'] if case['observed'] is not None else 'unavailable'} · "
+            f"evidence {'complete' if case['complete'] else 'incomplete'} · open order {'yes' if case['pending'] else 'no'}")
+        if case["intents"]:
+            analytics_table([{"Synthetic intent":i["id"],"Side":i["side"],"Requested max qty":i["max_qty"],
+                "Terminal executed qty":i["filled_qty"],"Terminal":i["terminal"]} for i in case["intents"]])
+        if case["receipts"]:
+            analytics_table([{"Synthetic receipt":e["id"],"Source":e["source"],"Intent":e["intent"] or "—",
+                "Side":e["side"],"Gross qty":e["qty"],"Coin fee qty":e["coin_fee"]} for e in case["receipts"]])
+        if r["applied"] is not None:
+            st.caption(f"Exact unique receipts: {r['applied']} · repeated identical receipts ignored: {r['duplicates']}.")
+        else:st.caption("Unresolved evidence: no reconciled quantity or receipt count admitted.")
+        st.info("Actual strategy ownership is not implemented. Even a successful hypothetical exit review cannot authorize a broker order. "
+            "No existing BTC or other paper holdings are assigned by this rehearsal.")
 
 
 # Phase 11 Step 41 — deterministic, synthetic-only position lifecycle.
