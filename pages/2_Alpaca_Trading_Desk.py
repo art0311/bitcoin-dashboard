@@ -364,6 +364,7 @@ def clear_desk():
     st.session_state.pop(SUBMIT91_STATE, None)
     st.session_state.pop(SAFETY92_STATE, None)
     st.session_state.pop(FAST93_STATE, None)
+    st.session_state.pop(FAST94_STATE, None)
     st.session_state.pop(COMPAT67_STATE, None)
     st.session_state.pop(LIFE41_STATE, None)
     st.session_state.pop(REPLAY42_STATE, None)
@@ -21532,6 +21533,383 @@ def show_fast93(credentials):
 
 
 
+# Phase 11 Step 94 — bounded durable synthetic fast-path database rehearsal.
+FAST94_STATE="_alpaca_fast94"
+FAST94_VERSION="STEP94_DURABLE_SYNTHETIC_FAST_PATH_V1"
+FAST94_PARENT_DIGEST="c62527e81d481f089e158507c38eb8c62fe6e6917d013c7defd48ac659d98cfc"
+FAST94_PARENT_VERSION="STEP91_DURABLE_SYNTHETIC_SUBMISSION_RECOVERY_V1"
+FAST94_READ_COUNT=6
+FAST94_EVENT_COUNT=3
+FAST94_SAMPLES=10
+
+
+def fast94_parent_manifest(raw,ref):
+    """Exact pinned Step91 historical manifest. No replays of older histories on the timed path."""
+    if (not isinstance(raw,dict) or set(raw)!={"account_ref","server_now","receipt","events","reads"}
+            or raw["account_ref"]!=ref or not JOURNAL_REF.fullmatch(ref)):
+        raise ValueError("Invalid Step91 account scope")
+    r=raw["receipt"];now=utc_stamp(raw["server_now"])
+    if (not isinstance(r,dict) or set(r)!={"version","dispatch_recorded_at","recorded_at","parent_digest","checks","heads"}
+            or r["version"]!=FAST94_PARENT_VERSION or now is None
+            or not isinstance(raw["events"],list) or len(raw["events"])!=32
+            or not isinstance(raw["reads"],list) or len(raw["reads"])!=25):
+        raise ValueError("Exact Step91 receipt required")
+    at=utc_stamp(r["recorded_at"]);prior=utc_stamp(r["dispatch_recorded_at"])
+    if at is None or prior is None or not prior<=at<=now:raise ValueError("Invalid parent chronology")
+    events=[];reads=[];event_times={};last=prior
+    for x in raw["events"]:
+        tick=utc_stamp(x["captured_at"])
+        if tick is None or not last<=tick<=at:raise ValueError("Parent event chronology")
+        last=tick;event_times[(x["history_id"],x["revision"])]=tick
+        events.append({k:v for k,v in x.items() if k!="captured_at"})
+    for x in raw["reads"]:
+        tick=utc_stamp(x["captured_at"])
+        if tick is None or tick!=event_times.get((x["history_id"],x["revision"])):raise ValueError("Parent read chronology")
+        reads.append({k:v for k,v in x.items() if k!="captured_at"})
+    manifest={"version":r["version"],"parent_digest":r["parent_digest"],"checks":r["checks"],"heads":r["heads"],"events":events,"reads":reads}
+    if fast93_hash(manifest)!=FAST94_PARENT_DIGEST:raise ValueError("Step91 manifest mismatch")
+    return at
+
+
+def fast94_event(r):
+    c=r["boundary"]["critical"]
+    e={"revision":r["expected_revision"]+1,"previous":r["expected_head"],"marker":r["marker"],
+        "request_digest":fast93_hash(r),"reservation":c["reservation"],"decision":r["decision"]["id"],
+        "critical":fast93_hash(c),"quote_sequence":r["boundary"]["quote"]["sequence"],
+        "read_ids":sorted((r["initial"]["id"],r["boundary"]["id"])),"hold":"RETAINED_FIXTURE","authority":"DISABLED"}
+    return {**e,"digest":fast93_hash(e)}
+
+
+def fast94_plan():
+    """Fixed plan, never built from actual account, quote, quantity or request input."""
+    p=[]
+    def add(label,op,r,expected,*,now=110,truth=None):
+        p.append({"id":f"C{len(p)+1:03d}","label":label,"op":op,"request":deepcopy(r),
+            "truth":deepcopy(r["boundary"] if truth is None else truth),"now":now,"expected":expected})
+    def gate(label,expected,edit=None,*,now=110,truth_edit=None):
+        r=fast93_fixture()
+        if edit:edit(r)
+        truth=deepcopy(r["boundary"])
+        if truth_edit:truth_edit(truth)
+        add(label,"GATE",r,expected,now=now,truth=truth)
+    gate("Fresh advancing quote inside invented band","GATE_CONFIRMED_FIXTURE")
+    gate("Unchanged quote remains fresh","GATE_CONFIRMED_FIXTURE",lambda r:r["boundary"].update(quote=deepcopy(r["initial"]["quote"])))
+    gate("Wrong deployment policy binding","AUDIT_VERSION_MISMATCH",lambda r:r["audit"].update(policy=FAST93_ZERO))
+    gate("Boundary differs from locked fixture truth","BOUNDARY_TRUTH_MISMATCH",truth_edit=lambda b:b["critical"]["revisions"].update(risk=2))
+    gate("Same initial and final read identity","READ_NOT_INDEPENDENT",lambda r:r["boundary"].update(id=r["initial"]["id"]))
+    gate("Future final observation","OBSERVATION_TIME_INVALID",now=109)
+    gate("Expired boundary gap","BOUNDARY_WINDOW_EXPIRED",lambda r:r["initial"].update(tick=80))
+    gate("Expired state observations","STATE_EXPIRED",now=160)
+    for field in FAST93_REVISIONS:
+        gate("Critical "+field+" revision changes","CRITICAL_STATE_CHANGED",lambda r,field=field:r["boundary"]["critical"]["revisions"].update({field:2}))
+    for field,val,label,expected in (
+        ("account","SIM-OTHER","Wrong account","SCOPE_MISMATCH"),
+        ("sleeve","Macro BTC","Wrong sleeve","SCOPE_MISMATCH"),
+        ("control","RUNNING","Control no longer stopped","CONTROL_NOT_SAFE"),
+        ("flags_off",False,"Execution flags not explicitly off","CONTROL_NOT_SAFE"),
+        ("complete",False,"Incomplete state","STATE_INCOMPLETE"),
+        ("pending",1,"Pending record appears","PENDING_NOT_CLEAR"),
+        ("risk","WITHHELD","Risk now withheld","RISK_WITHHELD"),
+        ("ownership","UNKNOWN","Ownership unknown","INVENTORY_WITHHELD"),
+        ("hold","RELEASED_FIXTURE","Hold not retained","HOLD_NOT_RETAINED")):
+        gate(label,expected,lambda r,field=field,val=val:r["boundary"]["critical"].update({field:val}))
+    gate("Decision bound to different critical state","DECISION_BINDING_MISMATCH",lambda r:r["decision"].update(critical=FAST93_ZERO))
+    gate("Decision expired despite fresh quote","DECISION_EXPIRED",lambda r:r["decision"].update(issued=0))
+    gate("Initial quote expired","QUOTE_EXPIRED",lambda r:r["initial"]["quote"].update(tick=60))
+    gate("Final quote expired","QUOTE_EXPIRED",lambda r:r["boundary"]["quote"].update(tick=60))
+    gate("Future quote timestamp","QUOTE_TIME_INVALID",lambda r:r["boundary"]["quote"].update(tick=111))
+    gate("Incomplete quote","QUOTE_INVALID",lambda r:r["boundary"]["quote"].update(complete=False))
+    gate("Quote source mismatch","QUOTE_INVALID",lambda r:r["boundary"]["quote"].update(source="SIM-OTHER"))
+    gate("Regressed sequence","QUOTE_REGRESSION",lambda r:r["boundary"]["quote"].update(sequence=6))
+    gate("Changed quote under same sequence","QUOTE_ID_CONFLICT",lambda r:r["boundary"]["quote"].update(sequence=7))
+    gate("New quote outside invented band","QUOTE_OUTSIDE_FIXTURE_BAND",lambda r:r["boundary"]["quote"].update(price=1004))
+    gate("Excessive move within band","QUOTE_OUTSIDE_FIXTURE_BAND",lambda r:r["initial"]["quote"].update(price=997))
+    gate("Exactly on invented band edge","GATE_CONFIRMED_FIXTURE",lambda r:r["boundary"]["quote"].update(price=1003))
+    first=fast93_fixture()
+    add("First exact fictional marker","TRY",first,"RECORDED")
+    add("Independent exact current marker probe","PROBE",first,"CONFIRMED_HEAD")
+    add("Exact duplicate is receipt-only","TRY",first,"ALREADY_RECORDED")
+    changed=deepcopy(first);changed["decision"]["low"]=996
+    add("Changed content under same marker","TRY",changed,"MARKER_ID_CONFLICT")
+    add("Conflicting marker readback","PROBE",changed,"MARKER_ID_CONFLICT")
+    stale=deepcopy(first);stale["marker"]="SIM-D93-2"
+    add("Competing stale revision","TRY",stale,"STALE_MARKER_HEAD")
+    first_event=fast94_event(first)
+    def next_r(asset,marker,prev,read_a,read_b):
+        r=fast93_fixture(asset,marker)
+        r.update(expected_revision=prev["revision"],expected_head=prev["digest"])
+        r["initial"]["id"]=read_a;r["boundary"]["id"]=read_b
+        return r
+    second=next_r("DIS","SIM-D93-2",first_event,"SIM-R93-D","SIM-R93-E")
+    wrong=deepcopy(second);wrong["expected_head"]=FAST93_ZERO
+    add("Wrong CAS digest at current revision","TRY",wrong,"STALE_MARKER_HEAD")
+    dup=next_r("ETH/USD","SIM-D93-2",first_event,"SIM-R93-D","SIM-R93-E")
+    dup["decision"]["id"]="SIM-S93-OTHER"
+    add("Database reservation uniqueness rejects second marker","TRY",dup,"RESERVATION_ALREADY_MARKED")
+    dup=deepcopy(second);dup["decision"]["id"]=first["decision"]["id"]
+    add("Database decision identity uniqueness rejects collision","TRY",dup,"DECISION_ALREADY_MARKED")
+    dup=deepcopy(second);dup["initial"]["id"]=first["boundary"]["id"]
+    add("Database read identity uniqueness rolls back entire append","TRY",dup,"READ_NOT_INDEPENDENT")
+    add("Rejected append cannot expose second marker","PROBE",second,"NOT_CONFIRMED")
+    add("First marker remains exact current head after rejected writes","PROBE",first,"CONFIRMED_HEAD")
+    bad=deepcopy(second);bad["boundary"]["quote"]["price"]=1004
+    add("Final locked gate rejects moved quote even at exact CAS","TRY",bad,"QUOTE_OUTSIDE_FIXTURE_BAND")
+    bad=deepcopy(second);bad["boundary"]["critical"]["revisions"]["reservation"]=2
+    add("Final locked gate rejects changed reservation revision","TRY",bad,"CRITICAL_STATE_CHANGED")
+    add("Distinct equity scope advances exact registry","TRY",second,"RECORDED")
+    add("First marker now historical only","PROBE",first,"CONFIRMED_HISTORICAL")
+    add("Second marker is exact current head","PROBE",second,"CONFIRMED_HEAD")
+    third=next_r("BTC/USD","SIM-D93-3",fast94_event(second),"SIM-R93-F","SIM-R93-G")
+    add("Distinct BTC scope advances exact registry","TRY",third,"RECORDED")
+    add("Second marker now historical only","PROBE",second,"CONFIRMED_HISTORICAL")
+    add("Third marker exact current head","PROBE",third,"CONFIRMED_HEAD")
+    add("Historical exact duplicate remains idempotent","TRY",first,"ALREADY_RECORDED")
+    add("Historical duplicate confirms only historical marker","PROBE",first,"CONFIRMED_HISTORICAL")
+    return p
+
+
+def fast94_replay(plan=None):
+    plan=fast94_plan() if plan is None else plan
+    s=Fast93Store(fast93_fixture()["boundary"]);expected=[]
+    for a in plan:
+        r=a["request"]
+        if a["op"]=="GATE":code=fast93_gate(r,a["truth"],a["now"])
+        elif a["op"]=="TRY":
+            s.replace_fixture_truth(a["truth"]);code=s.mark(r,a["now"])
+        elif a["op"]=="PROBE":code=fast93_readback(s.snapshot(),r,"SIM-R94-PROBE")
+        else:raise ValueError("Unknown plan operation")
+        if code!=a["expected"]:raise ValueError("Independent Step93 replay disagrees")
+        expected.append({"id":a["id"],"result":code})
+    return expected,s.snapshot()
+
+
+def fast94_nonneg(value):
+    return type(value) is int and 0<=value<=3600000000
+
+
+def fast94_validate(raw,ref,parent_at):
+    if (not isinstance(raw,dict) or set(raw)!={"account_ref","server_now","receipt","events","reads","server_read_us"}
+            or raw["account_ref"]!=ref or not fast94_nonneg(raw["server_read_us"])):
+        raise ValueError("Invalid Step94 read")
+    now=utc_stamp(raw["server_now"]);r=raw["receipt"]
+    if now is None or not isinstance(raw["events"],list) or not isinstance(raw["reads"],list):raise ValueError("Invalid read shape")
+    if r is None:
+        if raw["events"] or raw["reads"]:raise ValueError("Incomplete durable receipt")
+        return None
+    expected,proof=fast94_replay();at=utc_stamp(r["recorded_at"])
+    if (set(r)!={"version","parent_recorded_at","parent_digest","recorded_at","checks","head","qualification_us","suite_us"}
+            or r["version"]!=FAST94_VERSION or r["parent_digest"]!=FAST94_PARENT_DIGEST
+            or utc_stamp(r["parent_recorded_at"])!=parent_at or at is None or not parent_at<=at<=now
+            or r["head"]!=proof["head"] or not fast94_nonneg(r["qualification_us"]) or not fast94_nonneg(r["suite_us"])
+            or not isinstance(r["checks"],list) or len(r["checks"])!=len(expected)
+            or len(raw["events"])!=FAST94_EVENT_COUNT or len(raw["reads"])!=FAST94_READ_COUNT):
+        raise ValueError("Durable receipt differs")
+    for got,want in zip(r["checks"],expected):
+        if (not isinstance(got,dict) or set(got)!={"id","result","server_us"}
+                or {k:got[k] for k in want}!=want or not fast94_nonneg(got["server_us"])):
+            raise ValueError("Recorded database check differs")
+    event_times={};events=[];prior=parent_at
+    for raw_event,want in zip(raw["events"],proof["events"]):
+        if not isinstance(raw_event,dict) or set(raw_event)!={"event","captured_at"} or raw_event["event"]!=want:
+            raise ValueError("Immutable marker differs")
+        tick=utc_stamp(raw_event["captured_at"])
+        if tick is None or not prior<=tick<=at:raise ValueError("Marker chronology")
+        prior=tick;event_times[want["revision"]]=tick;events.append(want)
+    wanted=[{"revision":e["revision"],"read_id":rid} for e in events for rid in e["read_ids"]]
+    for row,want in zip(raw["reads"],wanted):
+        if (not isinstance(row,dict) or set(row)!={"revision","read_id","captured_at"}
+                or {k:row[k] for k in want}!=want or utc_stamp(row["captured_at"])!=event_times[want["revision"]]):
+            raise ValueError("Independent stored read identity differs")
+    # Exact independently reconstructed history, no live permission or retry.
+    for a in fast94_plan():
+        if a["op"]=="TRY" and a["expected"]=="RECORDED":
+            read=fast93_readback({"events":events,"revision":len(events),"head":r["head"]},a["request"],"SIM-R94-VERIFY")
+            if read not in ("CONFIRMED_HEAD","CONFIRMED_HISTORICAL"):raise ValueError("Exact Step93 readback differs")
+    return {"recorded_at":at,"receipt":r,"events":raw["events"],"reads":raw["reads"],
+        "digest":fast93_hash({"receipt":r,"events":raw["events"],"reads":raw["reads"]})}
+
+
+class StrategyFast94DB:
+    def __init__(self):
+        from strategy_shadow_core import Ledger
+        cfg=Ledger(journal_secret("SUPABASE_URL"),journal_secret("STRATEGY_SHADOW_SUPABASE_KEY") or journal_secret("SUPABASE_KEY"))
+        self.base=cfg.base+"rpc/";self.headers=cfg.headers
+    def rpc(self,name,body):
+        if name not in ("strategy_fast94_read","strategy_fast94_rehearse","strategy_submit91_read"):
+            raise ValueError("Unknown synthetic RPC")
+        try:
+            t=time.perf_counter_ns()
+            url=self.base+name;req=Request(url,headers=self.headers,method="POST",data=json.dumps(body,allow_nan=False,separators=(",",":")).encode())
+            with build_opener(NoRedirect()).open(req,timeout=20) as response:
+                if response.geturl()!=url:raise ValueError("Unexpected RPC URL")
+                raw=response.read(MAX_RESPONSE_BYTES+1)
+            elapsed=(time.perf_counter_ns()-t)/1e6
+            if len(raw)>MAX_RESPONSE_BYTES:raise ValueError("Oversized response")
+            value=json.loads(raw)
+            if not isinstance(value,dict):raise ValueError("Invalid RPC response")
+            return value,elapsed
+        except Exception:raise RuntimeError("Synthetic RPC unavailable or outcome uncertain. Reload; no order sent.") from None
+    def parent(self,ref):
+        raw,elapsed=self.rpc("strategy_submit91_read",{"p_account_ref":ref})
+        return fast94_parent_manifest(raw,ref),elapsed
+    def read(self,ref,parent_at):
+        raw,elapsed=self.rpc("strategy_fast94_read",{"p_account_ref":ref})
+        saved=fast94_validate(raw,ref,parent_at)
+        return saved,elapsed,raw["server_read_us"]/1000
+    def rehearse(self,ref,parent_at,revisions,finished):
+        if not baseline61_revisions(revisions):raise ValueError("Invalid controls")
+        c,g,s=revisions
+        raw,elapsed=self.rpc("strategy_fast94_rehearse",{"p_account_ref":ref,
+            "p_parent_recorded_at":parent_at.isoformat(),"p_control_revision":c,"p_gateway_revision":g,
+            "p_supervised_revision":s,"p_read_finished":finished.isoformat()})
+        if set(raw)!={"code"} or raw["code"] not in ("RECORDED","ALREADY_RECORDED","BLOCKED_CONTROLS","PARENT_REQUIRED","EXPIRED","INCONSISTENT"):
+            raise ValueError("Unconfirmed write response")
+        return raw["code"],elapsed
+
+
+def fast94_controls(ref):
+    c,g=supervised_parents(ref);s=SupervisedDB().read(ref)
+    rows=safety72_control_summary((c,g,s),ref)
+    if not rows or not all(x["mode"]=="STOPPED" and x["active"]==0 for x in rows):return None
+    return tuple(x["revision"] for x in rows)
+
+
+def fast94_load(credentials,db=None):
+    if not journal_access(credentials):raise ValueError("Access expired")
+    started=datetime.now(timezone.utc);binding=account_binding(credentials)
+    db=db if db is not None else StrategyFast94DB()
+    ref=read_paper("journal_identity",*credentials)
+    parent_at,parent_ms=db.parent(ref)
+    saved,read_ms,server_ms=db.read(ref,parent_at)
+    flags=fill_audit_flags_off();revisions=fast94_controls(ref)
+    pending=read_paper("open_orders",*credentials)
+    if (read_paper("journal_identity",*credentials)!=ref or not journal_access(credentials)
+            or binding!=account_binding(credentials)):raise ValueError("Scope or access changed")
+    finished=datetime.now(timezone.utc)
+    if not risk_snapshot_fresh(started,finished,finished):raise ValueError("Expired review")
+    ready=bool(saved is None and flags and fill_audit_flags_off() and revisions is not None and isinstance(pending,list) and not pending)
+    return {"ref":ref,"binding":binding,"started":started,"finished":finished,"parent_at":parent_at,
+        "parent_ms":parent_ms,"read_ms":read_ms,"server_ms":server_ms,"revisions":revisions,"saved":saved,"ready":ready}
+
+
+def fast94_confirm(preview,credentials,confirmed,db=None):
+    if (confirmed is not True or preview.get("ready") is not True or preview.get("saved") is not None
+            or preview.get("binding")!=account_binding(credentials) or not journal_access(credentials)
+            or not fill_audit_flags_off() or not risk_snapshot_fresh(preview["started"],preview["finished"],datetime.now(timezone.utc))):
+        raise ValueError("Fresh explicit confirmation required")
+    db=db if db is not None else StrategyFast94DB()
+    # Recheck only current paper controls, pending list, identity and exact pinned parent, not old audit chain.
+    h=fast94_load(credentials,db)
+    if any(h[k]!=preview[k] for k in ("ref","binding","parent_at","revisions")):raise ValueError("Scope or controls changed")
+    if h["saved"] is not None:return {**h,"capture_code":"ALREADY_RECORDED"}
+    if not h["ready"] or not fill_audit_flags_off() or not journal_access(credentials):raise ValueError("Rehearsal withheld")
+    code,write_ms=db.rehearse(h["ref"],h["parent_at"],h["revisions"],h["finished"])
+    if code not in ("RECORDED","ALREADY_RECORDED"):raise ValueError("Write blocked: "+code)
+    saved,read_ms,server_ms=db.read(h["ref"],h["parent_at"])
+    if (saved is None or (code=="RECORDED" and saved["recorded_at"]<h["finished"])
+            or read_paper("journal_identity",*credentials)!=h["ref"] or not journal_access(credentials)
+            or account_binding(credentials)!=h["binding"]):raise ValueError("Write readback uncertain; reload")
+    finished=datetime.now(timezone.utc)
+    return {**h,"finished":finished,"saved":saved,"ready":False,"capture_code":code,
+        "write_ms":write_ms,"read_ms":read_ms,"server_ms":server_ms}
+
+
+def fast94_read_benchmark(h,credentials,db=None):
+    if (not h.get("saved") or h.get("binding")!=account_binding(credentials) or not journal_access(credentials)
+            or not risk_snapshot_fresh(h["started"],h["finished"],datetime.now(timezone.utc))):raise ValueError("Load exact historical receipt first")
+    db=db if db is not None else StrategyFast94DB()
+    if read_paper("journal_identity",*credentials)!=h["ref"]:raise ValueError("Account changed")
+    samples=[]
+    for i in range(FAST94_SAMPLES):
+        if not journal_access(credentials):raise ValueError("Access expired")
+        t=time.perf_counter_ns()
+        saved,client,server=db.read(h["ref"],h["parent_at"])
+        if not saved or saved["digest"]!=h["saved"]["digest"]:raise ValueError("Independent readback differs")
+        total=(time.perf_counter_ns()-t)/1e6
+        samples.append({"Sample":i+1,"Client RPC ms":round(client,3),"Server read ms":round(server,3),"Verified read total ms":round(total,3)})
+    if (read_paper("journal_identity",*credentials)!=h["ref"] or not journal_access(credentials)
+            or not risk_snapshot_fresh(h["started"],h["finished"],datetime.now(timezone.utc))):raise ValueError("Account, access or review changed")
+    return samples
+
+
+def fast94_stats(values):
+    v=sorted(values);n=len(v)
+    return {"Samples":n,"p50 ms":round(v[(n*50+99)//100-1],3),"p95 ms":round(v[(n*95+99)//100-1],3),"Max ms":round(v[-1],3)}
+
+
+def show_fast94(credentials):
+    with st.expander("Step 94 · Durable synthetic fast-path registry and database latency (SYNTHETIC ONLY · NO ORDERS)",expanded=True):
+        st.caption("Fixed Step 93 fictional boundary plan bound to exact immutable Step 91 evidence. One append-only database transaction; independent Step 93 replay. "
+            "Server operation durations and client RPC wall times are separate. No live quote, actual reservation, dispatch, retry, release or order.")
+        if st.button("Load / refresh durable synthetic fast-path review",key="fast94_load",use_container_width=True):
+            st.session_state.pop(FAST94_STATE,None)
+            try:
+                with st.spinner("Reading exact historical parent and synthetic registry…"):
+                    st.session_state[FAST94_STATE]=fast94_load(credentials)
+            except Exception:st.error("Synthetic fast-path review unavailable. Verify Step 94 SQL and exact Step 91 receipt. No write attempted.")
+        h=st.session_state.get(FAST94_STATE)
+        if (not isinstance(h,dict) or h.get("binding")!=account_binding(credentials) or not journal_access(credentials)
+                or not risk_snapshot_fresh(h.get("started"),h.get("finished"),datetime.now(timezone.utc))):
+            st.session_state.pop(FAST94_STATE,None);st.info("Load the synthetic review explicitly. No writes or benchmark on refresh.");return
+        saved=h["saved"];plan=fast94_plan();ready=h["ready"] and fill_audit_flags_off()
+        a,b,c,d=st.columns(4)
+        card(a,"Durable synthetic fast-path","RECORDED" if saved else "READY TO REHEARSE" if ready else "NOT VERIFIED",GREEN if saved or ready else AMBER,"Independent exact replay" if saved else "Explicit one-time confirmation")
+        card(b,"Database fast-path checks",f"{len(plan)} / {len(plan)}" if saved else "—",GREEN if saved else GRAY,"Fixed expected outcomes")
+        card(c,"Immutable fictional markers",str(len(saved["events"])) if saved else "—",BLUE if saved else GRAY,"6 source read identities; no dispatch")
+        card(d,"Actual strategy execution","DISABLED",RED,"No actual order, release or retry")
+        st.caption(f"Latest review {history27_display_time(h['started'],True)} – {history27_display_time(h['finished'],True)} · five-minute expiry.")
+        if saved:
+            st.success("Fixed synthetic registry independently read back. No actual inventory, reservation or order changed.")
+            st.caption(f"Permanent rehearsal receipt recorded {history27_display_time(saved['recorded_at'],True)}. Historical invented ticks only.")
+            r=saved["receipt"]
+            st.markdown("**Timing boundaries · measured milliseconds**")
+            timing=[{"Stage":"Exact Step 91 parent read (client RPC, outside fast path)","Elapsed ms":round(h["parent_ms"],3)},
+                {"Stage":"Database readback (client RPC, latest)","Elapsed ms":round(h["read_ms"],3)},
+                {"Stage":"Database readback (server function body, latest)","Elapsed ms":round(h["server_ms"],3)},
+                {"Stage":"One-time SQL qualification / locks (server)","Elapsed ms":r["qualification_us"]/1000},
+                {"Stage":"Fixed multi-operation SQL suite (server, excludes commit)","Elapsed ms":r["suite_us"]/1000}]
+            if "write_ms" in h:timing.append({"Stage":"One-time rehearsal transaction (client RPC, includes transport and response)","Elapsed ms":round(h["write_ms"],3)})
+            analytics_table(timing)
+            st.markdown("**Server operation samples within the one-time transaction**")
+            groups=[("Confirmed final gate", "GATE", "GATE_CONFIRMED_FIXTURE"),("Successful atomic marker append", "TRY", "RECORDED"),("Exact marker probe", "PROBE", "CONFIRMED_HEAD")]
+            summaries=[]
+            for label,op,response in groups:
+                v=sorted(x["server_us"]/1000 for a,x in zip(plan,r["checks"]) if a["op"]==op and x["result"]==response)
+                if v:summaries.append({"Stage":label,"Samples":len(v),"Median ms":round((v[(len(v)-1)//2]+v[len(v)//2])/2,3),"Max ms":round(v[-1],3)})
+            analytics_table(summaries)
+            if st.button(f"Benchmark {FAST94_SAMPLES} independent read-only database RPCs",key="fast94_bench",use_container_width=True):
+                h.pop("samples",None)
+                try:
+                    with st.spinner("Measuring independent read-only requests…"):
+                        h["samples"]=fast94_read_benchmark(h,credentials)
+                except Exception:st.session_state.pop(FAST94_STATE,None);st.error("Benchmark unconfirmed. Reload before another measurement.");return
+            if h.get("samples"):
+                samples=h["samples"];st.markdown("**Read-only RPC sample summary**")
+                analytics_table([{"Measured stage":k,**fast94_stats([x[k] for x in samples])} for k in ("Client RPC ms","Server read ms","Verified read total ms")])
+                analytics_table(samples)
+                st.caption("Ten samples only: descriptive percentiles, not a service-level guarantee. Client RPC time includes request/response; server read excludes transport; verified total includes local independent replay.")
+            st.markdown("**Immutable fictional marker readbacks**")
+            analytics_table([{"Revision":x["event"]["revision"],"Marker":x["event"]["marker"],"Reservation":x["event"]["reservation"],
+                "Digest":x["event"]["digest"],"Hold":x["event"]["hold"],"Actual authority":x["event"]["authority"]} for x in saved["events"]])
+        analytics_table([{"Database check":a["label"],"Operation":a["op"],"Expected":a["expected"],
+            "Saved result":saved["receipt"]["checks"][i]["result"] if saved else "—",
+            "SQL operation ms":saved["receipt"]["checks"][i]["server_us"]/1000 if saved else None} for i,a in enumerate(plan)])
+        if not saved and ready:
+            st.warning("Permanent bounded suite. DEV and PROD may share the database; run it once only.")
+            confirmed=st.checkbox("I confirm recording only the fixed synthetic fast-path suite (no orders)",key="fast94_confirm")
+            if st.button("Record fixed synthetic fast-path rehearsal",key="fast94_record",disabled=not confirmed,use_container_width=True):
+                st.session_state.pop(FAST94_STATE,None)
+                try:
+                    with st.spinner("Recording fixed suite and independently reading it back…"):
+                        st.session_state[FAST94_STATE]=fast94_confirm(h,credentials,confirmed)
+                    st.rerun()
+                except Exception:
+                    # Rerun is handled by Streamlit's BaseException, not normal errors.
+                    st.error("Synthetic write unavailable or unconfirmed. Load fresh readback; do not retry blindly.")
+        st.info("The SQL suite is one transaction, not multiple network round trips. Per-operation timings exclude network and commit; the one write RPC is a single sample. The repeatable benchmark is read-only. None measure broker or fill latency; fictional quote limits are not trading settings.")
+
+
+
 # Phase 11 Step 41 — deterministic, synthetic-only position lifecycle.
 LIFE41_STATE="_alpaca_lifecycle_rehearsal"
 LIFE41_VERSION="STEP41_SYNTHETIC_LIFECYCLE_V1"
@@ -24195,6 +24573,7 @@ def show_snapshot(snapshot, credentials=None):
         show_durable_submit91(credentials)
         show_execution_safety92(credentials)
         show_fast93(credentials)
+        show_fast94(credentials)
         show_strategy_scanner(credentials)
         show_strategy_backtest(credentials)
         show_adaptive_research(credentials)
@@ -24378,6 +24757,7 @@ def main():
         st.session_state.pop(SUBMIT91_STATE, None)
         st.session_state.pop(SAFETY92_STATE, None)
         st.session_state.pop(FAST93_STATE, None)
+        st.session_state.pop(FAST94_STATE, None)
         st.session_state.pop(COMPAT67_STATE, None)
         st.session_state.pop(LIFE41_STATE, None)
         st.session_state.pop(REPLAY42_STATE, None)
