@@ -12793,6 +12793,372 @@ def show_unallocated_fees68(credentials):
             "The recorded Step 61 unassigned baseline and all other ledgers are unchanged.")
 
 
+# Phase 11 Step 69 — fixed fictional account quantity versus lot ownership.
+# Never accepts real broker IDs, session quantities, database rows or orders.
+FEE69_VERSION="STEP69_SYNTHETIC_UNALLOCATED_FEE_OWNERSHIP_V1"
+
+
+def fee69_signed(value):
+    if not isinstance(value,str) or fill_audit_num(value)!=value:raise ValueError("Noncanonical invented signed amount")
+    return Decimal(value)
+
+
+def fee69_review(case):
+    """Independent aggregate reconciliation, followed by a strict ownership gate.
+
+    A nonzero unallocated coin effect (even if net zero across several rows,
+    only one possible fill, all-manual provenance, or observed inventory zero)
+    withholds both fictional ownership quantities. An unallocated USD cash
+    effect is not an inventory-unit adjustment. It establishes no net P/L.
+    Existing Step66 and Step59 identity/ownership rules are unchanged.
+    """
+    def result(reason,quantity="NOT VERIFIED",state="UNKNOWN",owned=None,unassigned=None,counts=None,bridge=None,details=None):
+        decision={"UNKNOWN":"BLOCK_OWNERSHIP_UNKNOWN","UNASSIGNED":"BLOCK_UNASSIGNED","MIXED":"BLOCK_UNASSIGNED",
+            "FLAT":"WAIT_NO_POSITION","OWNED":"EXIT_REVIEW"}[state]
+        return dict(quantity=quantity,state=state,owned=owned,unassigned=unassigned,reason=reason,exit_review=decision,
+            counts=counts,bridge=bridge,fees=details or [],actual_authority="DISABLED")
+    try:
+        keys={"version","account","sleeve","asset","baseline","observed","observed_tick","complete","pending",
+            "fees_complete","claims","orders","fills","fees"}
+        if (not isinstance(case,dict) or set(case)!=keys or case["version"]!=FEE69_VERSION
+            or type(case["fees_complete"]) is not bool
+            or not isinstance(case["fees"],list) or len(case["fees"])>60):
+            return result("INVALID_FIXTURE")
+        # Reuse the existing independent gross-identity check. Its ownership
+        # verdict without fee evidence is explicitly ignored. The actual
+        # independent fictional observed endpoint is retained, never replaced
+        # with a fabricated gross/net match for the ownership review.
+        gross_case={k:v for k,v in case.items() if k!="fees_complete"}
+        gross_case.update(version=CORRELATION66_VERSION,fees=[])
+        gross_checked=correlation66_review(gross_case)
+        if gross_checked["correlation"]!="EXACT_LINKS":return result(gross_checked["reason"])
+        if not case["fees_complete"]:return result("INCOMPLETE_FEE_EVIDENCE")
+        with localcontext() as ctx:
+            ctx.prec=60;z=Decimal(0)
+            baseline=correlation66_quantity(case["baseline"]);observed=correlation66_quantity(case["observed"])
+            asset=case["asset"];account=case["account"];orders={o["id"]:o for o in case["orders"]}
+            fills={f["id"]:f for f in case["fills"]};fees={};duplicates=0
+            buy=sum((Decimal(f["qty"]) for f in fills.values() if f["side"]=="buy"),z)
+            sell=sum((Decimal(f["qty"]) for f in fills.values() if f["side"]=="sell"),z)
+            linked=[];details=[];linked_coin=z;unallocated_coin=z;cash=z;unallocated_coin_count=0
+            unallocated_coin_nonzero=0;cash_count=0;unallocated_cash=0;linked_coin_count=0;zero_coin=0
+            for fee in case["fees"]:
+                if (not isinstance(fee,dict) or set(fee)!={"id","account","asset","order_id","fill_id","kind","currency","signed_qty","posted","tick"}
+                    or not correlation66_token(fee["id"],"V") or type(fee["posted"]) is not bool):
+                    return result("FEE_IDENTITY_INVALID")
+                fid=fee["id"]
+                if fid in fees:
+                    if fee!=fees[fid]:return result("CONFLICTING_FEE_ID")
+                    duplicates+=1;continue
+                if fee["account"]!=account:return result("FEE_ACCOUNT_MISMATCH")
+                if not fee["posted"]:return result("FEE_NOT_POSTED")
+                kind=fee["kind"];symbol=fee["asset"]
+                if (kind=="COIN" and ("/" not in asset or symbol!=asset or fee["currency"]!=asset.split("/")[0])
+                    or kind=="USD" and (fee["currency"]!="USD" or symbol not in (None,asset))
+                    or kind not in ("COIN","USD")):
+                    return result("FEE_ASSET_OR_CURRENCY_MISMATCH")
+                amount=fee69_signed(fee["signed_qty"])
+                oid=fee["order_id"];fill_id=fee["fill_id"];tick=fee["tick"]
+                if (oid is not None and (not correlation66_token(oid,"B") or oid not in orders)
+                    or fill_id is not None and (not correlation66_token(fill_id,"F") or fill_id not in fills)):
+                    return result("FEE_CANDIDATE_ID_UNVERIFIED")
+                execution=fills.get(fill_id);order=orders.get(oid)
+                if ((order is not None and (order["account"]!=account or order["asset"]!=asset))
+                    or (execution is not None and (execution["account"]!=account or execution["asset"]!=asset
+                        or (order is not None and execution["order_id"]!=oid)))):
+                    return result("FEE_CANDIDATE_BINDING_CONFLICT")
+                if (tick is not None and (type(tick) is not int or not 1<=tick<=case["observed_tick"]
+                    or (execution is not None and tick<execution["tick"])
+                    or (order is not None and tick<order["opened_tick"]))):
+                    return result("FEE_CHRONOLOGY_INVALID")
+                full=order is not None and execution is not None
+                # Exact synthetic link requires independently asserted order,
+                # fill and compatible tick. Missing/partial/late evidence is
+                # not completed from a candidate, amount or one possible fill.
+                if kind=="COIN":
+                    if amount==z:
+                        zero_coin+=1;disposition="ZERO COIN EFFECT · NO LOT ALLOCATION"
+                    elif full and tick==execution["tick"] and execution["side"]=="buy" and amount<z:
+                        linked_coin+=amount;linked_coin_count+=1
+                        linked.append(dict(id=fid,account=account,asset=asset,order_id=oid,fill_id=fill_id,
+                            kind="COIN",currency=fee["currency"],qty=dec_text(-amount),posted=True,tick=tick))
+                        disposition="EXACT LINKED FICTIONAL COIN DEBIT"
+                    else:
+                        unallocated_coin+=amount;unallocated_coin_count+=1;unallocated_coin_nonzero+=1
+                        disposition="UNALLOCATED COIN EFFECT"
+                else:
+                    cash+=amount;cash_count+=1
+                    if not full or tick is None:
+                        unallocated_cash+=1;disposition="UNALLOCATED USD CASH · NO UNIT EFFECT"
+                    else:disposition="LINKED CANDIDATE USD CASH · NO UNIT EFFECT"
+                fees[fid]=fee
+                details.append(dict(id=fid,kind=kind,amount=dec_text(amount),disposition=disposition))
+            # Verify the exact linked coin subset using unchanged Step66,
+            # including its same-tick/buy rule and aggregate fee cap. No
+            # unallocated fee is passed to it as attached to a fill.
+            exact_case={**gross_case,"fees":linked}
+            linked_checked=correlation66_review(exact_case)
+            if linked_checked["correlation"]!="EXACT_LINKS":return result(linked_checked["reason"])
+            expected=baseline+buy-sell+linked_coin+unallocated_coin;residual=observed-expected
+            counts=dict(orders=len(orders),fills=len(fills),fees=len(fees),
+                duplicates=gross_checked["counts"]["duplicates"]+duplicates,linked_coin=linked_coin_count,
+                unallocated_coin=unallocated_coin_count,zero_coin=zero_coin,cash=cash_count,unallocated_cash=unallocated_cash)
+            bridge={k:dec_text(v) for k,v in dict(opening=baseline,buy=buy,sell=sell,gross=baseline+buy-sell,
+                linked_coin=linked_coin,unallocated_coin=unallocated_coin,expected=expected,observed=observed,
+                residual=residual,cash=cash).items()}
+            # USD cash total is just the signed sum in these invented records,
+            # not account balance or P/L. Zero rows do not establish known fees.
+            if not cash_count:bridge["cash"]=None
+            if expected<z or residual!=z:
+                return result("ACCOUNT_QUANTITY_MISMATCH","MISMATCH",counts=counts,bridge=bridge,details=details)
+            if unallocated_coin_nonzero:
+                # This catches individually nonzero, offsetting debit/credit
+                # rows even when the net unallocated quantity is exactly zero.
+                return result("UNALLOCATED_COIN_OWNERSHIP_UNKNOWN","MATCHED",counts=counts,bridge=bridge,details=details)
+            # No uncertain coin quantity effects. The unchanged independent
+            # receipt-model ownership verdict, with the actual observed endpoint,
+            # still must pass all original Step59 boundary checks.
+            return result(linked_checked["reason"],"MATCHED",linked_checked["state"],linked_checked["owned"],
+                linked_checked["unassigned"],counts,bridge,details)
+    except (ValueError,TypeError,KeyError,AttributeError,DecimalException):
+        return result("INVALID_QUANTITY_OR_FIXTURE")
+
+
+def fee69_cases():
+    """Fixed independent expected aggregate/ownership outcomes."""
+    cases=[]
+    def claim(n,side,qty,source="STRATEGY",asset="ETH/USD",sleeve="Swing"):
+        return dict(id=f"SIM-{'I' if source=='STRATEGY' else 'M'}{n:02}",source=source,account="SIM-A01",
+            sleeve=sleeve if source=="STRATEGY" else None,asset=asset,side=side,qty=qty,
+            client_id=f"SIM-C{n:02}",order_id=f"SIM-B{n:02}",lifecycle="CONFIRMED_TERMINAL")
+    def order(c,filled,status="FILLED",begin=10,end=20):
+        return dict(id=c["order_id"],account=c["account"],asset=c["asset"],side=c["side"],client_id=c["client_id"],
+            qty=c["qty"],filled_qty=filled,status=status,opened_tick=begin,terminal_tick=end)
+    def fill(n,o,qty,tick):
+        return dict(id=f"SIM-F{n:02}",account=o["account"],asset=o["asset"],side=o["side"],order_id=o["id"],qty=qty,tick=tick)
+    def fee(n,amount,kind="COIN",execution=None,asset="ETH/USD",tick=None):
+        return dict(id=f"SIM-V{n:02}",account="SIM-A01",asset=asset if kind=="COIN" else (execution["asset"] if execution else None),
+            order_id=execution["order_id"] if execution else None,fill_id=execution["id"] if execution else None,
+            kind=kind,currency=asset.split("/")[0] if kind=="COIN" else "USD",signed_qty=amount,posted=True,
+            tick=execution["tick"] if execution is not None and tick is None else tick)
+    def case(baseline,observed,claims,orders,fills,fees,asset="ETH/USD",sleeve="Swing"):
+        return dict(version=FEE69_VERSION,account="SIM-A01",sleeve=sleeve,asset=asset,baseline=baseline,observed=observed,
+            observed_tick=100,complete=True,pending=False,fees_complete=True,claims=claims,orders=orders,fills=fills,fees=fees)
+    def add(name,f,quantity,state,reason,owned=None,unassigned=None,bridge=None,counts=None,dispositions=None):
+        # Independent expected facts only; no evaluator or derived sign math.
+        exit_review={"UNKNOWN":"BLOCK_OWNERSHIP_UNKNOWN","FLAT":"WAIT_NO_POSITION","OWNED":"EXIT_REVIEW",
+            "MIXED":"BLOCK_UNASSIGNED","UNASSIGNED":"BLOCK_UNASSIGNED"}[state]
+        cases.append((name,f,dict(quantity=quantity,state=state,reason=reason,owned=owned,unassigned=unassigned,
+            exit_review=exit_review,bridge=bridge,counts=counts,dispositions=dispositions,actual_authority="DISABLED")))
+    def bridge(opening,buy,sell,gross,linked,unlinked,expected,observed,residual,cash=None):
+        return dict(opening=opening,buy=buy,sell=sell,gross=gross,linked_coin=linked,unallocated_coin=unlinked,
+            expected=expected,observed=observed,residual=residual,cash=cash)
+    def counts(o,f,fees,dups=0,linked=0,unlinked=0,zero=0,cash=0,un_cash=0):
+        return dict(orders=o,fills=f,fees=fees,duplicates=dups,linked_coin=linked,unallocated_coin=unlinked,
+            zero_coin=zero,cash=cash,unallocated_cash=un_cash)
+    def blocked(name,f,reason):add(name,f,"NOT VERIFIED","UNKNOWN",reason)
+    def matched(name,f,state,owned,unassigned,b,c,reason="EXACT_QUANTITY_MATCH",dispositions=None):
+        add(name,f,"MATCHED",state,reason,owned,unassigned,b,c,dispositions)
+    def uncertain(name,f,b,c,dispositions=None):
+        matched(name,f,"UNKNOWN",None,None,b,c,"UNALLOCATED_COIN_OWNERSHIP_UNKNOWN",dispositions)
+    b=claim(1,"buy","2");o=order(b,"2");f=fill(1,o,"2",15)
+    v=fee(1,"-0.01");linked=fee(1,"-0.01",execution=f);usd=fee(2,"-0.4","USD")
+    base=case("0","1.99",[b],[o],[f],[v])
+    # The three independent outcomes are deliberately distinct.
+    uncertain("Exact account match; missing coin fee IDs",base,bridge("0","2","0","2","0","-0.01","1.99","1.99","0"),
+        counts(1,1,1,unlinked=1),["UNALLOCATED COIN EFFECT"])
+    matched("Same quantities with exact linked fictional coin debit",{**base,"fees":[linked]},"OWNED","1.99","0",
+        bridge("0","2","0","2","-0.01","0","1.99","1.99","0"),counts(1,1,1,linked=1))
+    matched("Unlinked USD cash fee has no unit effect",{**base,"observed":"2","fees":[usd]},"OWNED","2","0",
+        bridge("0","2","0","2","0","0","2","2","0","-0.4"),counts(1,1,1,cash=1,un_cash=1),dispositions=["UNALLOCATED USD CASH · NO UNIT EFFECT"])
+    uncertain("Unlinked coin plus unlinked USD cash",{**base,"fees":[v,usd]},
+        bridge("0","2","0","2","0","-0.01","1.99","1.99","0","-0.4"),counts(1,1,2,unlinked=1,cash=1,un_cash=1))
+    matched("Linked coin plus unallocated USD cash",{**base,"fees":[linked,usd]},"OWNED","1.99","0",
+        bridge("0","2","0","2","-0.01","0","1.99","1.99","0","-0.4"),counts(1,1,2,linked=1,cash=1,un_cash=1))
+    matched("No fee sample with independently complete fictional evidence",{**base,"observed":"2","fees":[]},"OWNED","2","0",
+        bridge("0","2","0","2","0","0","2","2","0"),counts(1,1,0))
+    matched("Verified fictional empty account",case("0","0",[],[],[],[]),"FLAT","0","0",
+        bridge("0","0","0","0","0","0","0","0","0"),counts(0,0,0))
+    matched("Opening unassigned quantity is not transferred",case("0.5","0.5",[],[],[],[usd]),"UNASSIGNED","0","0.5",
+        bridge("0.5","0","0","0.5","0","0","0.5","0.5","0","-0.4"),counts(0,0,1,cash=1,un_cash=1))
+    uncertain("Opening unassigned balance with unallocated coin debit",case("0.5","0.49",[],[],[],[v]),
+        bridge("0.5","0","0","0.5","0","-0.01","0.49","0.49","0"),counts(0,0,1,unlinked=1))
+    uncertain("Order ID alone cannot allocate coin",{**base,"fees":[{**v,"order_id":o["id"]}]},
+        bridge("0","2","0","2","0","-0.01","1.99","1.99","0"),counts(1,1,1,unlinked=1))
+    uncertain("Fill ID alone cannot allocate coin",{**base,"fees":[{**v,"fill_id":f["id"]}]},
+        bridge("0","2","0","2","0","-0.01","1.99","1.99","0"),counts(1,1,1,unlinked=1))
+    uncertain("Both candidate IDs but no exact tick",{**base,"fees":[{**linked,"tick":None}]},
+        bridge("0","2","0","2","0","-0.01","1.99","1.99","0"),counts(1,1,1,unlinked=1))
+    uncertain("Delayed coin fee with both exact candidate IDs",{**base,"fees":[{**linked,"tick":16}]},
+        bridge("0","2","0","2","0","-0.01","1.99","1.99","0"),counts(1,1,1,unlinked=1))
+    uncertain("Nonzero coin debit and credit offset to zero",{**base,"observed":"2","fees":[v,fee(2,"0.01")]},
+        bridge("0","2","0","2","0","0","2","2","0"),counts(1,1,2,unlinked=2))
+    uncertain("Unallocated coin credit cannot create owned units",{**base,"observed":"2.01","fees":[fee(1,"0.01")]},
+        bridge("0","2","0","2","0","0.01","2.01","2.01","0"),counts(1,1,1,unlinked=1))
+    matched("Explicit zero coin effect does not change independently owned qty",{**base,"observed":"2","fees":[fee(1,"0")]},"OWNED","2","0",
+        bridge("0","2","0","2","0","0","2","2","0"),counts(1,1,1,zero=1))
+    matched("Unallocated USD credit does not increase owned units",{**base,"observed":"2","fees":[fee(2,"0.4","USD")]},"OWNED","2","0",
+        bridge("0","2","0","2","0","0","2","2","0","0.4"),counts(1,1,1,cash=1,un_cash=1))
+    matched("USD debit and credit offset; quantity remains verified",{**base,"observed":"2","fees":[usd,fee(3,"0.4","USD")]},"OWNED","2","0",
+        bridge("0","2","0","2","0","0","2","2","0","0"),counts(1,1,2,cash=2,un_cash=2))
+    uncertain("Identical repeated unallocated fee counted once",{**base,"orders":[o,dict(o)],"fills":[f,dict(f)],"fees":[v,dict(v)]},
+        bridge("0","2","0","2","0","-0.01","1.99","1.99","0"),counts(1,1,1,dups=3,unlinked=1))
+    uncertain("Linked and unallocated coin debits must remain separate",{**base,"observed":"1.98","fees":[linked,fee(2,"-0.01")]},
+        bridge("0","2","0","2","-0.01","-0.01","1.98","1.98","0"),counts(1,1,2,linked=1,unlinked=1))
+    add("Missing fee effect cannot explain independent balance",{**base,"observed":"2"},"MISMATCH","UNKNOWN","ACCOUNT_QUANTITY_MISMATCH",
+        bridge=bridge("0","2","0","2","0","-0.01","1.99","2","0.01"),counts=counts(1,1,1,unlinked=1))
+    add("Coin debit exceeding account units cannot match",{**base,"observed":"0","fees":[fee(1,"-2.01")]},"MISMATCH","UNKNOWN","ACCOUNT_QUANTITY_MISMATCH",
+        bridge=bridge("0","2","0","2","0","-2.01","-0.01","0","0.01"),counts=counts(1,1,1,unlinked=1))
+    add("Cash fee cannot explain a unit difference",{**base,"fees":[usd]},"MISMATCH","UNKNOWN","ACCOUNT_QUANTITY_MISMATCH",
+        bridge=bridge("0","2","0","2","0","0","2","1.99","-0.01","-0.4"),counts=counts(1,1,1,cash=1,un_cash=1))
+    s=claim(2,"sell","1.99");so=order(s,"1.99",begin=25,end=35);sf=fill(2,so,"1.99",30)
+    close=case("0","0",[b,s],[o,so],[sf,f],[v])
+    uncertain("Flat observed balance is not verified flat ownership",close,
+        bridge("0","2","1.99","0.01","0","-0.01","0","0","0"),counts(2,2,1,unlinked=1))
+    matched("Exact linked coin debit and complete exit",{**close,"fees":[linked]},"FLAT","0","0",
+        bridge("0","2","1.99","0.01","-0.01","0","0","0","0"),counts(2,2,1,linked=1))
+    ps=claim(2,"sell","1");pso=order(ps,"1",begin=25,end=35);psf=fill(2,pso,"1",30)
+    uncertain("Partial exit after unallocated coin fee",case("0","0.99",[b,ps],[o,pso],[f,psf],[v]),
+        bridge("0","2","1","1","0","-0.01","0.99","0.99","0"),counts(2,2,1,unlinked=1))
+    matched("Partial exit and unlinked cash fee only",case("0","1",[b,ps],[o,pso],[f,psf],[usd]),"OWNED","1","0",
+        bridge("0","2","1","1","0","0","1","1","0","-0.4"),counts(2,2,1,cash=1,un_cash=1))
+    uncertain("Coin debit explicitly linked to a sell is not supported for lot allocation",case("0","0.99",[b,ps],[o,pso],[f,psf],[fee(1,"-0.01",execution=psf)]),
+        bridge("0","2","1","1","0","-0.01","0.99","0.99","0"),counts(2,2,1,unlinked=1))
+    mc=claim(3,"buy","0.5","MANUAL");mo=order(mc,"0.5",begin=25,end=35);mf=fill(3,mo,"0.5",30)
+    uncertain("Manual-only fill with unallocated coin fee",case("0","0.49",[mc],[mo],[mf],[v]),
+        bridge("0","0.5","0","0.5","0","-0.01","0.49","0.49","0"),counts(1,1,1,unlinked=1))
+    matched("Manual-only fill with unallocated cash fee",case("0","0.5",[mc],[mo],[mf],[usd]),"UNASSIGNED","0","0.5",
+        bridge("0","0.5","0","0.5","0","0","0.5","0.5","0","-0.4"),counts(1,1,1,cash=1,un_cash=1))
+    uncertain("Mixed strategy/manual same asset; unallocated coin effect",case("0","2.49",[b,mc],[o,mo],[f,mf],[v]),
+        bridge("0","2.5","0","2.5","0","-0.01","2.49","2.49","0"),counts(2,2,1,unlinked=1))
+    matched("Mixed strategy/manual inventory blocked despite cash-only fee",case("0","2.5",[b,mc],[o,mo],[f,mf],[usd]),"MIXED","2","0.5",
+        bridge("0","2.5","0","2.5","0","0","2.5","2.5","0","-0.4"),counts(2,2,1,cash=1,un_cash=1))
+    matched("Opening inventory still blocks strategy entry",{**base,"baseline":"0.5","observed":"2.5","fees":[usd]},"UNKNOWN",None,None,
+        bridge("0.5","2","0","2.5","0","0","2.5","2.5","0","-0.4"),counts(1,1,1,cash=1,un_cash=1),"UNASSIGNED_INVENTORY_CONFLICT")
+    ms=claim(4,"sell","0.2","MANUAL");mso=order(ms,"0.2",begin=40,end=50);msf=fill(4,mso,"0.2",45)
+    matched("Manual reduction remains ambiguous with cash-only fees",case("0","2.3",[b,mc,ms],[o,mo,mso],[f,mf,msf],[usd]),"UNKNOWN",None,None,
+        bridge("0","2.5","0.2","2.3","0","0","2.3","2.3","0","-0.4"),counts(3,3,1,cash=1,un_cash=1),"AMBIGUOUS_MANUAL_REDUCTION")
+    matched("Zero-fill cancellation and posted cash fee",case("0","0",[b],[order(b,"0","CANCELED")],[],[usd]),"FLAT","0","0",
+        bridge("0","0","0","0","0","0","0","0","0","-0.4"),counts(1,0,1,cash=1,un_cash=1))
+    # More than one fill; aggregate coincidence is still not fee attribution.
+    f1=fill(1,o,"0.8",14);f2=fill(2,o,"1.2",15)
+    uncertain("Two partial fills with one unallocated fee",case("0","1.99",[b],[o],[f1,f2],[v]),
+        bridge("0","2","0","2","0","-0.01","1.99","1.99","0"),counts(1,2,1,unlinked=1))
+    matched("Two individually exact linked partial fill debits",case("0","1.99",[b],[o],[f1,f2],[fee(1,"-0.004",execution=f1),fee(2,"-0.006",execution=f2)]),
+        "OWNED","1.99","0",bridge("0","2","0","2","-0.01","0","1.99","1.99","0"),counts(1,2,2,linked=2))
+    # No evidence gate can be overridden by a coincident observed balance.
+    blocked("Missing fee history completeness",{**base,"fees_complete":False},"INCOMPLETE_FEE_EVIDENCE")
+    blocked("Incomplete order/fill source coverage",{**base,"complete":False},"INCOMPLETE_EVIDENCE")
+    blocked("Unresolved open order",{**base,"pending":True},"OPEN_ORDER_UNRESOLVED")
+    blocked("Missing observed position",{**base,"observed":None},"MISSING_POSITION_EVIDENCE")
+    blocked("Missing individual execution record",{**base,"fills":[]},"TERMINAL_FILL_TOTAL_MISMATCH")
+    blocked("Conflicting fee duplicate",{**base,"fees":[v,{**v,"signed_qty":"-0.02"}]},"CONFLICTING_FEE_ID")
+    blocked("Unposted fee effect",{**base,"fees":[{**v,"posted":False}]},"FEE_NOT_POSTED")
+    blocked("Fee from another account",{**base,"fees":[{**v,"account":"SIM-A02"}]},"FEE_ACCOUNT_MISMATCH")
+    blocked("Wrong coin asset",{**base,"fees":[{**v,"asset":"SOL/USD"}]},"FEE_ASSET_OR_CURRENCY_MISMATCH")
+    blocked("Wrong coin currency",{**base,"fees":[{**v,"currency":"BTC"}]},"FEE_ASSET_OR_CURRENCY_MISMATCH")
+    blocked("Unknown order candidate",{**base,"fees":[{**v,"order_id":"SIM-B09"}]},"FEE_CANDIDATE_ID_UNVERIFIED")
+    blocked("Unknown fill candidate",{**base,"fees":[{**v,"fill_id":"SIM-F09"}]},"FEE_CANDIDATE_ID_UNVERIFIED")
+    blocked("Conflicting exact candidate order and fill",case("0","0.99",[b,ps],[o,pso],[f,psf],[{**linked,"order_id":pso["id"]}]),"FEE_CANDIDATE_BINDING_CONFLICT")
+    blocked("Fee time before candidate fill",{**base,"fees":[{**linked,"tick":14}]},"FEE_CHRONOLOGY_INVALID")
+    blocked("Fee time after observation",{**base,"fees":[{**v,"tick":101}]},"FEE_CHRONOLOGY_INVALID")
+    blocked("Linked debit equals entire execution",{**base,"observed":"0","fees":[{**linked,"signed_qty":"-2"}]},"COIN_FEE_EXCEEDS_FILL")
+    blocked("Several linked debits consume entire fill",{**base,"observed":"0","fees":[linked,fee(2,"-1.99",execution=f)]},"COIN_FEE_EXCEEDS_FILL")
+    blocked("Malformed signed fee amount",{**base,"fees":[{**v,"signed_qty":"NaN"}]},"INVALID_QUANTITY_OR_FIXTURE")
+    blocked("Missing fee amount",{**base,"fees":[{**v,"signed_qty":None}]},"INVALID_QUANTITY_OR_FIXTURE")
+    blocked("Actual-looking non-fictional fee ID",{**base,"fees":[{**v,"id":"real-receipt"}]},"FEE_IDENTITY_INVALID")
+    blocked("Unknown fee effect type",{**base,"fees":[{**v,"kind":"MIXED"}]},"FEE_ASSET_OR_CURRENCY_MISMATCH")
+    # Explicitly distinguish zero balance, exact cash link and credit evidence.
+    uncertain("Unallocated coin debit consumes entire fictional account",{**base,"observed":"0","fees":[fee(1,"-2")]},
+        bridge("0","2","0","2","0","-2","0","0","0"),counts(1,1,1,unlinked=1))
+    uncertain("Same-tick linked coin credit is not an attributable debit",{**base,"observed":"2.01","fees":[fee(1,"0.01",execution=f)]},
+        bridge("0","2","0","2","0","0.01","2.01","2.01","0"),counts(1,1,1,unlinked=1))
+    matched("USD order-only candidate is unallocated but has no unit effect",{**base,"observed":"2","fees":[{**usd,"order_id":o["id"]}]},"OWNED","2","0",
+        bridge("0","2","0","2","0","0","2","2","0","-0.4"),counts(1,1,1,cash=1,un_cash=1))
+    matched("USD exact candidates without tick remain unallocated",{**base,"observed":"2","fees":[{**fee(2,"-0.4","USD",execution=f),"tick":None}]},"OWNED","2","0",
+        bridge("0","2","0","2","0","0","2","2","0","-0.4"),counts(1,1,1,cash=1,un_cash=1))
+    matched("Linked USD cash candidate with later valid tick",{**base,"observed":"2","fees":[fee(2,"-0.4","USD",execution=f,tick=21)]},"OWNED","2","0",
+        bridge("0","2","0","2","0","0","2","2","0","-0.4"),counts(1,1,1,cash=1),
+        dispositions=["LINKED CANDIDATE USD CASH · NO UNIT EFFECT"])
+    blocked("USD candidate conflicts with another terminal order",case("0","1",[b,ps],[o,pso],[f,psf],
+        [{**fee(2,"-0.4","USD",execution=f),"order_id":pso["id"]}]),"FEE_CANDIDATE_BINDING_CONFLICT")
+    # Separate scopes: cash-only equities, Macro BTC never assigned from balance.
+    ec=claim(1,"buy","2",asset="DIS");eo=order(ec,"2");ef=fill(1,eo,"2",15)
+    matched("Equity fill with unlinked USD cash fee",case("0","2",[ec],[eo],[ef],[usd],asset="DIS"),"OWNED","2","0",
+        bridge("0","2","0","2","0","0","2","2","0","-0.4"),counts(1,1,1,cash=1,un_cash=1))
+    blocked("Coin fee cannot apply to equity scope",case("0","1.99",[ec],[eo],[ef],[{**v,"asset":"DIS","currency":"DIS"}],asset="DIS"),"FEE_ASSET_OR_CURRENCY_MISMATCH")
+    btc=claim(1,"buy","0.05",asset="BTC/USD",sleeve="Macro BTC");bo=order(btc,"0.05");bf=fill(1,bo,"0.05",15)
+    uncertain("Macro BTC unallocated fee never creates ownership",case("0","0.0499",[btc],[bo],[bf],[fee(1,"-0.0001",asset="BTC/USD")],asset="BTC/USD",sleeve="Macro BTC"),
+        bridge("0","0.05","0","0.05","0","-0.0001","0.0499","0.0499","0"),counts(1,1,1,unlinked=1))
+    return cases
+
+
+def fee69_run():
+    rows=[]
+    for name,fixture,expected in fee69_cases():
+        actual=fee69_review(fixture)
+        compared={k:actual[k] for k in expected if k!="dispositions"}
+        compared["dispositions"]=[f["disposition"] for f in actual["fees"]] if expected["dispositions"] is not None else None
+        rows.append(dict(name=name,fixture=fixture,actual=actual,expected=expected,passed=compared==expected))
+    return rows
+
+
+def show_unallocated_ownership69():
+    with st.expander("Step 69 · Ownership reconciliation with unallocated fees (SYNTHETIC ONLY)",expanded=True):
+        st.caption("Fixed invented accounts, terminal receipts, posted fee effects and independently observed fictional quantities. "
+            "No actual Alpaca records, Step 68 data, owned lots, database rows or order actions enter this rehearsal.")
+        try:rows=fee69_run()
+        except (ValueError,TypeError,KeyError,DecimalException):
+            st.error("Synthetic fee ownership rehearsal unavailable. Actual strategy execution remains disabled.");return
+        passed=sum(x["passed"] for x in rows);matched=sum(x["actual"]["quantity"]=="MATCHED" for x in rows)
+        withheld=sum(x["actual"]["state"]=="UNKNOWN" for x in rows)
+        a,b,c,d=st.columns(4)
+        card(a,"Scenario checks",f"{passed} / {len(rows)}",GREEN if passed==len(rows) else RED,"Independent expected quantities and ownership")
+        card(b,"Exact account quantity matches",str(matched),BLUE,"Not necessarily ownership")
+        card(c,"Fictional ownership withheld",str(withheld),GRAY,"Unknown is never promoted to flat")
+        card(d,"Actual strategy execution","DISABLED",RED,"No actual ownership or order authority")
+        if passed==len(rows):st.success("All fictional fee ownership scenarios match their independently specified outcomes.")
+        else:st.error("One or more fictional fee ownership scenario checks failed.")
+        analytics_table([{"Scenario":x["name"],"Account quantity":x["actual"]["quantity"],
+            "Fictional inventory":x["actual"]["state"],"Owned qty":x["actual"]["owned"],"Unassigned qty":x["actual"]["unassigned"],
+            "Hypothetical exit review":x["actual"]["exit_review"],"Reason":x["actual"]["reason"],"Test":"PASS" if x["passed"] else "FAIL"} for x in rows])
+        names=[x["name"] for x in rows];selected=st.selectbox("Inspect synthetic fee ownership evidence",names,key="fee69_case")
+        x=next((x for x in rows if x["name"]==selected),rows[0]);f=x["fixture"];r=x["actual"]
+        st.caption(f"Fictional account {f['account']} · {f['sleeve']} · {f['asset']} · opening unassigned {f['baseline']} · independently observed {f['observed']} · "
+            f"order/fill history {'complete' if f['complete'] else 'incomplete'} · fee history {'complete' if f['fees_complete'] else 'incomplete'} · "
+            f"pending order {'YES' if f['pending'] else 'NO'}.")
+        if r["bridge"] is not None:
+            b=r["bridge"];c=r["counts"]
+            st.markdown("**Fictional aggregate quantity bridge · no fee allocation inferred**")
+            analytics_table([{"Opening":b["opening"],"Gross bought":b["buy"],"Gross sold":b["sell"],"Gross incl. opening":b["gross"],
+                "Exact linked coin":b["linked_coin"],"Unallocated coin":b["unallocated_coin"],
+                "Expected net":b["expected"],"Independent observed":b["observed"],"Residual":b["residual"]}])
+            st.caption(f"{c['orders']} distinct terminal orders · {c['fills']} distinct fills · {c['fees']} distinct fees · "
+                f"{c['linked_coin']} linked coin debits · {c['unallocated_coin']} nonzero unallocated coin effects · "
+                f"{c['zero_coin']} explicit zero coin effects · {c['unallocated_cash']} unallocated USD cash effects · {c['duplicates']} identical duplicate deliveries ignored.")
+            st.caption("Signed reported fictional USD cash net: "+(b["cash"]+" USD" if b["cash"] is not None else "no cash fee sample")+". No net P/L implied.")
+        else:st.warning("Complete aggregate quantity evidence not verified; no quantity or ownership conclusion.")
+        if f["orders"]:
+            st.markdown("**Independent terminal order and claim evidence**")
+            analytics_table([{"Order ID":o["id"],"Client ID":o["client_id"],"Source":next((c["source"] for c in f["claims"] if c["order_id"]==o["id"]),"—"),
+                "Asset":o["asset"],"Side":o["side"],"Requested qty":o["qty"],"Filled qty":o["filled_qty"],"Status":o["status"],
+                "Open tick":o["opened_tick"],"Terminal tick":o["terminal_tick"]} for o in f["orders"]])
+        if f["fills"]:
+            st.markdown("**Independent individual fictional fills**")
+            analytics_table([{"Fill ID":row["id"],"Order ID":row["order_id"],"Side":row["side"],"Qty":row["qty"],"Tick":row["tick"]} for row in f["fills"]])
+        if f["fees"]:
+            st.markdown("**Fictional posted fee evidence**")
+            dispositions={v["id"]:v["disposition"] for v in r["fees"]}
+            analytics_table([{"Fee ID":v["id"],"Kind":v["kind"],"Asset":v["asset"],"Currency":v["currency"],"Signed amount":v["signed_qty"],
+                "Order ID":v["order_id"],"Fill ID":v["fill_id"],"Independent tick":v["tick"],"Posted":v["posted"],
+                "Disposition":dispositions.get(v["id"],"NOT VERIFIED")} for v in f["fees"]])
+        if r["state"]=="UNKNOWN":st.warning(f"Fictional ownership withheld: {r['reason']}. Hypothetical exit review: {r['exit_review']}.")
+        else:st.info(f"Fictional inventory {r['state']} · hypothetical {r['exit_review']} only. Actual execution remains disabled.")
+        st.caption("Exact aggregate match does not prove coin fee-to-fill allocation. Any nonzero unallocated coin effect withholds fictional ownership, "
+            "even if the aggregate effect nets to zero, an apparently unique fill exists, or the observed balance is zero. "
+            "Unallocated USD cash fees do not change units; existing Step59/66 ownership rules still apply. No net trade P/L or actual order permission.")
+
+
 # Phase 11 Step 41 — deterministic, synthetic-only position lifecycle.
 LIFE41_STATE="_alpaca_lifecycle_rehearsal"
 LIFE41_VERSION="STEP41_SYNTHETIC_LIFECYCLE_V1"
@@ -15431,6 +15797,7 @@ def show_snapshot(snapshot, credentials=None):
         show_broker_correlation66()
         show_broker_compatibility67(credentials)
         show_unallocated_fees68(credentials)
+        show_unallocated_ownership69()
         show_strategy_scanner(credentials)
         show_strategy_backtest(credentials)
         show_adaptive_research(credentials)
