@@ -329,6 +329,7 @@ def clear_desk():
     st.session_state.pop(INVENTORY81_STATE, None)
     st.session_state.pop(SAFETY82_STATE, None)
     st.session_state.pop(RESERVE84_STATE, None)
+    st.session_state.pop(RESLIFE86_STATE, None)
     st.session_state.pop(COMPAT67_STATE, None)
     st.session_state.pop(LIFE41_STATE, None)
     st.session_state.pop(REPLAY42_STATE, None)
@@ -18607,6 +18608,353 @@ def show_synthetic_reservation_lifecycle85():
             "Unsupported exit cash debits, coin fees and unsettled evidence withhold capacity. No database mutation, scheduler, conversion to actual inventory or broker route.")
 
 
+# Phase 11 Step 86 — durable fixed synthetic reservation lifecycle.
+# Append-only overlays of Step84; no real capacity, fill, release or order.
+RESLIFE86_STATE="_alpaca_reslife86"
+RESLIFE86_VERSION="STEP86_DURABLE_SYNTHETIC_RESERVATION_LIFECYCLE_V1"
+RESLIFE86_HISTORY_COUNT=6
+RESLIFE86_EVENT_COUNT=17
+RESLIFE86_RELEASE_COUNT=6
+RESLIFE86_LABELS={
+    "SIM-L01":"Partial entry; exact cash spent and fee retained",
+    "SIM-L02":"Partial named-lot exit; distinct equity release",
+    "SIM-L03":"Incomplete outcome / fee evidence; all holds retained",
+    "SIM-L04":"Later fee withholds previously released capacity",
+    "SIM-L05":"Swing ceiling alternative; only original ETH hold restored",
+    "SIM-L06":"Portfolio ceiling alternative; distinct equity cash restored",
+}
+
+
+class Reslife86Blocked(ValueError):
+    pass
+
+
+def reslife86_parent_manifest(parents=None):
+    parents=reslife85_parent_fixtures() if parents is None else parents
+    return dict(parent_digest=next(iter(parents.values()))["parent_manifest"],checks=reserve84_expected_checks(),
+        heads=[dict(history_id=h,revision=p["registry_revision"],digest=p["registry_head"]) for h,p in parents.items()],
+        contexts=[dict(history_id=h,context_digest=p["context_digest"]) for h,p in parents.items()],
+        rows=[dict(history_id=h,revision=i,request=x["request"],projection=x["projection"])
+            for h,p in parents.items() for i,x in enumerate(p["reservations"],1)])
+
+
+def reslife86_parent_readback(saved):
+    if not isinstance(saved,dict) or saved.get("version")!=RESERVE84_VERSION:raise Reslife86Blocked("Step 84 receipt unavailable")
+    manifest=dict(parent_digest=saved["parent_digest"],checks=saved["checks"],
+        heads=[dict(history_id=x["history_id"],revision=x["revision"],digest=x["head"]) for x in saved["heads"]],
+        contexts=[dict(history_id=x["history_id"],context_digest=x["context_digest"]) for x in saved["contexts"]],
+        rows=[dict(history_id=x["history_id"],revision=x["revision"],request=x["request"],projection=x["projection"]) for x in saved["events"]])
+    if recovery60_digest(manifest)!=recovery60_digest(reslife86_parent_manifest()):
+        raise Reslife86Blocked("Step 84 exact historical reservation manifest mismatch")
+    return recovery60_digest(manifest)
+
+
+def reslife86_assessment(a,o):
+    """Canonical comparable persisted subset of Step85 adjudication. SQL
+    derives this from its own rows rather than accepting the Python result."""
+    if not a["valid"]:
+        return dict(code=a["code"],valid=False,terminal=False,cash=None,qty=None,consumed=None,facts=None)
+    consumed=[dict(lot=k,qty=dec_text(v)) for k,v in sorted(a["consumed"].items())]
+    facts=dict(status=o["status"],order_id=o["order_id"],fills=[a["fills"][k] for k in sorted(a["fills"])],
+        fees=[a["fees"][k] for k in sorted(a["fees"])],effect=o["effect"])
+    if recovery60_digest(facts)!=a["fact_digest"]:raise Reslife86Blocked("Normalized observation digest differs")
+    return dict(code=a["code"],valid=True,terminal=a["terminal"],cash=dec_text(a["cash"]),qty=dec_text(a["qty"]),
+        consumed=consumed,facts=facts)
+
+
+def reslife86_fixture():
+    with localcontext() as precision:
+        precision.prec=60
+        parents=reslife85_parent_fixtures();manifest=reslife86_parent_manifest(parents);cases=reslife85_cases(parents)
+        byname={x["name"]:x for x in cases}
+        names={"SIM-L01":"Partial entry: exact spend + fee retained, only unused cash restored",
+            "SIM-L02":"Second asset release preserves first consumed lots and restores only its lot",
+            "SIM-L04":"Later posted fee preserves historical release but withholds current capacity",
+            "SIM-L05":"Swing ceiling history: restore original ETH hold, keep Macro held",
+            "SIM-L06":"Portfolio ceiling history: restore only equity cash, retain other holds"}
+        histories={}
+        for hid in RESLIFE86_LABELS:
+            if hid=="SIM-L03":
+                p=parents["SIM-H03"];rid="SIM-Z01"
+                o=reslife85_observation(p,rid,"SIM-Q60",p["fixture_tick"]+1,"UNKNOWN",complete=False)
+                first=reslife85_event(p,[],rid,o)
+                o=reslife85_observation(p,rid,"SIM-Q61",first["tick"]+1,"CANCELED",fees_complete=False)
+                events=[first,reslife85_event(p,[first],rid,o)]
+                expected=dict(capacity="WITHHELD",released_count=0,restored_cash=None,unreserved_cash=None,restored_lots=None,
+                    held_cash=None,consumed_cash=None)
+            else:
+                c=byname[names[hid]];p=c["parent"];events=recovery60_copy(c["history"]+[c["event"]])
+                expected={k:c["expected"][k] for k in ("capacity","released_count","restored_cash","unreserved_cash","restored_lots","held_cash","consumed_cash")}
+            markers=reslife85_initial(p);reads=set();prior=[];assessments=[]
+            for e in events:
+                reslife85_apply(e,p,prior,markers,reads);prior.append(e)
+                assessments.append(reslife86_assessment(markers[e["reservation_id"]]["assessment"],e["observation"]))
+            projection=reslife85_projection(p,markers,events[-1]["tick"])
+            if any(projection[k]!=v for k,v in expected.items()):raise Reslife86Blocked("Independent expected lifecycle capacity differs")
+            histories[hid]=dict(parent_history=p["history_id"],parent_digest=p["digest"],genesis=reslife85_genesis(p),
+                events=events,assessments=assessments,projection=projection)
+        plan=[]
+        def step(label,h,op,e,expected,allow=False):
+            plan.append(dict(check_id=f"C{len(plan)+1:02}",label=label,history=h,op=op,event=e,expected=expected,allow=allow))
+        def attempt(label,h,e,expected="RECORDED",allow=True):step(label,h,"TRY",e,expected,allow)
+        def probe(label,h,e,expected="CONFIRMED_HEAD"):step(label,h,"PROBE",e,expected)
+        for hid,spec in histories.items():
+            events=spec["events"];p=parents[spec["parent_history"]]
+            for i,e in enumerate(events):
+                attempt(f"{hid}: append {e['kind'].lower()} for {e['reservation_id']}",hid,e)
+                probe(f"{hid}: exact current event readback, revision {i+1}",hid,e)
+                if hid=="SIM-L01" and i==0:
+                    nxt=events[1]
+                    attempt("Exact first observation retry is idempotent",hid,e,"ALREADY_RECORDED",False)
+                    attempt("Changed event under same identity conflicts",hid,reslife85_reseal(e,kind="RELEASE"),"EVENT_ID_CONFLICT",False)
+                    attempt("Competing stale lifecycle revision rejected",hid,reslife85_reseal(nxt,expected_revision=0),"STALE_LIFECYCLE_HEAD",False)
+                    attempt("Wrong expected lifecycle digest rejected",hid,reslife85_reseal(nxt,expected_head="0"*64),"STALE_LIFECYCLE_HEAD",False)
+                    attempt("Unrelated original Step84 history rejected",hid,reslife85_reseal(nxt,parent_digest="0"*64),"PARENT_MANIFEST_MISMATCH",False)
+                    attempt("Altered nonfixture observation at current head rejected",hid,reslife85_reseal(nxt,event_id="SIM-E98"),"FIXTURE_NOT_ALLOWED",False)
+                    attempt("Wrong original reservation digest rejected",hid,reslife85_reseal(nxt,reservation_digest="0"*64),"RESERVATION_IDENTITY_MISMATCH",False)
+                    o=recovery60_copy(nxt["observation"]);o["read_id"]=e["observation"]["read_id"]
+                    attempt("Database unique observation identity rejects another event",hid,reslife85_reseal(nxt,observation=o),
+                        "OBSERVATION_ID_ALREADY_USED")
+                    attempt("Database unique registry read identity rejects another event",hid,reslife85_reseal(nxt,registry_read_id=e["registry_read_id"]),
+                        "REGISTRY_READ_ALREADY_USED")
+                    o=recovery60_copy(nxt["observation"]);o["read_id"]=nxt["registry_read_id"]
+                    attempt("Same read cannot be both observation and registry proof",hid,reslife85_reseal(nxt,observation=o),"READ_NOT_INDEPENDENT")
+                    bad=reslife85_reseal(nxt,kind="RELEASE",bound_observation=e["event_id"])
+                    attempt("Nonterminal partial observation cannot authorize release",hid,bad,"TERMINAL_PROOF_REQUIRED")
+                    probe("Rejected attempts leave first observation unchanged",hid,e)
+                if hid=="SIM-L01" and i==1:
+                    nxt=events[2];o=recovery60_copy(nxt["observation"]);o["fees"].append(dict(id="SIM-V61",fill_id="SIM-F60",currency="USD",amount="1"))
+                    o["effect"]["entry_cash_debit"]="102"
+                    attempt("Changed terminal fee evidence requires new observation",hid,reslife85_reseal(nxt,observation=o),"TERMINAL_EVIDENCE_CHANGED")
+                    attempt("Wrong bound first terminal observation rejected",hid,reslife85_reseal(nxt,bound_observation="SIM-E98"),"OBSERVATION_LINK_MISMATCH")
+                    o=recovery60_copy(nxt["observation"]);o["fees_complete"]=False
+                    attempt("Incomplete release-boundary fee evidence retains hold",hid,reslife85_reseal(nxt,observation=o),"FEES_INCOMPLETE")
+                if hid=="SIM-L01" and i==2:
+                    o=recovery60_copy(e["observation"]);o["read_id"]="SIM-Q63";o["tick"]=e["tick"]+1
+                    dup=reslife85_event(p,events,e["reservation_id"],o,kind="RELEASE",bound=e["event_id"])
+                    attempt("Database unique release index rejects a second distinct release",hid,dup,"RESERVATION_ALREADY_RELEASED")
+                    attempt("Exact release retry creates no new event",hid,e,"ALREADY_RECORDED",False)
+                    probe("Earlier partial fill is historical, not a current head",hid,events[0],"CONFIRMED_HISTORICAL")
+                    probe("Duplicate release leaves exact head unchanged",hid,e)
+                if hid=="SIM-L03" and i==1:
+                    o=recovery60_copy(e["observation"]);o["read_id"]="SIM-Q62";o["tick"]=e["tick"]+1
+                    attempt("Incomplete terminal fee observation cannot release",hid,reslife85_event(p,events,e["reservation_id"],o,
+                        kind="RELEASE",bound=e["event_id"]),"TERMINAL_PROOF_REQUIRED")
+                    probe("Blocked release retains exact incomplete observation",hid,e)
+            if hid=="SIM-L04":
+                probe("Original historical release remains recorded after later fee",hid,events[2],"CONFIRMED_HISTORICAL")
+            step(f"{hid}: independent exact original-basis capacity reconstruction",hid,"PROJECT",events[-1],"EXACT_CAPACITY_REPLAY")
+        return dict(parent_manifest=manifest,parent_digest=recovery60_digest(manifest),histories=histories,plan=plan)
+
+
+def reslife86_expected_checks(f=None):
+    f=reslife86_fixture() if f is None else f
+    return [dict(check_id=p["check_id"],result=p["expected"]) for p in f["plan"]]
+
+
+def reslife86_validate(raw,ref):
+    if (not isinstance(ref,str) or not JOURNAL_REF.fullmatch(ref) or not isinstance(raw,dict)
+        or set(raw)!={"account_ref","server_now","receipt","events"} or raw["account_ref"]!=ref):
+        raise Reslife86Blocked("Invalid synthetic lifecycle account scope")
+    now=utc_stamp(raw["server_now"]);receipt=raw["receipt"];rows=raw["events"]
+    if now is None or not isinstance(rows,list) or len(rows)>RESLIFE86_EVENT_COUNT:raise Reslife86Blocked("Invalid history bound")
+    if receipt is None:
+        if rows:raise Reslife86Blocked("Synthetic lifecycle events exist without verified receipt")
+        return None
+    f=reslife86_fixture();checks=reslife86_expected_checks(f);parents=reslife85_parent_fixtures()
+    if (not isinstance(receipt,dict) or set(receipt)!={"version","reservation_recorded_at","parent_digest","recorded_at","checks","heads"}
+        or receipt["version"]!=RESLIFE86_VERSION or receipt["checks"]!=checks or len(checks)!=RESLIFE86_CHECK_COUNT
+        or receipt["parent_digest"]!=f["parent_digest"] or len(rows)!=RESLIFE86_EVENT_COUNT
+        or not isinstance(receipt["heads"],list) or len(receipt["heads"])!=RESLIFE86_HISTORY_COUNT):
+        raise Reslife86Blocked("Synthetic lifecycle receipt differs from fixed suite")
+    parent_at=utc_stamp(receipt["reservation_recorded_at"]);recorded=utc_stamp(receipt["recorded_at"])
+    if parent_at is None or recorded is None or not parent_at<=recorded<=now:raise Reslife86Blocked("Invalid synthetic receipt chronology")
+    offset=0;heads=[];saved=[];prior_at=parent_at;release_count=0
+    for index,(hid,spec) in enumerate(f["histories"].items()):
+        p=parents[spec["parent_history"]];markers=reslife85_initial(p);reads=set();prior=[]
+        for i,e in enumerate(spec["events"],1):
+            row=rows[offset];offset+=1;o=e["observation"]
+            fields=dict(history_id=hid,parent_history=spec["parent_history"],revision=i,event_id=e["event_id"],event_digest=e["digest"],
+                parent_digest=spec["parent_digest"],reservation_id=e["reservation_id"],reservation_digest=e["reservation_digest"],
+                kind=e["kind"],observation_read_id=o["read_id"],registry_read_id=e["registry_read_id"])
+            if (not isinstance(row,dict) or set(row)!=set(fields)|{"event","assessment","captured_at"}
+                or type(row["revision"]) is not int or any(row[k]!=v for k,v in fields.items()) or recovery60_digest(row["event"])!=recovery60_digest(e)):
+                raise Reslife86Blocked("Stored fictional lifecycle event identity changed")
+            at=utc_stamp(row["captured_at"])
+            if at is None or not prior_at<=at<=recorded:raise Reslife86Blocked("Invalid fictional event chronology")
+            prior_at=at
+            reslife85_apply(row["event"],p,prior,markers,reads);prior.append(row["event"])
+            computed=reslife86_assessment(markers[e["reservation_id"]]["assessment"],o)
+            if recovery60_digest(row["assessment"])!=recovery60_digest(computed) or computed!=spec["assessments"][i-1]:
+                raise Reslife86Blocked("Database assessment differs from independent Step85 replay")
+            release_count+=e["kind"]=="RELEASE"
+            saved.append({**row,"captured_at":at,"readback":"CONFIRMED_HEAD" if i==len(spec["events"]) else "CONFIRMED_HISTORICAL"})
+        tick=prior[-1]["tick"];projection=reslife85_projection(p,markers,tick)
+        head=dict(history_id=hid,parent_history=spec["parent_history"],revision=len(prior),digest=prior[-1]["digest"],fixture_tick=tick,projection=projection)
+        if projection!=spec["projection"] or receipt["heads"][index]!=head or type(receipt["heads"][index]["revision"]) is not int:
+            raise Reslife86Blocked("Database head or capacity differs from independent Step85 replay")
+        heads.append(head)
+    if offset!=len(rows) or release_count!=RESLIFE86_RELEASE_COUNT:raise Reslife86Blocked("Unexpected event or release counts")
+    return dict(version=RESLIFE86_VERSION,reservation_recorded_at=parent_at,parent_digest=f["parent_digest"],recorded_at=recorded,
+        checks=checks,heads=heads,events=saved)
+RESLIFE86_CHECK_COUNT=62
+
+
+class StrategyReslife86DB:
+    def __init__(self):
+        from strategy_shadow_core import Ledger
+        cfg=Ledger(journal_secret("SUPABASE_URL"),journal_secret("STRATEGY_SHADOW_SUPABASE_KEY") or journal_secret("SUPABASE_KEY"))
+        self.base=cfg.base+"rpc/";self.headers=cfg.headers
+
+    def _rpc(self,name,body):
+        if name not in ("strategy_reslife86_read","strategy_reslife86_rehearse"):raise ValueError("Unknown lifecycle rehearsal RPC")
+        try:
+            url=self.base+name;req=Request(url,headers=self.headers,method="POST",data=json.dumps(body,allow_nan=False,separators=(",",":")).encode())
+            with build_opener(NoRedirect()).open(req,timeout=15) as response:
+                if response.geturl()!=url:raise ValueError("Unexpected synthetic lifecycle RPC URL")
+                raw=response.read(MAX_RESPONSE_BYTES+1)
+            if len(raw)>MAX_RESPONSE_BYTES:raise ValueError("Oversized synthetic lifecycle response")
+            value=json.loads(raw)
+            if not isinstance(value,dict):raise ValueError("Invalid synthetic lifecycle RPC response")
+            return value
+        except Exception:raise RuntimeError("Synthetic lifecycle outcome unavailable or unconfirmed. Reload; no broker order sent.") from None
+
+    def read(self,ref):
+        if not isinstance(ref,str) or not JOURNAL_REF.fullmatch(ref):raise Reslife86Blocked("Invalid account scope")
+        return reslife86_validate(self._rpc("strategy_reslife86_read",dict(p_account_ref=ref)),ref)
+
+    def rehearse(self,ref,reservation,revisions,finished):
+        now=datetime.now(timezone.utc)
+        if (not isinstance(ref,str) or not JOURNAL_REF.fullmatch(ref) or not baseline61_revisions(revisions)
+            or not isinstance(reservation,datetime) or reservation.tzinfo is None or not isinstance(finished,datetime)
+            or finished.tzinfo is None or not reservation<=finished<=now or now-finished>=timedelta(seconds=120)):
+            raise Reslife86Blocked("Synthetic lifecycle review expired or invalid")
+        c,g,s=revisions
+        r=self._rpc("strategy_reslife86_rehearse",dict(p_account_ref=ref,p_reservation_recorded_at=reservation.isoformat(),
+            p_control_revision=c,p_gateway_revision=g,p_supervised_revision=s,p_read_finished=finished.isoformat()))
+        if set(r)!={"code"} or r["code"] not in ("RECORDED","ALREADY_RECORDED","BLOCKED_CONTROLS","RESERVATION_REQUIRED","EXPIRED","INCONSISTENT"):
+            raise RuntimeError("Synthetic lifecycle rehearsal response unconfirmed")
+        return r["code"]
+
+
+def reslife86_load(credentials,db=None):
+    if not journal_access(credentials):raise Reslife86Blocked("Unlock the desk first")
+    h=reserve84_load(credentials);db=db if db is not None else StrategyReslife86DB()
+    r=h["saved"];reservation=r["recorded_at"] if r else None;pd=reslife86_parent_readback(r) if r else None
+    saved=db.read(h["ref"]);finished=datetime.now(timezone.utc)
+    if (read_paper("journal_identity",*credentials)!=h["ref"] or not journal_access(credentials)
+        or account_binding(credentials)!=h["binding"] or not risk_snapshot_fresh(h["started"],finished,finished)):
+        raise Reslife86Blocked("Lifecycle rehearsal account or review expired")
+    if saved is not None and (saved["reservation_recorded_at"]!=reservation or saved["parent_digest"]!=pd):
+        raise Reslife86Blocked("Saved fictional lifecycle differs from exact independently verified Step 84 receipt")
+    eligible=bool(reservation is not None and reservation<=h["finished"] and baseline61_revisions(h["revisions"])
+        and handoff73_hash(h["inventory_fingerprint"]) and handoff73_hash(h["receipt_fingerprint"]) and fill_audit_flags_off())
+    return dict(ref=h["ref"],binding=h["binding"],started=h["started"],finished=finished,context_finished=h["finished"],
+        reservation=reservation,parent_digest=pd,inventory_fingerprint=h["inventory_fingerprint"] if eligible else None,
+        receipt_fingerprint=h["receipt_fingerprint"] if eligible else None,revisions=h["revisions"] if eligible else None,
+        saved=saved,ready=eligible and saved is None)
+
+
+def reslife86_confirm(preview,credentials,confirmed,db=None):
+    if (confirmed is not True or not isinstance(preview,dict) or preview.get("ready") is not True
+        or not risk_snapshot_fresh(preview.get("started"),preview.get("finished"),datetime.now(timezone.utc))):
+        raise Reslife86Blocked("Load and explicitly confirm a fresh eligible synthetic lifecycle review")
+    db=db if db is not None else StrategyReslife86DB();fresh=reslife86_load(credentials,db)
+    if (any(fresh[k]!=preview[k] for k in ("ref","binding","reservation","parent_digest","inventory_fingerprint","receipt_fingerprint","revisions"))
+        or fresh["inventory_fingerprint"] is None or not journal_access(credentials) or not fill_audit_flags_off()):
+        raise Reslife86Blocked("Account evidence, exact parent, controls or access changed. Reload; no rehearsal recorded.")
+    if fresh["saved"] is not None:return {**fresh,"ready":False,"capture_code":"ALREADY_RECORDED"}
+    if not fresh["ready"] or not risk_snapshot_fresh(fresh["started"],fresh["finished"],datetime.now(timezone.utc)):
+        raise Reslife86Blocked("Synthetic lifecycle review expired")
+    code=db.rehearse(fresh["ref"],fresh["reservation"],fresh["revisions"],fresh["context_finished"])
+    if code not in ("RECORDED","ALREADY_RECORDED"):
+        raise Reslife86Blocked("Database blocked synthetic lifecycle rehearsal: "+code+". Reload.")
+    saved=db.read(fresh["ref"])
+    if (saved is None or saved["reservation_recorded_at"]!=fresh["reservation"] or saved["parent_digest"]!=fresh["parent_digest"]
+        or (code=="RECORDED" and saved["recorded_at"]<fresh["context_finished"])
+        or read_paper("journal_identity",*credentials)!=fresh["ref"] or not journal_access(credentials)
+        or account_binding(credentials)!=fresh["binding"]):
+        raise RuntimeError("Synthetic lifecycle readback unconfirmed. Reload; do not assume success or retry blindly.")
+    return {**fresh,"saved":saved,"ready":False,"capture_code":code}
+
+
+def show_durable_reslife86(credentials):
+    with st.expander("Step 86 · Durable synthetic reservation lifecycle and controlled release (SYNTHETIC ONLY · NO ORDERS)",expanded=True):
+        st.caption("One fixed append-only transaction bound to the exact immutable Step 84 registry. SQL validates fictional cumulative fills and posted fees, "
+            "explicit terminal release and named-lot capacity; independent Step 85 replay checks every saved event. No actual claim, inventory, reservation, release or order.")
+        if st.button("Load / refresh durable synthetic reservation lifecycle",key="reslife86_load",use_container_width=True):
+            st.session_state.pop(RESLIFE86_STATE,None)
+            try:
+                with st.spinner("Reverifying Step 84 receipt and reading synthetic lifecycle histories…"):
+                    st.session_state[RESLIFE86_STATE]=reslife86_load(credentials)
+            except Exception:st.error("Synthetic lifecycle review unavailable or inconsistent. Verify Step 86 SQL and Step 84 receipt. No write attempted.")
+        h=st.session_state.get(RESLIFE86_STATE);now=datetime.now(timezone.utc)
+        if (not isinstance(h,dict) or h.get("binding")!=account_binding(credentials) or not journal_access(credentials)
+            or not risk_snapshot_fresh(h.get("started"),h.get("finished"),now)):
+            st.session_state.pop(RESLIFE86_STATE,None);st.info("Load the synthetic lifecycle review. No new records on refresh.");return
+        saved=h["saved"];ready=h["ready"] and fill_audit_flags_off();f=reslife86_fixture()
+        a,b,c,d=st.columns(4)
+        card(a,"Durable synthetic reservation lifecycle","RECORDED" if saved else "READY TO REHEARSE" if ready else "NOT VERIFIED",
+            GREEN if saved or ready else AMBER,"Independent exact history replay" if saved else "Explicit one-time confirmation")
+        card(b,"Database lifecycle checks",f"{RESLIFE86_CHECK_COUNT} / {RESLIFE86_CHECK_COUNT}" if saved else "—",
+            GREEN if saved else GRAY,"Immutable receipt independently verified" if saved else "No saved results inferred")
+        card(c,"Independent fictional histories",str(RESLIFE86_HISTORY_COUNT) if saved else "—",BLUE if saved else GRAY,
+            f"{RESLIFE86_EVENT_COUNT} events · {RESLIFE86_RELEASE_COUNT} fictional releases" if saved else "No saved histories inferred")
+        card(d,"Actual strategy execution","DISABLED",RED,"No actual release, capacity or orders")
+        if h.get("capture_code") in ("RECORDED","ALREADY_RECORDED"):
+            st.success("Fixed synthetic lifecycle suite independently read back. No actual action, reservation, inventory or order changed.")
+        st.caption(f"Latest read {history27_display_time(h['started'],True)} – {history27_display_time(h['finished'],True)} · five-minute expiry.")
+        if saved:
+            st.caption(f"Permanent rehearsal receipt recorded {history27_display_time(saved['recorded_at'],True)}. Historical proof at invented ticks only.")
+            st.markdown("**Reconstructed fictional lifecycle heads · independent alternatives**")
+            analytics_table([{"History":x["history_id"],"Original registry":x["parent_history"],"Scenario":RESLIFE86_LABELS[x["history_id"]],
+                "Revision":x["revision"],"Exact head":x["digest"],"Invented tick":x["fixture_tick"],"Capacity":x["projection"]["capacity"],
+                "Historical releases":x["projection"]["released_count"],"Cash held":x["projection"]["held_cash"],
+                "Cash consumed":x["projection"]["consumed_cash"],"Unused cash restored":x["projection"]["restored_cash"],
+                "Original-basis unreserved cash":x["projection"]["unreserved_cash"],"Actual authority":"DISABLED"} for x in saved["heads"]])
+            st.info("Four alternatives reconstruct exact original-basis fictional capacity. One retains unresolved incomplete evidence; another preserves a historical release "
+                "but withholds capacity after a later fee. Original Step 84 reservations are never modified. These alternatives are never combined.")
+            hid=st.selectbox("Inspect independently reconstructed fictional lifecycle",[x["history_id"] for x in saved["heads"]],key="reslife86_history")
+            head=next(x for x in saved["heads"] if x["history_id"]==hid);projection=head["projection"]
+            st.markdown("**Exact fictional reservation dispositions at the invented tick**")
+            analytics_table([{"Reservation":v["reservation_id"],"Asset":v["asset"],"Action":v["side"],"Phase":v["phase"],"Evidence":v["evidence"],
+                "Historical release":v["released"],"Original cash hold":v["original_cash"],"Still held":v["held_cash"],"Consumed cash":v["consumed_cash"],
+                "Unused cash restored":v["restored_cash"],"Confirmed filled qty (fictional)":v["confirmed_filled_qty"],"Actual authority":v["authority"]} for v in projection["markers"]])
+            if projection["lots"]:
+                st.markdown("**Named-lot debit and residual release · no proceeds credit**")
+                analytics_table([{"Reservation":v["reservation_id"],"Asset":v["asset"],"Named lot":v["lot"],"Originally reserved":v["original_reserved"],
+                    "Still held":v["held_qty"],"Consumed":v["consumed_qty"],"Unused restored":v["restored_qty"],"Actual authority":v["authority"]} for v in projection["lots"]])
+            group=[x for x in saved["events"] if x["history_id"]==hid]
+            st.markdown("**Immutable fictional observation and release evidence**")
+            analytics_table([{"Revision":x["revision"],"Event":x["event_id"],"Reservation":x["reservation_id"],"Kind":x["kind"],"Read":x["observation_read_id"],
+                "Registry read":x["registry_read_id"],"Outcome":x["event"]["observation"]["status"],"Assessment":x["assessment"]["code"],
+                "Bound observation":x["event"]["bound_observation"],"Readback":x["readback"],"Digest":x["event_digest"]} for x in group])
+        analytics_table([{"Database check":p["label"],"Expected":p["expected"],"Saved result":saved["checks"][i]["result"] if saved else "—"}
+            for i,p in enumerate(f["plan"])])
+        if saved:
+            st.markdown("**Immutable fictional lifecycle overlay history**")
+            analytics_table([{"History":x["history_id"],"Original registry":x["parent_history"],"Revision":x["revision"],"Event":x["event_id"],
+                "Reservation":x["reservation_id"],"Kind":x["kind"],"Digest":x["event_digest"],"Recorded (LA)":history27_display_time(x["captured_at"],True)}
+                for x in saved["events"]])
+        elif ready:
+            st.warning("Permanent bounded suite. DEV and PROD may share the paper account and database; run once only.")
+            suffix=hashlib.sha256((h["ref"]+h["finished"].isoformat()+h["inventory_fingerprint"]).encode()).hexdigest()
+            confirmed=st.checkbox("I confirm recording the fixed SYNTHETIC reservation lifecycle rehearsal only.",key="reslife86_confirm_"+suffix)
+            if st.button("Record confirmed synthetic reservation lifecycle rehearsal (no orders)",key="reslife86_record",use_container_width=True,disabled=not confirmed):
+                try:
+                    with st.spinner("Rechecking exact evidence and controls; recording and independently replaying fictional lifecycle…"):
+                        st.session_state[RESLIFE86_STATE]=reslife86_confirm(h,credentials,confirmed)
+                except (Reslife86Blocked,Reserve84Blocked,Inventory81Blocked,Release78Blocked,Claim76Blocked) as exc:
+                    st.session_state.pop(RESLIFE86_STATE,None);st.warning(str(exc));return
+                except Exception:
+                    st.session_state.pop(RESLIFE86_STATE,None);st.error("Synthetic lifecycle outcome unconfirmed. Reload to independently read it; do not blindly retry.");return
+                else:st.rerun()
+        else:st.info("Fresh verified paper-account evidence, exact Step 84 receipt chain and stopped controls are required.")
+        st.caption("The fixed transaction exercises real database identity and release uniqueness constraints, and computes fictional original-basis capacity. "
+            "The receipt is historical proof only; external reads are not atomic with its locks. Unsupported exit cash debits or coin fees remain withheld. "
+            "No actual release, acquired lot, sizing, scheduler or broker dispatch is implemented.")
+
+
 # Phase 11 Step 41 — deterministic, synthetic-only position lifecycle.
 LIFE41_STATE="_alpaca_lifecycle_rehearsal"
 LIFE41_VERSION="STEP41_SYNTHETIC_LIFECYCLE_V1"
@@ -21262,6 +21610,7 @@ def show_snapshot(snapshot, credentials=None):
         show_synthetic_reservation83()
         show_durable_reserve84(credentials)
         show_synthetic_reservation_lifecycle85()
+        show_durable_reslife86(credentials)
         show_strategy_scanner(credentials)
         show_strategy_backtest(credentials)
         show_adaptive_research(credentials)
@@ -21439,6 +21788,7 @@ def main():
         st.session_state.pop(INVENTORY81_STATE, None)
         st.session_state.pop(SAFETY82_STATE, None)
         st.session_state.pop(RESERVE84_STATE, None)
+        st.session_state.pop(RESLIFE86_STATE, None)
         st.session_state.pop(COMPAT67_STATE, None)
         st.session_state.pop(LIFE41_STATE, None)
         st.session_state.pop(REPLAY42_STATE, None)
