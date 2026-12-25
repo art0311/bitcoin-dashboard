@@ -1,4 +1,4 @@
-"""Phase 11 Steps 6–48 — paper trading desk with optional manual paper LIMIT orders.
+"""Phase 11 Steps 6–49 — paper trading desk with optional manual paper LIMIT orders.
 
 GET-only by default; separately gated POST routes to the fixed PAPER origin.
 No live orders, cancellations or automated submissions. Step 16 explicitly saves
@@ -33,6 +33,7 @@ Step 45 independently reconciles saved virtual evidence and arithmetic without w
 Step 46 compares audited continuous virtual history to aligned passive and cash baselines.
 Step 47 diagnoses durable checkpoint progression without writes or scheduler attribution.
 Step 48 extends the executive overview with aligned durable virtual portfolio evidence; read-only.
+Step 49 measures audited virtual endpoint capital exposure and lot concentration without writes.
 Snapshots are session-local. Except for explicit virtual checkpoint writes, the Step 43 review is read-only. Keep the app private and use a separate desk passphrase.
 """
 from __future__ import annotations
@@ -308,6 +309,7 @@ def clear_desk():
     st.session_state.pop(AUDIT45_STATE, None)
     st.session_state.pop(COMP46_STATE, None)
     st.session_state.pop(HEALTH47_STATE, None)
+    st.session_state.pop(EXPOSURE49_STATE, None)
 
 
 def fingerprint(access_token):
@@ -11659,6 +11661,196 @@ def exec48_follow(markets):
     return items
 
 
+# Phase 11 Step 49 — audited virtual capital exposure and concentration.
+EXPOSURE49_STATE="_alpaca_virtual_exposure"
+
+
+def exposure49_market(archive):
+    """Only completed saved endpoints, after independent Step45 reconciliation.
+
+    Cash/invested percentages use marked fictional equity, not original basis
+    or the actual paper account. Counts/averages sample endpoints equally and
+    never claim continuous time in market or intrabar risk.
+    """
+    a=audit45_reconcile(archive);market=archive["market"];count=a["count"]
+    base=dict(market=market,status=a["status"],reason=a["reason"],count=count,rows=[],lots=[])
+    if a["status"]!="RECONCILED":return base
+    if not (count>0 and a["checked"]==count==len(a["rows"])):
+        raise ValueError("Incomplete audited exposure history")
+    r=archive["result"];zero=Decimal(0);hundred=Decimal(100)
+    with localcontext() as ctx:
+        ctx.prec=60
+        rows=[];owned=0;entries=exits=0
+        for x in a["rows"]:
+            cash,invested,equity=x["cash"],x["marked_value"],x["equity"]
+            if (any(not isinstance(v,Decimal) or not v.is_finite() or v<zero for v in (cash,invested,equity))
+                or equity<=zero or not audit45_match(cash+invested,equity)):
+                raise ValueError("Invalid audited capital allocation")
+            owned+=x["entries"]-x["exits"];entries+=x["entries"];exits+=x["exits"]
+            if not (0<=owned<=len(REPLAY42_ASSETS[market])) or (owned==0)!=(invested==zero):
+                raise ValueError("Invalid audited open inventory count")
+            cash_pct=cash/equity*hundred;invested_pct=invested/equity*hundred
+            if not audit45_match(cash_pct+invested_pct,hundred):
+                raise ValueError("Exposure allocation does not reconcile")
+            rows.append(dict(stamp=x["end"],equity=equity,cash=cash,invested=invested,cash_pct=cash_pct,
+                invested_pct=invested_pct,owned=owned,entries=x["entries"],exits=x["exits"],drawdown=x["drawdown"]))
+        p=rows[-1]
+        # Step45 already compares exact final lots, quantities and saved marks
+        # to independently reconstructed lots; never take provisional holdings.
+        if (p["stamp"]!=a["last"] or p["stamp"]!=archive["cursor"] or owned!=len(r["positions"])
+            or entries!=a["entries"] or exits!=a["exits"]
+            or not audit45_match(p["cash"],a["cash"]) or not audit45_match(p["invested"],a["market_value"])
+            or not audit45_match(p["equity"],a["equity"])):
+            raise ValueError("Exposure endpoint does not reconcile")
+        lots=[]
+        for lot in r["positions"]:
+            value=lot["value"];entry=lot["entry"]
+            if value<=zero or not archive["anchor"]<=entry<p["stamp"] or p["invested"]<=zero:
+                raise ValueError("Invalid audited lot exposure")
+            age=p["stamp"]-entry
+            hours=Decimal(age.days*86400+age.seconds)/Decimal(3600)+Decimal(age.microseconds)/Decimal(3600000000)
+            lots.append(dict(asset=lot["asset"],entry=entry,age_hours=hours,qty=lot["qty"],basis=lot["basis"],
+                mark=lot["mark"],value=value,unrealized=lot["unrealized"],
+                equity_pct=value/p["equity"]*hundred,invested_pct=value/p["invested"]*hundred))
+        lots.sort(key=lambda x:(-x["value"],x["asset"]))
+        if (not audit45_match(sum((x["value"] for x in lots),zero),p["invested"])
+            or not audit45_match(sum((x["basis"] for x in lots),zero),a["basis"])
+            or not audit45_match(sum((x["equity_pct"] for x in lots),zero),p["invested_pct"])
+            or (lots and not audit45_match(sum((x["invested_pct"] for x in lots),zero),hundred))):
+            raise ValueError("Final concentration does not reconcile")
+        active=sum(x["owned"]>0 for x in rows)
+        return {**base,"status":"AUDITED","reason":"Saved endpoint allocations and final lot weights reconcile.",
+            "anchor":a["anchor"],"last":a["last"],"latest_capture":a["latest_capture"],"rows":rows,"lots":lots,
+            "entries":entries,"exits":exits,"active":active,"flat":count-active,
+            "mean_exposure":sum((x["invested_pct"] for x in rows),zero)/count,
+            "peak_exposure":max(x["invested_pct"] for x in rows),"max_owned":max(x["owned"] for x in rows),
+            "largest":lots[0] if lots else None,"state":"EXPOSED" if owned else "FLAT"}
+
+
+def exposure49_load(credentials,db=None):
+    """Read each archive only on demand; fail closed per market."""
+    if not journal_access(credentials):raise ValueError("Desk access expired")
+    started=datetime.now(timezone.utc);binding=account_binding(credentials)
+    ref=read_paper("journal_identity",*credentials)
+    if not isinstance(ref,str) or not JOURNAL_REF.fullmatch(ref):raise ValueError("Unknown paper account")
+    db=db if db is not None else Audit45ReadDB();markets=[]
+    for market in REPLAY42_ASSETS:
+        if read_paper("journal_identity",*credentials)!=ref or not journal_access(credentials):
+            raise ValueError("Exposure account or access changed")
+        try:archive=durable43_restore(db,ref,market)
+        except Exception:
+            markets.append(dict(market=market,status="BLOCKED",reason="Durable history unavailable or invalid.",count=None))
+            continue
+        try:q=exposure49_market(archive)
+        except Exception:
+            markets.append(dict(market=market,status="BLOCKED",reason="Accounting or exposure did not reconcile.",count=archive["count"]))
+            continue
+        try:
+            head=durable43_page(db.read_page(ref,market,0),ref,market,0,datetime.now(timezone.utc))
+            if (head["count"],head["anchor"],head["saved"],head["earliest"])!=(archive["count"],archive["anchor"],archive["anchor_saved"],archive["earliest"]):
+                q=dict(market=market,status="REFRESH REQUIRED",reason="Archive changed during the review; refresh.",count=None)
+        except Exception:
+            q=dict(market=market,status="BLOCKED",reason="Archive head could not be rechecked.",count=None)
+        markets.append(q)
+    if read_paper("journal_identity",*credentials)!=ref or not journal_access(credentials) or account_binding(credentials)!=binding:
+        raise ValueError("Exposure account or access changed")
+    finished=datetime.now(timezone.utc)
+    if not risk_snapshot_fresh(started,finished,finished):raise ValueError("Exposure review expired")
+    return dict(binding=binding,ref=ref,started=started,finished=finished,markets=markets)
+
+
+def exposure49_allocation_chart(q):
+    p=q["rows"][-1]
+    labels=["Virtual cash"]+[x["asset"] for x in q["lots"]]
+    values=[float(p["cash"])]+[float(x["value"]) for x in q["lots"]]
+    # Use only the latest audited market value, not book cost or initial capital.
+    colors=[GRAY,BLUE,PURPLE,GREEN,AMBER,"#1b9aaa","#dd7292","#6574cd","#a35226","#7c9e32"]
+    fig=go.Figure(go.Pie(labels=labels,values=values,hole=.66,sort=False,
+        marker=dict(colors=colors[:len(labels)]),textinfo="percent",
+        hovertemplate="%{label}<br>$%{value:,.2f} · %{percent}<extra></extra>"))
+    fig.update_layout(height=310,margin=dict(l=8,r=8,t=15,b=15),legend=dict(orientation="h",y=-.06),
+        annotations=[dict(text=dec_money(p["equity"]),x=.5,y=.5,showarrow=False,font=dict(size=19))])
+    return fig
+
+
+def exposure49_history_chart(q):
+    rows=q["rows"];fig=go.Figure()
+    for key,label,color in (("invested_pct","Invested exposure",BLUE),("cash_pct","Cash share",GRAY)):
+        fig.add_trace(go.Scatter(x=[x["stamp"] for x in rows],y=[float(x[key]) for x in rows],
+            name=label,mode="markers",marker=dict(color=color,size=8),
+            hovertemplate="%{x}<br>%{y:.2f}% of marked equity<extra></extra>"))
+    fig.update_layout(height=310,margin=dict(l=8,r=8,t=35,b=35),legend=dict(orientation="h",y=1.13),
+        hovermode="x unified",yaxis=dict(title="% of fictional equity",range=[-3,103],ticksuffix="%"),
+        xaxis=dict(title="Completed original UTC endpoints"))
+    return fig
+
+
+def show_virtual_exposure(credentials):
+    with st.expander("Step 49 · Audited virtual exposure & concentration (READ ONLY)",expanded=False):
+        st.caption("Capital actually deployed by the fictional Swing rules, from reconciled saved Step 43 endpoints and final lots only.")
+        if st.button("Load / refresh audited exposure",key="exposure49_load",use_container_width=True):
+            st.session_state.pop(EXPOSURE49_STATE,None)
+            try:
+                with st.spinner("Revalidating saved virtual portfolios and calculating endpoint exposures…"):
+                    st.session_state[EXPOSURE49_STATE]=exposure49_load(credentials)
+            except Exception:st.error("Virtual exposure review unavailable. Refresh authorized access and retry; no writes attempted.")
+        h=st.session_state.get(EXPOSURE49_STATE)
+        if (not isinstance(h,dict) or h.get("binding")!=account_binding(credentials) or not journal_access(credentials)
+            or not risk_snapshot_fresh(h.get("started"),h.get("finished"),datetime.now(timezone.utc))):
+            st.session_state.pop(EXPOSURE49_STATE,None);st.info("Load a fresh exposure review. No background requests.");return
+        markets=h["markets"];cols=st.columns(3)
+        for i,q in enumerate(markets):
+            audited=q["status"]=="AUDITED"
+            status=q["state"] if audited else q["status"]
+            detail=(f"{q['rows'][-1]['invested_pct']:.2f}% invested · {q['count']} audited endpoints"
+                if audited else q["reason"])
+            card(cols[i],q["market"]+" exposure",status,BLUE if audited else RED if status=="BLOCKED" else AMBER,detail)
+        card(cols[2],"Strategy execution","DISABLED",RED,"Fictional inventory only; no order route")
+        stamp=lambda v:history27_display_time(v,True)
+        st.caption(f"Read {stamp(h['started'])} – {stamp(h['finished'])} · separate non-atomic reads, archive heads rechecked · five-minute expiry.")
+        market=st.selectbox("Inspect virtual exposure",list(REPLAY42_ASSETS),key="exposure49_market")
+        q=next(x for x in markets if x["market"]==market)
+        if q["status"]!="AUDITED":
+            if q["status"] in ("BLOCKED","REFRESH REQUIRED"):st.warning(q["reason"]+" No allocation metrics inferred.")
+            else:st.info("No completed audited endpoint yet. No capital allocation or exposure metrics inferred.")
+            return
+        p=q["rows"][-1];largest=q["largest"]
+        a,b,c,d=st.columns(4)
+        card(a,"Invested exposure",f"{p['invested_pct']:.2f}%",BLUE,f"{dec_money(p['invested'])} marked virtual holdings")
+        card(b,"Cash share",f"{p['cash_pct']:.2f}%",GRAY,f"{dec_money(p['cash'])} fictional cash")
+        card(c,"Largest position / equity",f"{largest['equity_pct']:.2f}%" if largest else "—",PURPLE,
+            largest["asset"]+" · "+dec_money(largest["value"]) if largest else "Not applicable: flat portfolio")
+        card(d,"Peak endpoint exposure",f"{q['peak_exposure']:.2f}%",BLUE,f"Mean sampled exposure {q['mean_exposure']:.2f}%")
+        st.caption(f"Anchor {stamp(q['anchor'])} · latest saved endpoint {stamp(q['last'])} · checkpoint captured {stamp(q['latest_capture'])}.")
+        if q["entries"]==0:st.info("No virtual entries yet. Zero invested exposure is a saved flat portfolio, not demonstrated risk reduction or strategy effectiveness.")
+        elif not q["lots"]:st.info("Currently flat at the saved endpoint; earlier virtual positions may have been closed.")
+        left,right=st.columns(2)
+        with left:
+            st.markdown("**Latest marked allocation**")
+            st.plotly_chart(exposure49_allocation_chart(q),use_container_width=True,key="exposure49_allocation")
+        with right:
+            st.markdown("**Exposure at saved endpoints**")
+            st.plotly_chart(exposure49_history_chart(q),use_container_width=True,key="exposure49_history")
+        a,b,c=st.columns(3)
+        card(a,"Endpoints with holdings",f"{q['active']} / {q['count']}",BLUE,"Count of non-flat saved endpoints, not elapsed time")
+        card(b,"Open virtual lots",str(p["owned"]),PURPLE,f"Maximum {q['max_owned']} at a saved endpoint")
+        card(c,"Worst endpoint drawdown",f"{p['drawdown']:+.2f}%",GRAY,"From existing audited saved equity path")
+        st.markdown("**Open-lot concentration · last saved endpoint**")
+        if q["lots"]:
+            analytics_table([{"Asset":x["asset"],"Original entry (LA)":stamp(x["entry"]),
+                "Elapsed calendar hours":f"{x['age_hours']:.2f}","Virtual basis":dec_money(x["basis"]),
+                "Marked value":dec_money(x["value"]),"Share of equity":f"{x['equity_pct']:.2f}%",
+                "Share of invested capital":f"{x['invested_pct']:.2f}%","Modeled unrealized P/L":dec_money(x["unrealized"])} for x in q["lots"]])
+        else:st.caption("No open fictional lots at the last saved endpoint; position concentration is not applicable.")
+        with st.expander("Saved exposure history · latest 60 of all audited endpoints",expanded=False):
+            analytics_table([{"Endpoint (LA)":stamp(x["stamp"]),"Marked equity":dec_money(x["equity"]),
+                "Cash":dec_money(x["cash"]),"Invested value":dec_money(x["invested"]),
+                "Invested share":f"{x['invested_pct']:.2f}%","Open lots":x["owned"],
+                "Entries":x["entries"],"Exits":x["exits"],"Worst endpoint drawdown":f"{x['drawdown']:+.2f}%"}
+                for x in q["rows"][-60:][::-1]])
+        st.caption("Exposure is marked holdings divided by marked equity; cash is the remainder. Mean and peak use completed saved endpoints, with equal weight per sample; no continuous exposure, intrabar drawdown, VaR, risk acceptance or trade readiness inferred. Market portfolios are separate. No live quotes, unsaved intervals, new storage or actual broker inventory.")
+
+
 def show_snapshot(snapshot, credentials=None):
     account = snapshot["account"]
     currency = text(account.get("currency"), "")
@@ -11729,6 +11921,7 @@ def show_snapshot(snapshot, credentials=None):
         show_virtual_accounting_audit(credentials)
         show_virtual_portfolio_comparison(credentials)
         show_virtual_checkpoint_health(credentials)
+        show_virtual_exposure(credentials)
         show_portfolio_analytics(credentials)
         show_order_preview(credentials)
         show_order_status_lookup(credentials)
@@ -11861,6 +12054,7 @@ def main():
         st.session_state.pop(AUDIT45_STATE, None)
         st.session_state.pop(COMP46_STATE, None)
         st.session_state.pop(HEALTH47_STATE, None)
+        st.session_state.pop(EXPOSURE49_STATE, None)
         # Refresh consumes a prepared draft; new preview required.
         st.session_state.pop(DRAFT_STATE, None)
         # Never leave an earlier snapshot visible as though it were the latest one.
