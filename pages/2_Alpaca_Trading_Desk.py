@@ -1,4 +1,4 @@
-"""Phase 11 Steps 6–54 — paper trading desk with optional manual paper LIMIT orders.
+"""Phase 11 Steps 6–58 — paper trading desk with optional manual paper LIMIT orders.
 
 GET-only by default; separately gated POST routes to the fixed PAPER origin.
 No live orders, cancellations or automated submissions. Step 16 explicitly saves
@@ -39,6 +39,7 @@ Step 51 explains audited saved Swing decision counts and entry-batch constraints
 Step 52 matches original audited Swing signal agreements to exact saved directional price outcomes without writes.
 Step 53 compares individual original model direction on the same audited Step52 asset-targets without writes.
 Step 54 consolidates existing executive evidence milestones and external receipt review without new reads or writes.
+Step 58 isolates current unassigned paper inventory from independently audited saved virtual lots without new reads or writes.
 Snapshots are session-local. Except for explicit virtual checkpoint writes, the Step 43 review is read-only. Keep the app private and use a separate desk passphrase.
 """
 from __future__ import annotations
@@ -9979,7 +9980,8 @@ def exec40_report(h,now,flags_now):
     return dict(account=account,policy=policy,source=source,legacy=legacy,
         legacy_rows=ops["rows"] if ops is not None else [],stab=stab,forward=forward,markets=markets,
         flags_ok=flags_ok,issues=list(dict.fromkeys(issues)),execution="DISABLED",
-        effectiveness="NOT ESTABLISHED",virtual=virtual["markets"] if virtual is not None else None)
+        effectiveness="NOT ESTABLISHED",virtual=virtual["markets"] if virtual is not None else None,
+        inventory58=inventory58_actual(h,now,account))
 
 
 def exec40_tone(state):
@@ -9991,7 +9993,7 @@ def exec40_tone(state):
 
 def show_executive_overview(credentials):
     st.subheader("Executive Trading Desk")
-    st.caption("Steps 40 / 48 / 54 · Paper account, research and audited virtual portfolios · no strategy order route")
+    st.caption("Steps 40 / 48 / 54 / 58 · Paper account, research and audited virtual portfolios · no strategy order route")
     if st.button("Refresh executive overview",use_container_width=True,key="exec40_refresh"):
         st.session_state.pop(EXEC40_STATE,None)
         try:
@@ -10042,6 +10044,7 @@ def show_executive_overview(credentials):
     st.caption("Progress bars show the existing distinct-date collection floor only; reaching it does not establish profitability, "
         "a statistically validated edge or readiness to trade. Macro BTC effectiveness is reviewed separately.")
     show_evidence_roadmap54(r)
+    show_inventory_isolation58(r)
     st.markdown("**Operator follow-up**")
     follow=[]
     if r["account"]!="VERIFIED":follow.append("Account / reconciliation: inspect Steps 14, 17, 20–24 and 29.")
@@ -10189,6 +10192,107 @@ def show_evidence_roadmap54(report):
         st.info("Keep collecting immutable evidence. There is no readiness score or automatic promotion; actual strategy ownership is not implemented and strategy execution remains disabled.")
         st.caption("Separate markets; Step 35 paired cohort samples are not the Step 43 durable checkpoint counts. "
             "The dashboard cannot verify scheduler initiation from archive data. Check the actual scheduled run receipt separately; a manual workflow dispatch can verify the runner but does not prove automatic scheduling.")
+
+
+# Phase 11 Step 58 — actual/virtual inventory isolation (no new reads or writes).
+def inventory58_actual(h,now,account):
+    """Project only complete, reconciled, same-account broker evidence."""
+    unavailable=dict(status="UNAVAILABLE",positions=None,started=None,finished=None)
+    if account!="VERIFIED":return unavailable
+    try:
+        a=h["parts"]["acceptance"];ready=a["ready"];d=ready["decision"];snapshot=d["snapshot"]
+        for p in (a,ready,d):
+            if (p["binding"],p["ref"])!=(h["binding"],h["ref"]) or not risk_snapshot_fresh(p["started"],p["finished"],now):
+                return unavailable
+        if (d["exact"] is not True or not risk_snapshot_fresh(snapshot["started"],snapshot["finished"],now)
+            or not isinstance(d["ownership_rows"],list)
+            or any(x.get("Strategy sell-eligible qty")!="0" for x in d["ownership_rows"])):
+            return unavailable
+        risk=portfolio_risk_review(snapshot,10,[],now)
+        if risk["metrics"] is None or not risk["checks"] or not all(ok for _,ok,_ in risk["checks"]):
+            return unavailable
+        # Preserve asset class as part of identity; canonicalize only with the
+        # already established broker symbol parser, not with market guesses.
+        held=tuple(sorted((p["asset_class"],canonical_preview_symbol(p["symbol"],p["asset_class"]))
+                          for p in snapshot["positions"]))
+        if len(held)!=len(risk["positions"]) or len(held)!=len(set(held)):
+            return unavailable
+        return dict(status="VERIFIED",positions=held,started=snapshot["started"],finished=snapshot["finished"])
+    except (ValueError,TypeError,KeyError,AttributeError,DecimalException):
+        return unavailable
+
+
+def inventory58_report(report):
+    """Describe symbol presence on separate time axes; never net inventories."""
+    actual=report.get("inventory58") or {}
+    held=actual.get("positions") if actual.get("status")=="VERIFIED" else None
+    markets=report.get("virtual") or []
+    scope={PREVIEW_ASSETS[a][::-1] for assets in REPLAY42_ASSETS.values() for a in assets}
+    rows=[];summaries=[]
+    for market,assets in REPLAY42_ASSETS.items():
+        matches=[q for q in markets if q.get("market")==market]
+        q=matches[0] if len(matches)==1 else {}
+        open_assets=q.get("virtual_open_assets")
+        verified=(q.get("comparison")=="ALIGNED" and q.get("audit")=="RECONCILED"
+            and type(q.get("count")) is int and q["count"]>0 and q.get("last") is not None
+            and isinstance(open_assets,tuple) and len(set(open_assets))==len(open_assets)
+            and all(a in assets for a in open_assets)
+            and type(q.get("entries")) is int and type(q.get("exits")) is int
+            and q["entries"]>=q["exits"]>=0 and q["entries"]-q["exits"]==len(open_assets))
+        status=("AUDITED" if verified else q["audit"]
+            if q.get("audit") in ("COLLECTING","ANCHOR REQUIRED") and q.get("count")==0 else "UNAVAILABLE")
+        endpoint=q.get("last") if verified else None
+        overlap=0
+        for asset in assets:
+            ident=PREVIEW_ASSETS[asset][::-1]
+            actual_open=None if held is None else ident in held
+            virtual_open=asset in open_assets if verified else None
+            astate="UNAVAILABLE" if actual_open is None else "UNASSIGNED HOLDING" if actual_open else "NO OPEN HOLDING"
+            vstate=status if virtual_open is None else "OPEN VIRTUAL LOT" if virtual_open else "FLAT AT SAVED ENDPOINT"
+            if actual_open is None or virtual_open is None:relation="NOT COMPARABLE"
+            elif actual_open and virtual_open:relation="BOTH · NOT OWNERSHIP";overlap+=1
+            elif actual_open:relation="PAPER ONLY"
+            elif virtual_open:relation="VIRTUAL ONLY"
+            else:relation="NEITHER"
+            rows.append({"Market":market,"Asset":asset,"Current paper inventory":astate,
+                "Saved virtual inventory":vstate,"Symbol presence":relation})
+        summaries.append(dict(market=market,status=status,endpoint=endpoint,
+            actual=None if held is None else sum(PREVIEW_ASSETS[a][::-1] in held for a in assets),
+            virtual=len(open_assets) if verified else None,overlap=overlap if verified and held is not None else None))
+    outside=None if held is None else tuple(
+        (kind,next((a for a,ident in PREVIEW_ASSETS.items() if ident==(sym,kind)),
+            sym[:-3]+"/USD" if kind=="crypto" else sym))
+        for kind,sym in held if (kind,sym) not in scope)
+    return dict(actual=actual,summaries=summaries,rows=rows,outside=outside,
+        actual_count=None if held is None else len(held),
+        overlap=sum(q["overlap"] for q in summaries) if all(q["overlap"] is not None for q in summaries) else None)
+
+
+def show_inventory_isolation58(report):
+    with st.expander("Step 58 · Paper vs virtual inventory isolation (READ ONLY)",expanded=True):
+        v=inventory58_report(report);actual=v["actual"]
+        a,b,c=st.columns(3)
+        card(a,"Paper account holdings",str(v["actual_count"]) if v["actual_count"] is not None else "UNAVAILABLE",
+            BLUE if v["actual_count"] is not None else AMBER,"All broker-held inventory is unassigned")
+        card(b,"Swing symbol overlap",str(v["overlap"]) if v["overlap"] is not None else "—",
+            GRAY,"Both markets must have comparable evidence")
+        card(c,"Strategy sell authority","DISABLED",RED,"No actual strategy-owned quantity or order route")
+        if v["actual_count"] is not None:
+            st.caption(f"Broker review read {history27_display_time(actual['started'],True)} – {history27_display_time(actual['finished'],True)}.")
+        else:st.info("Current paper inventory not verified by the executive account review. No flat account inferred.")
+        def number(n):return "—" if n is None else n
+        analytics_table([{"Market":q["market"],"Virtual evidence":q["status"],
+            "Saved virtual endpoint (LA)":history27_display_time(q["endpoint"],True),
+            "Paper holdings":number(q["actual"]),"Virtual open lots":number(q["virtual"]),
+            "Symbol overlap":number(q["overlap"])} for q in v["summaries"]])
+        analytics_table(v["rows"])
+        if v["outside"] is not None:
+            outside=", ".join(f"{sym} ({'crypto' if kind=='crypto' else 'equity'})" for kind,sym in v["outside"])
+            st.caption("Paper holdings outside Swing scope (including Macro BTC): "+(outside or "None in the verified account read")+". All remain unassigned.")
+        st.info("A shared symbol is not shared ownership. Virtual lots are fictional; they never authorize an actual entry or exit.")
+        st.caption("Uses the same executive refresh and existing Step 29 / Step 43–46 evidence. "
+            "Current paper holdings and historical virtual endpoints are separate, non-atomic observations. "
+            "No quantity matching, cash transfers, ownership assignment, missing-interval inference, new requests or writes.")
 
 
 # Phase 11 Step 41 — deterministic, synthetic-only position lifecycle.
@@ -11462,7 +11566,10 @@ def health47_archive_summary(archive):
     """Audit the saved chain before interpreting its exact next cursor."""
     market=archive["market"];audit=audit45_reconcile(archive);count=archive["count"]
     latest=audit["rows"][-1] if count else None
+    # Step45 has independently checked every final lot against this replay.
+    open_assets=tuple(x["asset"] for x in archive["result"]["positions"]) if audit["status"]=="RECONCILED" else None
     return dict(market=market,count=count,anchor=archive["anchor"],cursor=archive["cursor"],
+        virtual_open_assets=open_assets,
         audit=audit["status"],remaining=DURABLE43_LIMIT-count,
         last_capture=latest["captured"] if latest else None,
         last_eval=latest["latest_eval"] if latest else None,
@@ -11714,7 +11821,7 @@ def exec48_market_summary(health,comp):
         "policy_eligible","next_complete","last_capture","ready_age")}
     if health["status"]=="AUDIT BLOCKED":q["audit"]="DISCREPANCY"
     q.update(comparison="UNAVAILABLE",last=None,equity=None,strategy_ret=None,passive=None,
-        passive_ret=None,gap=None,entries=None,exits=None,drawdown=None)
+        passive_ret=None,gap=None,entries=None,exits=None,drawdown=None,virtual_open_assets=None)
     if comp is None:return q
     q["comparison"]=comp["status"]
     if comp["status"]!="ALIGNED":return q
@@ -11727,7 +11834,8 @@ def exec48_market_summary(health,comp):
     p=comp["points"][-1]
     return {**q,"last":comp["last"],"equity":p["strategy"],"strategy_ret":p["strategy_ret"],
         "passive":p["passive"],"passive_ret":p["passive_ret"],"gap":p["gap"],
-        "entries":comp["entries"],"exits":comp["exits"],"drawdown":p["strategy_dd"]}
+        "entries":comp["entries"],"exits":comp["exits"],"drawdown":p["strategy_dd"],
+        "virtual_open_assets":health.get("virtual_open_assets")}
 
 
 def exec48_show_virtual(markets):
