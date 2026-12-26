@@ -395,6 +395,7 @@ def clear_desk():
     st.session_state.pop(STREAM122_STATE, None)
     st.session_state.pop(STREAM123_STATE, None)
     st.session_state.pop(STREAM124_STATE, None)
+    st.session_state.pop(STREAM125_STATE, None)
     st.session_state.pop(COMPAT67_STATE, None)
     st.session_state.pop(LIFE41_STATE, None)
     st.session_state.pop(REPLAY42_STATE, None)
@@ -34170,6 +34171,545 @@ def show_stream124(credentials):
                 for k in ("coverage","timing","gate_timing","read_counts","retirement","notices","eval_timing","setup"):analytics_table(combine(k))
         st.info("Finite shared quote-admission silence diagnostic with one conditional recovery; not a provider outage test, production freshness policy or continuous scheduler. No recovery for unconfirmed pong, second silence, unrelated stream/worker faults or failed cleanup. Strict diagnostic 400-ms source / 250-ms arrival windows are not trading limits. No persistent worker, broker mutation, database write, scheduler, signal or execution authority. No live values or worker session IDs retained; aggregate historical diagnostics expire after five minutes.")
 
+# Phase 11 Step125 — independent asset admission silence and one scoped rebuild.
+STREAM125_STATE="_alpaca_stream125_asset_silence"
+STREAM125_VERSION="STEP125_ASSET_SILENCE_V1"
+STREAM125_SUPPRESS_SEC=14
+STREAM125_SILENCE_SEC=10
+STREAM125_OBSERVE_SEC=46
+STREAM125_PONG_SEC=1
+STREAM125_DRAIN_SEC=2
+STREAM125_PENDING_LIMIT=64
+STREAM125_TOTAL_SEC=100
+STREAM125_TARGET="BTC/USD"
+
+
+
+class Stream125Routes:
+    """Independent route tokens: replacing BTC never changes ETH's scope."""
+    def __init__(self):
+        self.active={};self.retired={};self.cleaned=set();self.sessions=set()
+        self.rejected=0;self.accepted=0;self.eth_preserved=False
+    def permits(self,token):
+        return type(token) is tuple and len(token)==4 and self.active.get(token[0])==token
+    def activate(self,lane):
+        a,g,w,e=lane.asset,lane.generation,lane.worker,lane.evaluator
+        t=(a,g,w.session,e.session)
+        if (a in self.active or w.asset!=a or e.asset!=a or e.feature_session!=w.session
+                or not w.ready or not e.ready or w.session==e.session
+                or any(type(x) is not str or not re.fullmatch(r"[0-9a-f]{32}",x) or x in self.sessions for x in t[2:])):
+            raise Stream103Blocked("Exact scoped ready identity differs or was reused")
+        if g==2:
+            old=self.retired.get(a);eth=self.active.get("ETH/USD")
+            if a!=STREAM125_TARGET or old is None or old not in self.cleaned or self.permits(old) or eth is None:
+                raise Stream103Blocked("Old BTC retirement or independent ETH route not verified")
+        elif g!=1 or a in self.retired:raise Stream103Blocked("Unexpected asset generation")
+        self.sessions.update(t[2:]);self.active[a]=t
+        if g==2:
+            self.rejected=int(not self.permits(old));self.accepted=int(self.permits(t))
+            self.eth_preserved=self.permits(eth) and self.active.get("ETH/USD")==eth
+            if not (self.rejected==self.accepted==1 and self.eth_preserved):
+                raise Stream103Blocked("Exact replacement route evidence differs")
+        return t
+    def revoke(self,lane):
+        t=lane.token
+        if t is None:return
+        if self.active.get(lane.asset)==t:
+            self.active.pop(lane.asset);self.retired[lane.asset]=t
+        elif self.active.get(lane.asset) is not None and self.active.get(lane.asset)!=t:
+            # Retired lane cleanup must never revoke a replacement.
+            if t not in self.cleaned:raise Stream103Blocked("Retired route cleanup differs")
+        if self.permits(t):raise Stream103Blocked("Retired asset can still route")
+    def confirm(self,lane):
+        if lane.token is None or self.permits(lane.token) or not lane.clean:
+            raise Stream103Blocked("Asset scope retirement not confirmed")
+        self.cleaned.add(lane.token)
+
+
+class Stream125View(Stream116Gate):
+    """Step116 exact single-asset view, with a deliberately singleton scope."""
+    def __init__(self,sessions):
+        if (len(sessions)!=1 or not set(sessions)<=set(STREAM102_ASSETS) or len(set(sessions.values()))!=len(sessions)
+                or any(type(v) is not str or not re.fullmatch(r"[0-9a-f]{32}",v) for v in sessions.values())):
+            raise Stream103Blocked("Publication lane identity scope differs")
+        self.sessions=dict(sessions);self.latest={};self.slots={};self.deadline=None;self.closed=False
+        self.stats={a:dict(reviews=0,published=0,superseded=0,outside=0,tail=0,
+            read=0,repeat=0,empty=0,expired_read=0,closed_read=0,retired_new=0,retired_expired=0,
+            retired_stop=0,retired_fault=0,unread_retired=0,peak=0,
+            pub_ms=[],pub_source_ms=[],read_ms=[],read_age_ms=[],pub_read_ms=[]) for a in sessions}
+
+
+class Stream125Gate(Stream118Pipeline):
+    """Unchanged exact gate operations; one generation owns one asset only."""
+    def __init__(self,sessions):
+        self.view=Stream125View(sessions);self.notices={};self.closed=False
+        self.published={a:{} for a in sessions};self.active={}
+        self.stats={a:dict(taken=0,revoked_new=0,revoked_stop=0,revoked_fault=0,empty_wake=0,peak_notice=0,
+            pre_send=0,sent=0,verified=0,current=0,superseded=0,stale=0,tail=0,peak_active=0,
+            receipt_read=[],notice_wake=[],read_send=[],compute=[],cpu=[],service=[],rtt=[],verify=[],
+            receipt_final=[],source_final=[],receipt_current=[],source_current=[],closed="NOT_STARTED") for a in sessions}
+
+
+class Stream125Lane:
+    """One generation of an ordered feature lane and isolated diagnostic evaluator."""
+    def __init__(self,asset,generation,routes,guard,clock):
+        import asyncio
+        from collections import deque
+        self.asset=asset;self.generation=generation;self.routes=routes;self.guard=guard;self.clock=clock
+        self.worker=Stream114Child(asset);self.evaluator=Stream118EvaluationChild(asset,self.worker.session)
+        self.gate=Stream125Gate({asset:self.worker.session});self.token=None
+        self.queue=deque();self.wake=asyncio.Event();self.notice=asyncio.Event();self.tasks=[]
+        self.cut=None;self.ready_ns=None;self.ready_wall=None;self.deadline=None;self.source_cutoff=None
+        self.admitted=self.verified=self.seed=self.warm=self.processed=self.peak=0
+        self.last_source=None;self.seed_first=None;self.seed_last=None;self.seed_review=None
+        self.feature_times=[];self.current_times=[];self.live=0;self.tail=0
+        self.active=False;self.clean=False;self.closed=["NOT_STARTED","NOT_STARTED"];self.report=None
+    async def start(self):
+        self.guard();await self.worker.start();self.guard();await self.evaluator.start();self.guard()
+    def activate(self,deadline,source_cutoff,launch):
+        self.guard();self.token=self.routes.activate(self)
+        self.ready_ns=time.perf_counter_ns();self.ready_wall=time.time_ns();self.clock(self.ready_ns,self.ready_wall)
+        self.source_cutoff=source_cutoff;self.deadline=deadline;self.gate.begin(deadline)
+        self.tasks=[launch(self.features(),self),launch(self.evaluate(),self)]
+    def admit(self,source,bid,ask,receipt):
+        if self.cut is not None or not self.routes.permits(self.token) or (self.source_cutoff is not None and source<=self.source_cutoff):
+            raise Stream103Blocked("Asset admission route or source fence differs")
+        if len(self.queue)>=STREAM125_PENDING_LIMIT:raise Stream103Blocked("Ordered asset FIFO bound exceeded")
+        row=[self.admitted,source,bid,ask];self.gate.admit(self.asset,row,receipt)
+        self.queue.append((row,receipt));self.admitted+=1;self.last_source=source;self.peak=max(self.peak,len(self.queue));self.wake.set()
+    def cut_now(self,mono,why="stop"):
+        if self.cut is None:self.cut=mono
+        self.gate.close(why);self.wake.set();self.notice.set()
+        if self.gate.notices or self.gate.view.slots or not self.gate.closed:raise Stream103Blocked("Asset publication revocation differs")
+    def check_route(self):
+        if not self.gate.closed and not self.routes.permits(self.token):
+            raise Stream103Blocked("Retired generation attempted current publication or evaluation")
+    def check_drain(self,mono):
+        if self.cut is not None and mono>=self.cut+int(STREAM125_DRAIN_SEC*1e9):
+            raise Stream103Blocked("Bounded generation drain expired")
+    async def features(self):
+        from collections import deque
+        a=self.asset;w=self.worker;width=STREAM114_WINDOW;window=deque(maxlen=width)
+        while True:
+            self.guard();need=width if not self.verified else 1
+            if len(self.queue)<need:
+                if self.cut is not None:return
+                self.wake.clear();await self.wake.wait();continue
+            self.check_drain(time.perf_counter_ns())
+            items=[self.queue.popleft() for _ in range(need)];rows=[x[0] for x in items];receipt=items[-1][1]
+            for row in rows:
+                if window and (row[0]!=window[-1][0]+1 or row[1]<=window[-1][1]):
+                    raise Stream103Blocked("Asset generation ordered progression differs")
+                if not window and row[0]!=0:raise Stream103Blocked("New seed not zero-based")
+                window.append(row)
+            ordered=list(window)
+            job=dict(kind="SEED" if need==width else "ADVANCE",session=w.session,asset=a,seq=self.verified+1,rows=rows)
+            self.active=True;begun=time.perf_counter_ns()
+            reply=await w.exchange(job);received=time.perf_counter_ns();self.guard()
+            want=stream115_verify(w,job,ordered,reply,received-begun)
+            mono=time.perf_counter_ns();wall=time.time_ns();self.clock(mono,wall);self.guard();self.check_drain(mono)
+            self.verified+=1;self.seed+=int(need==width);self.warm+=int(need==1);self.processed+=need
+            if need==width:
+                if ordered[0][0]!=0 or ordered[-1][0]!=width-1 or (self.source_cutoff is not None and any(x[1]<=self.source_cutoff for x in ordered)):
+                    raise Stream103Blocked("Replacement seed source/ordinal evidence differs")
+                self.seed_first=ordered[0][1];self.seed_last=ordered[-1][1];self.seed_review=mono
+            self.feature_times.append(mono)
+            if self.cut is None and mono<self.deadline:self.live+=1
+            else:self.tail+=1
+            self.check_route()
+            if self.gate.review(a,w.session,job["seq"],ordered,receipt,want,mono,wall):
+                if not self.routes.permits(self.token):raise Stream103Blocked("Publication from retired asset scope")
+                self.notice.set()
+            self.active=False
+    async def evaluate(self):
+        a=self.asset;w=self.evaluator
+        while self.cut is None:
+            await self.notice.wait();self.notice.clear()
+            if self.cut is not None:return
+            self.guard();self.check_route();mono=time.perf_counter_ns();wall=time.time_ns();self.clock(mono,wall)
+            item=self.gate.take(a,mono,wall)
+            if item is None:continue
+            snapshot,receipt=item;prepared=self.gate.prepare(a,snapshot,w)
+            self.guard();self.check_route();sent=time.perf_counter_ns();sw=time.time_ns();self.clock(sent,sw)
+            job=self.gate.start(a,snapshot,receipt,mono,sent,sw,prepared)
+            if job is None:continue
+            reply=await w.exchange(job);received=time.perf_counter_ns();self.guard()
+            stream118_verify(job,reply,received-sent)
+            reviewed=time.perf_counter_ns();rw=time.time_ns();self.clock(reviewed,rw);self.guard();self.check_drain(reviewed)
+            self.check_route()
+            if self.gate.complete(a,job,reply,received,reviewed,rw)=="CURRENT":
+                if not self.routes.permits(self.token):raise Stream103Blocked("Current reply from retired asset generation")
+                self.current_times.append(reviewed)
+    async def drain(self):
+        import asyncio
+        if self.tasks:
+            left=(self.cut+int(STREAM125_DRAIN_SEC*1e9)-time.perf_counter_ns())/1e9
+            if any(not t.done() for t in self.tasks):
+                if left<=0:raise Stream103Blocked("Asset generation drain deadline expired")
+                try:await asyncio.wait_for(asyncio.gather(*self.tasks),left)
+                except TimeoutError:raise Stream103Blocked("Asset generation drain deadline expired") from None
+            else:await asyncio.gather(*self.tasks)
+        n=self.admitted;expected=max(0,n-STREAM114_WINDOW+1)
+        if (self.active or self.verified!=expected or self.seed!=int(expected>0) or self.warm!=max(0,expected-1)
+                or self.processed!=(n if expected else 0) or len(self.queue)!=(0 if expected else n)
+                or self.live+self.tail!=expected or len(self.current_times)!=self.gate.stats[self.asset]["current"]):
+            raise Stream103Blocked("Exact generation computation accounting differs")
+        self.gate.finish({self.asset:self.verified})
+    async def close_children(self):
+        import asyncio
+        if self.clean:return
+        # Never start replacement until both actual old processes were reaped.
+        async def close(w):
+            try:return await w.close()
+            except Exception:return "CLEANUP_UNVERIFIED"
+        self.closed=list(await asyncio.gather(close(self.worker),close(self.evaluator)))
+        self.gate.stats[self.asset]["closed"]=self.closed[1]
+        self.clean=all(x=="EXITED_CLEANLY" for x in self.closed)
+    def summarize(self):
+        if self.report is not None:return self.report
+        a=self.asset;g=self.gate.reports()
+        self.report=dict(counts={"Asset":a,"Generation":self.generation,"Admitted observations":self.admitted,
+            "Exact feature windows":self.verified,"Exact seeds":self.seed,"Exact advances":self.warm,
+            "Verified before gate cut":self.live,"Historical tail":self.tail,
+            "Sample values processed":self.processed,"Unprocessed observations":self.admitted-self.processed,
+            "Peak FIFO / limit":f"{self.peak}/{STREAM125_PENDING_LIMIT}","Feature exit":self.closed[0],"Evaluator exit":self.closed[1],
+            "Slots remaining":g["slots_remaining"],"Notices remaining":g["notices_remaining"],"Unfinished evaluations":g["unfinished_evaluations"]},
+            seed={"Asset":a,"Generation":self.generation,"Exact zero-based seed":self.seed==1,
+            "Seed first source UTC":stream109_stamp(self.seed_first) if self.seed_first is not None else None,
+            "Seed last source UTC":stream109_stamp(self.seed_last) if self.seed_last is not None else None,
+            "Strict new-source cutoff UTC":stream109_stamp(self.source_cutoff) if self.source_cutoff is not None else None,
+            "Seed strictly newer than cutoff":self.seed_first>self.source_cutoff if self.seed_first is not None and self.source_cutoff is not None else None},
+            **g)
+        self.gate.discard();self.queue.clear()
+        return self.report
+
+
+async def stream125_session(credentials,guard,open_once):
+    import asyncio
+    from websockets.protocol import State
+    assets=STREAM102_ASSETS;B=STREAM125_TARGET;E="ETH/USD"
+    origin_mono=time.perf_counter_ns();origin_wall=time.time_ns()
+    def clock(mono,wall):
+        if abs((wall-origin_wall)-(mono-origin_mono))>int(QUOTE_FUTURE.total_seconds()*1e9):
+            raise Stream103Blocked("Local clock jump; entire run withheld")
+    routes=Stream125Routes();lanes=[];current={};tasks=[];recovery=None;intake=None
+    failure=asyncio.get_running_loop().create_future()
+    def launch(coro,lane=None):
+        task=asyncio.create_task(coro);tasks.append(task)
+        def done(t):
+            if t.cancelled():return
+            exc=t.exception()
+            if exc is not None or (lane is not None and lane.cut is None):
+                if not failure.done():
+                    failure.set_result(str(exc) if isinstance(exc,(Stream103Blocked,Stream102Blocked)) else "Unexpected isolated lane or recovery interruption; withheld")
+        task.add_done_callback(done);return task
+    def new_lane(a,g):
+        lane=Stream125Lane(a,g,routes,guard,clock);lanes.append(lane);return lane
+    ws=None;ack=None;deadline=None;exact=False;closed="NOT_OPENED";reason=None;stop=None;stop_ns=None
+    stopping=False;messages=raw_count=boundary_frames=peak=0;socket_opens=0
+    prior={};by_asset={a:dict(raw=0,duplicate=0,suppressed=0,pre_fence=0) for a in assets}
+    watchdog_from={};last_actual={}
+    suppression=None;silence=None;silence_wall=None;silence_age=None;silence_lag=None;silence_origin=None
+    old_reaped=None;new_ready=None;pong_ms=None;attempts=0;cut_verified=False;eth_route_at_cut=None
+    btc_closed_counts=None;eth_health_at_cut=None;replacement_cutoff=None;eth_unchanged=False
+    async def control(want):
+        guard();raw=await asyncio.wait_for(ws.recv(),STREAM102_CONTROL_SEC);guard();stream102_control(stream102_decode(raw),want)
+    async def send(body):
+        guard();await asyncio.wait_for(ws.send(json.dumps(body,separators=(",",":"))),STREAM102_CONTROL_SEC);guard()
+    def quarantine(mono):
+        nonlocal suppression,btc_closed_counts
+        if current.get(B) is None or current[B].generation!=1:raise Stream103Blocked("Invalid BTC quarantine scope")
+        old=current[B];suppression=mono
+        btc_closed_counts=(old.gate.stats[B]["sent"],old.gate.stats[B]["current"],len(old.gate.published[B]))
+        old.cut_now(mono)
+    def require_running():
+        guard()
+        if stopping or (deadline is not None and time.perf_counter_ns()>=deadline):raise Stream103Blocked("Run ended during asset recovery; no further startup")
+    async def recover(old):
+        nonlocal pong_ms,old_reaped,new_ready,replacement_cutoff,eth_unchanged
+        require_running();t=time.perf_counter_ns()
+        try:
+            waiter=await asyncio.wait_for(ws.ping(),STREAM125_PONG_SEC)
+            left=STREAM125_PONG_SEC-(time.perf_counter_ns()-t)/1e9
+            if left<=0:raise TimeoutError
+            await asyncio.wait_for(waiter,left)
+        except Exception:raise Stream103Blocked("Shared socket matching pong not confirmed; no asset rebuild") from None
+        require_running()
+        if ws.state is not State.OPEN:raise Stream103Blocked("Shared socket closed during recovery")
+        pong_ms=(time.perf_counter_ns()-t)/1e6
+        await old.drain()
+        if btc_closed_counts!=(old.gate.stats[B]["sent"],old.gate.stats[B]["current"],len(old.gate.published[B])):
+            raise Stream103Blocked("BTC publication/evaluation advanced after quarantine")
+        await old.close_children()
+        if not old.clean:raise Stream103Blocked("BTC old feature/evaluator reap not verified")
+        old.summarize();routes.confirm(old);old_reaped=time.perf_counter_ns()
+        require_running()
+        if not routes.permits(eth_route_at_cut):raise Stream103Blocked("ETH route changed during BTC recovery")
+        replacement=new_lane(B,2);require_running()
+        await replacement.worker.start();require_running();await replacement.evaluator.start();require_running()
+        # No await between choosing the fresh source floor and activating the new lane.
+        now=time.perf_counter_ns();wall=time.time_ns();clock(now,wall)
+        replacement_cutoff=max(silence_wall,wall,prior.get(B,(0,None))[0],old.last_source or 0)
+        replacement.activate(deadline,replacement_cutoff,launch)
+        new_ready=replacement.ready_ns
+        replacement_cutoff=max(replacement_cutoff,replacement.ready_wall);replacement.source_cutoff=replacement_cutoff
+        watchdog_from[B]=new_ready;prior.pop(B,None);current[B]=replacement
+        eth_unchanged=routes.permits(eth_route_at_cut) and routes.eth_preserved
+        if not eth_unchanged or not old_reaped<=new_ready or routes.permits(old.token):
+            raise Stream103Blocked("Independent scope retirement/replacement differs")
+    def watchdog(now):
+        nonlocal silence,silence_wall,silence_age,silence_lag,silence_origin,attempts,recovery,cut_verified,eth_route_at_cut,eth_health_at_cut
+        limit=int(STREAM125_SILENCE_SEC*1e9)
+        if now-watchdog_from[E]>=limit:raise Stream103Blocked("ETH admission silence; no healthy peer recovery")
+        if current.get(B) is None:return
+        if now-watchdog_from[B]<limit:return
+        if attempts:raise Stream103Blocked("Second BTC admission silence; recovery budget exhausted")
+        if ws.state is not State.OPEN:raise Stream103Blocked("Shared socket not open at asset silence cut")
+        old=current[B];silence=now;silence_wall=time.time_ns();clock(now,silence_wall)
+        silence_age=(now-watchdog_from[B])/1e6;silence_lag=silence_age-STREAM125_SILENCE_SEC*1000
+        silence_origin="LOCAL_BTC_ADMISSION_SUPPRESSION" if by_asset[B]["suppressed"] else "OBSERVED_BTC_ADMISSION_SILENCE"
+        # Natural quiet can trigger before deliberate suppression. Same scoped cut.
+        if suppression is None:quarantine(now)
+        eth_health_at_cut=(now-watchdog_from[E])/1e6
+        eth_route_at_cut=current[E].token
+        old.cut_now(now);routes.revoke(old);current[B]=None
+        cut_verified=not routes.permits(old.token) and routes.permits(eth_route_at_cut) and not old.gate.notices and not old.gate.view.slots
+        if not cut_verified:raise Stream103Blocked("Scoped silence revocation not verified")
+        attempts=1;recovery=launch(recover(old))
+    async def receive():
+        nonlocal messages,raw_count,boundary_frames,peak,stop,stop_ns,stopping
+        suppress_at=ack+int(STREAM125_SUPPRESS_SEC*1e9);limit=int(STREAM125_SILENCE_SEC*1e9)
+        while True:
+            guard();now=time.perf_counter_ns();clock(now,time.time_ns())
+            if now>=deadline:stop="OBSERVATION_WINDOW";break
+            watchdog(now)
+            if suppression is None and now>=suppress_at:quarantine(now)
+            until=min(deadline,watchdog_from[E]+limit)
+            if current.get(B) is not None:until=min(until,watchdog_from[B]+limit)
+            if suppression is None:until=min(until,suppress_at)
+            if until<=now:continue
+            try:raw=await asyncio.wait_for(ws.recv(),(until-now)/1e9)
+            except TimeoutError:
+                if time.perf_counter_ns()<until:raise Stream103Blocked("Unexpected receive timeout before boundary") from None
+                continue
+            mono=time.perf_counter_ns();wall=time.time_ns();guard();clock(mono,wall)
+            if mono>=deadline:boundary_frames+=1;stop="OBSERVATION_WINDOW";break
+            # Resolve expired asset clocks BEFORE a newly dequeued frame can renew them.
+            watchdog(mono)
+            if suppression is None and mono>=suppress_at:quarantine(mono)
+            values=stream102_decode(raw)
+            if raw_count+len(values)>STREAM102_MAX_QUOTES:stop="FIXED_SAMPLE_CAP_BEFORE_BATCH";break
+            normalized=[stream102_normalize(v) for v in values];messages+=1;raw_count+=len(normalized)
+            for a,source,prices,_ in normalized:
+                guard();s=by_asset[a];s["raw"]+=1;age=wall-source
+                bid,ask=stream114_units(prices[0]),stream114_units(prices[1])
+                if not 0<source<2**63 or bid>ask or age < -int(QUOTE_FUTURE.total_seconds()*1e9):
+                    raise Stream103Blocked("Invalid quote source or price bounds")
+                lane=current.get(a)
+                if a==B and lane is not None and lane.generation==2 and source<=replacement_cutoff:
+                    s["pre_fence"]+=1;continue
+                old=prior.get(a)
+                if old is not None:
+                    if source<old[0]:raise Stream103Blocked("Regressing asset source; entire run withheld")
+                    if source==old[0]:
+                        if prices!=old[1]:raise Stream103Blocked("Conflicting same-source quote")
+                        s["duplicate"]+=1;continue
+                if not 0<=age<int(QUOTE_TTL.total_seconds()*1e9):
+                    raise Stream103Blocked("Distinct quote outside nonnegative source window")
+                prior[a]=(source,prices)
+                if a==B and (lane is None or lane.cut is not None):
+                    s["suppressed"]+=1;continue
+                if lane is None:raise Stream103Blocked("Healthy asset route missing")
+                lane.admit(source,bid,ask,mono);watchdog_from[a]=mono;last_actual[a]=mono
+                peak=max(peak,sum(len(x.queue) for x in lanes))
+            if raw_count>=STREAM102_MAX_QUOTES or messages>=STREAM102_MAX_MESSAGES:stop="FIXED_SAMPLE_CAP";break
+        guard();stop_ns=time.perf_counter_ns();stopping=True
+        for lane in current.values():
+            if lane is not None:lane.cut_now(stop_ns);routes.revoke(lane)
+        if recovery is not None and not recovery.done():
+            raise Stream103Blocked("Intake ended during BTC recovery; no replacement claim")
+    try:
+        for a in assets:current[a]=new_lane(a,1);await current[a].start()
+        guard();socket_opens+=1;ws=await asyncio.wait_for(open_once(),STREAM102_OPEN_SEC+.5);guard()
+        await control("connected");await send({"action":"auth","key":credentials[0],"secret":credentials[1]});await control("authenticated")
+        await send({"action":"subscribe","quotes":list(assets)});await control("subscription")
+        exact=True;ack=time.perf_counter_ns();clock(ack,time.time_ns());deadline=ack+int(STREAM125_OBSERVE_SEC*1e9)
+        for a in assets:current[a].activate(deadline,None,launch);watchdog_from[a]=ack
+        intake=asyncio.create_task(receive())
+        done,_=await asyncio.wait((intake,failure),return_when=asyncio.FIRST_COMPLETED)
+        if failure.done():raise Stream103Blocked(failure.result())
+        await intake
+        if recovery is not None:await recovery
+        for lane in current.values():
+            if lane is not None:await lane.drain()
+        if failure.done():raise Stream103Blocked(failure.result())
+        if raw_count!=sum(s["raw"] for s in by_asset.values()) or any(s["raw"]!=sum(x.admitted for x in lanes if x.asset==a)+s["duplicate"]+s["suppressed"]+s["pre_fence"] for a,s in by_asset.items()):
+            raise Stream103Blocked("Exact per-asset observation accounting differs")
+        guard()
+    except (Stream103Blocked,Stream102Blocked) as exc:reason=str(exc)
+    except TimeoutError:reason="Connection or control timed out; no retry"
+    except Exception:reason="Unexpected shared socket or isolated lane interruption; no retry"
+    finally:
+        stopping=True;now=time.perf_counter_ns()
+        for lane in lanes:
+            if lane.report is None:
+                try:lane.cut_now(now,"fault" if reason else "stop");routes.revoke(lane)
+                except Exception:
+                    if reason is None:reason="Asset route cleanup not verified"
+        if intake is not None and not intake.done():intake.cancel()
+        if intake is not None:await asyncio.gather(intake,return_exceptions=True)
+        # Let an already-starting child obtain its tracked process handle; it
+        # checks stopping before any activation/next startup. Never cancel spawn.
+        if recovery is not None:await asyncio.gather(recovery,return_exceptions=True)
+        for task in tasks:
+            if not task.done():task.cancel()
+        if tasks:await asyncio.gather(*tasks,return_exceptions=True)
+        if ws is not None:
+            try:
+                await asyncio.wait_for(ws.close(code=1000),STREAM102_CLOSE_SEC+.5)
+                await asyncio.wait_for(ws.wait_closed(),STREAM102_CLOSE_SEC+.5)
+                closed="CLOSED_CLEANLY" if ws.close_code==1000 else "CLOSED_UNCLEAN"
+            except Exception:
+                try:ws.transport.abort();await asyncio.wait_for(ws.wait_closed(),STREAM102_CLOSE_SEC+.5);closed="LOCAL_ABORT_CLOSED"
+                except Exception:closed="CLOSE_UNCONFIRMED"
+        for lane in lanes:
+            if lane.report is None:
+                await lane.close_children()
+                if lane.clean and lane.token is not None:
+                    try:routes.confirm(lane)
+                    except Stream103Blocked:
+                        if reason is None:reason="Final generation retirement not confirmed"
+                lane.summarize()
+        if reason is None and (not exact or closed!="CLOSED_CLEANLY" or routes.active or any(not lane.clean for lane in lanes)):
+            reason="Socket or generation closure not verified"
+        prior.clear()
+    def ms(x,y):return round((y-x)/1e6,3) if x is not None and y is not None and y>=x else None
+    old=next((x for x in lanes if x.asset==B and x.generation==1),None)
+    repl=next((x for x in lanes if x.asset==B and x.generation==2),None)
+    eth=next((x for x in lanes if x.asset==E),None)
+    def in_interval(values,lo,hi):return sum(lo<=t<hi for t in values) if lo is not None and hi is not None else None
+    eth_intervals=[]
+    if eth:
+        for label,lo,hi in (("BTC quarantine to watchdog cut",suppression,silence),
+            ("BTC silence cut to replacement ready",silence,new_ready),("BTC replacement ready to intake stop",new_ready,stop_ns),
+            ("Entire BTC quarantine and rebuild",suppression,new_ready)):
+            eth_intervals.append({"Interval":label,"ETH exact feature reviews":in_interval(eth.feature_times,lo,hi),
+                "ETH current evaluations":in_interval(eth.current_times,lo,hi)})
+    first_current=repl.current_times[0] if repl and repl.current_times else None
+    rec=dict(attempts=attempts,origin=silence_origin,elapsed_silence_ms=round(silence_age,3) if silence_age is not None else None,
+        lag_ms=round(silence_lag,3) if silence_lag is not None else None,pong_ms=round(pong_ms,3) if pong_ms is not None else None,
+        eth_age_ms=round(eth_health_at_cut,3) if eth_health_at_cut is not None else None,cut_verified=cut_verified,
+        old_reaped=old_reaped is not None,replacement_ready=new_ready is not None,eth_route_unchanged=eth_unchanged,
+        retired_rejected=routes.rejected,new_route_accepted=routes.accepted,distinct_scopes=len(routes.sessions),cleaned_generations=len(routes.cleaned),
+        suppress_to_cut_ms=ms(suppression,silence),cut_to_reap_ms=ms(silence,old_reaped),reap_to_ready_ms=ms(old_reaped,new_ready),
+        cut_to_ready_ms=ms(silence,new_ready),ready_to_seed_ms=ms(new_ready,repl.seed_review if repl else None),
+        ready_to_current_ms=ms(new_ready,first_current),
+        gate_unchanged=bool(old and btc_closed_counts is not None and btc_closed_counts==(old.gate.stats[B]["sent"],old.gate.stats[B]["current"],old.report["outcomes"][0]["Published"])),
+        new_seed_verified=bool(repl and repl.seed_first is not None and replacement_cutoff is not None and repl.seed_first>replacement_cutoff),
+        new_current=first_current is not None)
+    reports=[{"Generation":x.generation,"Asset":x.asset,**x.report} for x in lanes]
+    complete=(reason is None and attempts==1 and rec["cut_verified"] and rec["old_reaped"] and rec["gate_unchanged"]
+        and rec["replacement_ready"] and rec["eth_route_unchanged"] and rec["new_seed_verified"] and rec["new_current"]
+        and len(lanes)==3 and len(routes.sessions)==6 and len(routes.cleaned)==3 and socket_opens==1 and routes.rejected==routes.accepted==1
+        and all(x.live>=2 and x.current_times for x in lanes)
+        and eth is not None and (in_interval(eth.feature_times,suppression,new_ready) or 0)>=1
+        and (in_interval(eth.current_times,suppression,new_ready) or 0)>=1
+        and (in_interval(eth.feature_times,new_ready,stop_ns) or 0)>=1
+        and (in_interval(eth.current_times,new_ready,stop_ns) or 0)>=1)
+    # Only aggregate evidence leaves the coroutine.
+    routes.active.clear();routes.retired.clear();routes.sessions.clear();routes.cleaned.clear()
+    return dict(reason=reason,complete=complete,exact=exact,closed=closed,stop=stop,raw_count=raw_count,messages=messages,
+        socket_opens=socket_opens,boundary_frames=boundary_frames,peak=peak,intake_ms=ms(ack,stop_ns),
+        admission=[{"Asset":a,"Received quote rows":s["raw"],"Admitted observations":sum(x.admitted for x in lanes if x.asset==a),
+            "Duplicates ignored":s["duplicate"],"Distinct rows suppressed":s["suppressed"],"Pre-generation source withheld":s["pre_fence"]} for a,s in by_asset.items()],
+        recovery=rec,eth_intervals=eth_intervals,reports=reports)
+
+
+def stream125_run(credentials,*,open_once=None):
+    import asyncio
+    started=datetime.now(timezone.utc);t0=time.perf_counter_ns();binding=account_binding(credentials)
+    session=None;reason=None;final_ok=False
+    def guard():
+        if not journal_access(credentials) or account_binding(credentials)!=binding:raise Stream103Blocked("Desk access or account binding changed")
+        if not fill_audit_flags_off():raise Stream103Blocked("Both execution flags must remain explicitly OFF")
+        if (time.perf_counter_ns()-t0)/1e9>=STREAM125_TOTAL_SEC:raise Stream103Blocked("Finite asset silence diagnostic expired")
+    def identity():
+        guard();ref=read_paper("journal_identity",*credentials);guard()
+        if not isinstance(ref,str) or not JOURNAL_REF.fullmatch(ref):raise Stream103Blocked("Paper account identity unavailable")
+        return ref
+    try:
+        guard();connector=open_once if open_once is not None else stream102_connector()
+        ref=identity();session=asyncio.run(stream125_session(credentials,guard,connector))
+        if session["reason"]:raise Stream103Blocked(session["reason"])
+        if identity()!=ref:raise Stream103Blocked("Paper account identity changed")
+        guard();final_ok=True
+    except (Stream103Blocked,Stream102Blocked) as exc:reason=str(exc)
+    except Exception:reason="Required identity or bounded asset silence diagnostic unavailable; no retry"
+    finished=datetime.now(timezone.utc)
+    if not journal_access(credentials) or account_binding(credentials)!=binding:raise Stream103Blocked("Desk access or scope changed")
+    if not fill_audit_flags_off() or not risk_snapshot_fresh(started,finished,finished):
+        final_ok=False;reason="Execution flags changed or observation expired"
+    status=("COMPLETE" if session["complete"] else "PARTIAL") if final_ok else "WITHHELD"
+    return dict(version=STREAM125_VERSION,binding=binding,started=started,finished=finished,status=status,reason=reason,
+        session=session,elapsed_sec=round((time.perf_counter_ns()-t0)/1e9,3),authority="DISABLED")
+
+
+def show_stream125(credentials):
+    with st.expander("Step 125 · Independent asset admission silence and scoped rebuild (READ ONLY · NO ORDERS)",expanded=True):
+        st.caption("One finite 46-second BTC/USD + ETH/USD exact quote subscription (or earlier fixed sample cap). At 14 seconds, locally suppress only BTC admissions and immediately close its publication/evaluation gate. Separate 10-second distinct-admission clocks detect silence; at first BTC silence require a still-recent ETH admission, open shared socket and matching pong. Retire and reap both old BTC children, then start two fresh BTC children once on the same socket. ETH admissions, ordinal state, feature/evaluation workers and route remain unchanged. Earlier natural BTC silence can qualify; ETH silence, second BTC silence or any unexpected fault withholds the entire run. Allow about 46–51 seconds.")
+        if not journal_access(credentials):st.session_state.pop(STREAM125_STATE,None);return
+        binding=account_binding(credentials);saved=st.session_state.get(STREAM125_STATE)
+        if (not isinstance(saved,dict) or saved.get("version")!=STREAM125_VERSION or saved.get("binding")!=binding
+                or not risk_snapshot_fresh(saved.get("started"),saved.get("finished"),datetime.now(timezone.utc))):
+            st.session_state.pop(STREAM125_STATE,None);saved=None
+        if st.button("Run / refresh independent asset silence recovery",key="stream125_run",use_container_width=True):
+            st.session_state.pop(STREAM125_STATE,None);saved=None
+            try:
+                with st.spinner("Rehearsing BTC-only quote silence and rebuilding while ETH continues on the same socket…"):
+                    result=stream125_run(credentials)
+                if journal_access(credentials) and account_binding(credentials)==binding:
+                    saved=result;st.session_state[STREAM125_STATE]=saved
+            except Stream103Blocked as exc:st.error("Probe withheld. "+str(exc)[:200]);return
+            except Exception:st.error("Probe unavailable; no actual action attempted.");return
+        if not saved:st.info("Run in one environment at a time. No connection or worker starts automatically.");return
+        flags=fill_audit_flags_off();status=saved["status"] if flags else "WITHHELD";r=saved["session"];rec=r["recovery"] if r else {}
+        a,b,c,d=st.columns(4)
+        card(a,"Independent asset recovery",status,GREEN if status=="COMPLETE" else AMBER,"Finite read-only diagnostic")
+        card(b,"BTC newer-source rebuild","VERIFIED" if status!="WITHHELD" and rec.get("new_current") and rec.get("new_seed_verified") else "NOT VERIFIED",
+            GREEN if status!="WITHHELD" and rec.get("new_current") and rec.get("new_seed_verified") else AMBER,"New zero-based seed and exact current review")
+        card(c,"ETH unchanged scope","VERIFIED" if status!="WITHHELD" and rec.get("eth_route_unchanged") else "NOT VERIFIED",
+            BLUE if status!="WITHHELD" and rec.get("eth_route_unchanged") else AMBER,"Original workers and admission route")
+        card(d,"Actual strategy execution","DISABLED",RED,"No dispatch, retry or order")
+        if status=="COMPLETE":st.success("BTC-only admission silence and current gate revocation, matching pong, both old BTC children reaped, one newer-source BTC rebuild, six distinct child scopes, one rejected old route and unchanged ETH route verified. ETH exact feature and current evaluation progression observed during BTC quarantine/rebuild and afterward. All processes and the single socket closed. No actual action.")
+        elif not flags:st.warning("Execution flags no longer explicitly OFF. All displayed measurements are historical only.")
+        elif saved["reason"]:st.warning("Probe withheld: "+saved["reason"]+". Earlier counts are invalidated diagnostic history. No additional recovery.")
+        else:st.warning("Clean finite run, but insufficient exact new seed, advance, current evaluation or independent ETH progression to verify all milestones. No missing observations are invented.")
+        st.caption(f"Run {history27_display_time(saved['started'],True)} – {history27_display_time(saved['finished'],True)} · {saved['elapsed_sec']:.2f}s total · one socket and four children maximum concurrently · five-minute aggregate display expiry.")
+        if r:
+            st.caption(f"{r['messages']} data batches · {r['raw_count']} quote rows · intake {r['intake_ms']} ms · stop {r['stop']} · socket attempts {r['socket_opens']} · socket {r['closed']} · peak ordered pending {r['peak']}/128 · boundary frames discarded {r['boundary_frames']}.")
+            st.markdown("**BTC-only watchdog and recovery milestones**")
+            analytics_table([{"Origin":rec["origin"],"Silence threshold ms":STREAM125_SILENCE_SEC*1000,"BTC elapsed ms":rec["elapsed_silence_ms"],
+                "Watchdog lag ms":rec["lag_ms"],"ETH admission age at cut ms":rec["eth_age_ms"],"Matching ping/pong ms":rec["pong_ms"]}])
+            analytics_table([{"Recovery attempts / limit":f"{rec['attempts']}/1","BTC cut verified":rec["cut_verified"],"BTC gate unchanged after quarantine":rec["gate_unchanged"],
+                "Old BTC children reaped":rec["old_reaped"],"New BTC pair ready":rec["replacement_ready"],"Old route rejected":rec["retired_rejected"],
+                "New route accepted":rec["new_route_accepted"],"ETH scope preserved":rec["eth_route_unchanged"],"Distinct worker scopes":rec["distinct_scopes"],"Generations reaped":rec["cleaned_generations"]}])
+            analytics_table([{"Stage":label,"Elapsed ms":rec[k]} for label,k in (
+                ("BTC quarantine to silence cut","suppress_to_cut_ms"),("Silence cut to old BTC children reaped","cut_to_reap_ms"),
+                ("Old BTC reap to replacement ready","reap_to_ready_ms"),("Silence cut to replacement ready","cut_to_ready_ms"),
+                ("Replacement ready to verified new seed","ready_to_seed_ms"),("Replacement ready to current exact evaluation","ready_to_current_ms"))])
+            st.caption("LOCAL_BTC_ADMISSION_SUPPRESSION is a local rehearsal, not an upstream missing feed. Suppressed BTC rows are checked but not admitted; duplicates do not renew either clock. Matching pong demonstrates only shared protocol responsiveness. The replacement begins strictly after the old BTC source/cut and actual replacement-ready wall-clock floor. No socket reconnect.")
+            st.markdown("**Independent ETH progression during BTC quarantine and rebuild**")
+            analytics_table(r["eth_intervals"])
+            st.caption("These are actual parent-observed reviews, not CPU overlap claims. COMPLETE requires ETH feature and current evaluation progression within the entire quarantine/rebuild interval and again after replacement ready. The shorter cut-to-ready interval may have no quote; that interval alone is not a pass requirement.")
+            st.markdown("**Exact distinct-quote disposition and generation cleanup**")
+            analytics_table(r["admission"]);analytics_table([x["counts"] for x in r["reports"]]);analytics_table([x["seed"] for x in r["reports"]])
+            def combine(k):return [{"Generation":x["Generation"],**row} for x in r["reports"] for row in x[k]]
+            analytics_table(combine("publications"));analytics_table(combine("outcomes"))
+            st.caption("Every admitted row feeds ordered features; only current exact latest-admitted snapshots may evaluate. Quarantine and retired generation work cannot publish or promote. Superseded, expired and historical tail replies are withheld.")
+            if st.checkbox("Show exact publication, notice and evaluator timing accounting",key="stream125_details"):
+                for k in ("retirement","notices","read_counts","gate_timing","eval_timing"):analytics_table(combine(k))
+        st.info("Finite asset-specific admission silence diagnostic only. Strict diagnostic freshness windows are not production trading thresholds. No persistent worker, missing-quote reconstruction, account mutation, database write, scheduler, market signal or execution authority. Aggregate reports expire after five minutes.")
+
 # Phase 11 Step 41 — deterministic, synthetic-only position lifecycle.
 LIFE41_STATE="_alpaca_lifecycle_rehearsal"
 LIFE41_VERSION="STEP41_SYNTHETIC_LIFECYCLE_V1"
@@ -36864,6 +37404,7 @@ def show_snapshot(snapshot, credentials=None):
         show_stream122(credentials)
         show_stream123(credentials)
         show_stream124(credentials)
+        show_stream125(credentials)
         show_strategy_scanner(credentials)
         show_strategy_backtest(credentials)
         show_adaptive_research(credentials)
@@ -37078,6 +37619,7 @@ def main():
         st.session_state.pop(STREAM122_STATE, None)
         st.session_state.pop(STREAM123_STATE, None)
         st.session_state.pop(STREAM124_STATE, None)
+        st.session_state.pop(STREAM125_STATE, None)
         st.session_state.pop(COMPAT67_STATE, None)
         st.session_state.pop(LIFE41_STATE, None)
         st.session_state.pop(REPLAY42_STATE, None)
