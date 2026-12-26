@@ -367,6 +367,7 @@ def clear_desk():
     st.session_state.pop(FAST94_STATE, None)
     st.session_state.pop(RUNTIME95_STATE, None)
     st.session_state.pop(RUNTIME96_STATE, None)
+    st.session_state.pop(SAFETY97_STATE, None)
     st.session_state.pop(COMPAT67_STATE, None)
     st.session_state.pop(LIFE41_STATE, None)
     st.session_state.pop(REPLAY42_STATE, None)
@@ -16293,18 +16294,19 @@ def safety79_load(credentials):
     return safety72_load(credentials,lifecycle79=True)
 
 
-def show_lifecycle_safety79(credentials,*,inventory82=False,reservation87=False,execution92=False):
+def show_lifecycle_safety79(credentials,*,inventory82=False,reservation87=False,execution92=False,runtime97=False):
+    if runtime97:execution92=True
     if execution92:reservation87=True
     if reservation87:inventory82=True
-    state=SAFETY92_STATE if execution92 else SAFETY87_STATE if reservation87 else SAFETY82_STATE if inventory82 else SAFETY79_STATE
-    key="safety92_load" if execution92 else "safety87_load" if reservation87 else "safety82_load" if inventory82 else "safety79_load"
-    total=10 if execution92 else 8 if reservation87 else 6 if inventory82 else 5
-    load=safety92_load if execution92 else safety87_load if reservation87 else safety82_load if inventory82 else safety79_load
-    with st.expander("Step 92 · Integrated strategy lifecycle and execution safety review (READ ONLY)" if execution92 else "Step 87 · Integrated strategy lifecycle, inventory and reservation safety review (READ ONLY)" if reservation87 else "Step 82 · Integrated strategy lifecycle and inventory safety review (READ ONLY)" if inventory82 else "Step 79 · Integrated strategy lifecycle and execution safety review (READ ONLY)",expanded=True):
+    state=SAFETY97_STATE if runtime97 else SAFETY92_STATE if execution92 else SAFETY87_STATE if reservation87 else SAFETY82_STATE if inventory82 else SAFETY79_STATE
+    key="safety97_load" if runtime97 else "safety92_load" if execution92 else "safety87_load" if reservation87 else "safety82_load" if inventory82 else "safety79_load"
+    total=12 if runtime97 else 10 if execution92 else 8 if reservation87 else 6 if inventory82 else 5
+    load=safety97_load if runtime97 else safety92_load if execution92 else safety87_load if reservation87 else safety82_load if inventory82 else safety79_load
+    with st.expander("Step 97 · Integrated execution readiness and runtime safety review (READ ONLY)" if runtime97 else "Step 92 · Integrated strategy lifecycle and execution safety review (READ ONLY)" if execution92 else "Step 87 · Integrated strategy lifecycle, inventory and reservation safety review (READ ONLY)" if reservation87 else "Step 82 · Integrated strategy lifecycle and inventory safety review (READ ONLY)" if inventory82 else "Step 79 · Integrated strategy lifecycle and execution safety review (READ ONLY)",expanded=True):
         st.caption(f"One explicit current paper-account scan and {total} independently replayed durable synthetic receipts. "
             "No new record, actual claim, ownership transfer, release, order or scheduler action.")
         if execution92:st.caption("Historical verification completes before the fresh bounded account scan. Only deterministic fictional fixture definitions are reused within this review; no live evidence is cached.")
-        if st.button("Load / refresh integrated lifecycle and execution safety review" if execution92 else "Load / refresh integrated lifecycle, inventory and reservation safety review" if reservation87 else "Load / refresh integrated lifecycle and inventory safety review" if inventory82 else "Load / refresh integrated lifecycle safety review",key=key,use_container_width=True):
+        if st.button("Load / refresh integrated execution readiness and runtime safety review" if runtime97 else "Load / refresh integrated lifecycle and execution safety review" if execution92 else "Load / refresh integrated lifecycle, inventory and reservation safety review" if reservation87 else "Load / refresh integrated lifecycle and inventory safety review" if inventory82 else "Load / refresh integrated lifecycle safety review",key=key,use_container_width=True):
             st.session_state.pop(state,None)
             try:
                 with st.spinner(f"Reverifying current paper evidence, all {total} synthetic receipts and control states…"):
@@ -16330,7 +16332,7 @@ def show_lifecycle_safety79(credentials,*,inventory82=False,reservation87=False,
         if execution92:
             timing=h["timing"]
             st.caption(f"Historical verification: {timing['historical_seconds']:.2f}s · Current account scan: {timing['live_seconds']:.2f}s · Total review: {timing['total_seconds']:.2f}s. These are audit timings, not order latency.")
-            if st.checkbox("Show audit timing breakdown",key="safety92_timing_details"):
+            if st.checkbox("Show audit timing breakdown",key="safety97_timing_details" if runtime97 else "safety92_timing_details"):
                 analytics_table([{"Stage":x["stage"],"Elapsed seconds":x["seconds"],"Read":x["status"]} for x in timing["stages"]])
                 st.caption(f"Fixed fixture definitions built: {timing['fixture_builds']} · Reused within this review: {timing['fixture_reuses']}. Every persisted receipt is independently read and validated.")
             if not timing["baseline_match"]:st.warning("Opening baseline differed or was unavailable during the historical read. Dependent historical results withheld.")
@@ -16341,7 +16343,7 @@ def show_lifecycle_safety79(credentials,*,inventory82=False,reservation87=False,
         if count!=total:st.warning("Synthetic receipt chain incomplete. Dependent histories are withheld; verified current account evidence is evaluated separately.")
         st.markdown("**Current paper-account evidence and boundaries**")
         rows=r["rows"] if flags_now else [({**x,"status":"REFRESH REQUIRED","detail":"Current flag state no longer verifies the earlier observation."}
-            if x["area"] not in ("Actual strategy ownership","Actual strategy intent / execution","Research handoff","Synthetic reservation evidence","Synthetic dispatch and recovery evidence") else x) for x in r["rows"]]
+            if x["area"] not in ("Actual strategy ownership","Actual strategy intent / execution","Research handoff","Synthetic reservation evidence","Synthetic dispatch and recovery evidence","Synthetic fast-path and runtime evidence") else x) for x in r["rows"]]
         analytics_table([{"Area":x["area"],"Step":x["step"],"Status":x["status"],"Evidence / boundary":x["detail"],"Review":x["next"]} for x in rows])
         if flags_now:
             st.markdown("**Control observations · initial and final**")
@@ -16353,7 +16355,7 @@ def show_lifecycle_safety79(credentials,*,inventory82=False,reservation87=False,
                 analytics_table([{"Asset":x["symbol"],"Observed unassigned qty":x["qty"],"Actual strategy sell authority":"DISABLED"} for x in r["positions"]])
             else:st.info("No open holdings in the verified bounded observation.")
         st.markdown("**Durable synthetic receipt chain · historical proof only**")
-        parents={"64":"61","65":"64","71":"65","76":"71","78":"76","81":"78","84":"81","86":"84","89":"86","91":"89"}
+        parents={"64":"61","65":"64","71":"65","76":"71","78":"76","81":"78","84":"81","86":"84","89":"86","91":"89","94":"91","96":"94"}
         analytics_table([{"Step":x["step"],"Parent step":parents[x["step"]],"Historical evidence":x["label"],"Readback":x["status"],
             "Checks":x["checks"],"Fixed records":x["records"],"Recorded (LA)":history27_display_time(x["recorded"],True) if x["recorded"] else None} for x in history])
         if r["heads"]:
@@ -16377,7 +16379,8 @@ def show_lifecycle_safety79(credentials,*,inventory82=False,reservation87=False,
                 "Actual authority":x["authority"]} for x in r["release_markers"]])
         if inventory82:safety82_show_inventory(r)
         if reservation87:safety87_show_reservations(r)
-        if execution92:safety92_show_execution(r)
+        if execution92:safety92_show_execution(r,key_prefix="safety97" if runtime97 else "safety92")
+        if runtime97:safety97_show_runtime(r)
         st.info("Historical synthetic success never substitutes for current evidence. No fictional quantity or release can become actual ownership, "
             "authorization or a new intent. Actual fees remain unallocated; model performance and forward collection are separate reviews. "
             "No readiness score or automatic promotion.")
@@ -21007,15 +21010,15 @@ def safety92_history(baseline,records,finished,ref):
     return safety92_extend(report,records,finished,ref)
 
 
-def safety92_merge(historical,current,baseline_same):
+def safety92_merge(historical,current,baseline_same,*,projection_keys=SAFETY92_PROJECTIONS):
     # Separate current and historical axes. Mismatched immutable opening
     # baseline cannot leave any dependent historical projection verified.
     history=[dict(x) for x in historical["history"]]
-    projections={k:historical[k] for k in SAFETY92_PROJECTIONS}
+    projections={k:historical[k] for k in projection_keys}
     if not baseline_same:
         history=[{**x,"status":"PARENT MISMATCH" if i==0 else "PARENT NOT VERIFIED","verified":False,
             "recorded":None,"checks":None,"records":None} for i,x in enumerate(history)]
-        projections={k:[] for k in SAFETY92_PROJECTIONS}
+        projections={k:[] for k in projection_keys}
     rows=[dict(x) for x in current["rows"]]
     historical_rows={x["area"]:x for x in historical["rows"]}
     for y in rows:
@@ -21026,7 +21029,7 @@ def safety92_merge(historical,current,baseline_same):
         "authority":"DISABLED","ownership":"NOT ESTABLISHED"}
 
 
-def safety92_load(credentials):
+def safety92_load(credentials,*,runtime97=False):
     """Historical verification is done first, one read per durable receipt.
     Only then start the current bounded account scan. Final control/identity
     checks bracket that live scan, not the historical verification window.
@@ -21044,16 +21047,30 @@ def safety92_load(credentials):
     factories=(("64",IntentRegistry64DB),("65",IntentLifecycle65DB),("71",ExecutionRecovery71DB),("76",StrategyClaim76DB),
         ("78",StrategyRelease78DB),("81",StrategyInventory81DB),("84",StrategyReserve84DB),("86",StrategyReslife86DB),
         ("89",StrategyDispatch89DB),("91",StrategySubmit91DB))
-    records={};memo={};token=SAFETY92_MEMO.set(memo)
+    records={};raw_receipts={};memo={};token=SAFETY92_MEMO.set(memo)
     try:
         for step,factory in factories:
             t=time.monotonic()
-            try:records[step]=(True,factory().read(ref))
-            except Exception:records[step]=(False,None)
+            try:
+                if runtime97 and step=="91":
+                    raw=safety97_read_raw(step,ref);raw_receipts[step]=(True,raw)
+                    records[step]=(True,submit91_validate(raw,ref))
+                else:records[step]=(True,factory().read(ref))
+            except Exception:
+                records[step]=(False,None)
+                if runtime97 and step=="91":raw_receipts.setdefault(step,(False,None))
             durations.append(dict(stage="Step "+step,seconds=round(time.monotonic()-t,3),
                 status="READ COMPLETE" if records[step][0] else "UNAVAILABLE"))
+        if runtime97:
+            for step in ("94","96"):
+                t=time.monotonic()
+                try:raw_receipts[step]=(True,safety97_read_raw(step,ref))
+                except Exception:raw_receipts[step]=(False,None)
+                durations.append(dict(stage="Step "+step,seconds=round(time.monotonic()-t,3),
+                    status="READ COMPLETE" if raw_receipts[step][0] else "UNAVAILABLE"))
         t=time.monotonic();receipt_read_finished=datetime.now(timezone.utc)
         historical=safety92_history(historical_baseline if baseline_ok else None,records,receipt_read_finished,ref)
+        if runtime97:historical=safety97_extend(historical,records,raw_receipts,receipt_read_finished,ref)
         durations.append(dict(stage="Independent history projection",seconds=round(time.monotonic()-t,3),status="COMPLETE"))
         memo_hits=memo.get("hits",0);memo_misses=memo.get("misses",0)
     finally:
@@ -21077,7 +21094,7 @@ def safety92_load(credentials):
     # report uses no historical receipt; merge verified history separately.
     current=safety72_build(context,final,flags_end,{k:(False,None) for k in ("64","65","71")},finished)
     baseline_same=baseline_ok and recovery60_digest(safety87_exact(historical_baseline))==recovery60_digest(safety87_exact(context["saved"]))
-    report=safety92_merge(historical,current,baseline_same)
+    report=safety92_merge(historical,current,baseline_same,projection_keys=SAFETY97_PROJECTIONS if runtime97 else SAFETY92_PROJECTIONS)
     live_seconds=round(time.monotonic()-live_start,3);total_seconds=round(time.monotonic()-total_start,3)
     if not risk_snapshot_fresh(context["started"],finished,datetime.now(timezone.utc)):raise Safety72Blocked("Current observation expired.")
     return dict(binding=binding,started=context["started"],finished=finished,report=report,
@@ -21086,7 +21103,7 @@ def safety92_load(credentials):
             fixture_reuses=memo_hits,fixture_builds=memo_misses,stages=durations,baseline_match=baseline_same))
 
 
-def safety92_show_execution(report):
+def safety92_show_execution(report,*,key_prefix="safety92"):
     if report["dispatch_heads"]:
         st.markdown("**Step 89 pre-dispatch registry heads · independent fictional alternatives**")
         analytics_table([{"History":x["history"],"Scenario":x["label"],"Revision":x["revision"],"Exact head":x["head"],"Invented tick":x["tick"],
@@ -21100,7 +21117,7 @@ def safety92_show_execution(report):
             "Marker":x["marker"],"Reservation":x["reservation"],"Revision":x["revision"],"Invented tick":x["tick"],"Fictional phase":x["phase"],
             "Provider label at fixture tick":x["label"],"Hold":x["hold"],"Retry":x["retry"],"Fill proof":x["fill_proof"],"Actual authority":x["authority"]} for x in report["submission_heads"]])
         st.info("Four latest alternatives correlate fictional labels; the other four withhold them. All original holds remain retained. A terminal label never proves fills, fees, ownership or release.")
-        hid=st.selectbox("Inspect fictional recovery events",[x["history"] for x in report["submission_heads"]],key="safety92_recovery_history")
+        hid=st.selectbox("Inspect fictional recovery events",[x["history"] for x in report["submission_heads"]],key=key_prefix+"_recovery_history")
         analytics_table([{"Revision":x["revision"],"Event":x["event"],"Kind":x["kind"],"Invented tick":x["tick"],"Response":x["response"],"Phase":x["phase"],
             "Assessment":x["reason"],"Provider label":x["label"],"Readback":x["readback"],"Actual authority":x["authority"]} for x in report["submission_events"] if x["history"]==hid])
     st.caption("Core record totals exclude supplemental read-identity rows (Step 89: 20; Step 91: 25), Step 84's five source contexts and receipt rows. No historical result is a current execution gate.")
@@ -21582,6 +21599,7 @@ def fast94_event(r):
     return {**e,"digest":fast93_hash(e)}
 
 
+@safety92_fixture_definition
 def fast94_plan():
     """Fixed plan, never built from actual account, quote, quantity or request input."""
     p=[]
@@ -22648,6 +22666,7 @@ def runtime96_probe(history,e):
     return "CONFIRMED_HEAD" if old==history[-1] else "CONFIRMED_HISTORICAL"
 
 
+@safety92_fixture_definition
 def runtime96_fixture():
     """Finite fixed transaction with independent literal expected outcomes."""
     bases,parent=runtime96_bases();hist={h:[] for h in bases};plan=[]
@@ -22917,6 +22936,159 @@ def show_runtime96(credentials):
             "Invented ticks are not real timeout settings; no actual handoff, execution worker or retry capability has been implemented.")
 
 
+
+# Phase 11 Step 97 — read-only integrated execution readiness / runtime safety.
+# One historical receipt read each, then a separate fresh bounded account scan.
+# No new receipt, benchmark, reservation, handoff, actual execution or scheduler.
+SAFETY97_STATE="_alpaca_runtime_safety97"
+SAFETY97_STEPS=(*SAFETY92_STEPS,"94","96")
+SAFETY97_RECORDS=(*SAFETY92_RECORDS,3,33)
+SAFETY97_CHECKS=(*SAFETY92_CHECKS,58,72)
+SAFETY97_PROJECTIONS=(*SAFETY92_PROJECTIONS,"fast_markers","fast_timing","runtime_heads","runtime_events","runtime_reads")
+
+
+def safety97_read_raw(step,ref):
+    """Only the exact read RPCs; never invoke an earlier load/rehearse/benchmark.
+    Step 91's raw reply is also the pinned Step 94 parent manifest, so one
+    independent network read serves both validations without caching live data.
+    """
+    if not isinstance(ref,str) or not JOURNAL_REF.fullmatch(ref):raise ValueError("Invalid review scope")
+    if step=="91":return StrategySubmit91DB()._rpc("strategy_submit91_read",{"p_account_ref":ref})
+    if step=="94":return StrategyFast94DB().rpc("strategy_fast94_read",{"p_account_ref":ref})[0]
+    if step=="96":return StrategyRuntime96DB().rpc("strategy_runtime96_read",{"p_account_ref":ref})
+    raise ValueError("Unknown read-only receipt")
+
+
+def safety97_envelope(raw,ref,finished,step):
+    keys={"account_ref","server_now","receipt","events","reads"}
+    if step=="94":keys.add("server_read_us")
+    if (not isinstance(raw,dict) or set(raw)!=keys or raw["account_ref"]!=ref
+            or utc_stamp(raw["server_now"]) is None or not isinstance(raw["events"],list) or not isinstance(raw["reads"],list)):
+        raise ValueError("Invalid historical response envelope")
+    if step=="94" and not fast94_nonneg(raw["server_read_us"]):raise ValueError("Invalid timing")
+    if raw["receipt"] is None:
+        if raw["events"] or raw["reads"]:raise ValueError("Orphan historical rows")
+        return None
+    if not isinstance(raw["receipt"],dict):raise ValueError("Invalid receipt")
+    stamp=utc_stamp(raw["receipt"].get("recorded_at"));safety87_stamp(stamp,finished)
+    return stamp
+
+
+def safety97_extend(report,records,raw_receipts,finished,ref):
+    """Replay the exact persisted Step94 and Step96 receipts. Their own fixed
+    alternatives remain independent; the Step91 raw manifest and Step94 raw
+    fingerprint are verified against the very same readbacks used in this audit.
+    """
+    history=[dict(x) for x in report["history"]]
+    if [x["step"] for x in history]!=list(SAFETY92_STEPS):raise ValueError("Unexpected historical chain")
+    projected={k:[] for k in SAFETY97_PROJECTIONS if k not in SAFETY92_PROJECTIONS}
+    fast=None
+    for step,label,parent_step,nchecks,nrecords in (
+        ("94","Durable synthetic fast-path","91",58,3),
+        ("96","Durable synthetic runtime orchestration","94",72,33)):
+        ok,raw=raw_receipts[step];parent=history[-1];status="READ UNAVAILABLE";verified=False;stamp=None
+        if ok is True:
+            try:
+                stamp=safety97_envelope(raw,ref,finished,step)
+                if stamp is None:status="NOT RECORDED"
+                elif parent["step"]!=parent_step or not parent["verified"]:status="PARENT NOT VERIFIED"
+                else:
+                    receipt=raw["receipt"];parent_at=utc_stamp(receipt.get("parent_recorded_at"))
+                    if parent_at is None or parent_at!=parent["recorded"] or parent_at>stamp:status="PARENT MISMATCH"
+                    elif step=="94":
+                        # Validation is against the raw Step91 response, not a count,
+                        # reconstructed approximation, separate parent fetch or UI cache.
+                        try:
+                            exact_parent=fast94_parent_manifest(raw_receipts["91"][1],ref)
+                        except (ValueError,TypeError,KeyError,IndexError,AttributeError,OverflowError,DecimalException):exact_parent=None
+                        if exact_parent!=parent_at or receipt.get("parent_digest")!=FAST94_PARENT_DIGEST:
+                            status="PARENT MISMATCH"
+                        else:
+                            saved=fast94_validate(raw,ref,parent_at)
+                            if saved is None or saved["recorded_at"]!=stamp or len(saved["events"])!=nrecords:raise ValueError("Fast-path receipt differs")
+                            markers=[]
+                            for x in saved["events"]:
+                                e=x["event"]
+                                if e["hold"]!="RETAINED_FIXTURE" or e["authority"]!="DISABLED":raise ValueError("Fast-path authority differs")
+                                markers.append(dict(revision=e["revision"],marker=e["marker"],reservation=e["reservation"],head=e["digest"],
+                                    read_count=len(e["read_ids"]),hold=e["hold"],authority=e["authority"]))
+                            # Persisted one-time SQL timing samples, not a current benchmark.
+                            timing=[dict(stage="One-time qualification and locks",milliseconds=receipt["qualification_us"]/1000),
+                                dict(stage="Fixed SQL suite (excludes commit)",milliseconds=receipt["suite_us"]/1000)]
+                            projected.update(fast_markers=markers,fast_timing=timing)
+                            fast=saved;verified=True;status="EXACT READBACK"
+                    elif fast is None or receipt.get("parent_digest")!=fast["digest"] or receipt.get("parent_head")!=fast["receipt"]["head"]:
+                        status="PARENT MISMATCH"
+                    else:
+                        saved=runtime96_validate(raw,ref,fast)
+                        if saved is None or saved["recorded_at"]!=stamp or len(saved["events"])!=nrecords:raise ValueError("Runtime receipt differs")
+                        def projection(p):
+                            if (p["hold"]!="RETAINED_FIXTURE" or any(p[k]!="DISABLED" for k in ("retry","release","authority"))
+                                    or type(p["review_count"]) is not int or p["review_count"] not in (0,1)):
+                                raise ValueError("Runtime authority differs")
+                            return dict(phase=p["phase"],label=p["label"],reviews=p["review_count"],interrupted=p["interrupted"],
+                                hold=p["hold"],retry=p["retry"],release=p["release"],authority=p["authority"])
+                        heads=[dict(history=x["history"],scenario=RUNTIME96_LABELS[x["history"]],parent_revision=x["parent_revision"],
+                            marker=x["marker"],reservation=x["reservation"],revision=x["revision"],head=x["head"],tick=x["tick"],
+                            **projection(x["projection"])) for x in saved["receipt"]["heads"]]
+                        events=[dict(history=x["history"],revision=x["revision"],event=x["event"]["event_id"],kind=x["event"]["kind"],
+                            tick=x["event"]["tick"],digest=x["event"]["digest"],**projection(x["projection"])) for x in saved["events"]]
+                        reads=[dict(history=x["history"],revision=x["revision"],read_id=x["read_id"]) for x in saved["reads"]]
+                        projected.update(runtime_heads=heads,runtime_events=events,runtime_reads=reads)
+                        verified=True;status="EXACT READBACK"
+            except (ValueError,TypeError,KeyError,IndexError,AttributeError,OverflowError,DecimalException):
+                status="INCONSISTENT";verified=False
+        history.append(dict(step=step,label=label,parent_step=parent_step,status=status,verified=verified,
+            recorded=stamp if verified else None,checks=nchecks if verified else None,records=nrecords if verified else None))
+    rows=[]
+    for x in report["rows"]:
+        y=dict(x)
+        if y["area"]=="Actual strategy ownership":y.update(step="58–96",detail="All observed actual holdings remain unassigned. Synthetic lots, reservations and runtime reviews do not establish actual strategy ownership.")
+        elif y["area"]=="Actual strategy intent / execution":y.update(step="63–96",detail="No actual strategy claim, lot allocation, sizing, reservation, execution payload, submission, retry, release or running strategy worker implemented by these receipts.")
+        rows.append(y)
+    rows.append(dict(area="Synthetic fast-path and runtime evidence",step="93 / 94 / 95 / 96",status="HISTORICAL ONLY",
+        detail="Original fictional markers and holds retained. One review per alternative; interrupted or ambiguous outcome evidence never authorizes retry. Invented deadlines and measured rehearsal timing are not production limits.",
+        next="Inspect exact parent links and independent runtime heads. No historical qualification is current handoff authority."))
+    return {**report,**projected,"history":history,"historical_count":sum(x["verified"] for x in history),"rows":rows,
+        "authority":"DISABLED","ownership":"NOT ESTABLISHED"}
+
+
+def safety97_load(credentials):
+    return safety92_load(credentials,runtime97=True)
+
+
+def safety97_show_runtime(report):
+    st.markdown("**Execution readiness boundaries · review only**")
+    # No composite readiness score; these axes must never imply permission.
+    analytics_table([
+        {"Boundary":"Historical synthetic verification","Status":f"{report['historical_count']} / 12 verified","What remains":"Historical proof only; never a current execution gate."},
+        {"Boundary":"Actual strategy-owned inventory","Status":"NOT ESTABLISHED","What remains":"Exact independently attributed actual acquisition and fee evidence; no adoption of opening holdings."},
+        {"Boundary":"Actual strategy reservation / dispatch","Status":"DISABLED","What remains":"No actual claim, sizing, reservation, dispatch or release authority established."},
+        {"Boundary":"Runtime worker and measured end-to-end latency","Status":"NOT ESTABLISHED","What remains":"No actual worker or broker-bound runtime measured; synthetic deadlines and local/SQL measurements are not live order latency."},
+        {"Boundary":"Automatic retry / uncertain submission recovery","Status":"DISABLED","What remains":"Keep original hold; no automatic retry or release based on historical receipt, timeout or status label."}])
+    if report["fast_markers"]:
+        st.markdown("**Step 94 immutable fictional fast-path markers**")
+        analytics_table([{"Revision":x["revision"],"Marker":x["marker"],"Reservation":x["reservation"],"Exact head":x["head"],
+            "Read identities":x["read_count"],"Hold":x["hold"],"Actual authority":x["authority"]} for x in report["fast_markers"]])
+        st.markdown("**Historical Step 94 SQL timing · stored one-time rehearsal only**")
+        analytics_table([{"Stage":x["stage"],"Measured server ms":x["milliseconds"]} for x in report["fast_timing"]])
+        st.caption("No new timing sample taken. Stored server intervals exclude client transport or actual order handoff; do not turn these values into production timeouts.")
+    if report["runtime_heads"]:
+        st.markdown("**Step 96 reconstructed runtime heads · independent fictional alternatives**")
+        analytics_table([{"Alternative":x["history"],"Scenario":x["scenario"],"Original prefix revision":x["parent_revision"],"Original marker":x["marker"],
+            "Revision":x["revision"],"Exact head":x["head"],"Invented tick":x["tick"],"Fictional phase":x["phase"],"Provider label":x["label"],
+            "Fictional reviews":x["reviews"],"Hold":x["hold"],"Retry":x["retry"],"Release":x["release"],"Actual authority":x["authority"]} for x in report["runtime_heads"]])
+        st.info("All ten alternatives remain independent. Five fictional reviews were recorded; two latest labels are correlated. Interrupted, expired, historical, missing or conflicting evidence does not create a new review or release. No actual worker was started.")
+        selected=st.selectbox("Inspect independently replayed runtime history",[x["history"] for x in report["runtime_heads"]],key="safety97_runtime_history")
+        analytics_table([{"Revision":x["revision"],"Event":x["event"],"Kind":x["kind"],"Invented tick":x["tick"],"Fictional phase":x["phase"],
+            "Provider label":x["label"],"Reviews":x["reviews"],"Interrupted":x["interrupted"],"Digest":x["digest"],"Actual authority":x["authority"]}
+            for x in report["runtime_events"] if x["history"]==selected])
+        analytics_table([{"Revision":x["revision"],"Independent read identity":x["read_id"]} for x in report["runtime_reads"] if x["history"]==selected])
+    st.caption("Core record totals additionally exclude six Step 94 and 32 Step 96 supplemental read-identity rows. The historical audit is outside any future candidate timing budget.")
+
+
+def show_runtime_safety97(credentials):
+    show_lifecycle_safety79(credentials,runtime97=True)
 
 # Phase 11 Step 41 — deterministic, synthetic-only position lifecycle.
 LIFE41_STATE="_alpaca_lifecycle_rehearsal"
@@ -25584,6 +25756,7 @@ def show_snapshot(snapshot, credentials=None):
         show_fast94(credentials)
         show_runtime95(credentials)
         show_runtime96(credentials)
+        show_runtime_safety97(credentials)
         show_strategy_scanner(credentials)
         show_strategy_backtest(credentials)
         show_adaptive_research(credentials)
@@ -25770,6 +25943,7 @@ def main():
         st.session_state.pop(FAST94_STATE, None)
         st.session_state.pop(RUNTIME95_STATE, None)
         st.session_state.pop(RUNTIME96_STATE, None)
+        st.session_state.pop(SAFETY97_STATE, None)
         st.session_state.pop(COMPAT67_STATE, None)
         st.session_state.pop(LIFE41_STATE, None)
         st.session_state.pop(REPLAY42_STATE, None)
