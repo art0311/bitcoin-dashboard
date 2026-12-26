@@ -372,6 +372,7 @@ def clear_desk():
     st.session_state.pop(RUNTIME99_STATE, None)
     st.session_state.pop(RUNTIME100_STATE, None)
     st.session_state.pop(STREAM101_STATE, None)
+    st.session_state.pop(STREAM102_STATE, None)
     st.session_state.pop(COMPAT67_STATE, None)
     st.session_state.pop(LIFE41_STATE, None)
     st.session_state.pop(REPLAY42_STATE, None)
@@ -24440,6 +24441,359 @@ def show_stream101(credentials):
                 "Pulse age ms":v["pulse_age_ms"],"Actual authority":v["actual_authority"]} for asset,v in detail["observed"].items()])
         st.info("Pulse freshness is not quote freshness. Repeated or old-epoch frames cannot renew evidence, and a gap, drop or expired transport pulse on new delivery quarantines the channel. Reconnection requires a new epoch, exact subscription and a fresh independent seed followed by a newer source observation. Fictional evidence never authorizes trading.")
 
+# Phase 11 Step 102 — one finite actual crypto market-data WebSocket probe.
+# No broker order route, strategy authority, persistent cache, reconnection
+# loop, scheduler, DB RPC or write. Never map fictional sequence fields from
+# Step101 onto Alpaca's actual quote schema.
+STREAM102_STATE="_alpaca_stream102_probe"
+STREAM102_VERSION="STEP102_REAL_CRYPTO_READ_PROBE_V1"
+STREAM102_URL="wss://stream.data.alpaca.markets/v1beta3/crypto/us"
+STREAM102_ASSETS=("BTC/USD","ETH/USD")
+STREAM102_LIBRARY="16.0"
+STREAM102_OBSERVE_SEC=12
+STREAM102_OPEN_SEC=6
+STREAM102_CONTROL_SEC=4
+STREAM102_TOTAL_SEC=90
+STREAM102_CLOSE_SEC=2
+STREAM102_MAX_MESSAGE_BYTES=262144
+STREAM102_MAX_BATCH=128
+STREAM102_MAX_MESSAGES=160
+STREAM102_MAX_QUOTES=600
+STREAM102_MIN_DISTINCT=2
+STREAM102_STAMP=re.compile(r"(\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2})(?:\.(\d{1,9}))?(Z|[+-]\d{2}:\d{2})\Z")
+STREAM102_ERRORS={400:"INVALID_SYNTAX",401:"NOT_AUTHENTICATED",402:"AUTH_FAILED",403:"ALREADY_AUTHENTICATED",
+                  404:"AUTH_TIMEOUT",405:"SYMBOL_LIMIT",406:"CONNECTION_LIMIT",407:"SLOW_CLIENT",
+                  409:"INSUFFICIENT_SUBSCRIPTION",410:"INVALID_SUBSCRIPTION",429:"RATE_LIMIT",500:"PROVIDER_ERROR"}
+
+
+class Stream102Blocked(ValueError):
+    pass
+
+
+def stream102_timestamp_ns(value):
+    """Exact RFC3339 nanosecond ordering without float or microsecond truncation."""
+    if not isinstance(value,str) or len(value)>40:raise Stream102Blocked("Invalid source timestamp")
+    match=STREAM102_STAMP.fullmatch(value)
+    if match is None:raise Stream102Blocked("Invalid source timestamp")
+    try:
+        base=datetime.fromisoformat(match[1]+("+00:00" if match[3]=="Z" else match[3]))
+        delta=base.astimezone(timezone.utc)-datetime(1970,1,1,tzinfo=timezone.utc)
+        whole=delta.days*86400+delta.seconds
+        return whole*1000000000+int((match[2] or "").ljust(9,"0"))
+    except (ValueError,OverflowError):raise Stream102Blocked("Invalid source timestamp") from None
+
+
+def stream102_percentiles(values):
+    # Source age may be signed due to a small clock offset. Timing and age
+    # are separate. No invented sample when a symbol has no deliveries.
+    if not values:return {"Samples":0,"Min ms":None,"p50 ms":None,"p95 ms":None,"Max ms":None}
+    if any(type(v) not in (float,int) or not math.isfinite(v) for v in values):
+        raise Stream102Blocked("Invalid measured sample")
+    a=sorted(values);q=lambda p:round(a[max(0,math.ceil(len(a)*p)-1)],3)
+    return {"Samples":len(a),"Min ms":q(0),"p50 ms":q(.5),"p95 ms":q(.95),"Max ms":q(1)}
+
+
+def stream102_decode(raw):
+    def duplicate_keys(pairs):
+        result={}
+        for k,v in pairs:
+            if k in result:raise ValueError("Repeated field")
+            result[k]=v
+        return result
+    def constant(_):raise ValueError("Non-finite JSON")
+    try:
+        if type(raw) is bytes:
+            if len(raw)>STREAM102_MAX_MESSAGE_BYTES:raise ValueError("Size")
+            raw=raw.decode("utf-8",errors="strict")
+        if type(raw) is not str or len(raw.encode("utf-8"))>STREAM102_MAX_MESSAGE_BYTES:raise ValueError("Size")
+        values=json.loads(raw,parse_float=Decimal,parse_constant=constant,object_pairs_hook=duplicate_keys)
+        if not isinstance(values,list) or not 1<=len(values)<=STREAM102_MAX_BATCH or any(not isinstance(v,dict) for v in values):
+            raise ValueError("Shape")
+        if any(v.get("T")=="error" for v in values):
+            if len(values)!=1 or values[0].get("T")!="error":raise ValueError("Unexpected mixed control message")
+            code=values[0].get("code")
+            label=STREAM102_ERRORS.get(code,"UNKNOWN") if type(code) is int else "UNKNOWN"
+            raise Stream102Blocked("Provider stream error: "+label+"; no automatic retry")
+        return values
+    except Stream102Blocked:raise
+    except (ValueError,TypeError,UnicodeError,RecursionError,DecimalException,OverflowError):
+        raise Stream102Blocked("Invalid or oversized stream message") from None
+
+
+def stream102_control(values,expected):
+    if len(values)!=1:raise Stream102Blocked("Expected exact single control response")
+    v=values[0]
+    if expected in ("connected","authenticated"):
+        if v.get("T")!="success" or v.get("msg")!=expected:raise Stream102Blocked("Unexpected "+expected+" acknowledgement")
+        return
+    # Subscription reply is the provider's FULL subscription list. No other
+    # channel or wildcard may be active. Unknown empty channels are harmless.
+    if v.get("T")!="subscription" or not isinstance(v.get("quotes"),list) or (
+            len(v["quotes"])!=len(STREAM102_ASSETS) or any(type(x) is not str for x in v["quotes"])
+            or set(v["quotes"])!=set(STREAM102_ASSETS)):
+        raise Stream102Blocked("Exact crypto quote subscription not confirmed")
+    if any(not isinstance(value,list) or value for key,value in v.items() if key not in ("T","quotes")):
+        raise Stream102Blocked("Unexpected additional stream subscription")
+
+
+def stream102_normalize(v):
+    if v.get("T")!="q" or v.get("S") not in STREAM102_ASSETS:
+        raise Stream102Blocked("Unexpected quote type or symbol")
+    src=stream102_timestamp_ns(v.get("t"));numbers=[]
+    for key in ("bp","ap","bs","as"):
+        raw=v.get(key)
+        if type(raw) not in (int,Decimal):raise Stream102Blocked("Invalid quote numeric field")
+        try:
+            value=Decimal(raw)
+            # Bound malicious numeric representations before any comparison.
+            if not value.is_finite() or len(value.as_tuple().digits)>40 or abs(value.as_tuple().exponent)>40 or value<=0:
+                raise Stream102Blocked("Invalid quote numeric field")
+        except (DecimalException,ValueError,OverflowError):raise Stream102Blocked("Invalid quote numeric field") from None
+        numbers.append(value)
+    if numbers[0]>numbers[1]:raise Stream102Blocked("Crossed quote withheld")
+    return v["S"],src,tuple(numbers),v["t"]
+
+
+def stream102_connector():
+    """Lazy exact dependency check; no dependency/import needed by old steps.
+    Async one-shot TLS client, redirects/proxies disabled, no credentials in
+    HTTP upgrade or logs. Auth message is sent only following connected ack."""
+    try:
+        import websockets
+        from websockets.asyncio.client import connect
+        import ssl,logging
+        if websockets.__version__!=STREAM102_LIBRARY:raise ImportError("Unsupported version")
+    except (ImportError,AttributeError):
+        raise Stream102Blocked("Install websockets==16.0 in the existing requirements.txt") from None
+    class FixedConnect(connect):
+        def process_redirect(self,exc):
+            # Reject every redirect; never send auth to a new destination.
+            return exc
+    log=logging.Logger("alpaca-market-read-probe");log.disabled=True;log.propagate=False
+    context=ssl.create_default_context()
+    async def open_once():
+        return await FixedConnect(STREAM102_URL,ssl=context,server_hostname="stream.data.alpaca.markets",
+            proxy=None,open_timeout=STREAM102_OPEN_SEC,close_timeout=STREAM102_CLOSE_SEC,
+            ping_interval=None,ping_timeout=None,compression=None,max_size=STREAM102_MAX_MESSAGE_BYTES,max_queue=16,
+            additional_headers={"Content-Type":"application/json"},logger=log)
+    return open_once
+
+
+async def stream102_collect(credentials,guard,open_once,baseline_us):
+    """Socket and raw quote content live only inside this coroutine. Report
+    contains timing, timestamps and counters, never key/secret or prices."""
+    import asyncio
+    ws=None;started=time.perf_counter_ns();wall0=time.time_ns();timing=[];ack_ns=None;last_batch=None
+    data_messages=0;raw_quotes=0;idle_polls=0;end_reason=None;reason=None;closed="NOT_OPENED";exact=False
+    connected=False;authenticated=False;stats={s:dict(distinct=0,duplicates=0,older=0,future=0,
+        within=0,newer=0,ages=[],first_ms=None,last_source=None,last_ns=None,prior=None) for s in STREAM102_ASSETS}
+    gaps=[];processing=[];observation_ms=None
+    def wall_check(mono,wall):
+        if abs((wall-wall0)-(mono-started))>int(QUOTE_FUTURE.total_seconds()*1e9):
+            raise Stream102Blocked("Local wall-clock jump; source age withheld")
+    async def receive_control(expected):
+        guard()
+        raw=await asyncio.wait_for(ws.recv(),timeout=STREAM102_CONTROL_SEC)
+        guard()
+        stream102_control(stream102_decode(raw),expected)
+    async def send_control(body):
+        guard()
+        await asyncio.wait_for(ws.send(json.dumps(body,separators=(",",":"))),timeout=STREAM102_CONTROL_SEC)
+        guard()
+    try:
+        guard();t=time.perf_counter_ns()
+        ws=await asyncio.wait_for(open_once(),timeout=STREAM102_OPEN_SEC+0.5)
+        guard();timing.append({"Stage":"TLS / WebSocket upgrade","Elapsed ms":round((time.perf_counter_ns()-t)/1e6,3)})
+        t=time.perf_counter_ns();await receive_control("connected");connected=True
+        timing.append({"Stage":"Initial connected acknowledgement","Elapsed ms":round((time.perf_counter_ns()-t)/1e6,3)})
+        t=time.perf_counter_ns()
+        await send_control({"action":"auth","key":credentials[0],"secret":credentials[1]})
+        await receive_control("authenticated");authenticated=True
+        timing.append({"Stage":"Authentication acknowledgement","Elapsed ms":round((time.perf_counter_ns()-t)/1e6,3)})
+        t=time.perf_counter_ns()
+        await send_control({"action":"subscribe","quotes":list(STREAM102_ASSETS)})
+        await receive_control("subscription");exact=True;ack_ns=time.perf_counter_ns()
+        timing.append({"Stage":"Exact quote subscription acknowledgement","Elapsed ms":round((ack_ns-t)/1e6,3)})
+        deadline=ack_ns+int(STREAM102_OBSERVE_SEC*1e9)
+        while True:
+            guard();remaining=(deadline-time.perf_counter_ns())/1e9
+            if remaining<=0:end_reason="OBSERVATION_WINDOW";break
+            if data_messages>=STREAM102_MAX_MESSAGES or raw_quotes>=STREAM102_MAX_QUOTES:
+                end_reason="FIXED_SAMPLE_CAP";break
+            try:raw=await asyncio.wait_for(ws.recv(),timeout=min(1.0,remaining))
+            except TimeoutError:
+                idle_polls+=1;continue
+            receipt_ns=time.perf_counter_ns();wall=time.time_ns()
+            guard();wall_check(receipt_ns,wall)
+            if receipt_ns>=deadline:end_reason="OBSERVATION_WINDOW";break
+            t=time.perf_counter_ns();values=stream102_decode(raw)
+            if raw_quotes+len(values)>STREAM102_MAX_QUOTES:
+                end_reason="FIXED_SAMPLE_CAP_BEFORE_BATCH";break
+            # Every accepted array must consist only of scoped, valid quote
+            # events. Local delivery tick is shared by all entries in a batch.
+            validated=[stream102_normalize(v) for v in values]
+            data_messages+=1;raw_quotes+=len(validated)
+            if last_batch is not None:gaps.append((receipt_ns-last_batch)/1e6)
+            last_batch=receipt_ns
+            for asset,source,prices,source_text in validated:
+                row=stats[asset];age=(wall-source)/1e6
+                if not math.isfinite(age):raise Stream102Blocked("Invalid source age")
+                if age < -QUOTE_FUTURE.total_seconds()*1000:
+                    row["future"]+=1;raise Stream102Blocked("Future quote outside review tolerance")
+                prior=row["prior"]
+                if prior is not None and source<prior[0]:
+                    row["older"]+=1;raise Stream102Blocked("Regressing per-symbol source timestamp; no inferred sequence")
+                if prior is not None and source==prior[0]:
+                    if prices!=prior[1]:raise Stream102Blocked("Conflicting quote contents at same source timestamp")
+                    row["duplicates"]+=1;continue
+                row["prior"]=(source,prices);row["last_ns"]=source;row["last_source"]=source_text
+                row["distinct"]+=1;row["ages"].append(age)
+                if row["first_ms"] is None:row["first_ms"]=(receipt_ns-ack_ns)/1e6
+                if age<QUOTE_TTL.total_seconds()*1000:row["within"]+=1
+                # REST normalizer retains microseconds, so compare only at
+                # common precision -- NEVER claim exact source identity.
+                if source//1000>baseline_us[asset]:row["newer"]+=1
+            processing.append((time.perf_counter_ns()-t)/1e6)
+        observation_ms=(time.perf_counter_ns()-ack_ns)/1e6
+    except Stream102Blocked as exc:
+        reason=str(exc)
+    except TimeoutError:
+        reason="Connection or control acknowledgement timed out; no automatic retry"
+    except Exception:
+        reason="WebSocket connection interrupted or unavailable; no automatic reconnect"
+    finally:
+        if ws is not None:
+            # Close even if credentials, flags, evidence or deadline changed.
+            # No new authentication, subscription, or data recv on failure.
+            t=time.perf_counter_ns()
+            try:
+                await asyncio.wait_for(ws.close(code=1000),timeout=STREAM102_CLOSE_SEC+0.5)
+                await asyncio.wait_for(ws.wait_closed(),timeout=STREAM102_CLOSE_SEC+0.5)
+                closed="CLOSED_CLEANLY" if ws.close_code==1000 else "CLOSED_UNCLEAN"
+            except Exception:
+                try:
+                    ws.transport.abort()
+                    await asyncio.wait_for(ws.wait_closed(),timeout=STREAM102_CLOSE_SEC+0.5)
+                    closed="LOCAL_ABORT_CLOSED"
+                except Exception:closed="CLOSE_UNCONFIRMED"
+            timing.append({"Stage":"Socket cleanup","Elapsed ms":round((time.perf_counter_ns()-t)/1e6,3)})
+            if closed!="CLOSED_CLEANLY" and reason is None:reason="Clean socket close not confirmed; no reconnect"
+        # Do not retain in-process price/size content.
+        for row in stats.values():row.pop("prior",None)
+    return dict(connected=connected,authenticated=authenticated,exact=exact,closed=closed,end_reason=end_reason,
+        reason=reason,data_messages=data_messages,raw_quotes=raw_quotes,idle_polls=idle_polls,observation_ms=observation_ms,
+        timing=timing,stats=stats,gaps=gaps,processing=processing)
+
+
+def stream102_run(credentials,*,open_once=None):
+    import asyncio
+    start=datetime.now(timezone.utc);t0=time.perf_counter_ns();binding=account_binding(credentials)
+    context_rows=[];before_us={};ref=None;final_ok=False;reason=None;obs=None
+    def guard():
+        if not journal_access(credentials) or account_binding(credentials)!=binding:
+            raise Stream102Blocked("Desk access or account binding changed")
+        if not fill_audit_flags_off():raise Stream102Blocked("Both execution flags must remain explicitly OFF")
+        if (time.perf_counter_ns()-t0)/1e9>=STREAM102_TOTAL_SEC:
+            raise Stream102Blocked("Finite probe window expired")
+    def identity():
+        guard();value=read_paper("journal_identity",*credentials);guard()
+        if not isinstance(value,str) or not JOURNAL_REF.fullmatch(value):raise Stream102Blocked("Paper account identity unavailable")
+        return value
+    def rest(asset,boundary):
+        guard();t=time.perf_counter_ns();q=read_market_quote(asset,credentials)
+        received=datetime.now(timezone.utc);guard()
+        meta=runtime99_quote_meta(asset,q,received)
+        context_rows.append({"Boundary":boundary,"Asset":asset,"Source timestamp UTC":meta["source_at"],
+                             "Source age ms":round((received-q["timestamp"]).total_seconds()*1000,3),
+                             "Read RTT ms":round((time.perf_counter_ns()-t)/1e6,3),"Review":meta["status"]})
+        if meta["status"]=="FUTURE_TIMESTAMP":raise Stream102Blocked("REST quote outside future tolerance")
+        return stream102_timestamp_ns(meta["source_at"])//1000
+    try:
+        guard();connector=open_once if open_once is not None else stream102_connector()
+        ref=identity()
+        for asset in STREAM102_ASSETS:before_us[asset]=rest(asset,"BEFORE STREAM")
+        guard()
+        obs=asyncio.run(stream102_collect(credentials,guard,connector,before_us))
+        if obs["reason"]:raise Stream102Blocked(obs["reason"])
+        if not obs["exact"] or obs["closed"]!="CLOSED_CLEANLY":raise Stream102Blocked("Subscription or socket cleanup not verified")
+        # These are separate bounded observations, not an atomic market snapshot.
+        for asset in STREAM102_ASSETS:rest(asset,"AFTER STREAM")
+        if identity()!=ref:raise Stream102Blocked("Paper account identity changed")
+        guard();final_ok=True
+    except Stream102Blocked as exc:reason=str(exc)
+    except Exception:reason="Required paper or market-data read unavailable; no automatic retry"
+    finish=datetime.now(timezone.utc)
+    if not journal_access(credentials) or account_binding(credentials)!=binding:
+        raise Stream102Blocked("Desk access or scope changed")
+    if not fill_audit_flags_off() or not risk_snapshot_fresh(start,finish,finish):
+        final_ok=False;reason="Execution flags changed or observation expired"
+    if obs is None:
+        obs=dict(connected=False,authenticated=False,exact=False,closed="NOT_OPENED",end_reason=None,reason=None,
+            data_messages=0,raw_quotes=0,idle_polls=0,observation_ms=None,timing=[],stats={},gaps=[],processing=[])
+    rows=[];ages=[];distinct=0;within=0
+    for asset in STREAM102_ASSETS:
+        x=obs["stats"].get(asset,{})
+        n=x.get("distinct",0);distinct+=n;within+=x.get("within",0)
+        rows.append({"Asset":asset,"Distinct source quotes":n,"Exact duplicates":x.get("duplicates",0),
+            "Within review window":x.get("within",0),"Older than window":n-x.get("within",0),
+            "Future rejected":x.get("future",0),"Regressions":x.get("older",0),
+            "Newer than initial REST (µs precision)":x.get("newer",0),
+            "First distinct quote ms":round(x["first_ms"],3) if x.get("first_ms") is not None else None,
+            "Last source timestamp":x.get("last_source")})
+        ages.append({"Asset":asset,**stream102_percentiles(x.get("ages",[]))})
+    status=("WITHHELD" if not final_ok else "COMPLETE" if
+            all(x["Within review window"]>=STREAM102_MIN_DISTINCT for x in rows) else "PARTIAL")
+    return dict(version=STREAM102_VERSION,binding=binding,started=start,finished=finish,status=status,reason=reason,
+        final_ok=final_ok,connected=obs["connected"],authenticated=obs["authenticated"],exact=obs["exact"],
+        closed=obs["closed"],end_reason=obs["end_reason"],messages=obs["data_messages"],raw_quotes=obs["raw_quotes"],
+        idle_polls=obs["idle_polls"],observation_ms=round(obs["observation_ms"],3) if obs["observation_ms"] is not None else None,
+        timing=obs["timing"],quotes=rows,ages=ages,distinct=distinct,within=within,rest=context_rows,
+        local=[{"Measured stage":"Application-observed gap between data batches",**stream102_percentiles(obs["gaps"])},
+               {"Measured stage":"Local batch decode and validation",**stream102_percentiles(obs["processing"])}],
+        elapsed_sec=round((time.perf_counter_ns()-t0)/1e9,3),authority="DISABLED")
+
+
+def show_stream102(credentials):
+    with st.expander("Step 102 · Bounded real crypto market-data stream probe (READ ONLY · NO ORDERS)",expanded=True):
+        st.caption("One explicitly started Alpaca US crypto market-data WebSocket for BTC/USD and ETH/USD quotes only. Independent read-only REST context before and after, exact authentication/subscription, fixed 12-second observation or sample cap, and verified cleanup. No reconnection, fallback, database records, strategy state, execution route or orders.")
+        if not journal_access(credentials):st.session_state.pop(STREAM102_STATE,None);return
+        binding=account_binding(credentials);saved=st.session_state.get(STREAM102_STATE)
+        if (not isinstance(saved,dict) or saved.get("version")!=STREAM102_VERSION or saved.get("binding")!=binding
+                or not risk_snapshot_fresh(saved.get("started"),saved.get("finished"),datetime.now(timezone.utc))):
+            st.session_state.pop(STREAM102_STATE,None);saved=None
+        st.caption("Requires websockets==16.0 in requirements.txt. Run in one environment at a time; DEV and PROD may share provider connection limits. DIS is outside this first real crypto-only probe.")
+        if st.button("Run / refresh bounded real crypto stream probe",key="stream102_run",use_container_width=True):
+            st.session_state.pop(STREAM102_STATE,None);saved=None
+            try:
+                with st.spinner("Opening one read-only market-data connection, sampling quotes and closing…"):
+                    result=stream102_run(credentials)
+                if journal_access(credentials) and account_binding(credentials)==binding:
+                    saved=result;st.session_state[STREAM102_STATE]=saved
+            except Stream102Blocked as exc:st.error("Probe withheld. "+str(exc)[:200]);return
+            except Exception:st.error("Stream probe unavailable. No order or database write attempted.");return
+        if not saved:st.info("No connection starts automatically. This probe is not a continuous stream or trading worker.");return
+        r=saved;flags=fill_audit_flags_off();status=r["status"] if flags else "WITHHELD";a,b,c,d=st.columns(4)
+        card(a,"Real crypto stream probe",status,GREEN if status=="COMPLETE" else AMBER,"Bounded read-only observations")
+        card(b,"Exact subscription","BTC + ETH" if r["exact"] else "NOT VERIFIED",BLUE if r["exact"] else AMBER,
+             "Socket "+r["closed"].replace("_"," ").lower())
+        card(c,"Distinct source quotes",str(r["distinct"]),BLUE if r["distinct"] else AMBER,f"{r['within']} within diagnostic source window")
+        card(d,"Actual strategy execution","DISABLED",RED,"No dispatch, retry or order")
+        if status=="COMPLETE":st.success("Exact subscription, at least two distinct in-window quotes per asset and clean socket closure observed. No actual action.")
+        elif not flags:st.warning("Execution flags no longer explicitly OFF. Measurements are historical only.")
+        elif r["reason"]:st.warning("Probe withheld: "+r["reason"]+". No automatic retry or fallback.")
+        else:st.warning("Subscription and clean closure observed, but fewer than two distinct in-window quotes for at least one asset. No readiness inferred.")
+        st.caption(f"Run {history27_display_time(r['started'],True)} – {history27_display_time(r['finished'],True)} · {r['messages']} processed data batches · {r['raw_quotes']} quote rows · {r['elapsed_sec']:.2f}s total. Sample stop: {r['end_reason'] or 'withheld'} · observation ms: {r['observation_ms'] if r['observation_ms'] is not None else '—'}. Five-minute display expiry.")
+        st.markdown("**Connection and subscription timing · milliseconds**")
+        analytics_table(r["timing"])
+        st.markdown("**Observed quote deliveries · Alpaca crypto US only**")
+        analytics_table(r["quotes"])
+        st.markdown("**Observed source age at application receipt · milliseconds**")
+        analytics_table(r["ages"])
+        st.caption("Source age is client wall time minus provider source timestamp: includes upstream delay, transport, app buffering and clock offset. It is not wire RTT. Existing 60-second diagnostic review window and 2-second future tolerance are not production deadlines. Exact duplicate contents do not renew source evidence. No provider sequence or loss-free delivery is inferred.")
+        if st.checkbox("Show independent REST context and observed batch timing",key="stream102_details"):
+            analytics_table(r["rest"]);analytics_table(r["local"])
+        st.info("The WebSocket is finite, not a live maintained cache. No prices, sizes, raw frames or credentials are retained by this panel; independent source times are not execution permission. No equity stream or broker order latency was tested.")
+
 # Phase 11 Step 41 — deterministic, synthetic-only position lifecycle.
 LIFE41_STATE="_alpaca_lifecycle_rehearsal"
 LIFE41_VERSION="STEP41_SYNTHETIC_LIFECYCLE_V1"
@@ -27111,6 +27465,7 @@ def show_snapshot(snapshot, credentials=None):
         show_runtime99(credentials)
         show_runtime100(credentials)
         show_stream101(credentials)
+        show_stream102(credentials)
         show_strategy_scanner(credentials)
         show_strategy_backtest(credentials)
         show_adaptive_research(credentials)
@@ -27302,6 +27657,7 @@ def main():
         st.session_state.pop(RUNTIME99_STATE, None)
         st.session_state.pop(RUNTIME100_STATE, None)
         st.session_state.pop(STREAM101_STATE, None)
+        st.session_state.pop(STREAM102_STATE, None)
         st.session_state.pop(COMPAT67_STATE, None)
         st.session_state.pop(LIFE41_STATE, None)
         st.session_state.pop(REPLAY42_STATE, None)
