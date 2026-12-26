@@ -379,6 +379,7 @@ def clear_desk():
     st.session_state.pop(STREAM106_STATE, None)
     st.session_state.pop(STREAM107_STATE, None)
     st.session_state.pop(STREAM108_STATE, None)
+    st.session_state.pop(STREAM109_STATE, None)
     st.session_state.pop(COMPAT67_STATE, None)
     st.session_state.pop(LIFE41_STATE, None)
     st.session_state.pop(REPLAY42_STATE, None)
@@ -27117,6 +27118,184 @@ def show_stream108(credentials):
         st.info("The finite live socket closes before the historical replay starts. All three local children and outstanding work are discarded on completion. Only aggregate historical diagnostics remain for five minutes. No actual order, continuous worker, reservation or strategy authority.")
 
 
+# Phase 11 Step109 — fixed synthetic contention suite, actual local workers.
+STREAM109_STATE="_alpaca_stream109_worker_load"
+STREAM109_VERSION="STEP109_CONTROLLED_WORKER_LOAD_V1"
+STREAM109_TOTAL_SEC=60
+STREAM109_BASE_NS=1700000000000000000  # invented epoch, not a quote or market observation
+STREAM109_AGE_NS=30_000_000
+# The quiet tail is included in the finite observation window. Work that
+# remains at stop is abandoned as in Step108, never credited after stop.
+STREAM109_SCENARIOS=(
+    ("Alternating control",10,150,False,1800),
+    ("Simultaneous moderate",12,150,True,2200),
+    ("Simultaneous overload",40,40,True,2000),
+)
+
+
+def stream109_stamp(ns):
+    sec,nanos=divmod(ns,1_000_000_000)
+    return datetime.fromtimestamp(sec,timezone.utc).strftime("%Y-%m-%dT%H:%M:%S")+f".{nanos:09d}Z"
+
+
+def stream109_fixture(spec):
+    name,count,period_ms,both,span_ms=spec
+    if spec not in STREAM109_SCENARIOS or type(count) is not int or type(period_ms) is not int or type(both) is not bool:
+        raise Stream103Blocked("Unexpected fixed synthetic workload")
+    trace=[]
+    for i in range(count):
+        offset=i*period_ms*1_000_000
+        source=STREAM109_BASE_NS+offset-STREAM109_AGE_NS
+        assets=STREAM102_ASSETS if both else (STREAM102_ASSETS[i%len(STREAM102_ASSETS)],)
+        rows=[dict(asset=a,source_ns=source,source_text=stream109_stamp(source),kind="UPDATED",age_ns=STREAM109_AGE_NS)
+              for a in assets]
+        trace.append(dict(offset_ns=offset,rows=rows))
+    seeds={a:dict(source_us=(STREAM109_BASE_NS-1_000_000_000)//1000,mono=0,wall=STREAM109_BASE_NS-1_000_000_000)
+           for a in STREAM102_ASSETS}
+    return dict(trace=trace,span_ns=span_ms*1_000_000,digest=stream108_trace_digest(trace)),seeds
+
+
+def stream109_setup():
+    return [{"Scenario":name,"Arrival scope":"Both assets in each batch" if both else "Alternating asset",
+             "Batches":count,"Invented quote events":count*(2 if both else 1),"Target cadence ms":period,
+             "Observation ms (includes quiet tail)":span,"Deliberate wait per worker ms":100}
+            for name,count,period,both,span in STREAM109_SCENARIOS]
+
+
+def stream109_result(name,spec,fixture,replay):
+    _,count,period,both,span=spec
+    planned=count*(2 if both else 1)
+    comparison=stream108_compare(replay)
+    expected=[(q["asset"],q["source_text"]) for batch in fixture["trace"] for q in batch["rows"]]
+    full=bool(replay["full"] and replay["input_ok"] and replay["bounds_ok"]
+              and replay["injected"]==count and replay["injected_digest"]==fixture["digest"]
+              and all([(r["asset"],r["source"]) for r in replay["results"][p]]==expected for p in STREAM108_PATHS))
+    clean=bool(set(replay["closed"])=={"SHARED",*STREAM102_ASSETS} and all(v=="EXITED_CLEANLY" for v in replay["closed"].values()))
+    sufficient=all(q["Exact worker results"]>0 for q in comparison["summary"] if q["Asset"] in STREAM102_ASSETS)
+    verified=bool(full and clean and sufficient and replay["reason"] is None)
+    pooled="Both assets (pooled events)"
+    rows=[]
+    for p in STREAM108_PATHS:
+        a=next(r for r in comparison["summary"] if r["Asset"]==pooled and r["Path"]==p)
+        accepted=a["Accepted"];n=a["Exact worker results"];fresh=a["Current fresh (historical model)"]
+        rows.append({"Scenario":name,"Path":p,"Accepted":accepted,"Verified replies":n,"Current fresh (synthetic)":fresh,
+                     "Verified / accepted %":round(100*n/accepted,1) if accepted else None,
+                     "Fresh / accepted %":round(100*fresh/accepted,1) if accepted else None,
+                     "Coalesced pending":a["Coalesced pending"],"Superseded in worker":a["Superseded in worker"],
+                     "Other withheld / unfinished":a["Other withheld / unfinished"],
+                     "Verified replies / planned observation sec":round(n/(span/1000),2) if verified else None,
+                     "Peak outstanding":replay["peak"][p],"In-flight peak":1 if p==STREAM108_PATHS[0] and n else (replay["overlap"] if p==STREAM108_PATHS[1] else None)})
+    pairs=[{"Scenario":name,**q} for q in comparison["matched"]]
+    transitions=[{"Scenario":name,**q} for q in comparison["transitions"]]
+    per_asset=[{"Scenario":name,**q} for q in comparison["summary"]]
+    # Distinguish a verified benchmark from a benchmark that supports one
+    # architecture: correctness is not contingent on any speedup.
+    lifecycle=[{"Scenario":name,**q} for q in replay["timing"]]
+    return dict(scenario=name,verified=verified,full=full,clean=clean,reason=replay["reason"],
+                planned=planned,accepted=planned if full else None,
+                integrity={"Scenario":name,"Input": "EXACT" if full else "INCOMPLETE",
+                           "Planned batches":count,"Injected batches":replay["injected"],
+                           "Child exits confirmed":sum(v=="EXITED_CLEANLY" for v in replay["closed"].values()),
+                           "Asset-worker in-flight peak":replay["overlap"],"Peak bounds verified":replay["bounds_ok"],
+                           "Fixture digest":fixture["digest"],"Injected digest":replay["injected_digest"]},
+                timing={"Scenario":name,**replay["lag"]},lifecycle=lifecycle,
+                summary=rows,matched=pairs,transitions=transitions,per_asset=per_asset)
+
+
+def stream109_run(credentials):
+    import asyncio
+    start=datetime.now(timezone.utc);t0=time.perf_counter_ns();binding=account_binding(credentials)
+    reason=None;out=[];final_ok=False
+    def guard():
+        if not journal_access(credentials) or account_binding(credentials)!=binding:
+            raise Stream103Blocked("Desk access or account binding changed")
+        if not fill_audit_flags_off():raise Stream103Blocked("Both execution flags must remain explicitly OFF")
+        if (time.perf_counter_ns()-t0)/1e9>=STREAM109_TOTAL_SEC:
+            raise Stream103Blocked("Finite benchmark window expired")
+    async def suite():
+        for spec in STREAM109_SCENARIOS:
+            guard();fixture,seeds=stream109_fixture(spec)
+            try:
+                replay=await stream108_replay(guard,fixture,seeds)
+                r=stream109_result(spec[0],spec,fixture,replay)
+                out.append(r)
+                # A process/integrity failure stops the suite immediately.
+                # Incomplete but clean finite samples can be reported, not retried.
+                if replay["reason"]:raise Stream103Blocked(replay["reason"])
+                if replay["full"] and not r["full"]:
+                    raise Stream103Blocked("Exact synthetic fixture identity verification disagrees")
+                if not r["clean"] or not replay["input_ok"] or not replay["bounds_ok"]:
+                    raise Stream103Blocked("Synthetic replay integrity or cleanup not verified")
+                guard()
+            finally:seeds.clear();fixture.clear()
+    try:
+        guard();asyncio.run(suite());guard();final_ok=True
+    except (Stream103Blocked,Stream102Blocked) as exc:reason=str(exc)
+    except Exception:reason="Finite local worker benchmark unavailable; no retry"
+    finish=datetime.now(timezone.utc)
+    if not journal_access(credentials) or account_binding(credentials)!=binding:
+        raise Stream103Blocked("Desk access or scope changed")
+    if not fill_audit_flags_off() or not risk_snapshot_fresh(start,finish,finish):
+        final_ok=False;reason="Execution flags changed or observation expired"
+    verified=sum(r["verified"] for r in out)
+    status="WITHHELD" if not final_ok else ("COMPLETE" if len(out)==len(STREAM109_SCENARIOS) and verified==len(out) else "PARTIAL")
+    return dict(version=STREAM109_VERSION,binding=binding,started=start,finished=finish,status=status,reason=reason,
+                verified=verified,planned=len(STREAM109_SCENARIOS),completed=len(out),scenarios=stream109_setup(),
+                planned_events=sum(x["Invented quote events"] for x in stream109_setup()),
+                accepted=sum(r["accepted"] or 0 for r in out),results=out,
+                elapsed_sec=round((time.perf_counter_ns()-t0)/1e9,3),authority="DISABLED")
+
+
+def show_stream109(credentials):
+    with st.expander("Step 109 · Controlled simultaneous quote load — shared vs dedicated workers (SYNTHETIC INPUT · NO ORDERS)",expanded=True):
+        st.caption("Three fixed synthetic arrival schedules, real local isolated child processes. Each scenario injects identical invented quote identities into both worker architectures at the same actual instants. All workers deliberately wait 100 ms. No live quote/account request, market price, strategy, database write, order or scheduler. Allow roughly 7–10 seconds.")
+        if not journal_access(credentials):st.session_state.pop(STREAM109_STATE,None);return
+        binding=account_binding(credentials);saved=st.session_state.get(STREAM109_STATE)
+        if (not isinstance(saved,dict) or saved.get("version")!=STREAM109_VERSION or saved.get("binding")!=binding
+                or not risk_snapshot_fresh(saved.get("started"),saved.get("finished"),datetime.now(timezone.utc))):
+            st.session_state.pop(STREAM109_STATE,None);saved=None
+        if st.button("Run / refresh controlled worker load comparison",key="stream109_run",use_container_width=True):
+            st.session_state.pop(STREAM109_STATE,None);saved=None
+            try:
+                with st.spinner("Running three bounded synthetic workloads through actual shared and dedicated local workers; no orders…"):
+                    result=stream109_run(credentials)
+                if journal_access(credentials) and account_binding(credentials)==binding:
+                    saved=result;st.session_state[STREAM109_STATE]=saved
+            except Stream103Blocked as exc:st.error("Benchmark withheld. "+str(exc)[:200]);return
+            except Exception:st.error("Benchmark unavailable; no actual action attempted.");return
+        if not saved:st.info("Run in only one environment at a time. No worker starts automatically.");return
+        r=saved;flags=fill_audit_flags_off();status=r["status"] if flags else "WITHHELD";a,b,c,d=st.columns(4)
+        card(a,"Controlled load benchmark",status,GREEN if status=="COMPLETE" else AMBER,f"{r['verified']}/{r['planned']} scenarios fully verified")
+        card(b,"Identical synthetic inputs",f"{r['accepted']} / {r['planned_events']}",GREEN if r["accepted"]==r["planned_events"] else AMBER,"Full same-input scenarios only")
+        peak=max([x["integrity"]["Asset-worker in-flight peak"] for x in r["results"]]+[0])
+        card(c,"Dedicated peak in-flight",f"{peak} / 2",BLUE,"Actual local worker requests")
+        card(d,"Actual strategy execution","DISABLED",RED,"No dispatch, retry or order")
+        if status=="COMPLETE":st.success("All fixed workload manifests, exact input pairs, per-path dispositions, bounded work and child cleanup verified. No actual action.")
+        elif not flags:st.warning("Execution flags no longer explicitly OFF; displayed samples are historical diagnostics.")
+        elif r["reason"]:st.warning("Benchmark withheld: "+r["reason"]+". No automatic retry or fallback.")
+        else:st.warning("Finite benchmark incomplete. Unobserved arrivals/replies were not reconstructed.")
+        st.caption(f"Run {history27_display_time(r['started'],True)} – {history27_display_time(r['finished'],True)} · {r['elapsed_sec']:.2f}s total · {r['completed']}/{r['planned']} scenario reports · three children maximum concurrently.")
+        st.markdown("**Fixed controlled workload · invented quote arrivals**")
+        analytics_table(r["scenarios"])
+        st.markdown("**Throughput, freshness and congestion · identical input per scenario**")
+        analytics_table([q for s in r["results"] for q in s["summary"]])
+        st.caption("Verified replies and synthetic current/fresh reviews are separate. Current/fresh requires exact current synthetic identity and the Step103 hypothetical source/arrival age window. The rate includes the whole planned observation period (including quiet tail), not a steady-state or production throughput guarantee.")
+        st.markdown("**Exact same-identity paired local latency · milliseconds**")
+        analytics_table([q for s in r["results"] for q in s["matched"] if q["Asset"]=="Both assets (pooled events)"
+                         and q["Stage"]!="Parent worker round trip"])
+        st.caption("Only identical source identities with verified replies in both paths enter matched latency. Paired shared-minus-asset is per-identity difference. Other completed identities count toward throughput, not matched latency. The three children share the host and actual wakeups; this is controlled synthetic input, not an independent CPU benchmark, measured strategy compute or order latency.")
+        st.markdown("**Actual scheduling lag and input integrity**")
+        analytics_table([s["timing"] for s in r["results"]])
+        analytics_table([{k:v for k,v in s["integrity"].items() if k not in ("Fixture digest","Injected digest")} for s in r["results"]])
+        if st.checkbox("Show per-asset results, exact response transitions, child lifecycle and manifest digests",key="stream109_details"):
+            analytics_table([q for s in r["results"] for q in s["per_asset"]])
+            analytics_table([q for s in r["results"] for q in s["transitions"]])
+            analytics_table([q for s in r["results"] for q in s["matched"]])
+            analytics_table([q for s in r["results"] for q in s["lifecycle"]])
+            analytics_table([s["integrity"] for s in r["results"]])
+        st.info("Synthetic fixed inputs are not market observations. All child processes and outstanding work are discarded at each scenario boundary; only aggregate five-minute diagnostics remain. Coalescing is for quote snapshots, never order, fill, fee or control events. No execution authority established.")
+
+
 # Phase 11 Step 41 — deterministic, synthetic-only position lifecycle.
 LIFE41_STATE="_alpaca_lifecycle_rehearsal"
 LIFE41_VERSION="STEP41_SYNTHETIC_LIFECYCLE_V1"
@@ -29795,6 +29974,7 @@ def show_snapshot(snapshot, credentials=None):
         show_stream106(credentials)
         show_stream107(credentials)
         show_stream108(credentials)
+        show_stream109(credentials)
         show_strategy_scanner(credentials)
         show_strategy_backtest(credentials)
         show_adaptive_research(credentials)
@@ -29993,6 +30173,7 @@ def main():
         st.session_state.pop(STREAM106_STATE, None)
         st.session_state.pop(STREAM107_STATE, None)
         st.session_state.pop(STREAM108_STATE, None)
+        st.session_state.pop(STREAM109_STATE, None)
         st.session_state.pop(COMPAT67_STATE, None)
         st.session_state.pop(LIFE41_STATE, None)
         st.session_state.pop(REPLAY42_STATE, None)
