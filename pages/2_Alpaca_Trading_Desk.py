@@ -383,6 +383,7 @@ def clear_desk():
     st.session_state.pop(STREAM110_STATE, None)
     st.session_state.pop(STREAM111_STATE, None)
     st.session_state.pop(STREAM112_STATE, None)
+    st.session_state.pop(STREAM113_STATE, None)
     st.session_state.pop(COMPAT67_STATE, None)
     st.session_state.pop(LIFE41_STATE, None)
     st.session_state.pop(REPLAY42_STATE, None)
@@ -28452,6 +28453,443 @@ def show_stream112(credentials):
         st.info("Exact synthetic rolling arithmetic only. No production cache, feature stream, strategy evaluation, market signal or execution authority is established. All artificial values, references and rolling state are discarded; aggregate diagnostics expire after five minutes.")
 
 
+# Phase 11 Step113 — explicit observation and isolated incremental state recovery.
+STREAM113_STATE="_alpaca_stream113_state_integrity"
+STREAM113_VERSION="STEP113_INCREMENTAL_STATE_INTEGRITY_V1"
+STREAM113_WINDOW=64
+STREAM113_TOTAL_SEC=60
+STREAM113_FAULTS=("NORMAL","EXIT_AFTER_ADVANCE","CORRUPT_AFTER_ADVANCE")
+STREAM113_CASES=("Exact duplicate","Conflicting duplicate","Out of order","Missing observation",
+                 "Interrupted child","Invalidated pending reply","Incorrect arithmetic","Asset isolation")
+
+
+def stream113_value(asset,i):
+    if asset not in STREAM102_ASSETS or type(i) is not int or not -63<=i<40:
+        raise Stream103Blocked("Outside fixed invented sample context")
+    salt=17 if asset=="BTC/USD" else 73
+    return 1000+(i*i+31*i+salt*13)%257+3*((i+salt)%19)
+
+
+def stream113_seed(asset,n):
+    if type(n) is not int or not 0<=n<40:raise Stream103Blocked("Outside fixed seed ordinal")
+    return dict(asset=asset,anchor=n,first=n-STREAM113_WINDOW+1,
+                values=[stream113_value(asset,i) for i in range(n-STREAM113_WINDOW+1,n+1)])
+
+
+def stream113_state_digest(asset,generation,n,values):
+    return hashlib.sha256(stream106_canonical(dict(asset=asset,generation=generation,ordinal=n,values=values))).hexdigest()
+
+
+# Keep the Step112 exact incremental arithmetic; remove its synthetic sample
+# generation and gap method. This child consumes only the explicit seed and
+# exactly one supplied next value. It cannot fabricate a missing observation.
+def stream113_worker_source():
+    rolling=STREAM112_INCREMENTAL_SOURCE
+    edits=(
+        ("def __init__(self,n):","def __init__(self,n,values):"),
+        ("for i in range(n-window+1,n+1):self.append(i)","for i,v in zip(range(n-window+1,n+1),values):self.append(i,v)"),
+        ("def append(self,i):","def append(self,i,v):"),
+        ("        v=1000+(i*i+31*i+salt*13)%257+3*((i+salt)%19)\n",""),
+        ('''    def advance(self,n):
+        if not 0<n-self.n<40:raise ValueError("invalid advance")
+        for i in range(self.n+1,n+1):self.append(i)
+''',""),
+    )
+    for a,b in edits:
+        if rolling.count(a)!=1:raise Stream103Blocked("Explicit rolling source boundary differs")
+        rolling=rolling.replace(a,b)
+    return r'''
+import sys,json,time,hashlib,re
+VERSION="STEP113_INCREMENTAL_STATE_INTEGRITY_V1"
+window=64
+def canonical(x):
+    return json.dumps(x,sort_keys=True,separators=(",",":"),ensure_ascii=True,allow_nan=False).encode("ascii")
+def emit(x):
+    raw=canonical(x)
+    if len(raw)>2048:raise ValueError("reply bound")
+    sys.stdout.buffer.write(raw+b"\n");sys.stdout.buffer.flush()
+def pairs(items):
+    out={}
+    for k,v in items:
+        if k in out:raise ValueError("duplicate field")
+        out[k]=v
+    return out
+_,session,asset,gen,fault=sys.argv
+generation=int(gen)
+if not re.fullmatch(r"[0-9a-f]{32}",session) or asset not in ("BTC/USD","ETH/USD") or not 1<=generation<=4 or fault not in ("NORMAL","EXIT_AFTER_ADVANCE","CORRUPT_AFTER_ADVANCE"):
+    raise ValueError("invalid fixed configuration")
+'''+rolling+r'''
+emit({"kind":"READY","version":VERSION,"session":session,"asset":asset,"generation":generation,"fault":fault,"window":window})
+state=None;prior=0
+for _ in range(41):
+    line=sys.stdin.buffer.readline(2049)
+    if not line:break
+    if len(line)>2048 or not line.endswith(b"\n"):raise ValueError("invalid request bound")
+    x=json.loads(line,object_pairs_hook=pairs)
+    if (not isinstance(x,dict) or set(x)!={"kind","session","seq","asset","generation","ordinal","values"}
+        or x["session"]!=session or type(x["seq"]) is not int or x["seq"]!=prior+1 or x["seq"]>40
+        or x["asset"]!=asset or type(x["generation"]) is not int or x["generation"]!=generation
+        or type(x["ordinal"]) is not int or not 0<=x["ordinal"]<40 or type(x["values"]) is not list
+        or any(type(v) is not int or not 1000<=v<=1310 for v in x["values"])):
+        raise ValueError("invalid request")
+    n=x["ordinal"];values=x["values"];t=time.perf_counter_ns()
+    if x["kind"]=="SEED" and state is None and prior==0 and len(values)==window:
+        state=Rolling(n,values)
+    elif x["kind"]=="ADVANCE" and state is not None and n==state.n+1 and len(values)==1:
+        state.append(n,values[0])
+        if fault=="EXIT_AFTER_ADVANCE":raise SystemExit(71)
+    else:raise ValueError("seed or exact next observation required")
+    prior=x["seq"];features=state.result()
+    if fault=="CORRUPT_AFTER_ADVANCE" and x["kind"]=="ADVANCE":features["total"]+=1
+    digest=hashlib.sha256(canonical(x)).hexdigest()
+    state_digest=hashlib.sha256(canonical(dict(asset=asset,generation=generation,ordinal=n,values=list(state.values)))).hexdigest()
+    elapsed=time.perf_counter_ns()-t
+    emit({"kind":"EXPLICIT_FEATURE_REVIEW_ONLY","job":x,"digest":digest,"state_digest":state_digest,
+          "features":features,"service_ns":elapsed})
+'''
+
+
+class Stream113Child(Stream107Child):
+    def __init__(self,asset,generation,fault="NORMAL"):
+        super().__init__(asset)
+        if type(generation) is not int or not 1<=generation<=4 or fault not in STREAM113_FAULTS:
+            raise Stream103Blocked("Unexpected fixed state recovery configuration")
+        self.generation=generation;self.fault=fault
+
+    async def start(self):
+        import asyncio,sys
+        self.process=await asyncio.create_subprocess_exec(sys.executable,"-I","-S","-u","-c",stream113_worker_source(),
+            self.session,self.asset,str(self.generation),self.fault,stdin=asyncio.subprocess.PIPE,stdout=asyncio.subprocess.PIPE,
+            stderr=asyncio.subprocess.DEVNULL,env={},limit=2049)
+        try:
+            raw=await asyncio.wait_for(self.process.stdout.readline(),STREAM106_READY_SEC)
+            want=dict(kind="READY",version=STREAM113_VERSION,session=self.session,asset=self.asset,
+                      generation=self.generation,fault=self.fault,window=STREAM113_WINDOW)
+            if stream106_canonical(stream106_parse(raw))!=stream106_canonical(want):
+                raise Stream103Blocked("Exact state recovery worker readiness not verified")
+            self.ready=True
+        except TimeoutError:raise Stream103Blocked("State recovery worker ready timed out") from None
+        except Stream103Blocked:raise
+        except Exception:raise Stream103Blocked("State recovery worker startup unavailable") from None
+
+
+def stream113_reply_matches(asset,generation,ticket,received):
+    try:
+        reply,elapsed=received;job=ticket["job"];n=job["ordinal"];values=ticket["values"]
+        want=stream111_reference(asset,STREAM111_FIRST_NS+n*STREAM111_PERIOD_NS,STREAM113_WINDOW)
+        return bool(set(reply)=={"kind","job","digest","state_digest","features","service_ns"}
+                    and reply["kind"]=="EXPLICIT_FEATURE_REVIEW_ONLY"
+                    and stream106_canonical(reply["job"])==stream106_canonical(job)
+                    and reply["digest"]==hashlib.sha256(stream106_canonical(job)).hexdigest()
+                    and reply["state_digest"]==stream113_state_digest(asset,generation,n,values)
+                    and stream106_canonical(reply["features"])==stream106_canonical(want)
+                    and type(reply["service_ns"]) is int and 0<reply["service_ns"]<=int(STREAM106_REPLY_SEC*1e9)
+                    and reply["service_ns"]/1e6<=elapsed)
+    except Exception:return False
+
+
+class Stream113Lane:
+    """Finite parent-side evidence gate; no live or trading state.
+    Pending computation is not a current review; uncertain advancement always
+    destroys this generation. Rebuilding requires an explicit complete seed.
+    """
+    def __init__(self,asset,guard):
+        if asset not in STREAM102_ASSETS:raise Stream103Blocked("Unexpected state lane asset")
+        self.asset=asset;self.guard=guard;self.generation=0;self.seq=0;self.worker=None
+        self.status="NEW";self.current=None;self.values=[];self.pending=None;self.floor=-1
+        self.requests=0;self.verified=0;self.lifecycle=[];self.cleanup_ok=True;self.reason=None
+
+    async def retire(self,why):
+        worker=self.worker
+        if worker is None:return
+        try:closed=await worker.close()
+        except Exception:closed="CLEANUP_UNVERIFIED"
+        code=worker.process.returncode if worker.process is not None else None
+        self.lifecycle.append({"Asset":self.asset,"Generation":worker.generation,"Fault rehearsal":worker.fault,
+                               "Retirement reason":why,"Child exit":closed,"Exit code":code})
+        if closed not in ("EXITED_CLEANLY","EXITED_NONZERO","TERMINATED_REAPED","KILLED_REAPED") or code is None:
+            self.cleanup_ok=False
+        self.worker=None
+
+    async def invalidate(self,why):
+        self.current=None;self.values.clear();self.pending=None;self.status="INVALIDATED";self.reason=why
+        await self.retire(why)
+        return why
+
+    def ticket(self,kind,n,values,next_values):
+        if self.worker is None or self.pending is not None:raise Stream103Blocked("State request boundary unavailable")
+        self.seq+=1
+        job=dict(kind=kind,session=self.worker.session,asset=self.asset,generation=self.generation,
+                 seq=self.seq,ordinal=n,values=list(values))
+        self.pending=dict(job=job,values=list(next_values),started=time.perf_counter_ns())
+        self.current=None;self.status="PENDING";self.requests+=1
+        return self.pending
+
+    async def send(self,ticket):
+        try:
+            self.guard()
+            if ticket is not self.pending or self.worker is None:raise Stream103Blocked("Pending generation changed")
+            reply=await self.worker.exchange(ticket["job"])
+            self.guard()
+            elapsed=(time.perf_counter_ns()-ticket["started"])/1e6
+            return reply,elapsed
+        except (Stream103Blocked,Stream102Blocked):
+            # A guard failure still destroys the generation; the run-level
+            # guard will withhold the entire report if authorization changed.
+            await self.invalidate("WORKER_REPLY_UNCERTAIN")
+            return None
+        except Exception:
+            await self.invalidate("WORKER_REPLY_UNCERTAIN")
+            return None
+
+    async def finish(self,ticket,received):
+        self.guard()
+        if (ticket is not self.pending or self.status!="PENDING" or self.worker is None
+                or ticket["job"]["generation"]!=self.generation or ticket["job"]["session"]!=self.worker.session):
+            return "STALE_REPLY_WITHHELD"
+        if received is None:return await self.invalidate("WORKER_REPLY_UNCERTAIN")
+        job=ticket["job"];n=job["ordinal"];values=ticket["values"]
+        if not stream113_reply_matches(self.asset,self.generation,ticket,received):
+            return await self.invalidate("FEATURE_OR_STATE_MISMATCH")
+        self.guard()
+        self.values=list(values);self.current=n;self.floor=max(self.floor,n);self.pending=None
+        self.status="CURRENT";self.reason=None;self.verified+=1
+        return "SEED_VERIFIED" if job["kind"]=="SEED" else "ADVANCE_VERIFIED"
+
+    async def seed(self,manifest,fault="NORMAL"):
+        self.guard()
+        if self.status not in ("NEW","INVALIDATED") or self.worker is not None or not self.cleanup_ok or self.generation>=4:
+            return "SEED_WITHHELD"
+        try:
+            n=manifest["anchor"]
+            if n<self.floor or stream106_canonical(manifest)!=stream106_canonical(stream113_seed(self.asset,n)):
+                return "SEED_WITHHELD"
+        except Exception:return "SEED_WITHHELD"
+        self.generation+=1;self.seq=0
+        self.worker=Stream113Child(self.asset,self.generation,fault)
+        try:await self.worker.start();self.guard()
+        except Exception:return await self.invalidate("WORKER_START_UNCERTAIN")
+        self.floor=max(self.floor,n)
+        ticket=self.ticket("SEED",n,manifest["values"],manifest["values"])
+        received=await self.send(ticket)
+        if received is None:return "WORKER_REPLY_UNCERTAIN"
+        return await self.finish(ticket,received)
+
+    async def observe(self,asset,n,value,hold=False):
+        self.guard()
+        if (asset!=self.asset or type(n) is not int or not 0<=n<40 or type(value) is not int or not 1000<=value<=1310):
+            return await self.invalidate("OBSERVATION_SCOPE_INVALID")
+        self.floor=max(self.floor,n)
+        if self.status=="PENDING":return await self.invalidate("PENDING_GENERATION_INVALIDATED")
+        if self.status!="CURRENT":return "STATE_WITHHELD"
+        last=self.current
+        if n==last:
+            if value==self.values[-1]:return "EXACT_DUPLICATE_IGNORED"
+            return await self.invalidate("CONFLICT_INVALIDATED")
+        if n<last:return await self.invalidate("OUT_OF_ORDER_INVALIDATED")
+        if n!=last+1:return await self.invalidate("GAP_INVALIDATED")
+        if value!=stream113_value(asset,n):return await self.invalidate("OBSERVATION_CONTENT_INVALID")
+        ticket=self.ticket("ADVANCE",n,[value],self.values[1:]+[value])
+        received=await self.send(ticket)
+        if received is None:return "WORKER_REPLY_UNCERTAIN"
+        # Only the fixed delayed-disposition scenario uses this boundary.
+        if hold:return ticket,received
+        return await self.finish(ticket,received)
+
+    async def close(self):
+        self.current=None;self.pending=None;self.values.clear();self.status="CLOSED"
+        await self.retire("Scenario boundary")
+        return self.cleanup_ok
+
+
+# Every prescribed case checks exact disposition, state, generation, current
+# identity, worker request and independently verified result counts.
+STREAM113_PLAN=(
+    ("Exact duplicate",4,1),("Conflicting duplicate",7,2),("Out of order",6,2),
+    ("Missing observation",6,2),("Interrupted child",5,2),("Invalidated pending reply",6,2),
+    ("Incorrect arithmetic",4,2),("Asset isolation",8,3),
+)
+
+
+async def stream113_case(guard,name):
+    import asyncio
+    if name not in STREAM113_CASES:raise Stream103Blocked("Unexpected state integrity case")
+    btc=Stream113Lane("BTC/USD",guard);eth=Stream113Lane("ETH/USD",guard) if name=="Asset isolation" else None
+    lanes=[btc]+([eth] if eth is not None else []);rows=[];reason=None
+    def val(lane,n):return stream113_value(lane.asset,n)
+    async def seed(lane,n,fault="NORMAL"):return await lane.seed(stream113_seed(lane.asset,n),fault)
+    async def obs(lane,n,*,value=None,hold=False):
+        return await lane.observe(lane.asset,n,val(lane,n) if value is None else value,hold)
+    def check(label,lane,outcome,want,state,gen,current,requests,verified):
+        guard()
+        got=(outcome,lane.status,lane.generation,lane.current,lane.requests,lane.verified)
+        expected=(want,state,gen,current,requests,verified)
+        # No stale current value on invalidated or pending state; compare
+        # the entire parent window to its exact independent synthetic seed.
+        invariant=(lane.current is None if state!="CURRENT" else
+                   lane.values==stream113_seed(lane.asset,current)["values"] and lane.pending is None)
+        if state=="INVALIDATED":
+            invariant=bool(invariant and lane.worker is None and lane.pending is None and not lane.values and lane.cleanup_ok)
+        if state=="PENDING":
+            invariant=bool(invariant and lane.pending is not None and lane.worker is not None)
+        ok=got==expected and invariant
+        rows.append({"Case":name,"Check":label,"Asset":lane.asset,"Expected":want,"Observed":str(outcome),
+                     "State":lane.status,"Generation":lane.generation,"Current ordinal":lane.current,
+                     "Requests":lane.requests,"Exact replies":lane.verified,"Result":"PASS" if ok else "FAIL"})
+        if not ok:raise Stream103Blocked("Fixed state transition differed: "+label)
+    try:
+        if name=="Exact duplicate":
+            check("Initial explicit seed",btc,await seed(btc,0),"SEED_VERIFIED","CURRENT",1,0,1,1)
+            check("Next observation",btc,await obs(btc,1),"ADVANCE_VERIFIED","CURRENT",1,1,2,2)
+            check("Same exact observation: no second request",btc,await obs(btc,1),"EXACT_DUPLICATE_IGNORED","CURRENT",1,1,2,2)
+            check("Following observation",btc,await obs(btc,2),"ADVANCE_VERIFIED","CURRENT",1,2,3,3)
+        elif name=="Conflicting duplicate":
+            check("Initial explicit seed",btc,await seed(btc,0),"SEED_VERIFIED","CURRENT",1,0,1,1)
+            check("Next observation",btc,await obs(btc,1),"ADVANCE_VERIFIED","CURRENT",1,1,2,2)
+            wrong=val(btc,1)+1 if val(btc,1)<1310 else val(btc,1)-1
+            check("Same identity, different content",btc,await obs(btc,1,value=wrong),"CONFLICT_INVALIDATED","INVALIDATED",1,None,2,2)
+            check("Advance while invalidated",btc,await obs(btc,2),"STATE_WITHHELD","INVALIDATED",1,None,2,2)
+            check("Older explicit seed cannot restore current",btc,await seed(btc,0),"SEED_WITHHELD","INVALIDATED",1,None,2,2)
+            check("Explicit complete seed, new generation",btc,await seed(btc,2),"SEED_VERIFIED","CURRENT",2,2,3,3)
+            check("Exact next observation after rebuild",btc,await obs(btc,3),"ADVANCE_VERIFIED","CURRENT",2,3,4,4)
+        elif name=="Out of order":
+            check("Initial seed at nonzero ordinal",btc,await seed(btc,4),"SEED_VERIFIED","CURRENT",1,4,1,1)
+            check("Next observation",btc,await obs(btc,5),"ADVANCE_VERIFIED","CURRENT",1,5,2,2)
+            check("Regressing identity invalidates",btc,await obs(btc,4),"OUT_OF_ORDER_INVALIDATED","INVALIDATED",1,None,2,2)
+            check("Seed below observed high-water withheld",btc,await seed(btc,4),"SEED_WITHHELD","INVALIDATED",1,None,2,2)
+            check("Explicit seed at high-water",btc,await seed(btc,5),"SEED_VERIFIED","CURRENT",2,5,3,3)
+            check("Exact next after rebuild",btc,await obs(btc,6),"ADVANCE_VERIFIED","CURRENT",2,6,4,4)
+        elif name=="Missing observation":
+            check("Initial explicit seed",btc,await seed(btc,0),"SEED_VERIFIED","CURRENT",1,0,1,1)
+            check("Gap: missing values never generated",btc,await obs(btc,3),"GAP_INVALIDATED","INVALIDATED",1,None,1,1)
+            partial=stream113_seed(btc.asset,3);partial["values"].pop()
+            check("Incomplete seed withheld",btc,await btc.seed(partial),"SEED_WITHHELD","INVALIDATED",1,None,1,1)
+            check("Further observation still withheld",btc,await obs(btc,4),"STATE_WITHHELD","INVALIDATED",1,None,1,1)
+            check("Complete explicit seed at current high-water",btc,await seed(btc,4),"SEED_VERIFIED","CURRENT",2,4,2,2)
+            check("Exact next after rebuild",btc,await obs(btc,5),"ADVANCE_VERIFIED","CURRENT",2,5,3,3)
+        elif name=="Interrupted child":
+            check("Seed in fixed crash rehearsal child",btc,await seed(btc,0,"EXIT_AFTER_ADVANCE"),"SEED_VERIFIED","CURRENT",1,0,1,1)
+            check("Real child exits after mutation before reply",btc,await obs(btc,1),"WORKER_REPLY_UNCERTAIN","INVALIDATED",1,None,2,1)
+            check("No automatic retry while invalidated",btc,await obs(btc,2),"STATE_WITHHELD","INVALIDATED",1,None,2,1)
+            check("Explicit new normal generation",btc,await seed(btc,2),"SEED_VERIFIED","CURRENT",2,2,3,2)
+            check("Exact next after rebuild",btc,await obs(btc,3),"ADVANCE_VERIFIED","CURRENT",2,3,4,3)
+        elif name=="Invalidated pending reply":
+            check("Initial explicit seed",btc,await seed(btc,0),"SEED_VERIFIED","CURRENT",1,0,1,1)
+            held=await obs(btc,1,hold=True)
+            if not isinstance(held,tuple) or not stream113_reply_matches(btc.asset,btc.generation,*held):
+                raise Stream103Blocked("Fixed delayed reply exact evidence not verified")
+            check("Exact reply held before parent promotion",btc,"REPLY_HELD_UNPROMOTED","REPLY_HELD_UNPROMOTED","PENDING",1,None,2,1)
+            check("Control invalidation of pending generation",btc,await btc.invalidate("CONTROL_INVALIDATED"),"CONTROL_INVALIDATED","INVALIDATED",1,None,2,1)
+            check("Explicit seed in new generation",btc,await seed(btc,1),"SEED_VERIFIED","CURRENT",2,1,3,2)
+            check("Old exact reply cannot promote or overwrite",btc,await btc.finish(*held),"STALE_REPLY_WITHHELD","CURRENT",2,1,3,2)
+            check("Exact next in current generation",btc,await obs(btc,2),"ADVANCE_VERIFIED","CURRENT",2,2,4,3)
+        elif name=="Incorrect arithmetic":
+            check("Seed in fixed corrupt-reply rehearsal child",btc,await seed(btc,0,"CORRUPT_AFTER_ADVANCE"),"SEED_VERIFIED","CURRENT",1,0,1,1)
+            check("Valid identity but incorrect feature",btc,await obs(btc,1),"FEATURE_OR_STATE_MISMATCH","INVALIDATED",1,None,2,1)
+            check("Explicit new normal generation",btc,await seed(btc,1),"SEED_VERIFIED","CURRENT",2,1,3,2)
+            check("Exact next after rebuild",btc,await obs(btc,2),"ADVANCE_VERIFIED","CURRENT",2,2,4,3)
+        elif name=="Asset isolation":
+            check("BTC seed",btc,await seed(btc,0),"SEED_VERIFIED","CURRENT",1,0,1,1)
+            check("ETH seed",eth,await seed(eth,0),"SEED_VERIFIED","CURRENT",1,0,1,1)
+            check("BTC gap invalidates BTC",btc,await obs(btc,2),"GAP_INVALIDATED","INVALIDATED",1,None,1,1)
+            check("ETH can still advance",eth,await obs(eth,1),"ADVANCE_VERIFIED","CURRENT",1,1,2,2)
+            check("ETH exact duplicate ignored",eth,await obs(eth,1),"EXACT_DUPLICATE_IGNORED","CURRENT",1,1,2,2)
+            check("BTC explicit rebuild",btc,await seed(btc,2),"SEED_VERIFIED","CURRENT",2,2,2,2)
+            check("BTC exact next after rebuild",btc,await obs(btc,3),"ADVANCE_VERIFIED","CURRENT",2,3,3,3)
+            check("ETH generation and result unchanged",eth,"OTHER_LANE_UNCHANGED","OTHER_LANE_UNCHANGED","CURRENT",1,1,2,2)
+        guard()
+    except (Stream103Blocked,Stream102Blocked) as exc:reason=str(exc)
+    except Exception:reason="Fixed state integrity case unavailable"
+    finally:
+        await asyncio.gather(*(lane.close() for lane in lanes),return_exceptions=True)
+    life=[{"Case":name,**q} for lane in lanes for q in lane.lifecycle]
+    _,planned,children=next(q for q in STREAM113_PLAN if q[0]==name)
+    exit_ok=bool(len(life)==children and all(
+        (q["Child exit"]=="EXITED_NONZERO" and q["Exit code"]==71) if q["Fault rehearsal"]=="EXIT_AFTER_ADVANCE"
+        else (q["Child exit"]=="EXITED_CLEANLY" and q["Exit code"]==0) for q in life)
+        and all(lane.cleanup_ok and lane.worker is None for lane in lanes))
+    passed=sum(q["Result"]=="PASS" for q in rows)
+    complete=bool(reason is None and passed==len(rows)==planned and exit_ok)
+    if not complete and reason is None:reason="Fixed expected transition or child exit evidence differs"
+    return dict(case=name,passed=passed,planned=planned,complete=complete,reason=reason,rows=rows,
+                lifecycle=life,children=children,exit_ok=exit_ok)
+
+
+def stream113_run(credentials):
+    import asyncio
+    started=datetime.now(timezone.utc);t0=time.perf_counter_ns();binding=account_binding(credentials)
+    results=[];reason=None;final_ok=False
+    def guard():
+        if not journal_access(credentials) or account_binding(credentials)!=binding:
+            raise Stream103Blocked("Desk access or account binding changed")
+        if not fill_audit_flags_off():raise Stream103Blocked("Both execution flags must remain explicitly OFF")
+        if (time.perf_counter_ns()-t0)/1e9>=STREAM113_TOTAL_SEC:raise Stream103Blocked("Finite state integrity test window expired")
+    async def suite():
+        for name in STREAM113_CASES:
+            guard();r=await stream113_case(guard,name);results.append(r)
+            if not r["complete"]:raise Stream103Blocked(r["reason"] or "Case withheld")
+            guard()
+    try:
+        guard();asyncio.run(suite());guard();final_ok=True
+    except (Stream103Blocked,Stream102Blocked) as exc:reason=str(exc)
+    except Exception:reason="Finite state integrity rehearsal unavailable; no retry"
+    finished=datetime.now(timezone.utc)
+    if not journal_access(credentials) or account_binding(credentials)!=binding:
+        raise Stream103Blocked("Desk access or scope changed")
+    if not fill_audit_flags_off() or not risk_snapshot_fresh(started,finished,finished):
+        final_ok=False;reason="Execution flags changed or observation expired"
+    complete=sum(r["complete"] for r in results)
+    status="COMPLETE" if final_ok and complete==len(STREAM113_CASES) else "WITHHELD"
+    return dict(version=STREAM113_VERSION,binding=binding,started=started,finished=finished,status=status,reason=reason,
+                complete=complete,planned=len(STREAM113_CASES),checks=sum(r["passed"] for r in results),
+                planned_checks=sum(p for _,p,_ in STREAM113_PLAN),expected_children=sum(c for _,_,c in STREAM113_PLAN),
+                confirmed_children=sum(len(r["lifecycle"]) for r in results if r["exit_ok"]),
+                results=results,elapsed_sec=round((time.perf_counter_ns()-t0)/1e9,3),authority="DISABLED")
+
+
+def show_stream113(credentials):
+    with st.expander("Step 113 · Incremental state integrity and explicit recovery (SYNTHETIC INPUT · NO ORDERS)",expanded=True):
+        st.caption("Eight fixed independent cases using real isolated workers and explicit 64-value invented windows. An exact duplicate makes no second request; conflicts, regressions, missing observations, uncertain replies and incorrect arithmetic invalidate state. Rebuilding requires a complete explicit seed and a new child generation; no automatic recovery, live market data, strategy, database write or order.")
+        if not journal_access(credentials):st.session_state.pop(STREAM113_STATE,None);return
+        binding=account_binding(credentials);saved=st.session_state.get(STREAM113_STATE)
+        if (not isinstance(saved,dict) or saved.get("version")!=STREAM113_VERSION or saved.get("binding")!=binding
+                or not risk_snapshot_fresh(saved.get("started"),saved.get("finished"),datetime.now(timezone.utc))):
+            st.session_state.pop(STREAM113_STATE,None);saved=None
+        if st.button("Run / refresh incremental integrity and recovery cases",key="stream113_run",use_container_width=True):
+            st.session_state.pop(STREAM113_STATE,None);saved=None
+            try:
+                with st.spinner("Checking eight bounded isolated worker state cases, including one controlled child exit; no orders…"):
+                    result=stream113_run(credentials)
+                if journal_access(credentials) and account_binding(credentials)==binding:
+                    saved=result;st.session_state[STREAM113_STATE]=saved
+            except Stream103Blocked as exc:st.error("Rehearsal withheld. "+str(exc)[:200]);return
+            except Exception:st.error("Rehearsal unavailable; no actual action attempted.");return
+        if not saved:st.info("Run in only one environment at a time. No worker starts automatically.");return
+        r=saved;flags=fill_audit_flags_off();status=r["status"] if flags else "WITHHELD";a,b,c,d=st.columns(4)
+        card(a,"Incremental integrity",status,GREEN if status=="COMPLETE" else AMBER,f"{r['complete']}/{r['planned']} fixed cases verified")
+        card(b,"Exact state checks",f"{r['checks']} / {r['planned_checks']}",GREEN if r["checks"]==r["planned_checks"] else AMBER,"Disposition, identity, generation and counts")
+        card(c,"Child exits confirmed",f"{r['confirmed_children']} / {r['expected_children']}",
+             BLUE if r["confirmed_children"]==r["expected_children"] else AMBER,"Includes one intentional nonzero exit")
+        card(d,"Actual strategy execution","DISABLED",RED,"No dispatch, retry or order")
+        if status=="COMPLETE":st.success("All fixed state transitions, explicit seed rebuilds, exact rolling results, invalidations, old-generation rejection and expected child exits verified. No actual action.")
+        elif not flags:st.warning("Execution flags no longer explicitly OFF; displayed results are historical only.")
+        elif r["reason"]:st.warning("Rehearsal withheld: "+r["reason"]+". No automatic retry or fallback.")
+        else:st.warning("Fixed state integrity suite incomplete.")
+        st.caption(f"Run {history27_display_time(r['started'],True)} – {history27_display_time(r['finished'],True)} · {r['elapsed_sec']:.2f}s total · two children maximum concurrently · five-minute display expiry.")
+        st.markdown("**Fixed independent state recovery scenarios**")
+        analytics_table([{"Scenario":s["case"],"Checks passed":s["passed"],"Planned checks":s["planned"],
+                          "Expected children":s["children"],"Expected exits verified":s["exit_ok"],
+                          "Outcome":"PASS" if s["complete"] else "WITHHELD"} for s in r["results"]])
+        st.caption("Each case starts from a separate empty context. Current ordinal means the independently verified invented window for that child generation, not current broker or market data. Identical values carry no execution authority.")
+        st.markdown("**Exact transition checks · parent evidence gate**")
+        analytics_table([q for s in r["results"] for q in s["rows"]])
+        st.caption("Requests count intended pipe sends at the parent boundary, including the interrupted request; exact replies count only verified and promoted results. Duplicate, blocked, rejected seed and old-generation replies do not increment either count. Pending or invalidated state has no current ordinal.")
+        st.markdown("**Real isolated process retirement**")
+        analytics_table([q for s in r["results"] for q in s["lifecycle"]])
+        st.caption("The intentional crash exits after the child has locally advanced but before its reply is delivered. A separately held exact reply is invalidated before parent promotion; it cannot overwrite a rebuilt generation. Neither scenario is an actual broker interruption.")
+        st.info("Only explicit full synthetic seeds can rebuild state for these cases. Production data gaps require independent complete source evidence; no invented missing sample or automatic retry, persistent cache, strategy evaluation, readiness gate or execution authority is established.")
+
+
 # Phase 11 Step 41 — deterministic, synthetic-only position lifecycle.
 LIFE41_STATE="_alpaca_lifecycle_rehearsal"
 LIFE41_VERSION="STEP41_SYNTHETIC_LIFECYCLE_V1"
@@ -31134,6 +31572,7 @@ def show_snapshot(snapshot, credentials=None):
         show_stream110(credentials)
         show_stream111(credentials)
         show_stream112(credentials)
+        show_stream113(credentials)
         show_strategy_scanner(credentials)
         show_strategy_backtest(credentials)
         show_adaptive_research(credentials)
@@ -31336,6 +31775,7 @@ def main():
         st.session_state.pop(STREAM110_STATE, None)
         st.session_state.pop(STREAM111_STATE, None)
         st.session_state.pop(STREAM112_STATE, None)
+        st.session_state.pop(STREAM113_STATE, None)
         st.session_state.pop(COMPAT67_STATE, None)
         st.session_state.pop(LIFE41_STATE, None)
         st.session_state.pop(REPLAY42_STATE, None)
