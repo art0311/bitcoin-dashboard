@@ -380,6 +380,7 @@ def clear_desk():
     st.session_state.pop(STREAM107_STATE, None)
     st.session_state.pop(STREAM108_STATE, None)
     st.session_state.pop(STREAM109_STATE, None)
+    st.session_state.pop(STREAM110_STATE, None)
     st.session_state.pop(COMPAT67_STATE, None)
     st.session_state.pop(LIFE41_STATE, None)
     st.session_state.pop(REPLAY42_STATE, None)
@@ -27296,6 +27297,299 @@ def show_stream109(credentials):
         st.info("Synthetic fixed inputs are not market observations. All child processes and outstanding work are discarded at each scenario boundary; only aggregate five-minute diagnostics remain. Coalescing is for quote snapshots, never order, fill, fee or control events. No execution authority established.")
 
 
+# Phase 11 Step110 — fixed synthetic service-duration sweep, actual local workers.
+STREAM110_STATE="_alpaca_stream110_worker_duration"
+STREAM110_VERSION="STEP110_CONTROLLED_SERVICE_SWEEP_V1"
+STREAM110_WAITS=(100,50,20,5)
+STREAM110_TOTAL_SEC=60
+STREAM110_SPEC=STREAM109_SCENARIOS[2]
+STREAM110_POOLED="Both assets (pooled events)"
+
+
+class Stream110Child(Stream107Child):
+    """Per-instance fixed wait; never mutate the Step107/108/109 configuration."""
+    def __init__(self,asset,wait_ms):
+        super().__init__(asset)
+        if type(wait_ms) is not int or wait_ms not in STREAM110_WAITS:
+            raise Stream103Blocked("Unexpected fixed worker duration")
+        self.wait_ms=wait_ms
+
+    async def start(self):
+        import asyncio,sys
+        self.process=await asyncio.create_subprocess_exec(sys.executable,"-I","-S","-u","-c",STREAM107_WORKER_SOURCE,
+            self.session,str(self.wait_ms),self.asset,stdin=asyncio.subprocess.PIPE,stdout=asyncio.subprocess.PIPE,
+            stderr=asyncio.subprocess.DEVNULL,env={},limit=2049)
+        try:
+            raw=await asyncio.wait_for(self.process.stdout.readline(),STREAM106_READY_SEC)
+            if stream106_parse(raw)!={"kind":"READY","version":STREAM107_VERSION,"session":self.session,"asset":self.asset}:
+                raise Stream103Blocked("Scoped sweep worker ready identity not verified")
+            self.ready=True
+        except TimeoutError:raise Stream103Blocked("Sweep worker ready timed out; no restart") from None
+        except Stream103Blocked:raise
+        except Exception:raise Stream103Blocked("Sweep worker startup reply unavailable") from None
+
+    async def exchange(self,job):
+        reply=await super().exchange(job)
+        if type(reply.get("service_ns")) is not int or reply["service_ns"]<self.wait_ms*1_000_000:
+            raise Stream103Blocked("Measured child duration below fixed deliberate wait")
+        return reply
+
+
+async def stream110_replay(guard,fixture,seeds,wait_ms):
+    import asyncio
+    # Compare the entire fixed manifest AND the fixed seed context before
+    # launching children; even a self-consistent altered digest is rejected.
+    expected_fixture,expected_seeds=stream109_fixture(STREAM110_SPEC)
+    if fixture!=expected_fixture or seeds!=expected_seeds:
+        raise Stream103Blocked("Exact Step109 overload manifest not verified")
+    trace=fixture["trace"];span=fixture["span_ns"]
+    tracker=Stream107Lanes(seeds);tracker.cache=Stream108ReplayCache(seeds)
+    workers={a:Stream110Child(a,wait_ms) for a in STREAM102_ASSETS}
+    jobs={};exits={};closed={a:"NOT_STARTED" for a in workers};ready={a:False for a in workers}
+    start=None;index=0;injected=[];lags=[];lifecycle=[];reason=None;events=[];rows=[]
+    def clock():return time.perf_counter_ns(),0
+    try:
+        for a,worker in workers.items():
+            guard();t=time.perf_counter_ns();await worker.start();ready[a]=True;guard()
+            lifecycle.append({"Asset":a,"Stage":"Launch and ready","Elapsed ms":round((time.perf_counter_ns()-t)/1e6,3)})
+            exits[a]=asyncio.create_task(worker.process.wait())
+        start=time.perf_counter_ns();deadline=start+span
+        while True:
+            guard();now=time.perf_counter_ns()
+            if now>=deadline:break
+            if any(t.done() for t in exits.values()):
+                raise Stream103Blocked("Sweep worker exited unexpectedly; no restart")
+            # As in Step108/109, due arrivals precede ready replies. No
+            # backdated admissions or completions when real wakeups are late.
+            while index<len(trace) and start+trace[index]["offset_ns"]<=now:
+                guard();mono=time.perf_counter_ns()
+                if mono>=deadline:break
+                batch=trace[index];lags.append((mono-start-batch["offset_ns"])/1e6)
+                for q in batch["rows"]:
+                    if tracker.update(q["asset"],q["source_ns"],(q["kind"],q["age_ns"]),q["source_text"],mono,0,clock)!="UPDATED":
+                        raise Stream103Blocked("Fixed input classification differs")
+                injected.append(batch);index+=1;now=time.perf_counter_ns()
+            if time.perf_counter_ns()>=deadline:break
+            completed={a:t.result() for a,t in jobs.items() if t.done()}
+            for a,reply in completed.items():
+                guard();mono=time.perf_counter_ns()
+                if mono>=deadline:break
+                active=tracker.active[a]
+                # The replay cache uses captured synthetic age + elapsed;
+                # pass the corresponding invented wall value for end_age.
+                wall=active["source_ns"]+STREAM109_AGE_NS+(mono-active["receipt_ns"])
+                tracker.finish_job(a,mono,wall,reply);jobs.pop(a)
+            for a,worker in workers.items():
+                if a in jobs:continue
+                guard();mono=time.perf_counter_ns()
+                if mono>=deadline:break
+                job=tracker.start_job(a,mono,worker.session) if a not in tracker.active and a in tracker.pending else None
+                if job is not None:jobs[a]=asyncio.create_task(worker.exchange(job))
+            wake=min(deadline,start+trace[index]["offset_ns"]) if index<len(trace) else deadline
+            await asyncio.wait([*exits.values(),*jobs.values()],timeout=max(0,(wake-time.perf_counter_ns())/1e9),
+                               return_when=asyncio.FIRST_COMPLETED)
+    except (Stream103Blocked,Stream102Blocked) as exc:reason=str(exc)
+    except Exception:reason="Finite local service sweep unavailable; no retry"
+    finally:
+        if reason is not None:tracker.fail_jobs()
+        for task in jobs.values():task.cancel()
+        if jobs:await asyncio.gather(*jobs.values(),return_exceptions=True)
+        async def close_one(a,worker):
+            t=time.perf_counter_ns()
+            try:closed[a]=await worker.close()
+            except Exception:closed[a]="CLEANUP_UNVERIFIED"
+            if worker.process is not None:
+                lifecycle.append({"Asset":a,"Stage":"Shutdown and reap","Elapsed ms":round((time.perf_counter_ns()-t)/1e6,3)})
+        await asyncio.gather(*(close_one(a,w) for a,w in workers.items()))
+        for task in exits.values():
+            if not task.done():task.cancel()
+        if exits:await asyncio.gather(*exits.values(),return_exceptions=True)
+        if reason is None and any(v!="EXITED_CLEANLY" for v in closed.values()):
+            reason="All clean sweep child exits not verified"
+        try:rows,events=tracker.seal(start)
+        except Exception:
+            reason="Sweep sealing not verified; results withheld"
+            tracker.pending.clear();tracker.active.clear();tracker.events.clear();tracker.cache.seeds.clear()
+            for row in tracker.cache.rows.values():row["last"]=None;row["cache"]=None
+            tracker.closed=True;tracker.cache.closed=True
+    injected_digest=stream108_trace_digest(injected)
+    expected=[(q["asset"],q["source_text"]) for b in injected for q in b["rows"]]
+    accepted=[(r["asset"],r["source"]) for r in events]
+    report=stream106_report(events,rows)
+    input_ok=bool(accepted==expected and len(set(accepted))==len(accepted)
+                  and all(q["Accepted events"]==q["Accounted"] for q in report["dispositions"]))
+    full=bool(index==len(trace) and injected_digest==fixture["digest"] and input_ok)
+    bounds_ok=bool(tracker.peak_outstanding<=4 and tracker.peak_active<=2 and tracker.peak_pending<=2
+                   and all(r["peak"]<=2 for r in tracker.lane_stats.values()))
+    if not input_ok or not bounds_ok:reason="Sweep input accounting or work bounds not verified"
+    return dict(events=events,report=report,reason=reason,full=full,input_ok=input_ok,bounds_ok=bounds_ok,
+                closed=closed,ready=ready,lifecycle=lifecycle,lag=stream102_percentiles(lags),
+                injected=index,injected_digest=injected_digest,peak=tracker.peak_outstanding,
+                active_peak=tracker.peak_active,pending_peak=tracker.peak_pending,lane_stats=tracker.lane_stats)
+
+
+def stream110_result(wait_ms,fixture,replay):
+    label={"Deliberate wait ms":wait_ms}
+    clean=bool(all(replay["ready"].values()) and set(replay["closed"])==set(STREAM102_ASSETS)
+               and all(v=="EXITED_CLEANLY" for v in replay["closed"].values()))
+    verified=bool(replay["full"] and replay["input_ok"] and replay["bounds_ok"] and clean and replay["reason"] is None
+                  and all(any(r["asset"]==a and r.get("worker_ms") is not None for r in replay["events"]) for a in STREAM102_ASSETS))
+    summary=[]
+    for a in (*STREAM102_ASSETS,STREAM110_POOLED):
+        ev=[r for r in replay["events"] if a==STREAM110_POOLED or r["asset"]==a]
+        accepted=len(ev);n=sum(r.get("worker_ms") is not None for r in ev)
+        fresh=sum(r["disposition"]=="CURRENT_FRESH_REVIEW_ONLY" for r in ev)
+        coalesced=sum(r["disposition"]=="SUPERSEDED_PENDING" for r in ev)
+        superseded=sum(r["disposition"]=="SUPERSEDED_IN_SERVICE" for r in ev)
+        summary.append({**label,"Asset":a,"Accepted":accepted,"Exact replies":n,"Current fresh (synthetic)":fresh,
+                        "Verified / accepted %":round(100*n/accepted,1) if accepted else None,
+                        "Fresh / accepted %":round(100*fresh/accepted,1) if accepted else None,
+                        "Coalesced pending":coalesced,"Superseded in worker":superseded,
+                        "Other withheld / unfinished":accepted-fresh-coalesced-superseded,
+                        "Verified replies / planned sec":round(n/(fixture["span_ns"]/1e9),2) if verified else None})
+    return dict(wait_ms=wait_ms,verified=verified,full=replay["full"],reason=replay["reason"],clean=clean,
+                accepted=len(replay["events"]),summary=summary,
+                integrity={**label,"Input":"EXACT" if replay["full"] else "INCOMPLETE",
+                           "Planned batches":len(fixture["trace"]),"Injected batches":replay["injected"],
+                           "Child exits confirmed":sum(v=="EXITED_CLEANLY" for v in replay["closed"].values()),
+                           "Peak outstanding / limit":f'{replay["peak"]}/4',"Peak active / limit":f'{replay["active_peak"]}/2',
+                           "Peak pending / limit":f'{replay["pending_peak"]}/2',"Bounds verified":replay["bounds_ok"],
+                           "Fixture digest":fixture["digest"],"Injected digest":replay["injected_digest"]},
+                lag={**label,**replay["lag"]},timings=[{**label,**q} for q in replay["report"]["timings"]],
+                dispositions=[{**label,**q} for q in replay["report"]["dispositions"]],
+                lifecycle=[{**label,**q} for q in replay["lifecycle"]],
+                lanes=[{**label,"Asset":a,"Child ready":replay["ready"][a],"Child exit":replay["closed"][a],
+                        "Peak outstanding (limit 2)":s["peak"],"Requests started":s["started"],
+                        "Exact replies":s["completed"],"Started while other active":s["started_other_active"]}
+                       for a,s in replay["lane_stats"].items()])
+
+
+def stream110_pair(baseline,other,wait_ms):
+    # Pair only exact asset/source IDs observed in both independent passes.
+    # This subset excludes events without verified replies in either pass.
+    a={(r["asset"],r["source"]):r for r in baseline};b={(r["asset"],r["source"]):r for r in other}
+    if list(a)!=list(b) or len(a)!=len(baseline) or len(b)!=len(other):
+        raise Stream103Blocked("Same scheduled source input differs across duration passes")
+    stages=[];coverage=[]
+    for asset in (*STREAM102_ASSETS,STREAM110_POOLED):
+        pairs=[(a[k],b[k]) for k in a if asset==STREAM110_POOLED or k[0]==asset]
+        both=[(u,v) for u,v in pairs if u.get("worker_ms") is not None and v.get("worker_ms") is not None]
+        coverage.append({"Deliberate wait ms":wait_ms,"Asset":asset,"Exact input pairs":len(pairs),"Exact replies both":len(both),
+                         "100 ms only":sum(u.get("worker_ms") is not None and v.get("worker_ms") is None for u,v in pairs),
+                         "Shorter wait only":sum(v.get("worker_ms") is not None and u.get("worker_ms") is None for u,v in pairs),
+                         "Neither reply":sum(u.get("worker_ms") is None and v.get("worker_ms") is None for u,v in pairs)})
+        for stage,key in (("Enqueue to worker send","queue_ms"),("Receipt to exact reply review","end_delay"),
+                          ("Parent worker round trip","service_ms")):
+            x=[u[key] for u,v in both];y=[v[key] for u,v in both]
+            xs=stream102_percentiles(x);ys=stream102_percentiles(y);delta=stream102_percentiles([u-v for u,v in zip(x,y)])
+            stages.append({"Deliberate wait ms":wait_ms,"Asset":asset,"Stage":stage,"Exact pairs":len(both),
+                           "100 ms p50 ms":xs["p50 ms"],"Shorter wait p50 ms":ys["p50 ms"],
+                           "100 ms p95 ms":xs["p95 ms"],"Shorter wait p95 ms":ys["p95 ms"],
+                           "Paired 100 minus shorter p50 ms":delta["p50 ms"],
+                           "Paired 100 minus shorter p95 ms":delta["p95 ms"]})
+    return stages,coverage
+
+
+def stream110_run(credentials):
+    import asyncio
+    started=datetime.now(timezone.utc);t0=time.perf_counter_ns();binding=account_binding(credentials)
+    out=[];paired=[];coverage=[];baseline=[];reason=None;final_ok=False
+    def guard():
+        if not journal_access(credentials) or account_binding(credentials)!=binding:
+            raise Stream103Blocked("Desk access or account binding changed")
+        if not fill_audit_flags_off():raise Stream103Blocked("Both execution flags must remain explicitly OFF")
+        if (time.perf_counter_ns()-t0)/1e9>=STREAM110_TOTAL_SEC:raise Stream103Blocked("Finite benchmark window expired")
+    async def suite():
+        for wait_ms in STREAM110_WAITS:
+            guard();fixture,seeds=stream109_fixture(STREAM110_SPEC)
+            replay=None
+            try:
+                replay=await stream110_replay(guard,fixture,seeds,wait_ms)
+                result=stream110_result(wait_ms,fixture,replay);out.append(result)
+                if replay["reason"]:raise Stream103Blocked(replay["reason"])
+                if not result["clean"] or not replay["input_ok"] or not replay["bounds_ok"]:
+                    raise Stream103Blocked("Sweep integrity or cleanup not verified")
+                if result["full"]:
+                    if wait_ms==STREAM110_WAITS[0]:baseline.extend(replay["events"])
+                    elif baseline:
+                        stages,pairs=stream110_pair(baseline,replay["events"],wait_ms)
+                        paired.extend(stages);coverage.extend(pairs)
+                guard()
+            finally:
+                if replay is not None:replay["events"].clear()
+                seeds.clear();fixture.clear()
+    try:
+        guard();asyncio.run(suite());guard();final_ok=True
+    except (Stream103Blocked,Stream102Blocked) as exc:reason=str(exc)
+    except Exception:reason="Finite local service sweep unavailable; no retry"
+    finally:baseline.clear()
+    finished=datetime.now(timezone.utc)
+    if not journal_access(credentials) or account_binding(credentials)!=binding:
+        raise Stream103Blocked("Desk access or scope changed")
+    if not fill_audit_flags_off() or not risk_snapshot_fresh(started,finished,finished):
+        final_ok=False;reason="Execution flags changed or observation expired"
+    verified=sum(r["verified"] for r in out)
+    status="WITHHELD" if not final_ok else ("COMPLETE" if verified==len(STREAM110_WAITS) else "PARTIAL")
+    return dict(version=STREAM110_VERSION,binding=binding,started=started,finished=finished,status=status,reason=reason,
+                verified=verified,planned=len(STREAM110_WAITS),completed=len(out),results=out,paired=paired,coverage=coverage,
+                elapsed_sec=round((time.perf_counter_ns()-t0)/1e9,3),authority="DISABLED")
+
+
+def show_stream110(credentials):
+    with st.expander("Step 110 · Dedicated worker service-duration sweep (SYNTHETIC INPUT · NO ORDERS)",expanded=True):
+        st.caption("Four separate timed passes of the exact Step109 simultaneous overload schedule. Two real asset-scoped identity workers per pass; deliberate waits of 100, 50, 20 and 5 ms. No market/account request, live cache, strategy, database write, dispatch or scheduler. Allow approximately 9–12 seconds.")
+        if not journal_access(credentials):st.session_state.pop(STREAM110_STATE,None);return
+        binding=account_binding(credentials);saved=st.session_state.get(STREAM110_STATE)
+        if (not isinstance(saved,dict) or saved.get("version")!=STREAM110_VERSION or saved.get("binding")!=binding
+                or not risk_snapshot_fresh(saved.get("started"),saved.get("finished"),datetime.now(timezone.utc))):
+            st.session_state.pop(STREAM110_STATE,None);saved=None
+        if st.button("Run / refresh controlled service-duration sweep",key="stream110_run",use_container_width=True):
+            st.session_state.pop(STREAM110_STATE,None);saved=None
+            try:
+                with st.spinner("Running four finite timing passes with two isolated identity workers per pass; no orders…"):
+                    result=stream110_run(credentials)
+                if journal_access(credentials) and account_binding(credentials)==binding:
+                    saved=result;st.session_state[STREAM110_STATE]=saved
+            except Stream103Blocked as exc:st.error("Benchmark withheld. "+str(exc)[:200]);return
+            except Exception:st.error("Benchmark unavailable; no actual action attempted.");return
+        if not saved:st.info("Run in only one environment at a time. No worker starts automatically.");return
+        r=saved;flags=fill_audit_flags_off();status=r["status"] if flags else "WITHHELD";a,b,c,d=st.columns(4)
+        fresh=[q["Current fresh (synthetic)"] for s in r["results"] if s["verified"] for q in s["summary"] if q["Asset"]==STREAM110_POOLED]
+        best=max(fresh) if fresh and status!="WITHHELD" else None
+        card(a,"Service-duration sweep",status,GREEN if status=="COMPLETE" else AMBER,f"{r['verified']}/{r['planned']} passes fully verified")
+        full=sum(s["accepted"] for s in r["results"] if s["full"])
+        card(b,"Exact scheduled inputs",f"{full} / 320",GREEN if full==320 else AMBER,"80 repeated invented events per pass")
+        card(c,"Best observed synthetic fresh",f"{best} / 80" if best is not None else "WITHHELD",BLUE if best is not None else AMBER,"Descriptive only · not a readiness gate")
+        card(d,"Actual strategy execution","DISABLED",RED,"No dispatch, retry or order")
+        if status=="COMPLETE":st.success("All four fixed input passes, exact reply identities, bounded per-asset work, disposition accounting and clean child exits verified. No actual action.")
+        elif not flags:st.warning("Execution flags no longer explicitly OFF; measurements are historical only.")
+        elif r["reason"]:st.warning("Sweep withheld: "+r["reason"]+". No automatic retry or fallback.")
+        else:st.warning("Finite sweep incomplete; missing observations were not reconstructed.")
+        st.caption(f"Run {history27_display_time(r['started'],True)} – {history27_display_time(r['finished'],True)} · {r['elapsed_sec']:.2f}s total · {r['completed']}/{r['planned']} pass reports · two children maximum concurrently · five-minute display expiry.")
+        st.markdown("**Fixed workload and varied deliberate service duration**")
+        analytics_table([{"Deliberate wait ms":w,"Arrival cadence ms":40,"Batches":40,"Invented quote events":80,
+                          "Invented source age at injection ms":30,"Observation ms (includes quiet tail)":2000} for w in STREAM110_WAITS])
+        st.markdown("**Throughput, freshness and congestion · same scheduled input per pass**")
+        analytics_table([{k:v for k,v in q.items() if k!="Asset"} for s in r["results"] for q in s["summary"] if q["Asset"]==STREAM110_POOLED])
+        st.caption("Each pass receives the same fixed schedule and source identities, but actual injection instants and host scheduling differ. Verified replies and current/fresh reviews are separate: only the exact latest synthetic source within the Step103 400/250-ms hypothetical source/arrival window counts as fresh. Rates include the full planned quiet tail, not steady-state throughput.")
+        st.markdown("**Measured local worker latency · verified reply subsets · milliseconds**")
+        analytics_table([q for s in r["results"] for q in s["timings"] if q["Asset"]==STREAM110_POOLED and q["Measured stage"] in
+                         ("Enqueue to worker send","Child measured service incl. deliberate wait","Parent worker round trip incl. IPC","Receipt to verified result review")])
+        st.caption("These per-pass distributions include potentially different completed source identities. Actual child elapsed time includes the deliberate wait and local hashing; it is not actual strategy computation or order latency.")
+        st.markdown("**Exact same-identity comparisons against the 100-ms baseline**")
+        analytics_table([q for q in r["coverage"] if q["Asset"]==STREAM110_POOLED])
+        analytics_table([q for q in r["paired"] if q["Asset"]==STREAM110_POOLED and q["Stage"]=="Receipt to exact reply review"])
+        st.caption("Only exact source identities with verified replies in both independent passes enter paired timing. Positive paired differences mean the 100-ms pass was slower on that same identity; unpaired replies still count in throughput. Small finite, sequential samples are not controlled CPU or production-latency guarantees.")
+        st.markdown("**Actual arrival scheduling lag and input integrity**")
+        analytics_table([s["lag"] for s in r["results"]])
+        analytics_table([{k:v for k,v in s["integrity"].items() if k not in ("Fixture digest","Injected digest")} for s in r["results"]])
+        if st.checkbox("Show per-asset outcome accounting, timing, exact pairs, child lifecycle and manifest digests",key="stream110_details"):
+            for key in ("summary","dispositions","timings","lanes","lifecycle"):
+                analytics_table([q for s in r["results"] for q in s[key]])
+            analytics_table(r["coverage"]);analytics_table(r["paired"]);analytics_table([s["integrity"] for s in r["results"]])
+        st.info("This is a fixed synthetic service sensitivity experiment, not a choice of production freshness limit or measured strategy processing budget. No live source, account holding or trading signal is inferred. All children and outstanding work are discarded at each pass boundary; only aggregate diagnostics remain. Quote coalescing never applies to orders, fills, fees or control evidence.")
+
+
 # Phase 11 Step 41 — deterministic, synthetic-only position lifecycle.
 LIFE41_STATE="_alpaca_lifecycle_rehearsal"
 LIFE41_VERSION="STEP41_SYNTHETIC_LIFECYCLE_V1"
@@ -29975,6 +30269,7 @@ def show_snapshot(snapshot, credentials=None):
         show_stream107(credentials)
         show_stream108(credentials)
         show_stream109(credentials)
+        show_stream110(credentials)
         show_strategy_scanner(credentials)
         show_strategy_backtest(credentials)
         show_adaptive_research(credentials)
@@ -30174,6 +30469,7 @@ def main():
         st.session_state.pop(STREAM107_STATE, None)
         st.session_state.pop(STREAM108_STATE, None)
         st.session_state.pop(STREAM109_STATE, None)
+        st.session_state.pop(STREAM110_STATE, None)
         st.session_state.pop(COMPAT67_STATE, None)
         st.session_state.pop(LIFE41_STATE, None)
         st.session_state.pop(REPLAY42_STATE, None)
