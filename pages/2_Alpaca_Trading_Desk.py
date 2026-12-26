@@ -391,6 +391,7 @@ def clear_desk():
     st.session_state.pop(STREAM118_STATE, None)
     st.session_state.pop(STREAM119_STATE, None)
     st.session_state.pop(STREAM120_STATE, None)
+    st.session_state.pop(STREAM121_STATE, None)
     st.session_state.pop(COMPAT67_STATE, None)
     st.session_state.pop(LIFE41_STATE, None)
     st.session_state.pop(REPLAY42_STATE, None)
@@ -32055,6 +32056,577 @@ def show_stream120(credentials):
         analytics_table([row for s in r["results"] for row in s["lifecycle"]])
         st.info("Scripted synthetic evaluator recovery only, separate from the live Step118 whole-run fault policy. No automatic live recovery policy, persistent worker, market data, database write, scheduler, execution or readiness authority. All fictional feature/evaluation values, session identities and active state are discarded; only aggregate and transition observations remain for five minutes.")
 
+# Phase 11 Step121 — finite live quote evaluator retirement and scoped recovery.
+STREAM121_STATE="_alpaca_stream121_live_evaluator_recovery"
+STREAM121_VERSION="STEP121_LIVE_EVAL_RECOVERY_V1"
+STREAM121_OBSERVE_SEC=24
+STREAM121_DRAIN_SEC=2
+STREAM121_PENDING_LIMIT=64
+STREAM121_TOTAL_SEC=75
+STREAM121_FAULT_ASSET="BTC/USD"
+
+
+def stream121_worker_source():
+    # Fixed first-request crash; delay is explicitly a fault rehearsal, not
+    # model compute. All other arithmetic and exact generation checks unchanged.
+    source=stream120_worker_source()
+    edits=(('VERSION="STEP120_EVAL_FAULT_RECOVERY_V1"','VERSION="STEP121_LIVE_EVAL_RECOVERY_V1"'),
+        ('    if x["seq"]==2:', '    if x["seq"]==1:'),
+        ('elif fault=="EXIT_BEFORE_REPLY":raise SystemExit(71)',
+         'elif fault=="EXIT_BEFORE_REPLY":time.sleep(.10);raise SystemExit(71)'))
+    for old,new in edits:
+        if source.count(old)!=1:raise Stream103Blocked("Fixed live recovery worker source manifest differs")
+        source=source.replace(old,new,1)
+    return source
+
+
+class Stream121Child(Stream120Child):
+    def __init__(self,asset,feature_session,generation):
+        if asset not in STREAM102_ASSETS or generation not in (1,2) or (asset!=STREAM121_FAULT_ASSET and generation!=1):
+            raise Stream103Blocked("Unexpected live evaluator generation")
+        super().__init__(asset,feature_session,generation,"EXIT_BEFORE_REPLY" if asset==STREAM121_FAULT_ASSET and generation==1 else "NORMAL")
+    async def start(self):
+        import asyncio,sys
+        self.process=await asyncio.create_subprocess_exec(sys.executable,"-I","-S","-u","-c",stream121_worker_source(),
+            self.session,self.asset,self.feature_session,str(self.generation),self.fault,stdin=asyncio.subprocess.PIPE,
+            stdout=asyncio.subprocess.PIPE,stderr=asyncio.subprocess.DEVNULL,env={},limit=2049)
+        try:
+            raw=await asyncio.wait_for(self.process.stdout.readline(),STREAM106_READY_SEC)
+            want=dict(kind="READY",version=STREAM121_VERSION,session=self.session,asset=self.asset,
+                feature_session=self.feature_session,generation=self.generation,fault=self.fault)
+            if stream106_canonical(stream106_parse(raw))!=stream106_canonical(want):
+                raise Stream103Blocked("Exact scoped live evaluator readiness differs")
+            self.ready=True
+        except TimeoutError:raise Stream103Blocked("Live evaluator generation readiness timed out") from None
+
+
+class Stream121Pipeline(Stream118Pipeline):
+    """Same Step118 ordered-feature publication boundary, plus a single
+    deliberate BTC generation retirement. No generic live fault recovery."""
+    def __init__(self,sessions):
+        super().__init__(sessions)
+        self.generations={a:[] for a in sessions};self.last_sent={a:(-1,0) for a in sessions}
+        self.failed=None;self.fault_sent=None;self.fault_seen=None;self.reaped=None;self.ready2=None
+        self.first_exact2=None;self.first_current2=None;self.recovery_anchor=None
+        self.eth_feature=[];self.eth_eval=[];self.eth_current=[];self.btc_feature=[]
+        self.generation_sessions=set()
+    def register(self,worker,anchor=None):
+        a=worker.asset;records=self.generations[a]
+        if (worker.feature_session!=self.view.sessions[a] or worker.session in self.generation_sessions
+                or worker.session in self.view.sessions.values() or worker.generation!=len(records)+1):
+            raise Stream103Blocked("Live evaluator generation registration differs")
+        if worker.generation==2:
+            if (a!=STREAM121_FAULT_ASSET or self.failed is None or self.reaped is None or self.closed or anchor is None
+                    or not records[0]["exit_ok"] or records[0]["faults"]!=1
+                    or anchor[0]<=self.failed[0] or anchor[1]<=self.failed[1]):
+                raise Stream103Blocked("Explicit replacement boundary differs")
+            self.recovery_anchor=anchor
+        elif worker.generation!=1 or anchor is not None:raise Stream103Blocked("Unexpected initial generation")
+        self.generation_sessions.add(worker.session)
+        records.append(dict(session=worker.session,generation=worker.generation,fault=worker.fault,ready=False,
+            sent=0,exact=0,current=0,faults=0,first=None,last=None,exit=None,exit_code=None,exit_ok=False,retirement=None))
+    def record(self,worker):
+        records=self.generations[worker.asset]
+        if not records or records[-1]["session"]!=worker.session or records[-1]["generation"]!=worker.generation:
+            raise Stream103Blocked("Live evaluator generation scope differs")
+        return records[-1]
+    def mark_ready(self,worker,mono):
+        r=self.record(worker)
+        if not worker.ready or r["ready"] or r["exit"] is not None:raise Stream103Blocked("Live evaluator readiness boundary differs")
+        r["ready"]=True
+        if worker.generation==2:self.ready2=mono
+    def mark_exit(self,worker,result,why,mono):
+        r=self.record(worker)
+        if r["exit"] is not None:raise Stream103Blocked("Live evaluator already retired")
+        code=worker.process.returncode if worker.process is not None else None
+        r["exit"]=result;r["exit_code"]=code;r["retirement"]=why
+        planned=worker.asset==STREAM121_FAULT_ASSET and worker.generation==1 and r["faults"]==1
+        r["exit_ok"]=(result=="EXITED_NONZERO" and code==71 if planned else result=="EXITED_CLEANLY" and code==0)
+        self.stats[worker.asset]["closed"]=result
+        if planned and r["exit_ok"]:self.reaped=mono
+        return r["exit_ok"]
+    def recovery_allowed(self,a,snapshot,receipt,mono,wall):
+        identity=snapshot[:-1]
+        if a!=STREAM121_FAULT_ASSET or self.failed is None or self.reaped is None or len(self.generations[a])!=1:
+            raise Stream103Blocked("Unexpected live evaluator replacement request")
+        if identity[3]<=self.failed[0] or identity[4]<=self.failed[1]:
+            raise Stream103Blocked("Failed evaluation source cannot be retried")
+        if self.boundary(a,identity,receipt,mono,wall)!="CURRENT":
+            self.stats[a]["pre_send"]+=1;return False
+        return True
+    def prepare(self,a,snapshot,worker):
+        r=self.record(worker)
+        if r["exit"] is not None or not r["ready"] or not worker.ready:raise Stream103Blocked("Evaluator generation is not available")
+        job,_=super().prepare(a,snapshot,worker)
+        job["kind"]="SYNTHETIC_FAULT_EVALUATION_ONLY";job["generation"]=worker.generation;job["seq"]=r["sent"]+1
+        return job,hashlib.sha256(stream106_canonical(job)).hexdigest()
+    def start(self,a,snapshot,receipt,read_mono,mono,wall,prepared):
+        s=self.stats[a];identity=snapshot[:-1];job,digest=prepared;r=self.generations[a][-1]
+        if self.boundary(a,identity,receipt,mono,wall)!="CURRENT":
+            s["pre_send"]+=1;return None
+        if (a in self.active or mono<read_mono or job["seq"]!=r["sent"]+1 or job["generation"]!=r["generation"]
+                or job["session"]!=r["session"] or r["exit"] is not None or not r["ready"]
+                or identity[3]<=self.last_sent[a][0] or identity[4]<=self.last_sent[a][1]):
+            raise Stream103Blocked("Exact new scoped evaluation send boundary differs")
+        self.active[a]=(identity,receipt,mono,digest);s["sent"]+=1;r["sent"]+=1
+        self.last_sent[a]=(identity[3],identity[4])
+        if r["first"] is None:r["first"]=identity[3]
+        r["last"]=identity[3];s["peak_active"]=1;s["read_send"].append((mono-read_mono)/1e6)
+        if a==STREAM121_FAULT_ASSET and r["generation"]==1:
+            if r["sent"]!=1 or self.fault_sent is not None:raise Stream103Blocked("Fixed fault request count differs")
+            self.fault_sent=mono
+        return job
+    def exact_active(self,a,job):
+        active=self.active.get(a);r=self.generations[a][-1]
+        if (active is None or active[3]!=hashlib.sha256(stream106_canonical(job)).hexdigest() or job["asset"]!=a
+                or job["session"]!=r["session"] or job["generation"]!=r["generation"] or job["seq"]!=r["sent"]
+                or r["exit"] is not None):
+            raise Stream103Blocked("Unexpected or retired-generation evaluator response")
+        return active,r
+    def planned_fault(self,a,job,received):
+        active,r=self.exact_active(a,job)
+        if (a!=STREAM121_FAULT_ASSET or r["generation"]!=1 or r["fault"]!="EXIT_BEFORE_REPLY" or r["sent"]!=1
+                or self.failed is not None or r["exact"] or self.fault_sent!=active[2] or received<active[2]):
+            raise Stream103Blocked("Unplanned evaluator interruption; entire run withheld")
+        self.failed=(active[0][3],active[0][4]);self.fault_seen=received;r["faults"]+=1;self.active.pop(a)
+    def complete(self,a,job,reply,received,verified_mono,wall):
+        _,r=self.exact_active(a,job)
+        if r["fault"]!="NORMAL":raise Stream103Blocked("Fixed crash child returned an unexpected result")
+        category=super().complete(a,job,reply,received,verified_mono,wall)
+        r["exact"]+=1;r["current"]+=int(category=="CURRENT")
+        if a=="ETH/USD":
+            self.eth_eval.append(verified_mono)
+            if category=="CURRENT":self.eth_current.append(verified_mono)
+        if a==STREAM121_FAULT_ASSET and r["generation"]==2:
+            if self.failed is None or job["ordinal"]<=self.failed[0] or job["source_ns"]<=self.failed[1]:
+                raise Stream103Blocked("Recovery reply did not advance exact source")
+            if self.first_exact2 is None:self.first_exact2=verified_mono
+            if category=="CURRENT" and self.first_current2 is None:self.first_current2=verified_mono
+        return category
+    def note_feature(self,a,mono):
+        (self.eth_feature if a=="ETH/USD" else self.btc_feature).append(mono)
+    def finish(self,verified):
+        if not self.closed or self.notices or self.active:raise Stream103Blocked("Live recovery notice or active lane cleanup differs")
+        self.view.finish(verified)
+        for a,s in self.stats.items():
+            v=self.view.stats[a];pub=len(self.published[a]);recs=self.generations[a];faults=sum(r["faults"] for r in recs)
+            if (v["published"]!=pub or pub!=s["taken"]+s["revoked_new"]+s["revoked_stop"]+s["revoked_fault"]
+                    or s["taken"]!=sum(v[k] for k in ("read","repeat","empty","expired_read","closed_read"))
+                    or v["repeat"] or v["empty"] or v["read"]!=s["sent"]+s["pre_send"]
+                    or s["sent"]!=s["verified"]+faults or s["verified"]!=s["current"]+s["superseded"]+s["stale"]+s["tail"]
+                    or s["peak_notice"]>1 or s["peak_active"]>1 or not recs
+                    or len(recs)>(2 if a==STREAM121_FAULT_ASSET else 1)
+                    or any(not r["ready"] or not r["exit_ok"] or r["sent"]!=r["exact"]+r["faults"] for r in recs)
+                    or sum(r["sent"] for r in recs)!=s["sent"] or sum(r["exact"] for r in recs)!=s["verified"]
+                    or sum(r["current"] for r in recs)!=s["current"] or faults!=int(a==STREAM121_FAULT_ASSET and self.failed is not None)):
+                raise Stream103Blocked("Live evaluator generation, publication or request accounting differs")
+        if self.failed is not None and (self.reaped is None or self.fault_seen is None or not self.fault_sent<=self.fault_seen<=self.reaped):
+            raise Stream103Blocked("Planned evaluator exit evidence differs")
+        if self.recovery_anchor is not None and (self.ready2 is None or self.ready2<self.reaped):
+            raise Stream103Blocked("Replacement readiness not verified")
+    def reports(self):
+        result=super().reports()
+        for row in result["outcomes"]:
+            recs=self.generations[row["Asset"]]
+            row["Generations"]=len(recs);row["Planned fault requests withheld"]=sum(r["faults"] for r in recs)
+        life=[{"Asset":a,"Generation":r["generation"],"Fixed child mode":r["fault"],"Exact ready":r["ready"],
+            "Requests":r["sent"],"Exact replies":r["exact"],"Current within windows":r["current"],"Fault withheld":r["faults"],
+            "First requested ordinal":r["first"],"Last requested ordinal":r["last"],"Retirement":r["retirement"],
+            "Child exit":r["exit"],"Exit code":r["exit_code"],"Expected exit verified":r["exit_ok"]}
+            for a,recs in self.generations.items() for r in recs]
+        def count(values,start,end=None):
+            return None if start is None else sum(t>=start and (end is None or t<end) for t in values)
+        def ms(start,end):
+            return round((end-start)/1e6,3) if start is not None and end is not None else None
+        phases=[{"Observed interval":label,"BTC ordered windows":count(self.btc_feature,start,end),
+            "ETH ordered windows":count(self.eth_feature,start,end),"ETH exact evaluations":count(self.eth_eval,start,end),"ETH current evaluations":count(self.eth_current,start,end)}
+            for label,start,end in (
+                ("BTC fault request pending",self.fault_sent,self.fault_seen),
+                ("BTC invalidated, replacement not ready",self.fault_seen,self.ready2),
+                ("After BTC replacement ready",self.ready2,None))]
+        recovery=dict(fault_observed=self.failed is not None,failed_ordinal=self.failed[0] if self.failed else None,
+            reaped=self.reaped is not None,replacement_ready=self.ready2 is not None,
+            replacement_anchor=self.recovery_anchor[0] if self.recovery_anchor else None,
+            generation2_exact=self.first_exact2 is not None,generation2_current=self.first_current2 is not None,
+            eth_current_after_fault_send=count(self.eth_current,self.fault_sent),eth_features_after_fault_send=count(self.eth_feature,self.fault_sent),
+            timings=[{"Stage":label,"Observed elapsed ms":ms(start,end)} for label,start,end in (
+                ("Fault request send to EOF review (includes deliberate 100-ms wait)",self.fault_sent,self.fault_seen),
+                ("Fault EOF review to confirmed child reap",self.fault_seen,self.reaped),
+                ("Confirmed reap to replacement ready (includes waiting for newer eligible publication)",self.reaped,self.ready2),
+                ("Replacement ready to first exact reply review",self.ready2,self.first_exact2),
+                ("Fault EOF review to first current replacement result",self.fault_seen,self.first_current2))])
+        return dict(**result,generations=life,recovery=recovery,progress=phases)
+    def discard(self):
+        super().discard();self.generation_sessions.clear()
+        for recs in self.generations.values():recs.clear()
+        self.eth_feature.clear();self.eth_eval.clear();self.eth_current.clear();self.btc_feature.clear()
+
+
+async def stream121_session(credentials,guard,open_once):
+    import asyncio
+    from collections import deque
+    assets=STREAM102_ASSETS;width=STREAM114_WINDOW
+    workers={a:Stream114Child(a) for a in assets}
+    q={a:deque() for a in assets};wake={a:asyncio.Event() for a in assets}
+    evaluators={a:Stream121Child(a,w.session,1) for a,w in workers.items()}
+    gate=Stream121Pipeline({a:w.session for a,w in workers.items()});stop_event=asyncio.Event()
+    signal={a:asyncio.Event() for a in assets}
+    prior={};first={};last={};active={};tasks=[]
+    stats={a:dict(admitted=0,duplicates=0,verified=0,seed=0,warm=0,processed=0,
+        live=0,tail=0,current_fresh=0,current_outside=0,superseded=0,peak=0,peak_active=0,
+        ages=[],seed_compute=[],warm_compute=[],queue=[],rtt=[],verify=[],receipt_review=[],review_age=[],
+        tail_receipt_review=[],last=None,closed="NOT_STARTED") for a in assets}
+    ws=None;exact=False;closed="NOT_OPENED";reason=None;stop=None;ack=None;stop_ns=None;deadline=None
+    messages=raw_count=peak_pending=peak_active=0
+    setup=[];started=time.perf_counter_ns();wall0=time.time_ns()
+
+    def clock(mono,wall):
+        if abs((wall-wall0)-(mono-started))>int(QUOTE_FUTURE.total_seconds()*1e9):
+            raise Stream103Blocked("Local wall-clock jump; active run invalidated")
+    async def control(want):
+        guard();raw=await asyncio.wait_for(ws.recv(),STREAM102_CONTROL_SEC);guard()
+        stream102_control(stream102_decode(raw),want)
+    async def send(body):
+        guard();await asyncio.wait_for(ws.send(json.dumps(body,separators=(",",":"))),STREAM102_CONTROL_SEC);guard()
+
+    async def receive():
+        nonlocal messages,raw_count,stop,stop_ns,peak_pending
+        while True:
+            guard();remaining=(deadline-time.perf_counter_ns())/1e9
+            if remaining<=0:stop="OBSERVATION_WINDOW";break
+            try:raw=await asyncio.wait_for(ws.recv(),remaining)
+            except TimeoutError:stop="OBSERVATION_WINDOW";break
+            mono=time.perf_counter_ns();wall=time.time_ns();guard()
+            if mono>=deadline:stop="OBSERVATION_WINDOW";break
+            clock(mono,wall)
+            values=stream102_decode(raw)
+            if raw_count+len(values)>STREAM102_MAX_QUOTES:stop="FIXED_SAMPLE_CAP_BEFORE_BATCH";break
+            normalized=[stream102_normalize(v) for v in values]
+            messages+=1;raw_count+=len(normalized)
+            for asset,source,prices,_ in normalized:
+                guard();age=wall-source;s=stats[asset];old=prior.get(asset)
+                if age < -int(QUOTE_FUTURE.total_seconds()*1e9):
+                    raise Stream103Blocked("Future quote outside review tolerance")
+                if old is not None:
+                    if source<old[0]:raise Stream103Blocked("Regressing per-asset source; active run invalidated")
+                    if source==old[0]:
+                        if prices!=old[1]:raise Stream103Blocked("Conflicting same-source quote; active run invalidated")
+                        s["duplicates"]+=1;continue
+                if not 0<=age<int(QUOTE_TTL.total_seconds()*1e9):
+                    raise Stream103Blocked("Distinct quote outside nonnegative 60-second diagnostic source window")
+                bid,ask=stream114_units(prices[0]),stream114_units(prices[1])
+                if not 0<source<2**63 or bid>ask:raise Stream103Blocked("Quote scope or price bound invalid")
+                # Feature state is history-sensitive: never replace a queued
+                # observation with a later one, or invent skipped values.
+                if len(q[asset])>=STREAM121_PENDING_LIMIT:
+                    raise Stream103Blocked("Ordered observation FIFO capacity exceeded; whole run withheld, no coalescing")
+                row=[s["admitted"],source,bid,ask]
+                gate.admit(asset,row,mono)
+                q[asset].append((row,mono));s["admitted"]+=1;s["ages"].append(age/1e6)
+                prior[asset]=(source,prices);first.setdefault(asset,source);last[asset]=source
+                s["peak"]=max(s["peak"],len(q[asset]));peak_pending=max(peak_pending,sum(map(len,q.values())))
+                wake[asset].set()
+            if messages>=STREAM102_MAX_MESSAGES or raw_count>=STREAM102_MAX_QUOTES:
+                stop="FIXED_SAMPLE_CAP";break
+        guard();stop_ns=time.perf_counter_ns()
+        # Close publication immediately, before any intake-stop tail work.
+        gate.close("stop");stop_event.set()
+        for event in (*wake.values(),*signal.values()):event.set()
+
+    async def close_eval(a,w,why,*,timeout=False):
+        try:result=await w.retire(timeout)
+        except Exception:result="CLEANUP_UNVERIFIED"
+        return gate.mark_exit(w,result,why,time.perf_counter_ns())
+
+    async def event_consumer(a):
+        while not stop_event.is_set():
+            await signal[a].wait();signal[a].clear()
+            if stop_event.is_set():return
+            guard();mono=time.perf_counter_ns();wall=time.time_ns();clock(mono,wall)
+            taken=gate.take(a,mono,wall)
+            if taken is None:continue
+            snapshot,receipt=taken;worker=evaluators[a]
+            if worker is None:
+                # No retry of old evidence: only a newer exact, fresh
+                # independently verified publication may authorize the one
+                # scripted replacement, after the old process was reaped.
+                guard();now=time.perf_counter_ns();wall=time.time_ns();clock(now,wall)
+                if not gate.recovery_allowed(a,snapshot,receipt,now,wall):continue
+                worker=Stream121Child(a,workers[a].session,2)
+                gate.register(worker,(snapshot[3],snapshot[4]));evaluators[a]=worker
+                await worker.start();guard();gate.mark_ready(worker,time.perf_counter_ns())
+            prepared=gate.prepare(a,snapshot,worker)
+            guard();send_mono=time.perf_counter_ns();send_wall=time.time_ns();clock(send_mono,send_wall)
+            job=gate.start(a,snapshot,receipt,mono,send_mono,send_wall,prepared)
+            if job is None:continue
+            category,reply,rtt=await worker.collect(job)
+            received=time.perf_counter_ns();guard()
+            if category=="CHILD_EOF" and a==STREAM121_FAULT_ASSET and worker.generation==1:
+                gate.planned_fault(a,job,received)
+                if not await close_eval(a,worker,"FIXED_CRASH_REAPED"):
+                    raise Stream103Blocked("Deliberate child exit code/reap not verified")
+                evaluators[a]=None;guard()
+                continue
+            if category!="REPLY":
+                raise Stream103Blocked("Unexpected evaluation failure; whole run withheld, no generic recovery")
+            stream118_verify(job,reply,min(rtt,received-send_mono))
+            reviewed=time.perf_counter_ns();wall=time.time_ns();clock(reviewed,wall);guard()
+            if stop_ns is not None and reviewed>=stop_ns+int(STREAM121_DRAIN_SEC*1e9):
+                raise Stream103Blocked("Verified evaluation exceeded bounded intake-stop drain")
+            gate.complete(a,job,reply,received,reviewed,wall)
+
+    async def lane(asset):
+        nonlocal peak_active
+        s=stats[asset];worker=workers[asset];window=deque(maxlen=width)
+        while True:
+            guard();need=width if s["verified"]==0 else 1
+            if len(q[asset])<need:
+                if stop_ns is not None:return
+                wake[asset].clear()
+                await wake[asset].wait();continue
+            if stop_ns is not None and time.perf_counter_ns()>=stop_ns+int(STREAM121_DRAIN_SEC*1e9):
+                raise Stream103Blocked("Bounded intake-stop drain expired")
+            items=[q[asset].popleft() for _ in range(need)]
+            rows=[item[0] for item in items];receipt=items[-1][1]
+            for row in rows:
+                if window and (row[0]!=window[-1][0]+1 or row[1]<=window[-1][1]):
+                    raise Stream103Blocked("Parent observation progression differs")
+                if not window and row[0]!=0:raise Stream103Blocked("Parent seed ordinal differs")
+                window.append(row)
+            ordered=list(window)
+            job=dict(kind="SEED" if need==width else "ADVANCE",session=worker.session,asset=asset,seq=s["verified"]+1,rows=rows)
+            begun=time.perf_counter_ns()
+            active[asset]=need;s["peak_active"]=1;peak_active=max(peak_active,len(active))
+            reply=await worker.exchange(job);received=time.perf_counter_ns();guard()
+            v0=time.perf_counter_ns();want=stream115_verify(worker,job,ordered,reply,received-begun)
+            reviewed=time.perf_counter_ns();wall=time.time_ns();clock(reviewed,wall);guard()
+            if stop_ns is not None and reviewed>=stop_ns+int(STREAM121_DRAIN_SEC*1e9):
+                raise Stream103Blocked("Verified response exceeded bounded intake-stop drain")
+            # These are application-dequeue observations. Latest means latest
+            # admitted for this asset, not latest exchange/provider quote.
+            during=reviewed<deadline and (stop_ns is None or reviewed<stop_ns)
+            arrival_age=reviewed-receipt;source_age=wall-ordered[-1][1]
+            if arrival_age<0 or source_age<0:raise Stream103Blocked("Invalid review clock or source age")
+            s["verified"]+=1;s["seed"]+=int(need==width);s["warm"]+=int(need==1);s["processed"]+=need
+            gate.note_feature(asset,reviewed)
+            s["seed_compute" if need==width else "warm_compute"].append(reply["compute_ns"]/1e6)
+            s["queue"].append((begun-receipt)/1e6);s["rtt"].append((received-begun)/1e6)
+            s["verify"].append((reviewed-v0)/1e6)
+            if during:
+                s["live"]+=1;s["receipt_review"].append(arrival_age/1e6);s["review_age"].append(source_age/1e6)
+                if ordered[-1][1]!=last[asset]:s["superseded"]+=1
+                elif source_age<400_000_000 and arrival_age<250_000_000:s["current_fresh"]+=1
+                else:s["current_outside"]+=1
+            else:
+                s["tail"]+=1;s["tail_receipt_review"].append(arrival_age/1e6)
+            pub_mono=time.perf_counter_ns();pub_wall=time.time_ns();clock(pub_mono,pub_wall);guard()
+            if gate.review(asset,worker.session,job["seq"],ordered,receipt,want,pub_mono,pub_wall):
+                signal[asset].set()
+            # Retain only aggregate metrics and identities in the gate report,
+            # never raw quote or feature payload values after shutdown.
+            active.pop(asset)
+    try:
+        # All four initial children are ready before opening the one finite socket.
+        t=time.perf_counter_ns()
+        for w in workers.values():guard();await w.start();guard()
+        setup.append({"Stage":"Both isolated feature children ready","Elapsed ms":round((time.perf_counter_ns()-t)/1e6,3)})
+        t=time.perf_counter_ns()
+        for w in evaluators.values():
+            guard();gate.register(w);await w.start();guard();gate.mark_ready(w,time.perf_counter_ns())
+        setup.append({"Stage":"Both isolated evaluation children ready","Elapsed ms":round((time.perf_counter_ns()-t)/1e6,3)})
+        t=time.perf_counter_ns();ws=await asyncio.wait_for(open_once(),STREAM102_OPEN_SEC+.5);guard()
+        await control("connected");await send({"action":"auth","key":credentials[0],"secret":credentials[1]});await control("authenticated")
+        await send({"action":"subscribe","quotes":list(assets)});await control("subscription")
+        exact=True;ack=time.perf_counter_ns();deadline=ack+int(STREAM121_OBSERVE_SEC*1e9)
+        gate.begin(deadline)
+        setup.append({"Stage":"Socket connect/auth/exact subscription","Elapsed ms":round((ack-t)/1e6,3)})
+        intake=asyncio.create_task(receive())
+        tasks=[intake]+[asyncio.create_task(lane(a)) for a in assets]+[asyncio.create_task(event_consumer(a)) for a in assets]
+        # Any unplanned fault interrupts receipt immediately. Normal lane
+        # exit is possible only once intake has stopped. Drain happens with
+        # the socket still open, without accepting any further observations.
+        done,pending=await asyncio.wait(tasks,return_when=asyncio.FIRST_COMPLETED)
+        for task in done:task.result()
+        if not intake.done() or stop_ns is None:raise Stream103Blocked("Unexpected early worker lane exit")
+        if pending:
+            remaining=(stop_ns+int(STREAM121_DRAIN_SEC*1e9)-time.perf_counter_ns())/1e9
+            if remaining<=0:raise Stream103Blocked("Bounded intake-stop drain expired")
+            try:await asyncio.wait_for(asyncio.gather(*pending),remaining)
+            except TimeoutError:raise Stream103Blocked("Bounded intake-stop drain expired") from None
+        guard()
+        if active:raise Stream103Blocked("Unfinished isolated feature request")
+        for a,s in stats.items():
+            n=s["admitted"];expected=max(0,n-width+1);left=len(q[a])
+            if (s["verified"]!=expected or s["seed"]!=int(expected>0) or s["warm"]!=max(0,expected-1)
+                or s["processed"]!=(n if expected else 0) or left!=(0 if expected else n)
+                or s["live"]+s["tail"]!=expected or s["current_fresh"]+s["current_outside"]+s["superseded"]!=s["live"]):
+                raise Stream103Blocked("Exact ordered feature accounting differs")
+    except (Stream103Blocked,Stream102Blocked) as exc:reason=str(exc)
+    except TimeoutError:reason="Connection or control acknowledgement timed out; no retry"
+    except Exception:reason="Stream or isolated lane interrupted; no reconnect or generic restart"
+    finally:
+        gate.close("fault" if reason is not None else "stop");stop_event.set()
+        for task in tasks:
+            if not task.done():task.cancel()
+        if tasks:await asyncio.gather(*tasks,return_exceptions=True)
+        if ws is not None:
+            t=time.perf_counter_ns()
+            try:
+                await asyncio.wait_for(ws.close(code=1000),STREAM102_CLOSE_SEC+.5)
+                await asyncio.wait_for(ws.wait_closed(),STREAM102_CLOSE_SEC+.5)
+                closed="CLOSED_CLEANLY" if ws.close_code==1000 else "CLOSED_UNCLEAN"
+            except Exception:
+                try:
+                    ws.transport.abort();await asyncio.wait_for(ws.wait_closed(),STREAM102_CLOSE_SEC+.5)
+                    closed="LOCAL_ABORT_CLOSED"
+                except Exception:closed="CLOSE_UNCONFIRMED"
+            setup.append({"Stage":"Socket cleanup","Elapsed ms":round((time.perf_counter_ns()-t)/1e6,3)})
+        async def close_one(a,w):
+            try:stats[a]["closed"]=await w.close()
+            except Exception:stats[a]["closed"]="CLEANUP_UNVERIFIED"
+        t=time.perf_counter_ns();await asyncio.gather(*(close_one(a,w) for a,w in workers.items()))
+        setup.append({"Stage":"Both feature children shutdown/reap","Elapsed ms":round((time.perf_counter_ns()-t)/1e6,3)})
+        async def final_eval(a,w):
+            if w is None:return
+            # A pre-registration startup failure may leave an unstarted
+            # object; any actual process is still reaped.
+            if not gate.generations[a]:
+                try:await w.close()
+                except Exception:pass
+                return
+            try:
+                await close_eval(a,w,"Session boundary",timeout=reason is not None)
+            except Exception:gate.stats[a]["closed"]="CLEANUP_UNVERIFIED"
+        t=time.perf_counter_ns();await asyncio.gather(*(final_eval(a,w) for a,w in evaluators.items()))
+        setup.append({"Stage":"Remaining evaluator children shutdown/reap","Elapsed ms":round((time.perf_counter_ns()-t)/1e6,3)})
+        if reason is None and (closed!="CLOSED_CLEANLY" or not exact or any(s["closed"]!="EXITED_CLEANLY" for s in stats.values())
+                or any(not r["exit_ok"] for recs in gate.generations.values() for r in recs)):
+            reason="Exact subscription or clean socket/child closure not verified"
+        for queue in q.values():queue.clear()
+        prior.clear();active.clear()
+        if reason is None:
+            try:
+                gate.finish({a:s["verified"] for a,s in stats.items()})
+            except Stream103Blocked as exc:reason=str(exc)
+
+    counts=[];timings=[];coverage=[]
+    for a,s in stats.items():
+        expected=max(0,s["admitted"]-width+1)
+        counts.append({"Asset":a,"Admitted observations":s["admitted"],"Duplicates ignored":s["duplicates"],
+            "Eligible windows":expected,"Exact seeds":s["seed"],"Exact advances":s["warm"],"Exact replies":s["verified"],
+            "Sample values processed":s["processed"],"Unprocessed observations":s["admitted"]-s["processed"],
+            "Peak FIFO / limit":f"{s['peak']}/{STREAM121_PENDING_LIMIT}","Peak in-flight / limit":f"{s['peak_active']}/1","Child exit":s["closed"]})
+        coverage.append({"Asset":a,"Verified during intake":s["live"],"Verified after intake stop or deadline":s["tail"],
+            "Latest admitted within diagnostic windows":s["current_fresh"],"Latest admitted outside windows":s["current_outside"],
+            "Superseded before verification":s["superseded"],"First source UTC":stream109_stamp(first[a]) if a in first else None,
+            "Last source UTC":stream109_stamp(last[a]) if a in last else None})
+        for label,key in (("Source age at receipt","ages"),("Child initial seed calculation","seed_compute"),
+                ("Child warm incremental calculation","warm_compute"),("Latest window receipt to worker send","queue"),
+                ("Parent pipe round trip","rtt"),("Independent parent reference and validation","verify"),
+                ("Receipt to verified review · during intake","receipt_review"),("Source age at verified review · during intake","review_age"),
+                ("Receipt to verified review · intake-stop tail","tail_receipt_review")):
+            timings.append({"Asset":a,"Measured stage":label,**stream102_percentiles(s[key])})
+    try:comparison=gate.reports()
+    finally:gate.discard()
+    return dict(reason=reason,exact=exact,closed=closed,stop=stop,messages=messages,raw_count=raw_count,
+        intake_ms=round((stop_ns-ack)/1e6,3) if stop_ns is not None and ack is not None else None,
+        peak_pending=peak_pending,peak_active=peak_active,counts=counts,coverage=coverage,timing=timings,setup=setup,
+        **comparison)
+
+
+def stream121_run(credentials,*,open_once=None):
+    import asyncio
+    started=datetime.now(timezone.utc);t0=time.perf_counter_ns();binding=account_binding(credentials)
+    session=None;reason=None;final_ok=False
+    def guard():
+        if not journal_access(credentials) or account_binding(credentials)!=binding:raise Stream103Blocked("Desk access or account binding changed")
+        if not fill_audit_flags_off():raise Stream103Blocked("Both execution flags must remain explicitly OFF")
+        if (time.perf_counter_ns()-t0)/1e9>=STREAM121_TOTAL_SEC:raise Stream103Blocked("Finite live recovery diagnostic expired")
+    def identity():
+        guard();ref=read_paper("journal_identity",*credentials);guard()
+        if not isinstance(ref,str) or not JOURNAL_REF.fullmatch(ref):raise Stream103Blocked("Paper account identity unavailable")
+        return ref
+    try:
+        guard();connector=open_once if open_once is not None else stream102_connector()
+        ref=identity();session=asyncio.run(stream121_session(credentials,guard,connector))
+        if session["reason"]:raise Stream103Blocked(session["reason"])
+        if identity()!=ref:raise Stream103Blocked("Paper account identity changed")
+        guard();final_ok=True
+    except (Stream103Blocked,Stream102Blocked) as exc:reason=str(exc)
+    except Exception:reason="Required identity or bounded live recovery diagnostic unavailable; no retry"
+    finished=datetime.now(timezone.utc)
+    if not journal_access(credentials) or account_binding(credentials)!=binding:raise Stream103Blocked("Desk access or scope changed")
+    if not fill_audit_flags_off() or not risk_snapshot_fresh(started,finished,finished):
+        final_ok=False;reason="Execution flags changed or observation expired"
+    status="WITHHELD"
+    if final_ok:
+        rec=session["recovery"]
+        status="COMPLETE" if (rec["fault_observed"] and rec["reaped"] and rec["replacement_ready"]
+            and rec["generation2_exact"] and rec["generation2_current"] and len(session["generations"])==3
+            and (rec["eth_current_after_fault_send"] or 0)>=1 and (rec["eth_features_after_fault_send"] or 0)>=1
+            and all(row["Expected exit verified"] for row in session["generations"])
+            and all(row["Verified during intake"]>=2 for row in session["coverage"])
+            and all(row["Current within diagnostic windows"]>=1 for row in session["outcomes"])) else "PARTIAL"
+    return dict(version=STREAM121_VERSION,binding=binding,started=started,finished=finished,status=status,reason=reason,
+        session=session,elapsed_sec=round((time.perf_counter_ns()-t0)/1e9,3),authority="DISABLED")
+
+
+def show_stream121(credentials):
+    with st.expander("Step 121 · Live-stream evaluator fault containment and newer-source recovery (READ ONLY · NO ORDERS)",expanded=True):
+        st.caption("One finite 24-second real BTC/USD + ETH/USD quote intake (or earlier fixed sample cap). Two ordered feature children and two isolated evaluators. The first eligible BTC evaluator request deliberately exits with code 71 after a 100-ms fault wait. Only a newer exact, fresh BTC feature can start one replacement after confirmed reap. No general reconnect, retry, strategy, signal or order. Allow approximately 25–30 seconds.")
+        if not journal_access(credentials):st.session_state.pop(STREAM121_STATE,None);return
+        binding=account_binding(credentials);saved=st.session_state.get(STREAM121_STATE)
+        if (not isinstance(saved,dict) or saved.get("version")!=STREAM121_VERSION or saved.get("binding")!=binding
+                or not risk_snapshot_fresh(saved.get("started"),saved.get("finished"),datetime.now(timezone.utc))):
+            st.session_state.pop(STREAM121_STATE,None);saved=None
+        if st.button("Run / refresh bounded live evaluator recovery",key="stream121_run",use_container_width=True):
+            st.session_state.pop(STREAM121_STATE,None);saved=None
+            try:
+                with st.spinner("Verifying real ordered observations, deliberate isolated BTC evaluator retirement and newer-source recovery…"):
+                    result=stream121_run(credentials)
+                if journal_access(credentials) and account_binding(credentials)==binding:
+                    saved=result;st.session_state[STREAM121_STATE]=saved
+            except Stream103Blocked as exc:st.error("Probe withheld. "+str(exc)[:200]);return
+            except Exception:st.error("Probe unavailable; no actual action attempted.");return
+        if not saved:st.info("Run in one environment at a time. No connection or worker starts automatically.");return
+        flags=fill_audit_flags_off();status=saved["status"] if flags else "WITHHELD";r=saved["session"];rec=r["recovery"] if r else {}
+        a,b,c,d=st.columns(4)
+        card(a,"Live evaluator recovery",status,GREEN if status=="COMPLETE" else AMBER,"Finite read-only diagnostic")
+        card(b,"Planned BTC child exit","VERIFIED" if status!="WITHHELD" and rec.get("reaped") else "NOT VERIFIED",GREEN if status!="WITHHELD" and rec.get("reaped") else AMBER,"One intentional nonzero exit")
+        card(c,"Newer-source recovery","VERIFIED" if status!="WITHHELD" and rec.get("generation2_current") else "NOT VERIFIED",BLUE if status!="WITHHELD" and rec.get("generation2_current") else AMBER,"Exact current generation-2 review")
+        card(d,"Actual strategy execution","DISABLED",RED,"No dispatch, retry or order")
+        if status=="COMPLETE":st.success("Exact subscription, ordered feature windows, planned BTC exit/reap, newer-source replacement and current diagnostic result, independent ETH feature and current evaluation progression after fault send, request accounting and socket/child closure verified. No actual action.")
+        elif not flags:st.warning("Execution flags no longer explicitly OFF. Displayed measurements are historical only.")
+        elif saved["reason"]:st.warning("Probe withheld: "+saved["reason"]+". All earlier counts are invalidated diagnostic history. No generic restart.")
+        else:st.warning("Clean finite run, but the sample did not prove every recovery milestone, including ETH feature and current evaluation progression after BTC fault send. No missing observation or recovery result was invented.")
+        st.caption(f"Run {history27_display_time(saved['started'],True)} – {history27_display_time(saved['finished'],True)} · {saved['elapsed_sec']:.2f}s total · four children maximum concurrently · five-minute aggregate display expiry.")
+        if r:
+            st.caption(f"{r['messages']} data batches · {r['raw_count']} quote rows · intake {r['intake_ms']} ms · stop {r['stop'] or 'withheld'} · socket {r['closed']} · peak ordered pending {r['peak_pending']}/128 · slots remaining {r['slots_remaining']} · notices remaining {r['notices_remaining']} · unfinished evaluations {r['unfinished_evaluations']}.")
+            st.markdown("**Exact recovery milestones · BTC/USD only**")
+            analytics_table([{"Planned fault observed":rec["fault_observed"],"Failed local ordinal":rec["failed_ordinal"],
+                "Expected exit code 71 and reap":rec["reaped"],"Replacement eligible ordinal":rec["replacement_anchor"],
+                "Generation 2 ready":rec["replacement_ready"],"Exact generation 2 reply":rec["generation2_exact"],
+                "Current within windows at review":rec["generation2_current"],
+                "ETH current evaluations after fault send":rec["eth_current_after_fault_send"]}])
+            analytics_table(rec["timings"])
+            st.caption("The 100-ms wait belongs only to the deliberate crash child. A replacement may begin only after confirmed expected exit and a strictly newer eligible quote-window identity; freshness and exact latest admission are rechecked at send and response review. If the sample ends first, recovery is not claimed.")
+            st.markdown("**Independent progression during the recovery interval**")
+            analytics_table(r["progress"])
+            st.caption("Measured parent-observed feature/reply review instants, not CPU concurrency. Unobserved interval starts are blank; zero means no qualifying observation in the interval. COMPLETE requires actual ETH feature progression and a current-at-review ETH evaluation after BTC fault send; it does not require or claim simultaneous work during the shorter fault/invalidated intervals.")
+            st.markdown("**Exact generation and process retirement accounting**")
+            analytics_table(r["generations"])
+            analytics_table(r["outcomes"]);analytics_table(r["notices"])
+            st.caption("The expected BTC fault counts as one sent request without an exact reply. All other successful requests must have independently exact arithmetic and reply identity. Old evaluator sessions cannot promote a result; no failed identity is retried. Unexpected evaluator, feature, socket or guard failures withhold the entire run.")
+            st.markdown("**Ordered feature verification and latest-only publication**")
+            analytics_table(r["counts"]);analytics_table(r["publications"])
+            st.caption("All distinct admitted observations feed each ordered feature lane, including during evaluator invalidation and replacement. Only latest publication/notice state is replaceable. No provider sequence completeness, production latency or actual strategy computation is inferred.")
+            st.markdown("**Measured receipt-to-evaluation timing · milliseconds**")
+            stages={"Receipt to exact evaluation review","Receipt to current within-window evaluation","Source age at current within-window evaluation","Parent evaluator round trip"}
+            analytics_table([row for row in r["eval_timing"] if row["Measured stage"] in stages])
+            if st.checkbox("Show full diagnostic timing, lifecycle and publication retirement",key="stream121_details"):
+                for k in ("eval_timing","gate_timing","retirement","read_counts","coverage","timing","setup"):analytics_table(r[k])
+        st.info("Deliberate finite evaluator recovery rehearsal using observed quotes; not a production live recovery policy. Strict diagnostic 400-ms source / 250-ms arrival windows and 350-ms pipe timeout are experimental only. No continuous worker, account mutation, database write, scheduler, strategy or trading authority. All live quote/feature/evaluation payloads, active identities, slots and notices are discarded; aggregate diagnostic history expires after five minutes.")
+
 # Phase 11 Step 41 — deterministic, synthetic-only position lifecycle.
 LIFE41_STATE="_alpaca_lifecycle_rehearsal"
 LIFE41_VERSION="STEP41_SYNTHETIC_LIFECYCLE_V1"
@@ -34745,6 +35317,7 @@ def show_snapshot(snapshot, credentials=None):
         show_stream118(credentials)
         show_stream119(credentials)
         show_stream120(credentials)
+        show_stream121(credentials)
         show_strategy_scanner(credentials)
         show_strategy_backtest(credentials)
         show_adaptive_research(credentials)
@@ -34955,6 +35528,7 @@ def main():
         st.session_state.pop(STREAM118_STATE, None)
         st.session_state.pop(STREAM119_STATE, None)
         st.session_state.pop(STREAM120_STATE, None)
+        st.session_state.pop(STREAM121_STATE, None)
         st.session_state.pop(COMPAT67_STATE, None)
         st.session_state.pop(LIFE41_STATE, None)
         st.session_state.pop(REPLAY42_STATE, None)
