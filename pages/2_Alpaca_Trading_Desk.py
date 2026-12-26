@@ -377,6 +377,7 @@ def clear_desk():
     st.session_state.pop(STREAM104_STATE, None)
     st.session_state.pop(STREAM105_STATE, None)
     st.session_state.pop(STREAM106_STATE, None)
+    st.session_state.pop(STREAM107_STATE, None)
     st.session_state.pop(COMPAT67_STATE, None)
     st.session_state.pop(LIFE41_STATE, None)
     st.session_state.pop(REPLAY42_STATE, None)
@@ -26263,6 +26264,467 @@ def show_stream106(credentials):
         st.info("The child is a finite standalone Python process with an empty inherited environment; it is not a general OS sandbox or execution worker. All live quote content and outstanding work are discarded before return. Five-minute historical diagnostics only. No strategy signal, reservation, broker call for order submission, or execution authority established.")
 
 
+# Phase 11 Step 107 — two scoped finite quote-identity review children.
+STREAM107_STATE="_alpaca_stream107_parallel_workers"
+STREAM107_VERSION="STEP107_ASSET_SCOPED_QUOTE_WORKERS_V1"
+STREAM107_OBSERVE_SEC=12
+STREAM107_SERVICE_MS={"BTC/USD":100,"ETH/USD":100}
+STREAM107_MAX_MESSAGES=STREAM102_MAX_MESSAGES
+STREAM107_MAX_QUOTES=STREAM102_MAX_QUOTES
+STREAM107_TOTAL_SEC=90
+STREAM107_DISPOSITIONS=STREAM106_DISPOSITIONS
+
+# A distinct fixed source protocol: each child is bound to exactly one asset.
+# No account, quote price/size, network, database or strategy data crosses IPC.
+STREAM107_WORKER_SOURCE=r'''
+import sys,json,time,hashlib,re
+VERSION="STEP107_ASSET_SCOPED_QUOTE_WORKERS_V1"
+def canonical(x):
+    return json.dumps(x,sort_keys=True,separators=(",",":"),ensure_ascii=True,allow_nan=False).encode("ascii")
+def emit(x):
+    raw=canonical(x)
+    if len(raw)>2048:raise ValueError("reply bound")
+    sys.stdout.buffer.write(raw+b"\n");sys.stdout.buffer.flush()
+def pairs(items):
+    out={}
+    for k,v in items:
+        if k in out:raise ValueError("duplicate field")
+        out[k]=v
+    return out
+_,session,wait,asset=sys.argv
+delay=int(wait)
+if not re.fullmatch(r"[0-9a-f]{32}",session) or not 1<=delay<=1000 or asset not in ("BTC/USD","ETH/USD"):
+    raise ValueError("invalid fixed configuration")
+emit({"kind":"READY","version":VERSION,"session":session,"asset":asset})
+prior=0
+for i in range(601):
+    line=sys.stdin.buffer.readline(2049)
+    if not line:break
+    if len(line)>2048 or not line.endswith(b"\n"):raise ValueError("invalid request bound")
+    x=json.loads(line,object_pairs_hook=pairs)
+    if (not isinstance(x,dict) or set(x)!={"kind","session","seq","asset","source_ns"}
+            or x["kind"]!="REVIEW_IDENTITY_ONLY" or x["session"]!=session or type(x["seq"]) is not int
+            or x["seq"]!=prior+1 or x["seq"]>600 or x["asset"]!=asset
+            or type(x["source_ns"]) is not int or not 0<x["source_ns"]<2**63):raise ValueError("invalid request")
+    prior=x["seq"];t=time.perf_counter_ns()
+    time.sleep(delay/1000)
+    digest=hashlib.sha256(canonical(x)).hexdigest()
+    elapsed=time.perf_counter_ns()-t
+    emit({"kind":"IDENTITY_REVIEW_ONLY","job":x,"digest":digest,"service_ns":elapsed})
+'''
+
+
+class Stream107Child(Stream106Child):
+    def __init__(self,asset):
+        super().__init__()
+        if asset not in STREAM102_ASSETS:raise Stream103Blocked("Unexpected worker asset")
+        self.asset=asset
+    async def start(self):
+        import asyncio,sys
+        self.process=await asyncio.create_subprocess_exec(sys.executable,"-I","-S","-u","-c",STREAM107_WORKER_SOURCE,
+            self.session,str(STREAM107_SERVICE_MS[self.asset]),self.asset,stdin=asyncio.subprocess.PIPE,
+            stdout=asyncio.subprocess.PIPE,stderr=asyncio.subprocess.DEVNULL,env={},limit=2049)
+        try:
+            raw=await asyncio.wait_for(self.process.stdout.readline(),STREAM106_READY_SEC)
+            if stream106_parse(raw)!={"kind":"READY","version":STREAM107_VERSION,"session":self.session,"asset":self.asset}:
+                raise Stream103Blocked("Scoped worker ready identity not verified")
+            self.ready=True
+        except TimeoutError:raise Stream103Blocked("Worker ready timed out; no restart") from None
+        except Stream103Blocked:raise
+        except Exception:raise Stream103Blocked("Worker startup reply unavailable") from None
+    async def exchange(self,job):
+        if job.get("asset")!=self.asset or job.get("session")!=self.session:
+            raise Stream103Blocked("Cross-asset worker request withheld")
+        return await super().exchange(job)
+
+
+class Stream107Lanes:
+    """Shared validated source cache; two independent latest-only review lanes.
+    Each lane has one pending and one in-flight identity, never a shared worker
+    wait. One lane's slow reply doesn't hold the other lane's pending slot.
+    Protocol fault in either lane withholds the entire finite review."""
+    def __init__(self,seeds):
+        self.cache=Stream103Cache(seeds);self.pending={};self.active={};self.events=[]
+        self.seq={a:0 for a in STREAM102_ASSETS}
+        self.lane_stats={a:dict(started=0,started_other_active=0,completed=0,completed_other_active=0,peak=0)
+                         for a in STREAM102_ASSETS}
+        self.peak_pending=0;self.peak_active=0;self.peak_outstanding=0;self.closed=False
+
+    def _bounds(self):
+        n=len(self.pending);a=len(self.active)
+        if not set(self.pending)<=set(STREAM102_ASSETS) or not set(self.active)<=set(STREAM102_ASSETS) or n>2 or a>2:
+            raise Stream103Blocked("Asset lane bound exceeded")
+        self.peak_pending=max(self.peak_pending,n);self.peak_active=max(self.peak_active,a)
+        self.peak_outstanding=max(self.peak_outstanding,n+a)
+        for asset in STREAM102_ASSETS:
+            stat=self.lane_stats[asset]
+            stat["peak"]=max(stat["peak"],int(asset in self.pending)+int(asset in self.active))
+
+    def _end(self,r,disposition):
+        if r["disposition"] not in ("PENDING","IN_SERVICE"):raise Stream103Blocked("Already disposed asset quote")
+        r["disposition"]=disposition
+
+    def update(self,asset,source,prices,source_text,mono,wall,clock):
+        if self.closed:raise Stream103Blocked("Asset lanes closed")
+        result=self.cache.update(asset,source,prices,source_text,mono,wall)
+        if result=="DUPLICATE_IGNORED":return result
+        if result=="UPDATED":
+            reviewed,review_wall=clock()
+            if reviewed<mono:raise Stream103Blocked("Review precedes quote receipt")
+            q=self.cache.project(reviewed,review_wall)[asset]
+            r=dict(asset=asset,source=source_text,source_ns=source,receipt_ns=mono,
+                   enqueued_ns=reviewed,event_age=q["source_ms"],event_delay=q["arrival_ms"],event_fresh=q["within"][0],
+                   disposition="PENDING",start_ns=None,end_ns=None,queue_ms=None,service_ms=None,
+                   end_age=None,end_delay=None,end_fresh=None,invalidation=None,authority="DISABLED")
+            old=self.pending.get(asset)
+            if old is not None:self._end(old,"SUPERSEDED_PENDING")
+            self.pending[asset]=r;self.events.append(r)
+            if asset in self.active and self.active[asset]["invalidation"] is None:
+                self.active[asset]["invalidation"]="SUPERSEDED_IN_SERVICE"
+        elif self.cache.rows[asset]["cache"] is None:
+            old=self.pending.pop(asset,None)
+            if old is not None:self._end(old,"INVALIDATED_PENDING")
+            if asset in self.active:self.active[asset]["invalidation"]="INVALIDATED_IN_SERVICE"
+        self._bounds();return result
+
+    def start_job(self,asset,mono,session):
+        if self.closed or asset not in STREAM102_ASSETS or asset in self.active:
+            raise Stream103Blocked("Asset worker slot unavailable")
+        if asset not in self.pending:return None
+        r=self.pending.pop(asset);q=self.cache.rows[asset]["cache"]
+        if q is None or q["source"]!=r["source_ns"] or q["received"]!=r["receipt_ns"]:
+            raise Stream103Blocked("Pending asset source identity mismatch")
+        if mono<r["enqueued_ns"]:raise Stream103Blocked("Asset service precedes enqueue")
+        self.seq[asset]+=1
+        job=dict(kind="REVIEW_IDENTITY_ONLY",session=session,seq=self.seq[asset],asset=asset,source_ns=r["source_ns"])
+        stat=self.lane_stats[asset];stat["started"]+=1
+        if self.active:stat["started_other_active"]+=1
+        r["start_ns"]=mono;r["queue_ms"]=(mono-r["enqueued_ns"])/1e6;r["disposition"]="IN_SERVICE"
+        r["job"]=job;self.active[asset]=r;self._bounds()
+        return job
+
+    def finish_job(self,asset,mono,wall,reply):
+        r=self.active.get(asset)
+        if r is None or not r.get("job"):raise Stream103Blocked("Unexpected asset worker completion")
+        if mono<r["start_ns"] or (mono-r["start_ns"])/1e9>=STREAM106_REPLY_SEC:
+            raise Stream103Blocked("Worker result outside parent deadline")
+        worker_ms=stream106_verify(r["job"],reply)
+        if worker_ms>(mono-r["start_ns"])/1e6:raise Stream103Blocked("Worker duration exceeds observed round trip")
+        q=self.cache.rows[asset]["cache"]
+        exact=bool(q is not None and q["source"]==r["source_ns"] and q["received"]==r["receipt_ns"])
+        fresh=bool(exact and self.cache.project(mono,wall)[asset]["within"][0])
+        if r["invalidation"] is not None:disposition=r["invalidation"]
+        elif not exact:raise Stream103Blocked("Unexplained worker source identity change")
+        elif fresh:disposition="CURRENT_FRESH_REVIEW_ONLY"
+        else:disposition="FRESHNESS_WITHHELD"
+        r["worker_ms"]=worker_ms;r["service_ms"]=(mono-r["start_ns"])/1e6
+        r["end_ns"]=mono;r["end_delay"]=(mono-r["receipt_ns"])/1e6;r["end_age"]=(wall-r["source_ns"])/1e6
+        r["end_fresh"]=fresh
+        stat=self.lane_stats[asset];stat["completed"]+=1
+        if len(self.active)>1:stat["completed_other_active"]+=1
+        self._end(r,disposition);self.active.pop(asset);self._bounds()
+
+    def fail_jobs(self):
+        for r in self.active.values():self._end(r,"WORKER_RESULT_WITHHELD")
+        self.active.clear()
+
+    def seal(self,ack):
+        self.closed=True
+        for r in self.pending.values():self._end(r,"PENDING_AT_STOP")
+        self.pending.clear()
+        for r in self.active.values():self._end(r,"IN_SERVICE_AT_STOP")
+        self.active.clear()
+        rows=self.cache.seal(ack)
+        if any(r["disposition"] not in STREAM107_DISPOSITIONS for r in self.events):
+            raise Stream103Blocked("Incomplete asset worker disposition")
+        for r in self.events:
+            for k in ("source_ns","receipt_ns","enqueued_ns","start_ns","end_ns","invalidation","job"):r.pop(k,None)
+        return rows,self.events
+
+
+def stream107_report(events,rows,lane_stats):
+    # Reuse the identical Step106 exhaustive disposition and paired timing
+    # definitions. Add independent per-lane overlap/limits, no aggregate mix
+    # of unrelated source identities.
+    result=stream106_report(events,rows)
+    lanes=[]
+    for a in STREAM102_ASSETS:
+        s=lane_stats.get(a,{})
+        lanes.append({"Asset":a,"Deliberate wait ms":STREAM107_SERVICE_MS[a],
+            "Peak outstanding (limit 2)":s.get("peak",0),"Requests started":s.get("started",0),
+            "Started while other lane in flight":s.get("started_other_active",0),
+            "Exact replies verified":s.get("completed",0),
+            "Verified while other lane in flight":s.get("completed_other_active",0)})
+    result["lanes"]=lanes
+    return result
+
+
+async def stream107_collect(credentials,guard,open_once,seeds):
+    import asyncio
+    tracker=Stream107Lanes(seeds);workers={a:Stream107Child(a) for a in STREAM102_ASSETS}
+    ws=None;pending=None;job_tasks={};exit_tasks={};ack=None;reason=None;closed="NOT_OPENED";exact=False
+    worker_closed={a:"NOT_STARTED" for a in STREAM102_ASSETS};worker_ready={a:False for a in STREAM102_ASSETS}
+    timing=[];data_messages=0;raw_quotes=0
+    end_reason=None;observation_ms=None;t0=time.perf_counter_ns();wall0=time.time_ns()
+    def clock_check(mono,wall):
+        if abs((wall-wall0)-(mono-t0))>int(QUOTE_FUTURE.total_seconds()*1e9):
+            raise Stream103Blocked("Local wall-clock jump; cache freshness withheld")
+    def review_clock():
+        mono=time.perf_counter_ns();wall=time.time_ns();clock_check(mono,wall)
+        return mono,wall
+    async def control(expected):
+        guard()
+        raw=await asyncio.wait_for(ws.recv(),timeout=STREAM102_CONTROL_SEC)
+        guard();stream102_control(stream102_decode(raw),expected)
+    async def send(body):
+        guard();await asyncio.wait_for(ws.send(json.dumps(body,separators=(",",":"))),timeout=STREAM102_CONTROL_SEC);guard()
+    async def receive():
+        # Application delivery/dequeue time, not wire time. One pending
+        # receive task only; the fixed projection schedule never sends a GET.
+        raw=await ws.recv();mono=time.perf_counter_ns();wall=time.time_ns()
+        return raw,mono,wall
+    try:
+        # Both children ready before the one socket starts. Startup is
+        # outside the observation interval; one launch per asset only.
+        for asset,worker in workers.items():
+            guard();t=time.perf_counter_ns()
+            await worker.start();worker_ready[asset]=True;guard()
+            timing.append({"Stage":"Child launch + exact ready","Asset":asset,"Elapsed ms":round((time.perf_counter_ns()-t)/1e6,3)})
+            exit_tasks[asset]=asyncio.create_task(worker.process.wait())
+        guard();t=time.perf_counter_ns()
+        ws=await asyncio.wait_for(open_once(),timeout=STREAM102_OPEN_SEC+0.5);guard()
+        timing.append({"Stage":"TLS / WebSocket upgrade","Elapsed ms":round((time.perf_counter_ns()-t)/1e6,3)})
+        t=time.perf_counter_ns();await control("connected")
+        await send({"action":"auth","key":credentials[0],"secret":credentials[1]});await control("authenticated")
+        timing.append({"Stage":"Connected / authentication acknowledgements","Elapsed ms":round((time.perf_counter_ns()-t)/1e6,3)})
+        t=time.perf_counter_ns();await send({"action":"subscribe","quotes":list(STREAM102_ASSETS)})
+        await control("subscription");exact=True;ack=time.perf_counter_ns()
+        timing.append({"Stage":"Exact quote subscription acknowledgement","Elapsed ms":round((ack-t)/1e6,3)})
+        deadline=ack+int(STREAM107_OBSERVE_SEC*1e9)
+        pending=asyncio.create_task(receive())
+        while True:
+            guard();now=time.perf_counter_ns()
+            # Observe a completed receive before projection, especially a
+            # disconnect/error. Never restore or infer snapshots between ticks.
+            if pending.done():
+                task=pending;pending=None
+                raw,mono,wall=task.result()
+                guard();clock_check(mono,wall)
+                if mono>=deadline or now>=deadline:end_reason="OBSERVATION_WINDOW";break
+                if data_messages>=STREAM107_MAX_MESSAGES or raw_quotes>=STREAM107_MAX_QUOTES:
+                    end_reason="FIXED_SAMPLE_CAP";break
+                values=stream102_decode(raw)
+                if raw_quotes+len(values)>STREAM107_MAX_QUOTES:
+                    end_reason="FIXED_SAMPLE_CAP_BEFORE_BATCH";break
+                normalized=[stream102_normalize(v) for v in values]
+                data_messages+=1;raw_quotes+=len(normalized)
+                for asset,source,prices,source_text in normalized:
+                    if time.perf_counter_ns()>=deadline:
+                        end_reason='OBSERVATION_WINDOW_DURING_BATCH';break
+                    tracker.update(asset,source,prices,source_text,mono,wall,review_clock)
+                if end_reason:break
+                # No next receive after reaching a finite data cap.
+                if data_messages>=STREAM107_MAX_MESSAGES or raw_quotes>=STREAM107_MAX_QUOTES:
+                    end_reason="FIXED_SAMPLE_CAP";break
+                pending=asyncio.create_task(receive())
+            now=time.perf_counter_ns()
+            if now>=deadline:end_reason="OBSERVATION_WINDOW";break
+            # Receive completion wins when both are already observable.
+            # A fault in either lane withholds the run; no automatic restart.
+            if any(task.done() for task in exit_tasks.values()):
+                raise Stream103Blocked("Scoped review worker exited unexpectedly; no restart")
+            mono,wall=review_clock()
+            if mono>=deadline:end_reason="OBSERVATION_WINDOW";break
+            # Check all already-complete task results before consuming any;
+            # exact correlation and parent current-source checks follow.
+            ready={a:task.result() for a,task in job_tasks.items() if task.done()}
+            for asset,reply in ready.items():
+                guard();mono,wall=review_clock()
+                if mono>=deadline:end_reason="OBSERVATION_WINDOW";break
+                tracker.finish_job(asset,mono,wall,reply)
+                job_tasks.pop(asset)
+            if end_reason:break
+            for asset,worker in workers.items():
+                if asset not in job_tasks and asset not in tracker.active and asset in tracker.pending:
+                    guard();mono,wall=review_clock()
+                    if mono>=deadline:end_reason="OBSERVATION_WINDOW";break
+                    job=tracker.start_job(asset,mono,worker.session)
+                    job_tasks[asset]=asyncio.create_task(worker.exchange(job))
+            if end_reason:break
+            if pending is None:raise Stream103Blocked("Receive task unexpectedly absent")
+            waiters=[pending,*exit_tasks.values(),*job_tasks.values()]
+            remaining=max(0,(deadline-time.perf_counter_ns())/1e9)
+            await asyncio.wait(waiters,timeout=remaining,return_when=asyncio.FIRST_COMPLETED)
+        observation_ms=(time.perf_counter_ns()-ack)/1e6
+    except (Stream103Blocked,Stream102Blocked) as exc:reason=str(exc)
+    except TimeoutError:reason="Connection or control acknowledgement timed out; no retry"
+    except Exception:reason="Stream interrupted or unavailable; no automatic reconnect"
+    finally:
+        if reason is not None:tracker.fail_jobs()
+        for task in job_tasks.values():task.cancel()
+        if job_tasks:await asyncio.gather(*job_tasks.values(),return_exceptions=True)
+        # Stop the single pending receive on every path; no loop or cache
+        # survives this finite sample. Close even when scope/flags changed.
+        if pending is not None:
+            pending.cancel()
+            try:await pending
+            except asyncio.CancelledError:pass
+            except Exception:
+                if reason is None:reason="Receive ended during cleanup; no reconnect"
+        if reason is not None:tracker.fail_jobs()
+        async def close_one(asset,worker):
+            t=time.perf_counter_ns()
+            try:worker_closed[asset]=await worker.close()
+            except Exception:worker_closed[asset]="CLEANUP_UNVERIFIED"
+            if worker.process is not None:
+                timing.append({"Stage":"Child shutdown + reap","Asset":asset,"Elapsed ms":round((time.perf_counter_ns()-t)/1e6,3)})
+        await asyncio.gather(*(close_one(a,w) for a,w in workers.items()))
+        for task in exit_tasks.values():
+            if not task.done():task.cancel()
+        if exit_tasks:await asyncio.gather(*exit_tasks.values(),return_exceptions=True)
+        if any(v!="EXITED_CLEANLY" for v in worker_closed.values()) and reason is None:
+            reason="Both clean child exits not verified; no restart"
+        try:rows,events=tracker.seal(ack)
+        except Exception:
+            rows=[];events=[];reason="Mailbox sealing not verified; review withheld"
+            tracker.pending.clear();tracker.active.clear();tracker.events.clear();tracker.lane_stats.clear()
+            tracker.cache.seeds.clear()
+            for row in tracker.cache.rows.values():row["cache"]=None;row["last"]=None
+            tracker.closed=True;tracker.cache.closed=True
+        if ws is not None:
+            t=time.perf_counter_ns()
+            try:
+                await asyncio.wait_for(ws.close(code=1000),timeout=STREAM102_CLOSE_SEC+0.5)
+                await asyncio.wait_for(ws.wait_closed(),timeout=STREAM102_CLOSE_SEC+0.5)
+                closed="CLOSED_CLEANLY" if ws.close_code==1000 else "CLOSED_UNCLEAN"
+            except Exception:
+                try:
+                    ws.transport.abort()
+                    await asyncio.wait_for(ws.wait_closed(),timeout=STREAM102_CLOSE_SEC+0.5)
+                    closed="LOCAL_ABORT_CLOSED"
+                except Exception:closed="CLOSE_UNCONFIRMED"
+            timing.append({"Stage":"Socket cleanup","Elapsed ms":round((time.perf_counter_ns()-t)/1e6,3)})
+            if closed!="CLOSED_CLEANLY" and reason is None:reason="Clean socket close not confirmed; no reconnect"
+    return dict(exact=exact,closed=closed,end_reason=end_reason,reason=reason,observation_ms=observation_ms,
+        messages=data_messages,raw_quotes=raw_quotes,rows=rows,events=events,timing=timing,
+        peak_pending=tracker.peak_pending,peak_outstanding=tracker.peak_outstanding,worker_closed=worker_closed,worker_ready=worker_ready,
+        peak_active=tracker.peak_active,lane_stats=tracker.lane_stats)
+
+
+def stream107_run(credentials,*,open_once=None):
+    import asyncio
+    start=datetime.now(timezone.utc);t0=time.perf_counter_ns();binding=account_binding(credentials)
+    context_rows=[];seeds={};ref=None;final_ok=False;reason=None;obs=None
+    def guard():
+        if not journal_access(credentials) or account_binding(credentials)!=binding:
+            raise Stream103Blocked("Desk access or account binding changed")
+        if not fill_audit_flags_off():raise Stream103Blocked("Both execution flags must remain explicitly OFF")
+        if (time.perf_counter_ns()-t0)/1e9>=STREAM107_TOTAL_SEC:raise Stream103Blocked("Finite probe window expired")
+    def identity():
+        guard();v=read_paper("journal_identity",*credentials);guard()
+        if not isinstance(v,str) or not JOURNAL_REF.fullmatch(v):raise Stream103Blocked("Paper account identity unavailable")
+        return v
+    def rest(asset,boundary):
+        guard();t=time.perf_counter_ns();q=read_market_quote(asset,credentials)
+        mono=time.perf_counter_ns();wall=time.time_ns();received=datetime.now(timezone.utc);guard()
+        meta=runtime99_quote_meta(asset,q,received)
+        context_rows.append({"Boundary":boundary,"Asset":asset,"Source timestamp UTC":meta["source_at"],
+             "Source age ms":round((received-q["timestamp"]).total_seconds()*1000,3),
+             "Read RTT ms":round((mono-t)/1e6,3),"Review":meta["status"]})
+        if meta["status"]!="WITHIN_REVIEW_WINDOW":raise Stream103Blocked("Independent REST quote outside diagnostic review window")
+        source_us=stream102_timestamp_ns(meta["source_at"])//1000
+        if source_us*1000>wall:raise Stream103Blocked("Independent REST source ahead of local clock")
+        return dict(source_us=source_us,mono=mono,wall=wall)
+    try:
+        guard();connector=open_once if open_once is not None else stream102_connector();ref=identity()
+        for asset in STREAM102_ASSETS:seeds[asset]=rest(asset,"BEFORE STREAM")
+        guard();obs=asyncio.run(stream107_collect(credentials,guard,connector,seeds))
+        if obs["reason"]:raise Stream103Blocked(obs["reason"])
+        if not obs["exact"] or obs["closed"]!="CLOSED_CLEANLY" or not all(obs["worker_ready"].values()) or any(v!="EXITED_CLEANLY" for v in obs["worker_closed"].values()):raise Stream103Blocked("Subscription or socket cleanup not verified")
+        for asset in STREAM102_ASSETS:rest(asset,"AFTER STREAM")
+        if identity()!=ref:raise Stream103Blocked("Paper account identity changed")
+        guard();final_ok=True
+    except (Stream103Blocked,Stream102Blocked) as exc:reason=str(exc)
+    except Exception:reason="Required paper or market-data read unavailable; no automatic retry"
+    finally:seeds.clear()
+    finish=datetime.now(timezone.utc)
+    if not journal_access(credentials) or account_binding(credentials)!=binding:raise Stream103Blocked("Desk access or scope changed")
+    if not fill_audit_flags_off() or not risk_snapshot_fresh(start,finish,finish):
+        final_ok=False;reason="Execution flags changed or observation expired"
+    if obs is None:
+        obs=dict(exact=False,closed="NOT_OPENED",end_reason=None,observation_ms=None,messages=0,raw_quotes=0,
+                 rows=[],events=[],timing=[],peak_pending=0,peak_outstanding=0,worker_ready={a:False for a in STREAM102_ASSETS},worker_closed={a:"NOT_STARTED" for a in STREAM102_ASSETS},peak_active=0,lane_stats={})
+    report=stream107_report(obs["events"],obs["rows"],obs["lane_stats"])
+    counts=report["dispositions"]
+    accounted=all(r["Accepted events"]==r["Accounted"] for r in counts)
+    for asset,stat in obs["lane_stats"].items():
+        selected=[e for e in obs["events"] if e["asset"]==asset]
+        accounted=bool(accounted and stat["started"]==sum(e["queue_ms"] is not None for e in selected)
+            and stat["completed"]==sum(e.get("worker_ms") is not None for e in selected)
+            and 0<=stat["started_other_active"]<=stat["started"]
+            and 0<=stat["completed_other_active"]<=stat["completed"])
+    if (not accounted or any(r["accepted"]!=next(x["Accepted events"] for x in counts if x["Asset"]==r["asset"]) for r in obs["rows"])
+            or obs["peak_pending"]>len(STREAM102_ASSETS) or obs["peak_active"]>len(STREAM102_ASSETS) or obs["peak_outstanding"]>2*len(STREAM102_ASSETS)
+            or any(v.get("peak",0)>2 for v in obs["lane_stats"].values())):
+        final_ok=False;reason="Exact mailbox accounting or bound not verified"
+    status="WITHHELD" if not final_ok else ("COMPLETE" if obs["end_reason"]=="OBSERVATION_WINDOW"
+        and all(r["Accepted events"]>=STREAM102_MIN_DISTINCT for r in counts[:len(STREAM102_ASSETS)])
+        and all(x["Exact replies verified"]>0 for x in report["lanes"]) else "PARTIAL")
+    return dict(version=STREAM107_VERSION,binding=binding,started=start,finished=finish,status=status,reason=reason,
+        final_ok=final_ok,exact=obs["exact"],closed=obs["closed"],end_reason=obs["end_reason"],messages=obs["messages"],
+        raw_quotes=obs["raw_quotes"],observation_ms=round(obs["observation_ms"],3) if obs["observation_ms"] is not None else None,
+        peak_pending=obs["peak_pending"],peak_outstanding=obs["peak_outstanding"],accounted=accounted,
+        **report,rest=context_rows,timing=obs["timing"],service_ms=dict(STREAM107_SERVICE_MS),peak_active=obs["peak_active"],
+        worker_closed=obs["worker_closed"],worker_ready=obs["worker_ready"],
+        elapsed_sec=round((time.perf_counter_ns()-t0)/1e9,3),authority="DISABLED")
+
+
+def show_stream107(credentials):
+    with st.expander("Step 107 · Parallel asset-scoped review workers and bounded lanes (READ ONLY · NO ORDERS)",expanded=True):
+        st.caption("One finite real BTC/USD + ETH/USD quote stream; two standalone asset-bound children, one pending slot and one in-flight request per asset. Both children deliberately wait 100 ms, as in Step 106. No shared worker queue, strategy, price/size crossing IPC, order, database write or automatic restart.")
+        if not journal_access(credentials):st.session_state.pop(STREAM107_STATE,None);return
+        binding=account_binding(credentials);saved=st.session_state.get(STREAM107_STATE)
+        if (not isinstance(saved,dict) or saved.get("version")!=STREAM107_VERSION or saved.get("binding")!=binding
+                or not risk_snapshot_fresh(saved.get("started"),saved.get("finished"),datetime.now(timezone.utc))):
+            st.session_state.pop(STREAM107_STATE,None);saved=None
+        if st.button("Run / refresh bounded parallel asset-worker rehearsal",key="stream107_run",use_container_width=True):
+            st.session_state.pop(STREAM107_STATE,None);saved=None
+            try:
+                with st.spinner("Observing one finite quote stream and two isolated asset review children; no orders…"):
+                    result=stream107_run(credentials)
+                if journal_access(credentials) and account_binding(credentials)==binding:
+                    saved=result;st.session_state[STREAM107_STATE]=saved
+            except Stream103Blocked as exc:st.error("Review rehearsal withheld. "+str(exc)[:200]);return
+            except Exception:st.error("Review rehearsal unavailable; no actual action attempted.");return
+        if not saved:st.info("Run in only one environment at a time. No stream or worker starts automatically.");return
+        r=saved;flags=fill_audit_flags_off();status=r["status"] if flags else "WITHHELD";a,b,c,d=st.columns(4)
+        card(a,"Parallel asset workers",status,GREEN if status=="COMPLETE" else AMBER,
+             f"{sum(v=='EXITED_CLEANLY' for v in r['worker_closed'].values())}/2 children exited cleanly")
+        card(b,"Peak outstanding / limit",f"{r['peak_outstanding']} / 4",BLUE,f"{r['peak_active']}/2 simultaneous in-flight requests observed")
+        card(c,"Exact worker results",f"{r['verified']} / {r['event_count']}",BLUE,f"{r['fresh']} current fresh diagnostic reviews")
+        card(d,"Actual strategy execution","DISABLED",RED,"No dispatch, retry or order")
+        if status=="COMPLETE":st.success("Exact subscription, independent bounded lanes, exact child results, accepted-event accounting and clean socket/child shutdown verified. No actual action.")
+        elif not flags:st.warning("Execution flags no longer explicitly OFF; displayed samples are historical diagnostics.")
+        elif r["reason"]:st.warning("Rehearsal withheld: "+r["reason"]+". No automatic restart, retry or fallback.")
+        else:st.warning("Finite rehearsal incomplete: early stop or insufficient source / verified reply evidence for either lane.")
+        st.caption(f"Run {history27_display_time(r['started'],True)} – {history27_display_time(r['finished'],True)} · {r['messages']} batches · {r['raw_quotes']} quote rows · {r['elapsed_sec']:.2f}s total. Stop: {r['end_reason'] or 'withheld'} · pending peak: {r['peak_pending']}/2 · socket: {r['closed']}.")
+        st.markdown("**Independent asset lanes · observed parent in-flight overlap**")
+        analytics_table([{**x,"Child ready":r["worker_ready"][x["Asset"]],"Child exit":r["worker_closed"][x["Asset"]]} for x in r["lanes"]])
+        st.caption("Overlap counts are parent-observed in-flight identities, not measured CPU concurrency. Both lanes share the receive loop but neither waits for the other child's service. A fault in either lane withholds the entire run. No overlap is assumed when none is observed.")
+        st.markdown("**Exact per-asset dispositions · two bounded review lanes**")
+        analytics_table(r["dispositions"])
+        st.caption("One latest pending source per asset. A correct worker reply cannot establish freshness if its source has been superseded or invalidated. Every accepted event has exactly one disposition; unfinished work is discarded. No order/fill/control events are coalesced.")
+        st.markdown("**Measured local worker timings · same deliberate wait, separate assets · milliseconds**")
+        analytics_table([x for x in r["timings"] if x["Asset"] in STREAM102_ASSETS and x["Measured stage"] in (
+            "Enqueue to worker send","Parent worker round trip incl. IPC","Receipt to verified result review",
+            "Parent round trip minus child service (paired)")])
+        st.caption("Each child includes a deliberate 100-ms wait. Queue delay and IPC are actual local observations, not strategy processing or order latency. Step 106 used a different live sample; do not treat cross-run percentiles as a controlled speedup. Freshness windows are Step103 diagnostics only.")
+        if st.checkbox("Show lifecycle, all timing stages and individual dispositions",key="stream107_details"):
+            analytics_table(r["timings"]);analytics_table(r["details"]);analytics_table(r["diagnostics"])
+            analytics_table(r["rest"]);analytics_table(r["timing"])
+        st.info("Both children are finite standalone Python processes with empty inherited environments, not general-purpose OS sandboxes. Live quote content and outstanding work are discarded before return. Five-minute historical diagnostics only; no strategy signal, reservation, order or execution authority.")
+
+
 # Phase 11 Step 41 — deterministic, synthetic-only position lifecycle.
 LIFE41_STATE="_alpaca_lifecycle_rehearsal"
 LIFE41_VERSION="STEP41_SYNTHETIC_LIFECYCLE_V1"
@@ -28939,6 +29401,7 @@ def show_snapshot(snapshot, credentials=None):
         show_stream104(credentials)
         show_stream105(credentials)
         show_stream106(credentials)
+        show_stream107(credentials)
         show_strategy_scanner(credentials)
         show_strategy_backtest(credentials)
         show_adaptive_research(credentials)
@@ -29135,6 +29598,7 @@ def main():
         st.session_state.pop(STREAM104_STATE, None)
         st.session_state.pop(STREAM105_STATE, None)
         st.session_state.pop(STREAM106_STATE, None)
+        st.session_state.pop(STREAM107_STATE, None)
         st.session_state.pop(COMPAT67_STATE, None)
         st.session_state.pop(LIFE41_STATE, None)
         st.session_state.pop(REPLAY42_STATE, None)
