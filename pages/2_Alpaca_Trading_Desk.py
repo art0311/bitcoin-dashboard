@@ -390,6 +390,7 @@ def clear_desk():
     st.session_state.pop(STREAM117_STATE, None)
     st.session_state.pop(STREAM118_STATE, None)
     st.session_state.pop(STREAM119_STATE, None)
+    st.session_state.pop(STREAM120_STATE, None)
     st.session_state.pop(COMPAT67_STATE, None)
     st.session_state.pop(LIFE41_STATE, None)
     st.session_state.pop(REPLAY42_STATE, None)
@@ -31617,6 +31618,443 @@ def show_stream119(credentials):
                 if status!="WITHHELD" and saved["paired_timing"]:analytics_table(saved["paired_timing"])
         st.info("Fixed synthetic CPU/backpressure diagnostic only. The workload levels are experimental, not production capacity or a strategy budget. All child state, fictional inputs, feature and evaluation payloads, identities, slots and notices are discarded. No database write, scheduling, account request, execution or readiness authority. Only aggregate diagnostics remain for five minutes.")
 
+# Phase 11 Step120 — explicit synthetic isolated evaluation fault recovery.
+STREAM120_STATE="_alpaca_stream120_evaluation_faults"
+STREAM120_VERSION="STEP120_EVAL_FAULT_RECOVERY_V1"
+STREAM120_TOTAL_SEC=75
+STREAM120_REPLY_SEC=.35
+STREAM120_FAULTS=("NORMAL","CORRUPT_ARITHMETIC","WRONG_IDENTITY","MALFORMED_REPLY","EXIT_BEFORE_REPLY","DELAY_REPLY")
+STREAM120_PLAN=(
+    ("Exact reply and duplicate replay","NORMAL",8,4),
+    ("Corrupted arithmetic","CORRUPT_ARITHMETIC",13,5),
+    ("Wrong response identity","WRONG_IDENTITY",13,5),
+    ("Malformed pipe reply","MALFORMED_REPLY",13,5),
+    ("Interrupted evaluation child","EXIT_BEFORE_REPLY",13,5),
+    ("Evaluation reply timeout","DELAY_REPLY",13,5),
+    ("Superseded exact reply","NORMAL",9,4),
+    ("Expired exact reply","NORMAL",9,4),
+    ("Invalidated old generation","NORMAL",14,5),
+)
+
+
+def stream120_worker_source():
+    source=STREAM118_WORKER_SOURCE
+    edits=(
+        ('VERSION="STEP118_EVENT_DIAGNOSTIC_EVALUATION_V1"','VERSION="STEP120_EVAL_FAULT_RECOVERY_V1"'),
+        ('_,session,asset,feature_session=sys.argv','_,session,asset,feature_session,gen_arg,fault=sys.argv\ngeneration=int(gen_arg)\nif generation not in (1,2) or fault not in ("NORMAL","CORRUPT_ARITHMETIC","WRONG_IDENTITY","MALFORMED_REPLY","EXIT_BEFORE_REPLY","DELAY_REPLY"):raise ValueError("fixed configuration")'),
+        ('feature_session=feature_session))','feature_session=feature_session,generation=generation,fault=fault))'),
+        ('"feature_digest","features"}','"feature_digest","features","generation"}'),
+        ('x["kind"]!="DIAGNOSTIC_ARITHMETIC_ONLY"','x["kind"]!="SYNTHETIC_FAULT_EVALUATION_ONLY" or type(x["generation"]) is not int or x["generation"]!=generation'),
+        ('    emit(dict(kind="DIAGNOSTIC_EVALUATION_ONLY",job=x,request_digest=digest,evaluation=evaluation,',
+         '''    if x["seq"]==2:
+        if fault=="CORRUPT_ARITHMETIC":evaluation["mid2_range"]+=1
+        elif fault=="WRONG_IDENTITY":
+            x["source_ns"]+=1
+            digest=hashlib.sha256(canonical(x)).hexdigest()
+        elif fault=="MALFORMED_REPLY":
+            sys.stdout.buffer.write(b"{invalid json}\\n");sys.stdout.buffer.flush();continue
+        elif fault=="EXIT_BEFORE_REPLY":raise SystemExit(71)
+        elif fault=="DELAY_REPLY":time.sleep(3)
+    emit(dict(kind="DIAGNOSTIC_EVALUATION_ONLY",job=x,request_digest=digest,evaluation=evaluation,'''),
+    )
+    for old,new in edits:
+        if source.count(old)!=1:raise Stream103Blocked("Fixed evaluator fault source manifest differs")
+        source=source.replace(old,new,1)
+    return source
+
+
+class Stream120Child(Stream118EvaluationChild):
+    def __init__(self,asset,feature_session,generation,fault):
+        super().__init__(asset,feature_session)
+        if type(generation) is not int or generation not in (1,2) or fault not in STREAM120_FAULTS:
+            raise Stream103Blocked("Unexpected fixed evaluator fault configuration")
+        self.generation=generation;self.fault=fault
+    async def start(self):
+        import asyncio,sys
+        self.process=await asyncio.create_subprocess_exec(sys.executable,"-I","-S","-u","-c",stream120_worker_source(),
+            self.session,self.asset,self.feature_session,str(self.generation),self.fault,stdin=asyncio.subprocess.PIPE,
+            stdout=asyncio.subprocess.PIPE,stderr=asyncio.subprocess.DEVNULL,env={},limit=2049)
+        try:
+            raw=await asyncio.wait_for(self.process.stdout.readline(),STREAM106_READY_SEC)
+            expected=dict(kind="READY",version=STREAM120_VERSION,session=self.session,asset=self.asset,
+                feature_session=self.feature_session,generation=self.generation,fault=self.fault)
+            if stream106_canonical(stream106_parse(raw))!=stream106_canonical(expected):
+                raise Stream103Blocked("Exact scoped evaluator generation readiness differs")
+            self.ready=True
+        except TimeoutError:raise Stream103Blocked("Evaluator generation readiness timed out") from None
+    async def collect(self,job):
+        import asyncio
+        if (not self.ready or self.process is None or self.process.returncode is not None
+                or job.get("session")!=self.session or job.get("asset")!=self.asset or job.get("generation")!=self.generation):
+            raise Stream103Blocked("Unexpected scoped evaluator send boundary")
+        async def request():
+            raw=stream106_canonical(job)
+            if len(raw)>2048:raise Stream103Blocked("Evaluator pipe request bound exceeded")
+            self.process.stdin.write(raw+b"\n");await self.process.stdin.drain()
+            return await self.process.stdout.readline()
+        sent=time.perf_counter_ns()
+        try:raw=await asyncio.wait_for(request(),STREAM120_REPLY_SEC)
+        except TimeoutError:return "REPLY_TIMEOUT",None,time.perf_counter_ns()-sent
+        except Exception:return "PIPE_UNCERTAIN",None,time.perf_counter_ns()-sent
+        received=time.perf_counter_ns();elapsed=received-sent
+        if elapsed>=int(STREAM120_REPLY_SEC*1e9):return "REPLY_TIMEOUT",None,elapsed
+        if not raw:return "CHILD_EOF",None,elapsed
+        try:return "REPLY",stream106_parse(raw),elapsed
+        except Stream103Blocked:return "MALFORMED_REPLY",None,elapsed
+    async def retire(self,timeout=False):
+        import asyncio
+        if not timeout:return await self.close()
+        p=self.process;self.ready=False
+        if p is None:return "NOT_STARTED"
+        if p.stdin is not None:
+            try:p.stdin.close()
+            except Exception:pass
+        try:
+            if p.returncode is None:
+                try:p.terminate()
+                except ProcessLookupError:pass
+                await asyncio.wait_for(p.wait(),STREAM106_CLOSE_SEC)
+                return "TERMINATED_REAPED"
+            return "EXITED_CLEANLY" if p.returncode==0 else "EXITED_NONZERO"
+        except Exception:
+            try:
+                if p.returncode is None:p.kill()
+                await asyncio.wait_for(p.wait(),STREAM106_CLOSE_SEC)
+                return "KILLED_REAPED"
+            except Exception:return "CLEANUP_UNVERIFIED"
+
+
+class Stream120Lane:
+    """Targeted scripted evaluator gate. Ordered feature state is independent;
+    an evaluator generation cannot revive older evidence or retry an identity."""
+    def __init__(self,asset,guard,fixture):
+        self.asset=asset;self.guard=guard;self.fixture=fixture;self.feature=Stream114Child(asset)
+        self.window=[];self.ordinal=-1;self.latest=None;self.feature_count=0
+        self.worker=None;self.generation=0;self.seq=0;self.state="NEW";self.current=None;self.pending=None
+        self.last_sent=-1;self.requests=0;self.exact=0;self.promoted=0;self.lost=0;self.abandoned=0
+        self.lifecycle=[];self.cleanup_ok=True;self.peak=0
+
+    async def start_feature(self):
+        self.guard();await self.feature.start();self.guard()
+
+    async def advance(self,n):
+        self.guard()
+        if n!=(3 if self.ordinal==-1 else self.ordinal+1) or not 3<=n<=7:
+            raise Stream103Blocked("Fixed ordered feature ordinal differs")
+        rows=[list(r) for r in (self.fixture[:4] if self.ordinal==-1 else self.fixture[n:n+1])]
+        window=(self.window+rows)[-STREAM114_WINDOW:];receipt=time.perf_counter_ns()
+        # New observed identity immediately revokes the old current evaluation.
+        self.current=None;self.latest=None;self.ordinal=n
+        if self.state not in ("PENDING","INVALIDATED","NEW"):self.state="READY"
+        job=dict(kind="SEED" if self.feature_count==0 else "ADVANCE",session=self.feature.session,
+            asset=self.asset,seq=self.feature_count+1,rows=rows)
+        sent=time.perf_counter_ns();reply=await self.feature.exchange(job);rtt=time.perf_counter_ns()-sent;self.guard()
+        want=stream115_verify(self.feature,job,window,reply,rtt);self.guard()
+        self.window=window;self.feature_count+=1
+        self.latest=dict(ordinal=n,source_ns=window[-1][1],receipt=receipt,feature_seq=self.feature_count,
+            window_digest=stream114_digest(self.asset,self.feature.session,window),
+            features=want,feature_digest=hashlib.sha256(stream106_canonical(want)).hexdigest())
+        return "FEATURE_VERIFIED"
+
+    async def open(self,fault="NORMAL"):
+        self.guard()
+        if (self.state not in ("NEW","INVALIDATED") or self.worker is not None or self.pending is not None
+                or not self.cleanup_ok or self.generation>=2 or self.latest is None or self.ordinal<=self.last_sent):
+            return "GENERATION_WITHHELD"
+        if self.generation and fault!="NORMAL":raise Stream103Blocked("Recovery must use a new normal evaluator")
+        self.generation+=1;self.seq=0
+        self.worker=Stream120Child(self.asset,self.feature.session,self.generation,fault)
+        await self.worker.start();self.guard();self.state="READY"
+        return "GENERATION_READY"
+
+    def fresh(self,evidence,mono):
+        age=mono-evidence["receipt"]
+        if age<0:raise Stream103Blocked("Synthetic receipt clock regressed")
+        # Fixed fictional 30-ms age at this actual admission; no live provider
+        # timestamp/clock claim. Elapsed local age is measured, not invented.
+        return age<STREAM116_ARRIVAL_NS and age+30_000_000<STREAM116_SOURCE_NS
+
+    def begin(self):
+        self.guard()
+        if self.worker is None or self.state=="INVALIDATED":return "STATE_WITHHELD"
+        if self.pending is not None:return "BUSY_WITHHELD"
+        e=self.latest
+        if e is None or self.ordinal<=self.last_sent:return "NO_NEW_SOURCE_WITHHELD"
+        if not self.fresh(e,time.perf_counter_ns()):return "STALE_SEND_WITHHELD"
+        self.seq+=1;job=dict(kind="SYNTHETIC_FAULT_EVALUATION_ONLY",asset=self.asset,session=self.worker.session,
+            generation=self.generation,seq=self.seq,feature_session=self.feature.session,feature_seq=e["feature_seq"],
+            ordinal=e["ordinal"],source_ns=e["source_ns"],window_digest=e["window_digest"],
+            feature_digest=e["feature_digest"],features=dict(e["features"]))
+        ticket=dict(job=job,generation=self.generation,receipt=e["receipt"],digest=hashlib.sha256(stream106_canonical(job)).hexdigest())
+        self.requests+=1;self.last_sent=self.ordinal;self.pending=ticket;self.current=None;self.state="PENDING";self.peak=1
+        return ticket
+
+    async def collect(self,ticket):
+        self.guard()
+        if ticket is not self.pending or self.worker is None:raise Stream103Blocked("Pending evaluation evidence differs")
+        result=await self.worker.collect(ticket["job"]);self.guard()
+        return result
+
+    def exact_reply(self,ticket,received):
+        category,reply,rtt=received
+        if category!="REPLY":return False
+        try:
+            return (ticket["digest"]==hashlib.sha256(stream106_canonical(ticket["job"])).hexdigest()
+                    and stream118_verify(ticket["job"],reply,rtt) is not None)
+        except (Stream103Blocked,Stream102Blocked):return False
+
+    async def end_generation(self,why,*,timeout=False):
+        worker=self.worker;self.worker=None
+        if worker is None:return
+        try:closed=await worker.retire(timeout)
+        except Exception:closed="CLEANUP_UNVERIFIED"
+        code=worker.process.returncode if worker.process is not None else None
+        self.lifecycle.append({"Asset":self.asset,"Role":"Evaluator","Generation":worker.generation,"Fault rehearsal":worker.fault,
+            "Retirement reason":why,"Child exit":closed,"Exit code":code})
+        if code is None or closed not in ("EXITED_CLEANLY","EXITED_NONZERO","TERMINATED_REAPED","KILLED_REAPED"):self.cleanup_ok=False
+
+    async def invalidate(self,why,*,fault=False,timeout=False):
+        self.current=None;self.state="INVALIDATED"
+        if self.pending is not None:
+            if fault:self.lost+=1
+            else:self.abandoned+=1
+        self.pending=None
+        await self.end_generation(why,timeout=timeout)
+        return why
+
+    async def finish(self,ticket,received):
+        self.guard()
+        if (ticket["generation"]!=self.generation or self.worker is None
+                or ticket["job"]["session"]!=self.worker.session):return "OLD_GENERATION_WITHHELD"
+        if ticket is not self.pending:return "REPLAY_WITHHELD"
+        category,reply,rtt=received
+        if category!="REPLY":
+            return await self.invalidate(category+"_WITHHELD",fault=True,timeout=category=="REPLY_TIMEOUT")
+        job=ticket["job"]
+        try:
+            identity=(stream106_canonical(reply.get("job"))==stream106_canonical(job)
+                      and reply.get("request_digest")==ticket["digest"])
+        except Exception:identity=False
+        if not identity:return await self.invalidate("IDENTITY_MISMATCH_WITHHELD",fault=True)
+        if not self.exact_reply(ticket,received):return await self.invalidate("RESULT_MISMATCH_WITHHELD",fault=True)
+        self.guard();self.exact+=1;self.pending=None
+        if self.latest is None or job["ordinal"]!=self.ordinal:
+            self.state="READY";return "SUPERSEDED_WITHHELD"
+        e=self.latest
+        if (job["source_ns"]!=e["source_ns"] or job["feature_seq"]!=e["feature_seq"]
+                or job["window_digest"]!=e["window_digest"] or job["feature_digest"]!=e["feature_digest"]
+                or ticket["receipt"]!=e["receipt"]):
+            raise Stream103Blocked("Exact latest feature evidence differs")
+        if not self.fresh(e,time.perf_counter_ns()):
+            self.state="READY";return "STALE_WITHHELD"
+        self.current=self.ordinal;self.promoted+=1;self.state="CURRENT_AT_REVIEW";return "CURRENT_VERIFIED"
+
+    async def evaluate(self):
+        ticket=self.begin()
+        if not isinstance(ticket,dict):return ticket
+        received=await self.collect(ticket)
+        return await self.finish(ticket,received)
+
+    async def close(self):
+        self.current=None;self.latest=None;self.window.clear();self.fixture.clear()
+        if self.pending is not None:self.abandoned+=1
+        self.pending=None;self.state="CLOSED"
+        await self.end_generation("Scenario boundary")
+        try:closed=await self.feature.close()
+        except Exception:closed="CLEANUP_UNVERIFIED"
+        code=self.feature.process.returncode if self.feature.process is not None else None
+        self.lifecycle.append({"Asset":self.asset,"Role":"Ordered features","Generation":1,"Fault rehearsal":"NORMAL",
+            "Retirement reason":"Scenario boundary","Child exit":closed,"Exit code":code})
+        if closed!="EXITED_CLEANLY" or code!=0:self.cleanup_ok=False
+
+
+
+
+async def stream120_case(guard,name):
+    import asyncio
+    plan=next((p for p in STREAM120_PLAN if p[0]==name),None)
+    if plan is None:raise Stream103Blocked("Unexpected fixed evaluation recovery case")
+    _,fault,planned,children=plan
+    fixture=stream119_manifest()[:8]
+    lanes={a:Stream120Lane(a,guard,[list(row) for _,batch in fixture for asset,row in batch if a==asset]) for a in STREAM102_ASSETS}
+    btc,eth=(lanes[a] for a in STREAM102_ASSETS);rows=[];reason=None;task=None
+    def check(label,lane,observed,want,state,gen,current,requests,exact,promoted):
+        guard()
+        actual=(observed,lane.state,lane.generation,lane.current,lane.requests,lane.exact,lane.promoted)
+        expected=(want,state,gen,current,requests,exact,promoted)
+        valid=(lane.current is None if state!="CURRENT_AT_REVIEW" else lane.latest is not None and lane.current==lane.ordinal==lane.latest["ordinal"])
+        valid=valid and ((lane.pending is not None)==(state=="PENDING")) and lane.cleanup_ok
+        if state=="INVALIDATED":valid=valid and lane.worker is None
+        elif state in ("READY","PENDING","CURRENT_AT_REVIEW"):valid=valid and lane.worker is not None and lane.worker.ready
+        ok=actual==expected and valid
+        rows.append({"Case":name,"Check":label,"Asset":lane.asset,"Expected":want,"Observed":str(observed),"State":lane.state,
+            "Generation":lane.generation,"Last promoted ordinal":lane.current,"Latest feature ordinal":lane.ordinal,
+            "Feature windows":lane.feature_count,"Requests":lane.requests,"Exact replies":lane.exact,"Promoted":lane.promoted,
+            "Result":"PASS" if ok else "FAIL"})
+        if not ok:raise Stream103Blocked("Fixed evaluation transition differed: "+label)
+    async def start(lane,fault):
+        await lane.advance(3)
+        if await lane.open(fault)!="GENERATION_READY":raise Stream103Blocked("Initial evaluator generation unavailable")
+        return await lane.evaluate()
+    async def next_eval(lane,n):
+        await lane.advance(n);return await lane.evaluate()
+    try:
+        for lane in lanes.values():await lane.start_feature()
+        check("Initial exact feature and evaluation",btc,await start(btc,fault),"CURRENT_VERIFIED","CURRENT_AT_REVIEW",1,3,1,1,1)
+        check("Initial exact independent evaluation",eth,await start(eth,"NORMAL"),"CURRENT_VERIFIED","CURRENT_AT_REVIEW",1,3,1,1,1)
+        await btc.advance(4);ticket=btc.begin()
+        if not isinstance(ticket,dict):raise Stream103Blocked("Second evaluation request unavailable")
+        task=asyncio.create_task(btc.collect(ticket));await asyncio.sleep(0)
+        check("Second request pending; previous result revoked",btc,"REQUEST_PENDING","REQUEST_PENDING","PENDING",1,None,2,1,1)
+        check("ETH advances while BTC parent request pending",eth,await next_eval(eth,4),"CURRENT_VERIFIED","CURRENT_AT_REVIEW",1,4,2,2,2)
+        received=await task;task=None
+        if name=="Exact reply and duplicate replay":
+            check("Exact second reply",btc,await btc.finish(ticket,received),"CURRENT_VERIFIED","CURRENT_AT_REVIEW",1,4,2,2,2)
+            check("Replay of real exact same-generation reply",btc,await btc.finish(ticket,received),"REPLAY_WITHHELD","CURRENT_AT_REVIEW",1,4,2,2,2)
+            check("Next new source evaluated once",btc,await next_eval(btc,5),"CURRENT_VERIFIED","CURRENT_AT_REVIEW",1,5,3,3,3)
+        elif name in ("Superseded exact reply","Expired exact reply","Invalidated old generation"):
+            held="EXACT_REPLY_HELD" if btc.exact_reply(ticket,received) else "REPLY_INVALID"
+            check("Actual exact reply held before promotion",btc,held,"EXACT_REPLY_HELD","PENDING",1,None,2,1,1)
+            if name=="Superseded exact reply":
+                check("New ordered feature while reply pending",btc,await btc.advance(5),"FEATURE_VERIFIED","PENDING",1,None,2,1,1)
+                check("Exact but superseded result withheld",btc,await btc.finish(ticket,received),"SUPERSEDED_WITHHELD","READY",1,None,2,2,1)
+                check("Newest distinct feature can evaluate",btc,await btc.evaluate(),"CURRENT_VERIFIED","CURRENT_AT_REVIEW",1,5,3,3,2)
+            elif name=="Expired exact reply":
+                # Intentionally hold the real exact reply beyond strict
+                # arrival age; actual monotonic time, not a spoofed clock.
+                expiry=ticket["receipt"]+STREAM116_ARRIVAL_NS
+                while time.perf_counter_ns()<expiry:
+                    await asyncio.sleep((expiry-time.perf_counter_ns())/1e9);guard()
+                check("Exact current identity but expired age",btc,await btc.finish(ticket,received),"STALE_WITHHELD","READY",1,None,2,2,1)
+                check("Expired identity cannot be resent",btc,btc.begin(),"NO_NEW_SOURCE_WITHHELD","READY",1,None,2,2,1)
+                check("New distinct feature after expiry",btc,await next_eval(btc,5),"CURRENT_VERIFIED","CURRENT_AT_REVIEW",1,5,3,3,2)
+            else:
+                check("Explicit control invalidation of pending generation",btc,await btc.invalidate("CONTROL_INVALIDATED"),
+                    "CONTROL_INVALIDATED","INVALIDATED",1,None,2,1,1)
+        else:
+            expected={"CORRUPT_ARITHMETIC":"RESULT_MISMATCH_WITHHELD","WRONG_IDENTITY":"IDENTITY_MISMATCH_WITHHELD",
+                "MALFORMED_REPLY":"MALFORMED_REPLY_WITHHELD","EXIT_BEFORE_REPLY":"CHILD_EOF_WITHHELD","DELAY_REPLY":"REPLY_TIMEOUT_WITHHELD"}[fault]
+            check("Fault retires only BTC evaluator generation",btc,await btc.finish(ticket,received),expected,"INVALIDATED",1,None,2,1,1)
+        recovery=fault!="NORMAL" or name=="Invalidated old generation"
+        if recovery:
+            check("No automatic evaluation or retry while invalidated",btc,btc.begin(),"STATE_WITHHELD","INVALIDATED",1,None,2,1,1)
+            check("Failed or invalidated source cannot start replacement",btc,await btc.open(),"GENERATION_WITHHELD","INVALIDATED",1,None,2,1,1)
+            check("ETH advances after BTC generation invalidation",eth,await next_eval(eth,5),
+                "CURRENT_VERIFIED","CURRENT_AT_REVIEW",1,5,3,3,3)
+            check("Ordered feature child continues independently",btc,await btc.advance(5),"FEATURE_VERIFIED","INVALIDATED",1,None,2,1,1)
+            check("Explicit new evaluator after verified newer source",btc,await btc.open(),"GENERATION_READY","READY",2,None,2,1,1)
+            check("New generation evaluates only newer source",btc,await btc.evaluate(),"CURRENT_VERIFIED","CURRENT_AT_REVIEW",2,5,3,2,2)
+            check("Retired generation reply cannot overwrite new result",btc,await btc.finish(ticket,received),
+                "OLD_GENERATION_WITHHELD","CURRENT_AT_REVIEW",2,5,3,2,2)
+        check("ETH generation and last verified promotion unchanged",eth,"OTHER_LANE_UNCHANGED","OTHER_LANE_UNCHANGED",
+            "CURRENT_AT_REVIEW",1,5 if recovery else 4,3 if recovery else 2,3 if recovery else 2,3 if recovery else 2)
+        guard()
+    except (Stream103Blocked,Stream102Blocked) as exc:reason=str(exc)
+    except Exception:reason="Fixed evaluator recovery case unavailable; no automatic retry"
+    finally:
+        if task is not None:
+            if not task.done():task.cancel()
+            await asyncio.gather(task,return_exceptions=True)
+        await asyncio.gather(*(lane.close() for lane in lanes.values()),return_exceptions=True)
+        fixture.clear()
+    lifecycle=[{"Case":name,**row} for lane in lanes.values() for row in lane.lifecycle]
+    def expected_exit(row):
+        if row["Role"]=="Evaluator" and row["Fault rehearsal"]=="EXIT_BEFORE_REPLY":
+            return row["Child exit"]=="EXITED_NONZERO" and row["Exit code"]==71
+        if row["Role"]=="Evaluator" and row["Fault rehearsal"]=="DELAY_REPLY":
+            return row["Child exit"] in ("TERMINATED_REAPED","KILLED_REAPED") and row["Exit code"] not in (None,0)
+        return row["Child exit"]=="EXITED_CLEANLY" and row["Exit code"]==0
+    for row in lifecycle:row["Expected exit verified"]=expected_exit(row)
+    exit_ok=len(lifecycle)==children and all(row["Expected exit verified"] for row in lifecycle) and all(lane.cleanup_ok for lane in lanes.values())
+    counts=[]
+    for lane in lanes.values():
+        counts.append({"Case":name,"Asset":lane.asset,"Exact ordered windows":lane.feature_count,
+            "Generations":lane.generation,"Requests":lane.requests,"Exact replies":lane.exact,"Current promotions":lane.promoted,
+            "Exact but withheld":lane.exact-lane.promoted,"Fault replies withheld":lane.lost,
+            "Abandoned pending":lane.abandoned,"Peak pending / limit":f"{lane.peak}/1",
+            "Pending remaining":int(lane.pending is not None),"Promotion record remaining":int(lane.current is not None)})
+    accounting=all(lane.requests==lane.exact+lane.lost+lane.abandoned and lane.promoted<=lane.exact
+                   and lane.pending is None and lane.current is None and lane.worker is None and lane.latest is None and not lane.window
+                   and lane.feature_count==(3 if lane.asset=="BTC/USD" or fault!="NORMAL" or name=="Invalidated old generation" else 2) for lane in lanes.values())
+    passed=sum(row["Result"]=="PASS" for row in rows)
+    complete=reason is None and passed==len(rows)==planned and exit_ok and accounting
+    if not complete and reason is None:reason="Fixed evaluation transition, lifecycle or accounting differs"
+    return dict(case=name,complete=complete,reason=reason,passed=passed,planned=planned,children=children,
+                exit_ok=exit_ok,accounting=accounting,rows=rows,lifecycle=lifecycle,counts=counts)
+
+
+def stream120_run(credentials):
+    import asyncio
+    started=datetime.now(timezone.utc);t0=time.perf_counter_ns();binding=account_binding(credentials)
+    results=[];reason=None;final_ok=False
+    def guard():
+        if not journal_access(credentials) or account_binding(credentials)!=binding:raise Stream103Blocked("Desk access or account binding changed")
+        if not fill_audit_flags_off():raise Stream103Blocked("Both execution flags must remain explicitly OFF")
+        if (time.perf_counter_ns()-t0)/1e9>=STREAM120_TOTAL_SEC:raise Stream103Blocked("Finite evaluator recovery rehearsal expired")
+    async def suite():
+        for name,_,_,_ in STREAM120_PLAN:
+            guard();r=await stream120_case(guard,name);results.append(r)
+            if not r["complete"]:raise Stream103Blocked(r["reason"] or "Evaluation recovery case withheld")
+            guard()
+    try:guard();asyncio.run(suite());guard();final_ok=True
+    except (Stream103Blocked,Stream102Blocked) as exc:reason=str(exc)
+    except Exception:reason="Bounded evaluator recovery rehearsal unavailable; no retry"
+    finished=datetime.now(timezone.utc)
+    if not journal_access(credentials) or account_binding(credentials)!=binding:raise Stream103Blocked("Desk access or scope changed")
+    if not fill_audit_flags_off() or not risk_snapshot_fresh(started,finished,finished):
+        final_ok=False;reason="Execution flags changed or observation expired"
+    complete=sum(r["complete"] for r in results)
+    status="COMPLETE" if final_ok and complete==len(STREAM120_PLAN) else "WITHHELD"
+    return dict(version=STREAM120_VERSION,binding=binding,started=started,finished=finished,status=status,reason=reason,
+        completed=complete,planned=len(STREAM120_PLAN),checks=sum(r["passed"] for r in results),
+        planned_checks=sum(p for _,_,p,_ in STREAM120_PLAN),expected_children=sum(c for _,_,_,c in STREAM120_PLAN),
+        confirmed_children=sum(row["Expected exit verified"] for r in results for row in r["lifecycle"]),
+        results=results,elapsed_sec=round((time.perf_counter_ns()-t0)/1e9,3),authority="DISABLED")
+
+
+def show_stream120(credentials):
+    with st.expander("Step 120 · Isolated evaluator fault containment and explicit generation recovery (SYNTHETIC · NO ORDERS)",expanded=True):
+        st.caption("Nine independent scripted cases, each using two actual ordered feature children and two isolated evaluator children; a replacement starts only after its predecessor is reaped. Fixed invented inputs, bounded pipe messages, independent exact feature and evaluation arithmetic. No provider connection, broker call, strategy, signal or order.")
+        if not journal_access(credentials):st.session_state.pop(STREAM120_STATE,None);return
+        binding=account_binding(credentials);saved=st.session_state.get(STREAM120_STATE)
+        if (not isinstance(saved,dict) or saved.get("version")!=STREAM120_VERSION or saved.get("binding")!=binding
+                or not risk_snapshot_fresh(saved.get("started"),saved.get("finished"),datetime.now(timezone.utc))):
+            st.session_state.pop(STREAM120_STATE,None);saved=None
+        if st.button("Run / refresh isolated evaluator fault recovery cases",key="stream120_run",use_container_width=True):
+            st.session_state.pop(STREAM120_STATE,None);saved=None
+            try:
+                with st.spinner("Rehearsing exact response boundaries, deliberate evaluator faults and explicit new-generation recovery…"):
+                    result=stream120_run(credentials)
+                if journal_access(credentials) and account_binding(credentials)==binding:
+                    saved=result;st.session_state[STREAM120_STATE]=saved
+            except Stream103Blocked as exc:st.error("Rehearsal withheld. "+str(exc)[:200]);return
+            except Exception:st.error("Rehearsal unavailable; no actual action attempted.");return
+        if not saved:st.info("Run manually in one environment at a time. No background worker or connection starts automatically.");return
+        r=saved;flags=fill_audit_flags_off();status=r["status"] if flags else "WITHHELD";a,b,c,d=st.columns(4)
+        card(a,"Evaluator fault containment",status,GREEN if status=="COMPLETE" else AMBER,f"{r['completed']}/{r['planned']} fixed cases verified")
+        card(b,"Exact transition checks",f"{r['checks']} / {r['planned_checks']}",GREEN if status=="COMPLETE" else AMBER,"Identity, generation, state and counts")
+        card(c,"Expected child exits",f"{r['confirmed_children']} / {r['expected_children']}",BLUE if status=="COMPLETE" else AMBER,"Includes deliberate crash and termination")
+        card(d,"Actual strategy execution","DISABLED",RED,"No dispatch, retry or order")
+        if status=="COMPLETE":st.success("All nine fixed cases verified. Incorrect, malformed, interrupted, late, stale, superseded and retired-generation results withheld; explicit recovery on a newer exact source and unaffected ETH progression verified. All processes reaped. No actual action.")
+        elif not flags:st.warning("Execution flags no longer explicitly OFF. All measurements are historical only.")
+        elif r["reason"]:st.warning("Rehearsal withheld: "+r["reason"]+". No automatic retry or fallback.")
+        else:st.warning("Fixed evaluator fault recovery suite incomplete.")
+        st.caption(f"Run {history27_display_time(r['started'],True)} – {history27_display_time(r['finished'],True)} · {r['elapsed_sec']:.2f}s total · four children maximum concurrently · five-minute aggregate display expiry.")
+        st.markdown("**Fixed independent fault and recovery scenarios**")
+        analytics_table([{"Scenario":s["case"],"Checks passed":s["passed"],"Planned checks":s["planned"],"Expected children":s["children"],
+            "Expected exits verified":s["exit_ok"],"Outcome accounting verified":s["accounting"],"Outcome":"PASS" if s["complete"] else "WITHHELD"}
+            for s in r["results"]])
+        st.caption("The second BTC request is the only injected child fault. ETH advances while the BTC parent request is pending and, in recovery cases, again after BTC invalidation before its replacement. This establishes isolated parent evidence progression, not measured CPU overlap. Actual child crash, malformed reply, corrupted arithmetic, wrong identity and deliberately delayed reply are independently rehearsed.")
+        st.markdown("**Exact transition checks · scoped parent evidence gate**")
+        analytics_table([row for s in r["results"] for row in s["rows"]])
+        st.caption("CURRENT_AT_REVIEW records a successful promotion at its original review instant, not ongoing freshness or a reusable result. No promotion record remains while a request is pending or a generation is invalidated. Recovery is explicit, only after confirmed retirement/reap and a newer verified ordered feature. Old or repeated source identities are not retried. A real exact held reply is replayed at the parent boundary to test duplicate and old-generation rejection.")
+        st.markdown("**Exact per-asset request disposition and cleanup**")
+        analytics_table([row for s in r["results"] for row in s["counts"]])
+        st.caption("Every intended pipe request is accounted as exact, fault-withheld or abandoned on explicit invalidation. An exact result can still be superseded or stale and cannot be promoted. The 350-ms local reply timeout and strict 400-ms fictional source / 250-ms actual arrival age windows are diagnostic parameters only. The deliberate timeout waits inside the fault child; the expired-reply case holds a real exact reply beyond the actual local age boundary.")
+        st.markdown("**Real isolated process retirement**")
+        analytics_table([row for s in r["results"] for row in s["lifecycle"]])
+        st.info("Scripted synthetic evaluator recovery only, separate from the live Step118 whole-run fault policy. No automatic live recovery policy, persistent worker, market data, database write, scheduler, execution or readiness authority. All fictional feature/evaluation values, session identities and active state are discarded; only aggregate and transition observations remain for five minutes.")
+
 # Phase 11 Step 41 — deterministic, synthetic-only position lifecycle.
 LIFE41_STATE="_alpaca_lifecycle_rehearsal"
 LIFE41_VERSION="STEP41_SYNTHETIC_LIFECYCLE_V1"
@@ -34306,6 +34744,7 @@ def show_snapshot(snapshot, credentials=None):
         show_stream117(credentials)
         show_stream118(credentials)
         show_stream119(credentials)
+        show_stream120(credentials)
         show_strategy_scanner(credentials)
         show_strategy_backtest(credentials)
         show_adaptive_research(credentials)
@@ -34515,6 +34954,7 @@ def main():
         st.session_state.pop(STREAM117_STATE, None)
         st.session_state.pop(STREAM118_STATE, None)
         st.session_state.pop(STREAM119_STATE, None)
+        st.session_state.pop(STREAM120_STATE, None)
         st.session_state.pop(COMPAT67_STATE, None)
         st.session_state.pop(LIFE41_STATE, None)
         st.session_state.pop(REPLAY42_STATE, None)
