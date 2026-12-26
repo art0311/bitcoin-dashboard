@@ -384,6 +384,7 @@ def clear_desk():
     st.session_state.pop(STREAM111_STATE, None)
     st.session_state.pop(STREAM112_STATE, None)
     st.session_state.pop(STREAM113_STATE, None)
+    st.session_state.pop(STREAM114_STATE, None)
     st.session_state.pop(COMPAT67_STATE, None)
     st.session_state.pop(LIFE41_STATE, None)
     st.session_state.pop(REPLAY42_STATE, None)
@@ -28890,6 +28891,404 @@ def show_stream113(credentials):
         st.info("Only explicit full synthetic seeds can rebuild state for these cases. Production data gaps require independent complete source evidence; no invented missing sample or automatic retry, persistent cache, strategy evaluation, readiness gate or execution authority is established.")
 
 
+# Phase 11 Step114 — bounded real quote capture, explicit historical feature replay.
+STREAM114_STATE="_alpaca_stream114_market_features"
+STREAM114_VERSION="STEP114_REAL_OBSERVED_FEATURES_V1"
+STREAM114_WINDOW=4
+STREAM114_OBSERVE_SEC=18
+STREAM114_TOTAL_SEC=75
+STREAM114_SCALE=10**18
+STREAM114_PRICE_BOUND=10**30
+
+
+def stream114_units(value):
+    # Exact decimal-to-integer conversion, no Decimal context rounding.
+    numerator,denominator=value.as_integer_ratio()
+    units,rem=divmod(numerator*STREAM114_SCALE,denominator)
+    if rem or not 0<units<=STREAM114_PRICE_BOUND:
+        raise Stream103Blocked("Quote price outside exact bounded 18-decimal representation")
+    return units
+
+
+async def stream114_capture(credentials,guard,open_once):
+    import asyncio
+    ws=None;exact=False;closed="NOT_OPENED";reason=None;stop=None;ack=None;messages=raw_count=0
+    start=time.perf_counter_ns();wall0=time.time_ns()
+    rows={a:[] for a in STREAM102_ASSETS};prior={};duplicates={a:0 for a in STREAM102_ASSETS}
+    ages={a:[] for a in STREAM102_ASSETS};timing=[];observation_ms=None
+    async def control(want):
+        guard();raw=await asyncio.wait_for(ws.recv(),STREAM102_CONTROL_SEC);guard()
+        stream102_control(stream102_decode(raw),want)
+    async def send(body):
+        guard();await asyncio.wait_for(ws.send(json.dumps(body,separators=(",",":"))),STREAM102_CONTROL_SEC);guard()
+    try:
+        guard();t=time.perf_counter_ns()
+        ws=await asyncio.wait_for(open_once(),STREAM102_OPEN_SEC+.5);guard()
+        await control("connected")
+        await send({"action":"auth","key":credentials[0],"secret":credentials[1]});await control("authenticated")
+        await send({"action":"subscribe","quotes":list(STREAM102_ASSETS)});await control("subscription")
+        exact=True;ack=time.perf_counter_ns()
+        timing.append({"Stage":"Connect, authenticate and subscribe","Elapsed ms":round((ack-t)/1e6,3)})
+        deadline=ack+int(STREAM114_OBSERVE_SEC*1e9)
+        while True:
+            guard();remaining=(deadline-time.perf_counter_ns())/1e9
+            if remaining<=0:stop="OBSERVATION_WINDOW";break
+            try:raw=await asyncio.wait_for(ws.recv(),remaining)
+            except TimeoutError:stop="OBSERVATION_WINDOW";break
+            mono=time.perf_counter_ns();wall=time.time_ns();guard()
+            if mono>=deadline:stop="OBSERVATION_WINDOW";break
+            if abs((wall-wall0)-(mono-start))>int(QUOTE_FUTURE.total_seconds()*1e9):
+                raise Stream103Blocked("Local wall-clock jump; capture withheld")
+            values=stream102_decode(raw)
+            if raw_count+len(values)>STREAM102_MAX_QUOTES:stop="FIXED_SAMPLE_CAP_BEFORE_BATCH";break
+            normalized=[stream102_normalize(v) for v in values]
+            messages+=1;raw_count+=len(normalized)
+            for asset,source,prices,_ in normalized:
+                guard();age=wall-source
+                # Do not stitch around invalid observations. The entire
+                # finite capture is withheld if a distinct source is invalid.
+                if age < -int(QUOTE_FUTURE.total_seconds()*1e9):
+                    raise Stream103Blocked("Future quote outside review tolerance")
+                old=prior.get(asset)
+                if old is not None:
+                    if source<old[0]:raise Stream103Blocked("Regressing per-asset source; capture invalidated")
+                    if source==old[0]:
+                        if prices!=old[1]:raise Stream103Blocked("Conflicting same-source quote; capture invalidated")
+                        duplicates[asset]+=1;continue
+                if not 0<=age<int(QUOTE_TTL.total_seconds()*1e9):
+                    raise Stream103Blocked("Distinct quote outside nonnegative 60-second diagnostic source window")
+                bid,ask=stream114_units(prices[0]),stream114_units(prices[1])
+                if not 0<source<2**63 or bid>ask:raise Stream103Blocked("Quote scope or price bound invalid")
+                rows[asset].append([len(rows[asset]),source,bid,ask])
+                ages[asset].append(age/1e6);prior[asset]=(source,prices)
+            if messages>=STREAM102_MAX_MESSAGES or raw_count>=STREAM102_MAX_QUOTES:
+                stop="FIXED_SAMPLE_CAP";break
+        observation_ms=round((time.perf_counter_ns()-ack)/1e6,3)
+    except (Stream103Blocked,Stream102Blocked) as exc:reason=str(exc)
+    except TimeoutError:reason="Connection or control acknowledgement timed out; no retry"
+    except Exception:reason="Stream interrupted or unavailable; no automatic reconnect"
+    finally:
+        prior.clear()
+        if ws is not None:
+            t=time.perf_counter_ns()
+            try:
+                await asyncio.wait_for(ws.close(code=1000),STREAM102_CLOSE_SEC+.5)
+                await asyncio.wait_for(ws.wait_closed(),STREAM102_CLOSE_SEC+.5)
+                closed="CLOSED_CLEANLY" if ws.close_code==1000 else "CLOSED_UNCLEAN"
+            except Exception:
+                try:
+                    ws.transport.abort();await asyncio.wait_for(ws.wait_closed(),STREAM102_CLOSE_SEC+.5)
+                    closed="LOCAL_ABORT_CLOSED"
+                except Exception:closed="CLOSE_UNCONFIRMED"
+            timing.append({"Stage":"Socket cleanup","Elapsed ms":round((time.perf_counter_ns()-t)/1e6,3)})
+            if closed!="CLOSED_CLEANLY" and reason is None:reason="Clean socket close not confirmed; no replay"
+    summary=[{"Asset":a,"Distinct admitted quotes":len(rows[a]),"Exact duplicates ignored":duplicates[a],
+              "First source UTC":stream109_stamp(rows[a][0][1]) if rows[a] else None,
+              "Last source UTC":stream109_stamp(rows[a][-1][1]) if rows[a] else None} for a in STREAM102_ASSETS]
+    age_rows=[{"Asset":a,**stream102_percentiles(ages[a])} for a in STREAM102_ASSETS]
+    return dict(rows=rows,summary=summary,ages=age_rows,timing=timing,reason=reason,exact=exact,
+                closed=closed,stop=stop,messages=messages,raw_count=raw_count,observation_ms=observation_ms)
+
+
+def stream114_ref(window):
+    mids=[r[2]+r[3] for r in window];spreads=[r[3]-r[2] for r in window]
+    return dict(count=len(window),mid2_total=sum(mids),mid2_squares=sum(x*x for x in mids),
+                mid2_min=min(mids),mid2_max=max(mids),spread_total=sum(spreads),spread_max=max(spreads),
+                mid2_abs_changes=sum(abs(b-a) for a,b in zip(mids,mids[1:])))
+
+
+def stream114_digest(asset,session,window):
+    return hashlib.sha256(stream106_canonical(dict(asset=asset,session=session,rows=window))).hexdigest()
+
+
+# Actual local child consumes explicitly captured bid/ask values; no formula
+# for missing samples, no account data, network, files or strategy.
+STREAM114_WORKER_SOURCE=r'''
+import sys,json,time,hashlib,re
+from collections import deque
+VERSION="STEP114_REAL_OBSERVED_FEATURES_V1"
+WIDTH=4;MAX=10**30
+def canonical(x):
+    return json.dumps(x,sort_keys=True,separators=(",",":"),ensure_ascii=True,allow_nan=False).encode("ascii")
+def emit(x):
+    raw=canonical(x)
+    if len(raw)>2048:raise ValueError("reply bound")
+    sys.stdout.buffer.write(raw+b"\n");sys.stdout.buffer.flush()
+def pairs(items):
+    out={}
+    for k,v in items:
+        if k in out:raise ValueError("duplicate field")
+        out[k]=v
+    return out
+_,session,asset=sys.argv
+if not re.fullmatch(r"[0-9a-f]{32}",session) or asset not in ("BTC/USD","ETH/USD"):raise ValueError("scope")
+class Rolling:
+    def __init__(self):
+        self.q=deque();self.lo=deque();self.hi=deque();self.spmax=deque()
+        self.total=self.squares=self.spread=self.change=0
+    def append(self,row):
+        if (type(row) is not list or len(row)!=4 or any(type(v) is not int for v in row)):
+            raise ValueError("row shape")
+        n,source,bid,ask=row
+        if not (0<=n<600 and 0<source<2**63 and 0<bid<=ask<=MAX):raise ValueError("row bounds")
+        q=self.q
+        if q and (n!=q[-1][0]+1 or source<=q[-1][1]):raise ValueError("noncontiguous or regressed observation")
+        if not q and n!=0:raise ValueError("initial observation")
+        mid=bid+ask;sp=ask-bid
+        if len(q)==WIDTH:
+            old=q.popleft();old_mid=old[2]+old[3]
+            self.total-=old_mid;self.squares-=old_mid*old_mid;self.spread-=old[3]-old[2]
+            self.change-=abs(q[0][2]+q[0][3]-old_mid)
+        if q:self.change+=abs(mid-q[-1][2]-q[-1][3])
+        self.total+=mid;self.squares+=mid*mid;self.spread+=sp;q.append(row)
+        cutoff=q[0][0]
+        for dq,value,is_min in ((self.lo,mid,True),(self.hi,mid,False),(self.spmax,sp,False)):
+            while dq and dq[0][0]<cutoff:dq.popleft()
+            while dq and (dq[-1][1]>=value if is_min else dq[-1][1]<=value):dq.pop()
+            dq.append((n,value))
+            if len(dq)>WIDTH:raise ValueError("rolling bounds")
+    def result(self):
+        if len(self.q)!=WIDTH:raise ValueError("incomplete rolling seed")
+        return dict(count=WIDTH,mid2_total=self.total,mid2_squares=self.squares,mid2_min=self.lo[0][1],
+                    mid2_max=self.hi[0][1],spread_total=self.spread,spread_max=self.spmax[0][1],mid2_abs_changes=self.change)
+emit({"kind":"READY","version":VERSION,"session":session,"asset":asset,"window":WIDTH,"scale_places":18})
+state=Rolling();prior=0
+for _ in range(601):
+    raw=sys.stdin.buffer.readline(2049)
+    if not raw:break
+    if len(raw)>2048 or not raw.endswith(b"\n"):raise ValueError("request bound")
+    x=json.loads(raw,object_pairs_hook=pairs)
+    if (not isinstance(x,dict) or set(x)!={"kind","session","asset","seq","rows"}
+        or x["session"]!=session or x["asset"]!=asset or type(x["seq"]) is not int
+        or x["seq"]!=prior+1 or x["seq"]>600 or type(x["rows"]) is not list):raise ValueError("identity")
+    if not ((prior==0 and x["kind"]=="SEED" and len(x["rows"])==WIDTH)
+            or (prior>0 and x["kind"]=="ADVANCE" and len(x["rows"])==1)):raise ValueError("explicit seed or advance")
+    t=time.perf_counter_ns()
+    for row in x["rows"]:state.append(row)
+    features=state.result();compute=time.perf_counter_ns()-t
+    digest=hashlib.sha256(canonical(x)).hexdigest()
+    state_digest=hashlib.sha256(canonical(dict(asset=asset,session=session,rows=list(state.q)))).hexdigest()
+    elapsed=time.perf_counter_ns()-t;prior=x["seq"]
+    emit({"kind":"MARKET_FEATURE_REVIEW_ONLY","job":x,"digest":digest,"state_digest":state_digest,
+          "features":features,"compute_ns":compute,"service_ns":elapsed})
+'''
+
+
+class Stream114Child(Stream107Child):
+    async def start(self):
+        import asyncio,sys
+        self.process=await asyncio.create_subprocess_exec(sys.executable,"-I","-S","-u","-c",STREAM114_WORKER_SOURCE,
+            self.session,self.asset,stdin=asyncio.subprocess.PIPE,stdout=asyncio.subprocess.PIPE,
+            stderr=asyncio.subprocess.DEVNULL,env={},limit=2049)
+        try:
+            raw=await asyncio.wait_for(self.process.stdout.readline(),STREAM106_READY_SEC)
+            want=dict(kind="READY",version=STREAM114_VERSION,session=self.session,asset=self.asset,
+                      window=STREAM114_WINDOW,scale_places=18)
+            if stream106_canonical(stream106_parse(raw))!=stream106_canonical(want):
+                raise Stream103Blocked("Exact market feature worker readiness not verified")
+            self.ready=True
+        except TimeoutError:raise Stream103Blocked("Market feature worker ready timed out") from None
+        except Stream103Blocked:raise
+        except Exception:raise Stream103Blocked("Market feature worker startup unavailable") from None
+
+
+def stream114_display(asset,window,features):
+    from decimal import localcontext
+    # Display rounding is separate from exact integer reference comparison.
+    def fmt(num,den):
+        with localcontext() as ctx:
+            ctx.prec=100
+            return format(Decimal(num)/Decimal(den),".8f")
+    n=features["count"];scale=STREAM114_SCALE
+    variance_n=n*features["mid2_squares"]-features["mid2_total"]**2
+    return {"Asset":asset,"Window observations":n,"First source UTC":stream109_stamp(window[0][1]),
+            "Last source UTC":stream109_stamp(window[-1][1]),
+            "Mean midpoint USD":fmt(features["mid2_total"],2*n*scale),
+            "Midpoint range USD":fmt(features["mid2_max"]-features["mid2_min"],2*scale),
+            "Mean spread USD":fmt(features["spread_total"],n*scale),
+            "Max spread USD":fmt(features["spread_max"],scale),
+            "Mean absolute midpoint change USD":fmt(features["mid2_abs_changes"],2*(n-1)*scale),
+            "Midpoint population variance USD²":fmt(variance_n,4*n*n*scale*scale)}
+
+
+async def stream114_replay(guard,rows):
+    import asyncio
+    workers={a:Stream114Child(a) for a in STREAM102_ASSETS if len(rows[a])>=STREAM114_WINDOW}
+    stats={a:dict(verified=0,seed=0,warm=0,processed=0,seed_compute=[],warm_compute=[],rtt=[],verify=[],last=None,closed="NOT_STARTED")
+           for a in STREAM102_ASSETS}
+    tasks={};reason=None;start=time.perf_counter_ns()
+    async def lane(a,w):
+        guard();data=rows[a];width=STREAM114_WINDOW;s=stats[a]
+        for end in range(width,len(data)+1):
+            guard();window=data[end-width:end]
+            job=dict(kind="SEED" if end==width else "ADVANCE",session=w.session,asset=a,seq=end-width+1,
+                     rows=window if end==width else [window[-1]])
+            begun=time.perf_counter_ns();reply=await w.exchange(job);received=time.perf_counter_ns();guard()
+            rtt=(received-begun)/1e6;v0=time.perf_counter_ns()
+            want=stream114_ref(window)
+            try:
+                if (set(reply)!={"kind","job","digest","state_digest","features","compute_ns","service_ns"}
+                    or reply["kind"]!="MARKET_FEATURE_REVIEW_ONLY"
+                    or stream106_canonical(reply["job"])!=stream106_canonical(job)
+                    or reply["digest"]!=hashlib.sha256(stream106_canonical(job)).hexdigest()
+                    or reply["state_digest"]!=stream114_digest(a,w.session,window)
+                    or stream106_canonical(reply["features"])!=stream106_canonical(want)
+                    or type(reply["compute_ns"]) is not int or type(reply["service_ns"]) is not int
+                    or not 0<reply["compute_ns"]<=reply["service_ns"]<=int(STREAM106_REPLY_SEC*1e9)
+                    or reply["service_ns"]/1e6>rtt):
+                    raise ValueError("Exact evidence mismatch")
+            except Exception:raise Stream103Blocked("Exact market feature, window or identity mismatch; invalidate replay") from None
+            guard();verified_ms=(time.perf_counter_ns()-v0)/1e6
+            s["verified"]+=1;s["seed"]+=int(end==width);s["warm"]+=int(end>width)
+            s["processed"]+=len(job["rows"]);s["seed_compute" if end==width else "warm_compute"].append(reply["compute_ns"]/1e6)
+            s["rtt"].append(rtt);s["verify"].append(verified_ms)
+            if end==len(data):s["last"]=stream114_display(a,window,want)
+    try:
+        # Validate the entire bounded capture again; local ordinals are not
+        # provider sequence numbers. No fill, coalescing or invented samples.
+        if set(rows)!=set(STREAM102_ASSETS) or sum(len(v) for v in rows.values())>STREAM102_MAX_QUOTES:
+            raise Stream103Blocked("Bounded capture scope differs")
+        for a,data in rows.items():
+            prev=-1
+            for i,row in enumerate(data):
+                if (type(row) is not list or len(row)!=4 or any(type(x) is not int for x in row)
+                        or row[0]!=i or not 0<row[1]<2**63 or row[1]<=prev
+                        or not 0<row[2]<=row[3]<=STREAM114_PRICE_BOUND):
+                    raise Stream103Blocked("Exact captured input order or bound differs")
+                prev=row[1]
+        # All startup is confirmed before any request can fail; cancellation
+        # of a sibling task cannot interrupt process creation.
+        for w in workers.values():
+            guard();await w.start();guard()
+        tasks={a:asyncio.create_task(lane(a,w)) for a,w in workers.items()}
+        if tasks:
+            done,pending=await asyncio.wait(tasks.values(),return_when=asyncio.FIRST_EXCEPTION)
+            for task in done:task.result()
+            if pending:await asyncio.gather(*pending)
+        guard()
+    except (Stream103Blocked,Stream102Blocked) as exc:reason=str(exc)
+    except Exception:reason="Isolated market feature replay interrupted; no restart or retry"
+    finally:
+        for task in tasks.values():
+            if not task.done():task.cancel()
+        if tasks:await asyncio.gather(*tasks.values(),return_exceptions=True)
+        async def close_one(a,w):
+            try:stats[a]["closed"]=await w.close()
+            except Exception:stats[a]["closed"]="CLEANUP_UNVERIFIED"
+        await asyncio.gather(*(close_one(a,w) for a,w in workers.items()))
+        if reason is None and any(stats[a]["closed"]!="EXITED_CLEANLY" for a in workers):
+            reason="All replay child exits not verified"
+    counts=[];timing=[];features=[]
+    for a,s in stats.items():
+        expected=max(0,len(rows[a])-STREAM114_WINDOW+1)
+        if reason is None and (s["verified"]!=expected or s["seed"]!=int(expected>0)
+                               or s["warm"]!=max(0,expected-1) or s["processed"]!=(len(rows[a]) if expected else 0)):
+            reason="Exact captured observation accounting differs"
+        counts.append({"Asset":a,"Admitted observations":len(rows[a]),"Eligible feature windows":expected,
+                       "Verified seed":s["seed"],"Verified incremental updates":s["warm"],"Exact replies":s["verified"],
+                       "Observed sample values processed":s["processed"],"Child exit":s["closed"]})
+        for label,key in (("Child initial seed calculation","seed_compute"),("Child warm incremental calculation","warm_compute"),("Parent pipe round trip","rtt"),
+                          ("Independent parent reference and validation","verify")):
+            timing.append({"Asset":a,"Measured stage":label,**stream102_percentiles(s[key])})
+        if s["last"] is not None:features.append(s["last"])
+    if reason is not None:features.clear()
+    return dict(counts=counts,timing=timing,features=features,reason=reason,elapsed_ms=round((time.perf_counter_ns()-start)/1e6,3))
+
+
+def stream114_run(credentials,*,open_once=None):
+    import asyncio
+    started=datetime.now(timezone.utc);t0=time.perf_counter_ns();binding=account_binding(credentials)
+    capture=None;replay=None;reason=None;final_ok=False
+    def guard():
+        if not journal_access(credentials) or account_binding(credentials)!=binding:
+            raise Stream103Blocked("Desk access or account binding changed")
+        if not fill_audit_flags_off():raise Stream103Blocked("Both execution flags must remain explicitly OFF")
+        if (time.perf_counter_ns()-t0)/1e9>=STREAM114_TOTAL_SEC:raise Stream103Blocked("Finite market feature window expired")
+    def identity():
+        guard();ref=read_paper("journal_identity",*credentials);guard()
+        if not isinstance(ref,str) or not JOURNAL_REF.fullmatch(ref):
+            raise Stream103Blocked("Paper account identity unavailable")
+        return ref
+    async def suite(connector):
+        nonlocal capture,replay
+        capture=await stream114_capture(credentials,guard,connector)
+        if capture["reason"]:raise Stream103Blocked(capture["reason"])
+        if not capture["exact"] or capture["closed"]!="CLOSED_CLEANLY":
+            raise Stream103Blocked("Exact subscription and clean capture closure not verified")
+        guard();replay=await stream114_replay(guard,capture["rows"])
+        if replay["reason"]:raise Stream103Blocked(replay["reason"])
+    try:
+        guard();connector=open_once if open_once is not None else stream102_connector()
+        ref=identity();asyncio.run(suite(connector))
+        if identity()!=ref:raise Stream103Blocked("Paper account identity changed")
+        guard();final_ok=True
+    except (Stream103Blocked,Stream102Blocked) as exc:reason=str(exc)
+    except Exception:reason="Required identity or bounded market feature read unavailable; no retry"
+    finally:
+        if capture is not None:
+            for data in capture.pop("rows",{}).values():data.clear()
+    finished=datetime.now(timezone.utc)
+    if not journal_access(credentials) or account_binding(credentials)!=binding:
+        raise Stream103Blocked("Desk access or scope changed")
+    if not fill_audit_flags_off() or not risk_snapshot_fresh(started,finished,finished):
+        final_ok=False;reason="Execution flags changed or observation expired"
+    status="WITHHELD" if not final_ok else ("COMPLETE" if replay and all(q["Verified incremental updates"]>=1 for q in replay["counts"]) else "PARTIAL")
+    if replay is not None and not final_ok:replay["features"].clear()
+    return dict(version=STREAM114_VERSION,binding=binding,started=started,finished=finished,status=status,reason=reason,
+                capture=capture,replay=replay,elapsed_sec=round((time.perf_counter_ns()-t0)/1e9,3),authority="DISABLED")
+
+
+def show_stream114(credentials):
+    with st.expander("Step 114 · Bounded actual observed market features (READ ONLY · NO ORDERS)",expanded=True):
+        st.caption("One finite 18-second Alpaca US BTC/USD + ETH/USD quote capture, or earlier fixed sample cap; close the socket before replay. Two isolated asset workers calculate four-observation midpoint/spread statistics incrementally from explicit captured bid/ask values. Independent exact full-window reference per reply. No continuous worker, strategy signal, per-event GET, database write or order. Allow approximately 20–25 seconds.")
+        if not journal_access(credentials):st.session_state.pop(STREAM114_STATE,None);return
+        binding=account_binding(credentials);saved=st.session_state.get(STREAM114_STATE)
+        if (not isinstance(saved,dict) or saved.get("version")!=STREAM114_VERSION or saved.get("binding")!=binding
+                or not risk_snapshot_fresh(saved.get("started"),saved.get("finished"),datetime.now(timezone.utc))):
+            st.session_state.pop(STREAM114_STATE,None);saved=None
+        if st.button("Run / refresh bounded real market feature comparison",key="stream114_run",use_container_width=True):
+            st.session_state.pop(STREAM114_STATE,None);saved=None
+            try:
+                with st.spinner("Capturing one read-only quote session, closing it, then verifying incremental features locally; no orders…"):
+                    result=stream114_run(credentials)
+                if journal_access(credentials) and account_binding(credentials)==binding:
+                    saved=result;st.session_state[STREAM114_STATE]=saved
+            except Stream103Blocked as exc:st.error("Probe withheld. "+str(exc)[:200]);return
+            except Exception:st.error("Probe unavailable; no actual action attempted.");return
+        if not saved:st.info("Run in one environment at a time. No connection or worker starts automatically.");return
+        r=saved;flags=fill_audit_flags_off();status=r["status"] if flags else "WITHHELD";a,b,c,d=st.columns(4)
+        capture=r["capture"];replay=r["replay"]
+        n=sum(q["Distinct admitted quotes"] for q in capture["summary"]) if capture else 0
+        exact=sum(q["Exact replies"] for q in replay["counts"]) if replay else 0
+        planned=sum(q["Eligible feature windows"] for q in replay["counts"]) if replay else 0
+        card(a,"Observed market features",status,GREEN if status=="COMPLETE" else AMBER,"Finite captured-window computation")
+        card(b,"Distinct admitted quotes",str(n),BLUE,"Actual BTC + ETH captured observations")
+        card(c,"Exact feature replies",f"{exact} / {planned}" if status!="WITHHELD" and planned else "WITHHELD" if status=="WITHHELD" else "NO WINDOWS",
+             BLUE if status!="WITHHELD" and planned else AMBER,"Independent reference; historical replay")
+        card(d,"Actual strategy execution","DISABLED",RED,"No dispatch, retry or order")
+        if status=="COMPLETE":st.success("Both assets supplied a complete seed and at least one advance; all eligible historical windows, exact reply identities, socket and child closure verified. No actual action.")
+        elif not flags:st.warning("Execution flags no longer explicitly OFF; displayed measurements are historical only.")
+        elif r["reason"]:st.warning("Probe withheld: "+r["reason"]+". No automatic reconnect, retry or fallback.")
+        else:st.warning("Clean finite capture, but at least one asset did not supply enough distinct observations for both seed and advance. No missing values were invented.")
+        st.caption(f"Run {history27_display_time(r['started'],True)} – {history27_display_time(r['finished'],True)} · {r['elapsed_sec']:.2f}s total · five-minute diagnostic display expiry.")
+        if capture:
+            st.caption(f"Capture: {capture['messages']} batches · {capture['raw_count']} quote rows · {capture['stop'] or 'withheld'} · socket {capture['closed']} · source ages measured at capture, not replay.")
+            st.markdown("**Real observed quote capture · exact scoped source identities**")
+            analytics_table(capture["summary"]);analytics_table(capture["ages"])
+        if replay:
+            st.markdown("**Exact feature window accounting · four observed quotes per window**")
+            analytics_table(replay["counts"])
+            st.caption("Each seed contains four distinct captured quotes; each advance consumes exactly one additional captured quote. Exact duplicates do not renew source evidence. Local ordinals track admitted observations only; Alpaca sequence completeness is not inferred.")
+            if status!="WITHHELD" and replay["features"]:
+                st.markdown("**Last verified historical window per asset · USD, not current prices**")
+                analytics_table(replay["features"])
+                st.caption("Midpoint = (bid + ask)/2; spread = ask − bid. Window statistics are reference-verified integer arithmetic using exact 18-decimal price representation. Display values alone are rounded to 8 decimals. These are quote-count windows, not fixed-duration bars or forecasts.")
+            st.markdown("**Measured local historical replay · milliseconds**")
+            analytics_table(replay["timing"])
+            st.caption(f"Replay including child startup, verification and cleanup: {replay['elapsed_ms']:.3f} ms. Pipe timing and child computation exclude live network latency; source age at capture is measured separately. No current/fresh trading review is claimed.")
+        st.info("No provider sequence or loss-free delivery is established. A conflict, regression, invalid distinct observation, uncertain child response or reference mismatch withholds this run; no state resumes automatically. Raw captured quote values are discarded after replay; only aggregate diagnostics and last verified historical window statistics remain for five minutes. No strategy or execution authority.")
+
+
 # Phase 11 Step 41 — deterministic, synthetic-only position lifecycle.
 LIFE41_STATE="_alpaca_lifecycle_rehearsal"
 LIFE41_VERSION="STEP41_SYNTHETIC_LIFECYCLE_V1"
@@ -31573,6 +31972,7 @@ def show_snapshot(snapshot, credentials=None):
         show_stream111(credentials)
         show_stream112(credentials)
         show_stream113(credentials)
+        show_stream114(credentials)
         show_strategy_scanner(credentials)
         show_strategy_backtest(credentials)
         show_adaptive_research(credentials)
@@ -31776,6 +32176,7 @@ def main():
         st.session_state.pop(STREAM111_STATE, None)
         st.session_state.pop(STREAM112_STATE, None)
         st.session_state.pop(STREAM113_STATE, None)
+        st.session_state.pop(STREAM114_STATE, None)
         st.session_state.pop(COMPAT67_STATE, None)
         st.session_state.pop(LIFE41_STATE, None)
         st.session_state.pop(REPLAY42_STATE, None)
