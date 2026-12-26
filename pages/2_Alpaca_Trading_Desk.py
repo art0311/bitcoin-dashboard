@@ -378,6 +378,7 @@ def clear_desk():
     st.session_state.pop(STREAM105_STATE, None)
     st.session_state.pop(STREAM106_STATE, None)
     st.session_state.pop(STREAM107_STATE, None)
+    st.session_state.pop(STREAM108_STATE, None)
     st.session_state.pop(COMPAT67_STATE, None)
     st.session_state.pop(LIFE41_STATE, None)
     st.session_state.pop(REPLAY42_STATE, None)
@@ -26725,6 +26726,397 @@ def show_stream107(credentials):
         st.info("Both children are finite standalone Python processes with empty inherited environments, not general-purpose OS sandboxes. Live quote content and outstanding work are discarded before return. Five-minute historical diagnostics only; no strategy signal, reservation, order or execution authority.")
 
 
+# Phase 11 Step108 — paired real-arrival capture and local historical replay.
+STREAM108_STATE="_alpaca_stream108_paired_replay"
+STREAM108_VERSION="STEP108_MATCHED_ARRIVAL_REPLAY_V1"
+STREAM108_OBSERVE_SEC=12
+STREAM108_MAX_MESSAGES=STREAM102_MAX_MESSAGES
+STREAM108_MAX_QUOTES=STREAM102_MAX_QUOTES
+STREAM108_TOTAL_SEC=90
+STREAM108_PATHS=("Shared worker","Asset-scoped workers")
+STREAM108_KINDS=("UPDATED","DUPLICATE_IGNORED","NOT_NEWER_THAN_SEED","SOURCE_WITHHELD")
+
+
+class Stream108ReplayCache(Stream103Cache):
+    """Replay *validated metadata*, never original price/size or a live cache.
+    Historical source age at capture receipt + elapsed since actual replay
+    injection is a counterfactual age, not provider freshness now. Capture
+    already verified contents and classification, including exact duplicates."""
+    def update(self,asset,source,metadata,source_text,mono,wall):
+        if self.closed or asset not in self.rows:raise Stream103Blocked("Replay cache scope invalid")
+        kind,age_ns=metadata
+        if (kind not in STREAM108_KINDS or type(age_ns) is not int or
+                age_ns < -int(QUOTE_FUTURE.total_seconds()*1e9) or stream102_timestamp_ns(source_text)!=source):
+            raise Stream103Blocked("Replay metadata invalid")
+        r=self.rows[asset];prior=r["last"];seed=self.seeds[asset]
+        if prior is not None and source<prior[0]:raise Stream103Blocked("Replay source regressed")
+        if kind=="DUPLICATE_IGNORED":
+            if prior is None or source!=prior[0]:raise Stream103Blocked("Replay duplicate differs")
+            r["duplicates"]+=1;return kind
+        if prior is not None and source==prior[0]:raise Stream103Blocked("Replay distinct source repeated")
+        r["last"]=(source,None);r["distinct"]+=1
+        if kind=="NOT_NEWER_THAN_SEED":
+            if source//1000>seed["source_us"]:raise Stream103Blocked("Replay seed classification differs")
+            r["not_newer"]+=1;r["cache"]=None;return kind
+        if source//1000<=seed["source_us"]:raise Stream103Blocked("Replay source not newer than seed")
+        valid=0<=age_ns<int(QUOTE_TTL.total_seconds()*1e9)
+        if kind=="SOURCE_WITHHELD":
+            if valid:raise Stream103Blocked("Replay source classification differs")
+            r["withheld_source"]+=1;r["cache"]=None;return kind
+        if not valid:raise Stream103Blocked("Replay accepted source classification differs")
+        if r["last_receive"] is not None:
+            if mono<r["last_receive"]:raise Stream103Blocked("Replay receipt order invalid")
+            r["gaps"].append((mono-r["last_receive"])/1e6)
+        r["confirmed"]=True;r["accepted"]+=1;r["ages"].append(age_ns/1e6);r["last_receive"]=mono
+        if r["first_ns"] is None:r["first_ns"]=mono
+        r["cache"]=dict(source=source,received=mono,source_text=source_text,captured_age_ns=age_ns)
+        return kind
+
+    def project(self,mono,wall):
+        observed={}
+        for asset,r in self.rows.items():
+            q=r["cache"];source_age=arrival_age=None
+            if self.closed:status="SESSION_CLOSED"
+            elif q is None:status="AWAITING_SOURCE" if not r["confirmed"] else "SOURCE_WITHHELD"
+            else:
+                arrival_age=(mono-q["received"])/1e6
+                source_age=q["captured_age_ns"]/1e6+arrival_age
+                if arrival_age<0 or source_age<0:status="CLOCK_UNVERIFIED"
+                elif source_age>=QUOTE_TTL.total_seconds()*1000:status="SOURCE_EXPIRED"
+                else:status="OBSERVED_QUOTE"
+            within=[bool(status=="OBSERVED_QUOTE" and source_age<s and arrival_age<a) for _,s,a in STREAM103_WINDOWS]
+            observed[asset]=dict(status=status,source_ms=source_age,arrival_ms=arrival_age,within=within,authority="DISABLED")
+        return observed
+
+
+def stream108_trace_digest(trace):
+    return hashlib.sha256(stream106_canonical(trace)).hexdigest()
+
+
+async def stream108_capture(credentials,guard,open_once,seeds):
+    import asyncio
+    cache=Stream103Cache(seeds);ws=None;ack=None;closed="NOT_OPENED";exact=False
+    reason=None;stop=None;trace=[];messages=0;raw_quotes=0;span=None
+    t0=time.perf_counter_ns();wall0=time.time_ns()
+    async def control(expected):
+        guard();raw=await asyncio.wait_for(ws.recv(),STREAM102_CONTROL_SEC);guard()
+        stream102_control(stream102_decode(raw),expected)
+    async def send(body):
+        guard();await asyncio.wait_for(ws.send(json.dumps(body,separators=(",",":"))),STREAM102_CONTROL_SEC);guard()
+    try:
+        guard();ws=await asyncio.wait_for(open_once(),STREAM102_OPEN_SEC+.5);guard()
+        await control("connected")
+        await send({"action":"auth","key":credentials[0],"secret":credentials[1]});await control("authenticated")
+        await send({"action":"subscribe","quotes":list(STREAM102_ASSETS)});await control("subscription")
+        exact=True;ack=time.perf_counter_ns();deadline=ack+int(STREAM108_OBSERVE_SEC*1e9)
+        while True:
+            guard();now=time.perf_counter_ns()
+            if now>=deadline:stop="OBSERVATION_WINDOW";break
+            try:raw=await asyncio.wait_for(ws.recv(),(deadline-now)/1e9)
+            except TimeoutError:stop="OBSERVATION_WINDOW";break
+            mono=time.perf_counter_ns();wall=time.time_ns();guard()
+            if mono>=deadline:stop="OBSERVATION_WINDOW";break
+            if abs((wall-wall0)-(mono-t0))>int(QUOTE_FUTURE.total_seconds()*1e9):
+                raise Stream103Blocked("Local wall-clock jump; capture withheld")
+            values=stream102_decode(raw)
+            if raw_quotes+len(values)>STREAM108_MAX_QUOTES:stop="FIXED_SAMPLE_CAP_BEFORE_BATCH";break
+            normalized=[stream102_normalize(v) for v in values]
+            messages+=1;raw_quotes+=len(normalized)
+            rows=[]
+            for asset,source,prices,source_text in normalized:
+                kind=cache.update(asset,source,prices,source_text,mono,wall)
+                rows.append(dict(asset=asset,source_ns=source,source_text=source_text,kind=kind,age_ns=wall-source))
+            if rows:trace.append(dict(offset_ns=mono-ack,rows=rows))
+            if messages>=STREAM108_MAX_MESSAGES or raw_quotes>=STREAM108_MAX_QUOTES:
+                stop="FIXED_SAMPLE_CAP";break
+        span=int(STREAM108_OBSERVE_SEC*1e9) if stop=="OBSERVATION_WINDOW" else min(int(STREAM108_OBSERVE_SEC*1e9),time.perf_counter_ns()-ack)
+    except (Stream103Blocked,Stream102Blocked) as exc:reason=str(exc)
+    except TimeoutError:reason="Connection or control acknowledgement timed out; no retry"
+    except Exception:reason="Stream interrupted or unavailable; no automatic reconnect"
+    finally:
+        rows=cache.seal(ack)
+        if ws is not None:
+            try:
+                await asyncio.wait_for(ws.close(code=1000),STREAM102_CLOSE_SEC+.5)
+                await asyncio.wait_for(ws.wait_closed(),STREAM102_CLOSE_SEC+.5)
+                closed="CLOSED_CLEANLY" if ws.close_code==1000 else "CLOSED_UNCLEAN"
+            except Exception:
+                try:
+                    ws.transport.abort();await asyncio.wait_for(ws.wait_closed(),STREAM102_CLOSE_SEC+.5)
+                    closed="LOCAL_ABORT_CLOSED"
+                except Exception:closed="CLOSE_UNCONFIRMED"
+            if closed!="CLOSED_CLEANLY" and reason is None:reason="Clean socket close not confirmed; no reconnect"
+    # Only validated historical metadata returned; no price/size or live cache.
+    return dict(trace=trace,rows=rows,span_ns=span,exact=exact,closed=closed,reason=reason,stop=stop,
+                messages=messages,raw_quotes=raw_quotes,digest=stream108_trace_digest(trace))
+
+
+async def stream108_replay(guard,capture,seeds):
+    import asyncio
+    trace=capture["trace"];span=capture["span_ns"]
+    if (type(span) is not int or not 0<span<=int(STREAM108_OBSERVE_SEC*1e9) or
+            stream108_trace_digest(trace)!=capture["digest"] or len(trace)>STREAM108_MAX_MESSAGES or
+            sum(len(b["rows"]) for b in trace)>STREAM108_MAX_QUOTES):
+        raise Stream103Blocked("Exact bounded capture manifest not verified")
+    prior=-1
+    for b in trace:
+        if type(b["offset_ns"]) is not int or not prior<=b["offset_ns"]<span or not b["rows"]:
+            raise Stream103Blocked("Captured arrival schedule invalid")
+        prior=b["offset_ns"]
+    # Keep exactly the Step106/107 100-ms deliberate workload; no live feed
+    # during replay. All three children concurrently share the same host.
+    shared=Stream106Mailbox(seeds);lanes=Stream107Lanes(seeds)
+    shared.cache=Stream108ReplayCache(seeds);lanes.cache=Stream108ReplayCache(seeds)
+    modes=(shared,lanes)
+    workers={"SHARED":Stream106Child(),**{a:Stream107Child(a) for a in STREAM102_ASSETS}}
+    jobs={};exits={};closed={a:"NOT_STARTED" for a in workers};ready={a:False for a in workers}
+    reason=None;start=None;index=0;lags=[];timing=[];reports={};results={};injected=[]
+    def replay_clock():return time.perf_counter_ns(),0
+    try:
+        if STREAM106_SERVICE_MS!=100 or any(STREAM107_SERVICE_MS[a]!=100 for a in STREAM102_ASSETS):
+            raise Stream103Blocked("Matched service configuration differs")
+        for key,worker in workers.items():
+            guard();t=time.perf_counter_ns();await worker.start();ready[key]=True;guard()
+            timing.append({"Worker":key,"Stage":"Launch and ready","Elapsed ms":round((time.perf_counter_ns()-t)/1e6,3)})
+            exits[key]=asyncio.create_task(worker.process.wait())
+        start=time.perf_counter_ns();deadline=start+span
+        while True:
+            guard();now=time.perf_counter_ns()
+            if now>=deadline:break
+            if any(t.done() for t in exits.values()):raise Stream103Blocked("Replay worker exited unexpectedly; no restart")
+            # Same actual injection timestamp, same batch/order, in both paths.
+            # Due batches precede already observable completions. Late host
+            # wakeups are measured; no retroactive processing or invented time.
+            while index<len(trace) and start+trace[index]["offset_ns"]<=now:
+                guard();mono=time.perf_counter_ns()
+                if mono>=deadline:break
+                batch=trace[index];lags.append((mono-start-batch["offset_ns"])/1e6)
+                for q in batch["rows"]:
+                    meta=(q["kind"],q["age_ns"])
+                    args=(q["asset"],q["source_ns"],meta,q["source_text"],mono,0,replay_clock)
+                    if shared.update(*args)!=q["kind"] or lanes.update(*args)!=q["kind"]:
+                        raise Stream103Blocked("Paired input classification differs")
+                injected.append(batch);index+=1;now=time.perf_counter_ns()
+            if time.perf_counter_ns()>=deadline:break
+            completed={k:t.result() for k,t in jobs.items() if t.done()}
+            for k,reply in completed.items():
+                guard();mono=time.perf_counter_ns()
+                if mono>=deadline:break
+                if k=="SHARED":shared.finish_job(mono,0,reply)
+                else:lanes.finish_job(k,mono,0,reply)
+                jobs.pop(k)
+            if time.perf_counter_ns()>=deadline:break
+            # Each architecture has its own queue; no architecture awaits the
+            # other's service. Only local pipe work competes on this host.
+            for k,worker in workers.items():
+                if k in jobs:continue
+                mono=time.perf_counter_ns()
+                if mono>=deadline:break
+                if k=="SHARED":job=shared.start_job(mono,worker.session) if shared.active is None and shared.pending else None
+                else:job=lanes.start_job(k,mono,worker.session) if k not in lanes.active and k in lanes.pending else None
+                if job is not None:jobs[k]=asyncio.create_task(worker.exchange(job))
+            wake=min(deadline,start+trace[index]["offset_ns"]) if index<len(trace) else deadline
+            await asyncio.wait([*exits.values(),*jobs.values()],timeout=max(0,(wake-time.perf_counter_ns())/1e9),
+                               return_when=asyncio.FIRST_COMPLETED)
+    except (Stream103Blocked,Stream102Blocked) as exc:reason=str(exc)
+    except Exception:reason="Paired local replay unavailable; no retry"
+    finally:
+        if reason is not None:shared.fail_job();lanes.fail_jobs()
+        for task in jobs.values():task.cancel()
+        if jobs:await asyncio.gather(*jobs.values(),return_exceptions=True)
+        async def close_one(key,worker):
+            t=time.perf_counter_ns()
+            try:closed[key]=await worker.close()
+            except Exception:closed[key]="CLEANUP_UNVERIFIED"
+            if worker.process is not None:
+                timing.append({"Worker":key,"Stage":"Shutdown and reap","Elapsed ms":round((time.perf_counter_ns()-t)/1e6,3)})
+        await asyncio.gather(*(close_one(k,w) for k,w in workers.items()))
+        for task in exits.values():
+            if not task.done():task.cancel()
+        if exits:await asyncio.gather(*exits.values(),return_exceptions=True)
+        if reason is None and any(v!="EXITED_CLEANLY" for v in closed.values()):
+            reason="All clean replay child exits not verified"
+        for name,tracker in zip(STREAM108_PATHS,modes):
+            try:
+                rows,events=tracker.seal(start)
+                results[name]=events;reports[name]=stream106_report(events,rows)
+            except Exception:
+                reason="Replay sealing not verified; comparison withheld"
+                results[name]=[];reports[name]=stream106_report([],[])
+                tracker.pending.clear();tracker.events.clear()
+                if isinstance(tracker,Stream107Lanes):tracker.active.clear()
+                else:tracker.active=None
+                tracker.cache.seeds.clear()
+                for row in tracker.cache.rows.values():row["last"]=None;row["cache"]=None
+                tracker.closed=True;tracker.cache.closed=True
+    injected_digest=stream108_trace_digest(injected)
+    expected=[(q["asset"],q["source_text"]) for batch in injected for q in batch["rows"] if q["kind"]=="UPDATED"]
+    # Exact accepted event identities AND order, not just equal counts.
+    input_ok=all([(r["asset"],r["source"]) for r in results[p]]==expected for p in STREAM108_PATHS)
+    for p in STREAM108_PATHS:
+        input_ok=bool(input_ok and all(x["Accepted events"]==x["Accounted"] for x in reports[p]["dispositions"]))
+    full=bool(index==len(trace) and injected_digest==capture["digest"] and input_ok)
+    bounds_ok=shared.peak_outstanding<=3 and lanes.peak_outstanding<=4 and lanes.peak_active<=2
+    if not input_ok or not bounds_ok:reason="Paired replay identity accounting or bounds not verified"
+    return dict(reports=reports,results=results,reason=reason,full=full,input_ok=input_ok,closed=closed,ready=ready,
+        timing=timing,lag=stream102_percentiles(lags),injected=index,injected_digest=injected_digest,
+        peak={STREAM108_PATHS[0]:shared.peak_outstanding,STREAM108_PATHS[1]:lanes.peak_outstanding},
+        overlap=lanes.peak_active,bounds_ok=bounds_ok)
+
+
+def stream108_compare(replay):
+    paths=replay["results"];summary=[];matched=[];transitions=[]
+    # Pair exact accepted historical asset/source IDs, never nearest timestamps.
+    by={p:{(r["asset"],r["source"]):r for r in paths[p]} for p in STREAM108_PATHS}
+    x,y=STREAM108_PATHS
+    identities=list(by[x])
+    for asset in (*STREAM102_ASSETS,"Both assets (pooled events)"):
+        ids=[k for k in identities if asset not in STREAM102_ASSETS or k[0]==asset]
+        pairs=[(by[x][k],by[y][k]) for k in ids if k in by[y]]
+        both=[(a,b) for a,b in pairs if a.get("worker_ms") is not None and b.get("worker_ms") is not None]
+        for p in STREAM108_PATHS:
+            ev=[r for r in paths[p] if asset not in STREAM102_ASSETS or r["asset"]==asset]
+            summary.append({"Asset":asset,"Path":p,"Accepted":len(ev),
+                "Exact worker results":sum(r.get("worker_ms") is not None for r in ev),
+                "Current fresh (historical model)":sum(r["disposition"]=="CURRENT_FRESH_REVIEW_ONLY" for r in ev),
+                "Coalesced pending":sum(r["disposition"]=="SUPERSEDED_PENDING" for r in ev),
+                "Superseded in worker":sum(r["disposition"]=="SUPERSEDED_IN_SERVICE" for r in ev),
+                "Other withheld / unfinished":sum(r["disposition"] not in ("CURRENT_FRESH_REVIEW_ONLY","SUPERSEDED_PENDING","SUPERSEDED_IN_SERVICE") for r in ev)})
+        for label,key in (("Enqueue to worker send","queue_ms"),("Receipt to exact reply review","end_delay"),
+                          ("Parent worker round trip","service_ms")):
+            a=[u[key] for u,v in both];b=[v[key] for u,v in both]
+            ax=stream102_percentiles(a);bx=stream102_percentiles(b);dx=stream102_percentiles([u-v for u,v in zip(a,b)])
+            matched.append({"Asset":asset,"Stage":label,"Exact pairs":len(both),
+                "Shared p50 ms":ax["p50 ms"],"Asset workers p50 ms":bx["p50 ms"],
+                "Shared p95 ms":ax["p95 ms"],"Asset workers p95 ms":bx["p95 ms"],
+                "Paired shared minus asset p50 ms":dx["p50 ms"],"Paired shared minus asset p95 ms":dx["p95 ms"]})
+        transitions.append({"Asset":asset,"Exact input pairs":len(pairs),"Exact replies both":len(both),
+            "Only shared reply":sum(a.get("worker_ms") is not None and b.get("worker_ms") is None for a,b in pairs),
+            "Only asset-worker reply":sum(b.get("worker_ms") is not None and a.get("worker_ms") is None for a,b in pairs),
+            "Neither reply":sum(a.get("worker_ms") is None and b.get("worker_ms") is None for a,b in pairs)})
+    return dict(summary=summary,matched=matched,transitions=transitions)
+
+
+def stream108_run(credentials,*,open_once=None):
+    import asyncio
+    start=datetime.now(timezone.utc);t0=time.perf_counter_ns();binding=account_binding(credentials)
+    context_rows=[];seeds={};ref=None;final_ok=False;reason=None;capture=None;replay=None
+    def guard():
+        if not journal_access(credentials) or account_binding(credentials)!=binding:
+            raise Stream103Blocked("Desk access or account binding changed")
+        if not fill_audit_flags_off():raise Stream103Blocked("Both execution flags must remain explicitly OFF")
+        if (time.perf_counter_ns()-t0)/1e9>=STREAM108_TOTAL_SEC:raise Stream103Blocked("Finite probe window expired")
+    def identity():
+        guard();v=read_paper("journal_identity",*credentials);guard()
+        if not isinstance(v,str) or not JOURNAL_REF.fullmatch(v):raise Stream103Blocked("Paper account identity unavailable")
+        return v
+    def rest(asset,boundary):
+        guard();t=time.perf_counter_ns();q=read_market_quote(asset,credentials)
+        mono=time.perf_counter_ns();wall=time.time_ns();received=datetime.now(timezone.utc);guard()
+        meta=runtime99_quote_meta(asset,q,received)
+        context_rows.append({"Boundary":boundary,"Asset":asset,"Source timestamp UTC":meta["source_at"],
+             "Source age ms":round((received-q["timestamp"]).total_seconds()*1000,3),
+             "Read RTT ms":round((mono-t)/1e6,3),"Review":meta["status"]})
+        if meta["status"]!="WITHIN_REVIEW_WINDOW":raise Stream103Blocked("Independent REST quote outside diagnostic review window")
+        source_us=stream102_timestamp_ns(meta["source_at"])//1000
+        if source_us*1000>wall:raise Stream103Blocked("Independent REST source ahead of local clock")
+        return dict(source_us=source_us,mono=mono,wall=wall)
+    try:
+        guard();connector=open_once if open_once is not None else stream102_connector();ref=identity()
+        for asset in STREAM102_ASSETS:seeds[asset]=rest(asset,"BEFORE STREAM")
+        async def stages():
+            nonlocal capture,replay
+            capture=await stream108_capture(credentials,guard,connector,seeds)
+            if capture["reason"]:raise Stream103Blocked(capture["reason"])
+            if not capture["exact"] or capture["closed"]!="CLOSED_CLEANLY":
+                raise Stream103Blocked("Capture socket not verified")
+            if capture["trace"] and capture["span_ns"]:
+                guard();replay=await stream108_replay(guard,capture,seeds)
+                if replay["reason"]:raise Stream103Blocked(replay["reason"])
+        guard();asyncio.run(stages())
+        for asset in STREAM102_ASSETS:rest(asset,"AFTER STREAM")
+        if identity()!=ref:raise Stream103Blocked("Paper account identity changed")
+        guard();final_ok=True
+    except (Stream103Blocked,Stream102Blocked) as exc:reason=str(exc)
+    except Exception:reason="Required paper or market-data read unavailable; no automatic retry"
+    finally:seeds.clear()
+    finish=datetime.now(timezone.utc)
+    if not journal_access(credentials) or account_binding(credentials)!=binding:raise Stream103Blocked("Desk access or scope changed")
+    if not fill_audit_flags_off() or not risk_snapshot_fresh(start,finish,finish):
+        final_ok=False;reason="Execution flags changed or observation expired"
+    capture=capture or dict(rows=[],span_ns=None,exact=False,closed="NOT_OPENED",stop=None,messages=0,raw_quotes=0,digest=None,trace=[])
+    if replay is None:
+        replay=dict(results={p:[] for p in STREAM108_PATHS},reports={p:stream106_report([],[]) for p in STREAM108_PATHS},
+            full=False,input_ok=False,bounds_ok=False,closed={k:"NOT_STARTED" for k in ("SHARED",*STREAM102_ASSETS)},
+            ready={},timing=[],lag=stream102_percentiles([]),injected=0,injected_digest=None,
+            peak={p:0 for p in STREAM108_PATHS},overlap=0)
+    comparison=stream108_compare(replay)
+    accepted=sum(r["accepted"] for r in capture["rows"])
+    same_full=bool(replay["full"] and all(replay["reports"][p]["event_count"]==accepted for p in STREAM108_PATHS)
+                   and replay["injected_digest"]==capture["digest"])
+    if replay["full"] and any(replay["reports"][p]["event_count"]!=accepted for p in STREAM108_PATHS):
+        final_ok=False;reason="Captured accepted identities not accounted"
+    sufficient=all(x["Exact replies both"]>=1 for x in comparison["transitions"][:len(STREAM102_ASSETS)])
+    status="WITHHELD" if not final_ok else ("COMPLETE" if capture["stop"]=="OBSERVATION_WINDOW" and same_full and sufficient else "PARTIAL")
+    capture_rows=[{"Asset":r["asset"],"Distinct source identities":r["distinct"],"Accepted":r["accepted"],
+        "Duplicates":r["duplicates"],"Not newer than seed":r["not_newer"],"Source withheld":r["withheld_source"]} for r in capture["rows"]]
+    # No trace or worker request objects survive in dashboard session state.
+    return dict(version=STREAM108_VERSION,binding=binding,started=start,finished=finish,status=status,reason=reason,final_ok=final_ok,
+        capture_rows=capture_rows,accepted=accepted,messages=capture["messages"],raw_quotes=capture["raw_quotes"],
+        span_ms=round(capture["span_ns"]/1e6,3) if capture["span_ns"] is not None else None,
+        capture_stop=capture["stop"],socket=capture["closed"],trace_digest=capture["digest"],same_full=same_full,
+        input_ok=replay["input_ok"],injected=replay["injected"],injected_digest=replay["injected_digest"],closed=replay["closed"],
+        timing=replay["timing"],lag=[{"Stage":"Actual injection minus captured target offset",**replay["lag"]}],
+        peak=replay["peak"],overlap=replay["overlap"],rest=context_rows,**comparison,
+        elapsed_sec=round((time.perf_counter_ns()-t0)/1e9,3),authority="DISABLED")
+
+
+def show_stream108(credentials):
+    with st.expander("Step 108 · Matched arrival replay — shared vs asset-scoped workers (READ ONLY · NO ORDERS)",expanded=True):
+        st.caption("One 12-second real BTC/USD + ETH/USD quote capture, then one timed local historical replay into both architectures at the same actual injection instants. Three standalone children share the host; all deliberately wait 100 ms. Captured metadata only, no prices/size, live strategy, per-event network call or order. Allow about 25–30 seconds.")
+        if not journal_access(credentials):st.session_state.pop(STREAM108_STATE,None);return
+        binding=account_binding(credentials);saved=st.session_state.get(STREAM108_STATE)
+        if (not isinstance(saved,dict) or saved.get("version")!=STREAM108_VERSION or saved.get("binding")!=binding
+                or not risk_snapshot_fresh(saved.get("started"),saved.get("finished"),datetime.now(timezone.utc))):
+            st.session_state.pop(STREAM108_STATE,None);saved=None
+        if st.button("Run / refresh matched arrival worker comparison",key="stream108_run",use_container_width=True):
+            st.session_state.pop(STREAM108_STATE,None);saved=None
+            try:
+                with st.spinner("Capturing one bounded stream, then replaying its exact historical arrivals into both worker paths; no orders…"):
+                    result=stream108_run(credentials)
+                if journal_access(credentials) and account_binding(credentials)==binding:
+                    saved=result;st.session_state[STREAM108_STATE]=saved
+            except Stream103Blocked as exc:st.error("Comparison withheld. "+str(exc)[:200]);return
+            except Exception:st.error("Comparison unavailable; no actual action attempted.");return
+        if not saved:st.info("Run in only one environment at a time. No stream or child starts automatically.");return
+        r=saved;flags=fill_audit_flags_off();status=r["status"] if flags else "WITHHELD";a,b,c,d=st.columns(4)
+        card(a,"Matched arrival comparison",status,GREEN if status=="COMPLETE" else AMBER,
+             f"{sum(v=='EXITED_CLEANLY' for v in r['closed'].values())}/3 children exited cleanly")
+        card(b,"Identical full replay input","VERIFIED" if r["same_full"] else "INCOMPLETE",GREEN if r["same_full"] else AMBER,
+             f"{r['injected']}/{r['messages']} captured batches injected")
+        card(c,"Exact replies in both paths",f"{r['transitions'][-1]['Exact replies both']} / {r['accepted']}",BLUE,"Identical accepted source identity pairs")
+        card(d,"Actual strategy execution","DISABLED",RED,"No dispatch, retry or order")
+        if status=="COMPLETE":st.success("Exact capture, same full input, matched per-asset replies, bounded work and clean child/socket closure verified. No actual action.")
+        elif not flags:st.warning("Execution flags no longer explicitly OFF; displayed samples are historical diagnostics.")
+        elif r["reason"]:st.warning("Comparison withheld: "+r["reason"]+". No automatic retry or fallback.")
+        else:st.warning("Finite comparison incomplete: early cap, skipped tail or insufficient exact matched replies for either asset. No missing timing inferred.")
+        st.caption(f"Run {history27_display_time(r['started'],True)} – {history27_display_time(r['finished'],True)} · {r['messages']} captured batches · {r['raw_quotes']} quote rows · {r['elapsed_sec']:.2f}s total. Capture stop: {r['capture_stop'] or 'withheld'} · socket: {r['socket']}. Shared peak {r['peak'][STREAM108_PATHS[0]]}/3; asset lanes peak {r['peak'][STREAM108_PATHS[1]]}/4, in-flight peak {r['overlap']}/2.")
+        st.markdown("**Same-input outcomes · source identity accounting**")
+        analytics_table(r["summary"])
+        analytics_table(r["transitions"])
+        st.caption("Both paths receive the same captured metadata and original arrival ordering at the same actual replay injection timestamp. Each may coalesce a different pending quote. Freshness is a historical counterfactual (captured source age + elapsed replay time), never current market freshness or execution authority.")
+        st.markdown("**Same-quote matched latency · milliseconds**")
+        analytics_table(r["matched"])
+        st.caption("Only identical asset/source identities with verified replies in both paths enter timing comparisons. Paired shared-minus-asset values are per-identity differences; positive means shared was slower. Simultaneous paths share host CPU/IPC resources. These are descriptive local measurements, not independent standalone benchmarks, strategy compute, or order latency.")
+        st.markdown("**Actual replay scheduling lag · milliseconds**")
+        analytics_table(r["lag"])
+        st.caption("Target offsets come from application dequeues, not wire arrival. Late wakes use actual injection time, never reconstructed completion. The same timestamp is used for both architectures; input admission runs sequentially within the parent loop. Startup and shutdown are outside the timed comparison.")
+        if st.checkbox("Show capture metadata counts, child lifecycle and qualification",key="stream108_details"):
+            analytics_table(r["capture_rows"]);analytics_table(r["timing"]);analytics_table(r["rest"])
+            st.write("Captured manifest SHA-256:",r["trace_digest"] or "—","Injected manifest SHA-256:",r["injected_digest"] or "—")
+        st.info("The finite live socket closes before the historical replay starts. All three local children and outstanding work are discarded on completion. Only aggregate historical diagnostics remain for five minutes. No actual order, continuous worker, reservation or strategy authority.")
+
+
 # Phase 11 Step 41 — deterministic, synthetic-only position lifecycle.
 LIFE41_STATE="_alpaca_lifecycle_rehearsal"
 LIFE41_VERSION="STEP41_SYNTHETIC_LIFECYCLE_V1"
@@ -29402,6 +29794,7 @@ def show_snapshot(snapshot, credentials=None):
         show_stream105(credentials)
         show_stream106(credentials)
         show_stream107(credentials)
+        show_stream108(credentials)
         show_strategy_scanner(credentials)
         show_strategy_backtest(credentials)
         show_adaptive_research(credentials)
@@ -29599,6 +29992,7 @@ def main():
         st.session_state.pop(STREAM105_STATE, None)
         st.session_state.pop(STREAM106_STATE, None)
         st.session_state.pop(STREAM107_STATE, None)
+        st.session_state.pop(STREAM108_STATE, None)
         st.session_state.pop(COMPAT67_STATE, None)
         st.session_state.pop(LIFE41_STATE, None)
         st.session_state.pop(REPLAY42_STATE, None)
