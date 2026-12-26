@@ -40843,6 +40843,7 @@ class Stream136Pipeline(Stream132Pipeline):
         self.supervisor=supervisor;self.budget=budget;self.fence=fence
         self.epoch_bound=False;self.epoch_tokens={};self.cut_tokens={};self.cut_active={};self.cut_counts={}
         self.cut_scope=False;self.terminal_cut=False;self.denied_candidate=None;self.denied_at=None
+        self.coverage_wait=0;self.coverage_at_denial={}
     def bind_epoch(self,tokens,deadline):
         if self.epoch_bound or set(tokens)!=set(STREAM102_ASSETS):raise Stream103Blocked("Replacement route fence differs")
         for a,t in tokens.items():
@@ -40870,6 +40871,15 @@ class Stream136Pipeline(Stream132Pipeline):
         if not Stream121Pipeline.recovery_allowed(self,a,snapshot,receipt,mono,wall):return False
         if not self.peer_current(peer):
             self.peer_wait+=1;self.stats[a]["pre_send"]+=1;return False
+        # The final certification requires a verified seed AND an ordered
+        # advance during intake for each rebuilt asset. Do not cut the epoch
+        # on the first healthy-peer review if its advance has not arrived.
+        # Count only already independently verified parent review instants,
+        # never queued observations, hypothetical data or historical tail.
+        coverage={asset:sum(t<=mono and t<self.view.deadline for t in times)
+            for asset,times in (("BTC/USD",self.btc_feature),("ETH/USD",self.eth_feature))}
+        if any(n<2 for n in coverage.values()):
+            self.coverage_wait+=1;self.stats[a]["pre_send"]+=1;return False
         r=self.generations[a][0];identity=snapshot[:-1]
         scope_exact=(self.old_route==(a,self.view.sessions[a],1,r["session"]) and identity[0]==a
             and identity[1]==self.view.sessions[a] and r["faults"]==1 and r["sent"]==1 and r["exact"]==0
@@ -40885,6 +40895,7 @@ class Stream136Pipeline(Stream132Pipeline):
             newer_source=bool(newer),peer_healthy=self.peer_current(peer),rehearsed=r["fault"]=="EXIT_BEFORE_REPLY")
         self.peer_at_reservation=sum(t>=self.fault_sent for t in self.eth_current)
         self.supervisor.deny_evaluator(self.budget,e)
+        self.coverage_at_denial=coverage
         # This candidate was read, but neither retried nor given a replacement.
         self.stats[a]["pre_send"]+=1;self.denied_candidate=(identity[3],identity[4]);self.denied_at=mono
         return True
@@ -40909,6 +40920,7 @@ class Stream136Pipeline(Stream132Pipeline):
         Stream121Pipeline.finish(self,verified)
         if (self.routes or not self.cut_unchanged() or not self.supervisor.scoped_denied
                 or self.budget.evaluator_launches or self.denied_candidate is None
+                or set(self.coverage_at_denial)!=set(STREAM102_ASSETS) or any(n<2 for n in self.coverage_at_denial.values())
                 or len(self.generations["BTC/USD"])!=1 or len(self.generations["ETH/USD"])!=1
                 or self.ready2 is not None or self.first_exact2 is not None or self.first_current2 is not None):
             raise Stream103Blocked("Reverse mixed denial or terminal cutoff accounting differs")
@@ -40917,6 +40929,7 @@ class Stream136Pipeline(Stream132Pipeline):
         result["denial"]=dict(old_route_revoked=self.old_rejected_at_fault,old_route_rejected_after_reap=self.old_rejected_after_reap,
             actual_expected_reap=self.supervisor.evaluator_fault_reaped,identity_verified=self.identity_verified,
             peer_reviews_before_denial=self.peer_at_reservation,peer_wait_withheld=self.peer_wait,
+            coverage_wait_withheld=self.coverage_wait,verified_before_denial=dict(self.coverage_at_denial),
             newer_candidate_ordinal=self.denied_candidate[0] if self.denied_candidate else None,
             newer_candidate_source_utc=stream109_stamp(self.denied_candidate[1]) if self.denied_candidate else None,
             denied=self.supervisor.scoped_denied,cut_scope=self.cut_scope,cut_gate_unchanged=self.cut_unchanged(),
@@ -41005,6 +41018,8 @@ async def stream136_epoch(credentials,guard,open_once,verify_identity,fence,supe
             if messages>=STREAM102_MAX_MESSAGES or raw_count>=STREAM102_MAX_QUOTES:
                 stop="FIXED_SAMPLE_CAP";break
         if not stop_event.is_set():
+            if gate.coverage_wait and any(s["live"]<2 for s in stats.values()):
+                raise Stream103Blocked("Rebuilt asset seed and ordered advance not both verified within finite sample; no evaluator replacement")
             raise Stream103Blocked("Replacement evaluator recovery denial not established within finite sample")
 
     async def close_eval(a,w,why,*,timeout=False):
@@ -41196,7 +41211,14 @@ async def stream136_epoch(credentials,guard,open_once,verify_identity,fence,supe
                 except Exception:pass
                 return
             try:
-                await close_eval(a,w,"Session boundary",timeout=reason is not None)
+                # A data-coverage timeout isn't a child fault. An exactly idle
+                # normal evaluator with fully reviewed requests may shut down
+                # normally. Any pending request or other failure still forces
+                # the conservative retirement path and uncertified lease latch.
+                idle_at_coverage_end=(reason=="Rebuilt asset seed and ordered advance not both verified within finite sample; no evaluator replacement"
+                    and w.fault=="NORMAL" and w.ready and a not in gate.active
+                    and gate.stats[a]["sent"]==gate.stats[a]["verified"])
+                await close_eval(a,w,"Session boundary",timeout=reason is not None and not idle_at_coverage_end)
             except Exception:gate.stats[a]["closed"]="CLEANUP_UNVERIFIED"
         t=time.perf_counter_ns();await asyncio.gather(*(final_eval(a,w) for a,w in evaluators.items()))
         setup.append({"Stage":"Remaining evaluator children shutdown/reap","Elapsed ms":round((time.perf_counter_ns()-t)/1e6,3)})
@@ -41288,18 +41310,29 @@ def stream136_run(credentials,*,confirmed=False,open_once=None):
             if not stream134_retirement(fence,e) or not supervisor.empty():raise Stream103Blocked("Exact first abnormal retirement unverified")
         else:
             d=e["denial"];rows={x["Asset"]:x for x in e["outcomes"]};rec=e["recovery"]
-            if not (e["clean"] and e["exact"] and e["closed"]=="CLOSED_CLEANLY" and e["stop"]=="EVALUATOR_RECOVERY_DENIED"
-                    and 2 in fence.cleanup and supervisor.empty() and len(e["seed_rows"])==2
-                    and all(x["Verified zero-based four-quote seed"] and x["Strictly after reconnect source fence"] for x in e["seed_rows"])
-                    and all(x["Verified during intake"]>=2 for x in e["coverage"])
-                    and rows["BTC/USD"]["Evaluation requests"]==1 and rows["BTC/USD"]["Exact evaluation replies"]==0
-                    and rows["BTC/USD"]["Planned fault requests withheld"]==1 and rows["BTC/USD"]["Current within diagnostic windows"]==0
-                    and rows["ETH/USD"]["Current within diagnostic windows"]>=1
-                    and rec["fault_observed"] and rec["reaped"] and not rec["replacement_ready"]
-                    and d["denied"] and d["cut_scope"] and d["cut_gate_unchanged"] and d["identity_verified"]
-                    and d["peer_reviews_before_denial"]>=1 and not d["scoped_replacement_started"] and not d["active_routes_remaining"]
-                    and not any(e[k] for k in ("slots_remaining","notices_remaining","unfinished_evaluations","parent_tasks_remaining"))):
-                raise Stream103Blocked("Exact rebuilt seed, actual scoped denial or terminal retirement evidence missing")
+            live={x["Asset"]:x["Verified during intake"] for x in e["coverage"]}
+            checks={
+                "Exact replacement subscription":e["exact"] is True,
+                "Both fresh independent four-quote seeds":len(e["seed_rows"])==2 and all(
+                    x["Verified zero-based four-quote seed"] and x["Strictly after reconnect source fence"] for x in e["seed_rows"]),
+                "Both seed and ordered advance before terminal denial":set(live)==set(STREAM102_ASSETS)
+                    and all(n>=2 for n in live.values()) and live==d["verified_before_denial"],
+                "One actual BTC fault; no BTC result":rows["BTC/USD"]["Evaluation requests"]==1
+                    and rows["BTC/USD"]["Exact evaluation replies"]==0
+                    and rows["BTC/USD"]["Planned fault requests withheld"]==1
+                    and rows["BTC/USD"]["Current within diagnostic windows"]==0
+                    and rec["fault_observed"] and rec["reaped"] and not rec["replacement_ready"],
+                "Current ETH progression before denial":rows["ETH/USD"]["Current within diagnostic windows"]>=1
+                    and d["peer_reviews_before_denial"]>=1,
+                "Actual terminal denial and frozen gates":e["stop"]=="EVALUATOR_RECOVERY_DENIED"
+                    and d["denied"] and d["cut_scope"] and d["cut_gate_unchanged"] and d["identity_verified"],
+                "No scoped replacement or active route":not d["scoped_replacement_started"] and not d["active_routes_remaining"],
+                "Clean terminal retirement and zero pending work":e["clean"] and e["closed"]=="CLOSED_CLEANLY"
+                    and 2 in fence.cleanup and supervisor.empty()
+                    and not any(e[k] for k in ("slots_remaining","notices_remaining","unfinished_evaluations","parent_tasks_remaining"))}
+            e["certification"]=[{"Required evidence":name,"Verified":bool(ok)} for name,ok in checks.items()]
+            missing=[name for name,ok in checks.items() if not ok]
+            if missing:raise Stream103Blocked("Replacement certification withheld: "+"; ".join(missing))
         supervisor.retire_epoch(e);return e
     try:
         guard();budget=supervisor.claim(binding,False,confirmed,None)
@@ -41367,7 +41400,7 @@ def stream136_run(credentials,*,confirmed=False,open_once=None):
 
 def show_stream136(credentials):
     with st.expander("Step 136 · Unified reverse mixed-fault recovery (READ ONLY · NO ORDERS)",expanded=True):
-        st.caption("One finite BTC/USD + ETH/USD diagnostic. First observe an actual abnormal transport loss (18-second bound), retire all old resources and use the sole shared recovery reservation for a fresh epoch. Within the rebuilt epoch (24-second bound), actual BTC evaluator exit 71, confirmed reap, newer current source and healthy ETH progression must reach the same policy and spent budget. No scoped replacement or third connection.")
+        st.caption("One finite BTC/USD + ETH/USD diagnostic. First observe an actual abnormal transport loss (18-second bound), retire all old resources and use the sole shared recovery reservation for a fresh epoch. Within the rebuilt epoch (24-second bound), actual BTC evaluator exit 71, confirmed reap, newer current source, healthy ETH progression and both exact seed-plus-advance reviews must reach the same policy and spent budget. No scoped replacement or third connection.")
         if not journal_access(credentials):st.session_state.pop(STREAM136_STATE,None);return
         binding=account_binding(credentials);saved=st.session_state.get(STREAM136_STATE)
         if not isinstance(saved,dict) or saved.get("version")!=STREAM136_VERSION or saved.get("binding")!=binding:
@@ -41421,6 +41454,13 @@ def show_stream136(credentials):
                 "Retired route rejected":d["old_route_rejected_after_reap"],"ETH current reviews before denial":d["peer_reviews_before_denial"],
                 "Newer BTC candidate ordinal":d["newer_candidate_ordinal"],"Newer candidate source UTC":d["newer_candidate_source_utc"],
                 "Scoped replacement denied":d["denied"],"Terminal gates revoked":d["cut_scope"],"No post-cut promotion":d["cut_gate_unchanged"]}])
+            before=d.get("verified_before_denial",{})
+            analytics_table([{"Asset":row["Asset"],"Verified during intake":row["Verified during intake"],
+                "Required before denial":2,"Verified at denial":before.get(row["Asset"]),
+                "Candidates withheld awaiting seed + advance":d.get("coverage_wait_withheld") if row["Asset"]=="BTC/USD" else None}
+                for row in e["coverage"]])
+            if e.get("certification"):
+                analytics_table(e["certification"])
             analytics_table(e["generations"])
         st.markdown("**Exact per-epoch admission, fresh seed and evaluation accounting**")
         analytics_table([{"Epoch":e["epoch"],"Exact subscription":e["exact"],"Stop":e["stop"],"Socket exit":e["closed"],
