@@ -369,6 +369,7 @@ def clear_desk():
     st.session_state.pop(RUNTIME96_STATE, None)
     st.session_state.pop(SAFETY97_STATE, None)
     st.session_state.pop(RUNTIME98_STATE, None)
+    st.session_state.pop(RUNTIME99_STATE, None)
     st.session_state.pop(COMPAT67_STATE, None)
     st.session_state.pop(LIFE41_STATE, None)
     st.session_state.pop(REPLAY42_STATE, None)
@@ -23476,6 +23477,293 @@ def show_runtime98(credentials):
         st.info("Both deliberate abrupt exits are real local child-process exits. Post-commit acknowledgement loss retained the exact review; pre-commit exit rolled back event and read identities. A late reply or timed-out lock does not create automatic retry authority. All nine original-basis alternatives are separate; no actual position, cash, hold, release or order is touched.")
         st.caption("The child stores fixed fictional evidence only, not an executable payload. No crash of the actual app, server durability, distributed concurrency, continuous stream or actual broker submission has been tested. This is not a running execution worker.")
 
+# Phase 11 Step 99 — bounded external READ latency / quote-age observation.
+# Reuse exact allowlisted existing broker GETs and validated read-only RPCs only.
+# No account adoption, actual quantity calculation, order, streaming, worker,
+# reservation, new database row, scheduler or automatically repeated read.
+RUNTIME99_STATE="_alpaca_network_latency99"
+RUNTIME99_VERSION="STEP99_EXTERNAL_READ_BOUNDARY_V1"
+RUNTIME99_ROUNDS=5
+RUNTIME99_ASSETS=("BTC/USD","ETH/USD","DIS")
+RUNTIME99_MAX_SEC=120
+RUNTIME99_MAX_REQUESTS=66
+RUNTIME99_STAGE_LABELS=(
+    "Supabase Step 94 exact receipt · client RPC",
+    "Supabase Step 94 exact receipt · server body",
+    "Supabase Step 94 exact receipt · verified total",
+    "Supabase strategy control read",
+    "Supabase gateway control read",
+    "Supabase supervised control read",
+    "Paper account identity GET",
+    "Paper positions GET", "Paper pending orders GET",
+    "Market quote BTC/USD GET","Market quote ETH/USD GET","Market quote DIS GET",
+    "Serial current state reads · observed bundle",
+    "Serial current state + three quotes · observed bundle",
+)
+
+class Runtime99Blocked(ValueError):
+    pass
+
+
+class Runtime99ReadError(Runtime99Blocked):
+    def __init__(self,stage,stop=False):
+        super().__init__(stage+" unavailable; no automatic retry")
+        self.stop=stop
+
+
+def runtime99_stats(values):
+    if not values:return {"Samples":0,"p50 ms":None,"p95 ms":None,"p99 ms":None,"Max ms":None}
+    if any(type(v) not in (int,float) or not math.isfinite(v) or v<0 for v in values):raise Runtime99Blocked("Invalid timing evidence")
+    ordered=sorted(values);n=len(ordered)
+    q=lambda p:round(ordered[max(0,math.ceil(n*p)-1)],3)
+    return {"Samples":n,"p50 ms":q(.5),"p95 ms":q(.95),"p99 ms":q(.99),"Max ms":q(1)}
+
+
+def runtime99_quote_meta(symbol,q,received):
+    # Transport success and source age are distinct; a fast response with a
+    # stale source quote is never relabeled as current or authorization.
+    feed="Alpaca crypto US" if symbol.endswith("/USD") else "Alpaca IEX (single exchange)"
+    if (not isinstance(q,dict) or q.get("symbol")!=symbol or q.get("feed")!=feed
+        or not isinstance(q.get("timestamp"),datetime) or q["timestamp"].tzinfo is None):
+        raise ValueError("Invalid quote scope")
+    age=(received-q["timestamp"]).total_seconds()
+    if not math.isfinite(age):raise ValueError("Invalid age")
+    status="FUTURE_TIMESTAMP" if age < -QUOTE_FUTURE.total_seconds() else (
+        "OUTSIDE_REVIEW_WINDOW" if age>=QUOTE_TTL.total_seconds() else "WITHIN_REVIEW_WINDOW")
+    return dict(asset=symbol,feed=feed,source_at=q["timestamp"].isoformat(),age_sec=round(age,3),status=status)
+
+
+def runtime99_clock_meta(raw,observed):
+    if not isinstance(raw,dict) or type(raw.get("is_open")) is not bool:return "NOT VERIFIED"
+    stamp=utc_stamp(raw.get("timestamp"))
+    if stamp is None or not prep_current_time(stamp,observed):return "TIMESTAMP OUTSIDE REVIEW WINDOW"
+    return "OPEN OBSERVED" if raw["is_open"] else "CLOSED OBSERVED"
+
+
+def runtime99_run(credentials,*,db=None,control=None,gateway=None,supervised=None):
+    """Five finite sequential samples, with one historical qualification outside
+    the measured current read bundles. No live data is memoized. Do not use
+    timings, receipts or quotes as a claim or execution token."""
+    started=datetime.now(timezone.utc);t0=time.perf_counter_ns();binding=account_binding(credentials)
+    attempts=[];metrics=[];quote_rows=[];round_rows=[];setup=[];stop_quotes=set()
+    state_rounds=full_rounds=receipt_rounds=0
+    preflight_ok=final_ok=False;historical_ok=False;initial_clock=final_clock="NOT OBSERVED"
+    stopped=False;reason=None;ref=None;initial=None;initial_positions=None
+    def guard():
+        if not journal_access(credentials) or account_binding(credentials)!=binding:raise Runtime99Blocked("Desk access or account binding changed")
+        if not fill_audit_flags_off():raise Runtime99Blocked("Both execution flags must remain explicitly OFF")
+        if (time.perf_counter_ns()-t0)/1e9>=RUNTIME99_MAX_SEC:raise Runtime99Blocked("Finite measurement window expired")
+    def timed(stage,fn,round_no,*,category="boundary"):
+        guard()
+        if len(attempts)>=RUNTIME99_MAX_REQUESTS:raise Runtime99Blocked("Fixed request budget reached")
+        t=time.perf_counter_ns();a={"round":round_no,"stage":stage,"status":"UNAVAILABLE","ms":None}
+        attempts.append(a)
+        try:
+            result=fn()
+        except Exception as exc:
+            a["ms"]=round((time.perf_counter_ns()-t)/1e6,3)
+            # Only safe classification, never raw response, headers, account ID
+            # or exception string in session state.
+            msg=str(exc) if isinstance(exc,PaperReadError) else ""
+            stop=any(x in msg.lower() for x in ("429","rate limit","http 401","http 403","authentication","permission","access expired"))
+            raise Runtime99ReadError(stage,stop=stop) from None
+        elapsed=(time.perf_counter_ns()-t)/1e6
+        a["ms"]=round(elapsed,3)
+        try:guard()
+        except Runtime99Blocked:
+            a["status"]="BOUNDARY WITHHELD"
+            raise
+        a.update(status="READ COMPLETE")
+        if 1<=round_no<=RUNTIME99_ROUNDS and category=="boundary":metrics.append(dict(round=round_no,stage=stage,ms=elapsed))
+        if round_no in (0,RUNTIME99_ROUNDS+1):setup.append(dict(stage=stage,boundary="BEFORE" if round_no==0 else "AFTER",ms=round(elapsed,3)))
+        return result,elapsed
+    def local_metric(round_no,stage,value):
+        if type(value) not in (float,int) or not math.isfinite(value) or value<0:raise Runtime99Blocked("Invalid measured duration")
+        metrics.append(dict(round=round_no,stage=stage,ms=value))
+    def identity(round_no):
+        r,_=timed("Paper account identity GET",lambda:read_paper("journal_identity",*credentials),round_no)
+        if not isinstance(r,str) or not JOURNAL_REF.fullmatch(r) or (ref is not None and r!=ref):
+            raise Runtime99Blocked("Paper account identity changed or unavailable")
+        return r
+    def controls(round_no,expected=None):
+        items=[]
+        for i,(label,reader) in enumerate((("Supabase strategy control read",control),("Supabase gateway control read",gateway),
+                                     ("Supabase supervised control read",supervised))):
+            obj,_=timed(label,lambda reader=reader:reader.read(ref),round_no)
+            if (not isinstance(obj,dict) or obj.get("account_ref")!=ref or obj.get("mode")!="STOPPED" or obj.get("active")!=[]
+                    or not baseline61_revisions([obj.get("revision")]*3)):
+                raise Runtime99Blocked("Control not stopped/clear or scope invalid")
+            if expected is not None and obj["revision"]!=expected[i]:
+                raise Runtime99Blocked("Critical control revision changed during measurement")
+            items.append(obj)
+        s=safety72_control_summary(items,ref)
+        if s is None:raise Runtime99Blocked("Invalid control observation")
+        return tuple(x["revision"] for x in s)
+    def positions(round_no,expected=None):
+        # Only complete normalized asset/quantity observations compared;
+        # discard raw balances, market values, P/L and holdings from result.
+        r,_=timed("Paper positions GET",lambda:baseline61_positions(read_paper("positions",*credentials)),round_no)
+        if expected is not None and r!=expected:raise Runtime99Blocked("Observed paper position quantities changed")
+        return r
+    def pending(round_no):
+        r,_=timed("Paper pending orders GET",lambda:read_paper("open_orders",*credentials),round_no)
+        if not isinstance(r,list) or r:raise Runtime99Blocked("Paper pending orders not verified empty")
+    def clock(round_no):
+        try:
+            r,_=timed("Paper broker clock GET",lambda:read_paper("clock",*credentials),round_no)
+        except Runtime99ReadError as exc:
+            if exc.stop:raise
+            return "UNAVAILABLE"
+        return runtime99_clock_meta(r,datetime.now(timezone.utc))
+
+    # Reuse deterministic fixture definitions only during this single explicit
+    # review. Actual returned evidence and individual validations are not cached.
+    memo={};token=SAFETY92_MEMO.set(memo)
+    try:
+        guard()
+        db=db if db is not None else StrategyFast94DB()
+        control=control if control is not None else StrategyControlDB()
+        gateway=gateway if gateway is not None else StrategyGatewayDB()
+        supervised=supervised if supervised is not None else SupervisedDB()
+        ref=identity(0);initial=controls(0);initial_positions=positions(0);pending(0);initial_clock=clock(0)
+        preflight_ok=True
+        parent,parent_total=timed("Exact Step 91 parent read (outside samples)",lambda:db.parent(ref),0,category="qualification")
+        parent_at,parent_rpc=parent
+        safety87_stamp(parent_at,datetime.now(timezone.utc))
+        initial_receipt,_=timed("Exact Step 94 initial receipt (outside samples)",lambda:db.read(ref,parent_at),0,category="qualification")
+        saved,client,server=initial_receipt
+        if not isinstance(saved,dict) or not handoff73_hash(saved.get("digest")):
+            raise Runtime99Blocked("Exact recorded Step 94 receipt required")
+        pinned=saved["digest"];historical_ok=True
+        # Every timed RPC is returned and independently replayed, with no
+        # historical audit inside the serial current-state read measurement.
+        for n in range(1,RUNTIME99_ROUNDS+1):
+            round_start=time.perf_counter_ns()
+            triple,verified_ms=timed("Supabase Step 94 exact receipt read",lambda:db.read(ref,parent_at),n,category="receipt")
+            current,client,server=triple
+            if not isinstance(current,dict) or current.get("digest")!=pinned:
+                raise Runtime99Blocked("Step 94 exact receipt changed or missing")
+            local_metric(n,RUNTIME99_STAGE_LABELS[0],client)
+            local_metric(n,RUNTIME99_STAGE_LABELS[1],server)
+            local_metric(n,RUNTIME99_STAGE_LABELS[2],verified_ms)
+            receipt_rounds+=1
+            bundle_start=time.perf_counter_ns()
+            identity(n);controls(n,initial);positions(n,initial_positions);pending(n)
+            state_ms=(time.perf_counter_ns()-bundle_start)/1e6
+            local_metric(n,RUNTIME99_STAGE_LABELS[-2],state_ms);state_rounds+=1
+            valid_quotes=0;within=0
+            for symbol in RUNTIME99_ASSETS:
+                stage="Market quote "+symbol+" GET"
+                if symbol in stop_quotes:
+                    quote_rows.append(dict(round=n,asset=symbol,feed=None,source_at=None,age_sec=None,status="SKIPPED_AFTER_UNAVAILABLE"))
+                    continue
+                def read_quote(symbol=symbol):
+                    return runtime99_quote_meta(symbol,read_market_quote(symbol,credentials),datetime.now(timezone.utc))
+                try:q,_=timed(stage,read_quote,n)
+                except Runtime99ReadError as exc:
+                    quote_rows.append(dict(round=n,asset=symbol,feed=None,source_at=None,age_sec=None,status="UNAVAILABLE"))
+                    stop_quotes.add(symbol)
+                    if exc.stop:raise
+                    continue
+                quote_rows.append(dict(round=n,**q));valid_quotes+=1
+                if q["status"]=="WITHIN_REVIEW_WINDOW":within+=1
+            bundle_ms=(time.perf_counter_ns()-bundle_start)/1e6
+            if valid_quotes==len(RUNTIME99_ASSETS):
+                local_metric(n,RUNTIME99_STAGE_LABELS[-1],bundle_ms);full_rounds+=1
+            round_rows.append(dict(round=n,receipt_ms=round(verified_ms,3),state_ms=round(state_ms,3),
+                full_bundle_ms=round(bundle_ms,3) if valid_quotes==len(RUNTIME99_ASSETS) else None,
+                quotes=valid_quotes,within=within,elapsed_ms=round((time.perf_counter_ns()-round_start)/1e6,3)))
+        # A second independent set of actual state observations brackets the
+        # entire measurement; no atomic snapshot or continuous monitor inferred.
+        last=RUNTIME99_ROUNDS+1
+        controls(last,initial);positions(last,initial_positions);pending(last)
+        # If clock transport failed before, don't silently retry it.
+        if initial_clock!="UNAVAILABLE":final_clock=clock(last)
+        else:final_clock="SKIPPED_AFTER_UNAVAILABLE"
+        identity(last);guard();final_ok=True
+    except Runtime99Blocked as exc:
+        stopped=True;reason=str(exc)
+    except Exception:
+        stopped=True;reason="Required read or independent evidence verification unavailable"
+    finally:
+        SAFETY92_MEMO.reset(token);memo.clear()
+    finished=datetime.now(timezone.utc)
+    # Account binding/access changes invalidate even a partial local UI report.
+    if not journal_access(credentials) or account_binding(credentials)!=binding:
+        raise Runtime99Blocked("Desk access or scope changed")
+    if not fill_audit_flags_off() or not risk_snapshot_fresh(started,finished,finished):
+        stopped=True;final_ok=False;reason="Execution flags changed or observation expired"
+    status="WITHHELD" if stopped or not final_ok else (
+        "COMPLETE" if state_rounds==receipt_rounds==full_rounds==RUNTIME99_ROUNDS
+        and initial_clock in ("OPEN OBSERVED","CLOSED OBSERVED") and final_clock in ("OPEN OBSERVED","CLOSED OBSERVED")
+        else "PARTIAL")
+    stage_summary=[]
+    for stage in RUNTIME99_STAGE_LABELS:
+        values=[x["ms"] for x in metrics if x["stage"]==stage]
+        stage_summary.append({"Measured stage":stage,**runtime99_stats(values)})
+    quotes=[]
+    for sym in RUNTIME99_ASSETS:
+        q=[x for x in quote_rows if x["asset"]==sym];valid=[x for x in q if x["age_sec"] is not None]
+        counts={key:sum(x["status"]==key for x in q) for key in (
+            "WITHIN_REVIEW_WINDOW","OUTSIDE_REVIEW_WINDOW","FUTURE_TIMESTAMP","UNAVAILABLE","SKIPPED_AFTER_UNAVAILABLE")}
+        quotes.append({"Asset":sym,"Feed":"Alpaca IEX (single exchange)" if sym=="DIS" else "Alpaca crypto US",
+            "Returned timestamps":len(valid),"Within review window":counts["WITHIN_REVIEW_WINDOW"],
+            "Older than window":counts["OUTSIDE_REVIEW_WINDOW"],"Future timestamps":counts["FUTURE_TIMESTAMP"],
+            "Unavailable":counts["UNAVAILABLE"],"Skipped":counts["SKIPPED_AFTER_UNAVAILABLE"],
+            "Last source age sec":valid[-1]["age_sec"] if valid else None,
+            "Max source age sec":max((x["age_sec"] for x in valid),default=None)})
+    return dict(version=RUNTIME99_VERSION,binding=binding,started=started,finished=finished,status=status,reason=reason,
+        preflight_ok=preflight_ok,final_ok=final_ok,historical_ok=historical_ok,state_rounds=state_rounds,receipt_rounds=receipt_rounds,full_rounds=full_rounds,
+        initial_clock=initial_clock,final_clock=final_clock,requests=len(attempts),successful=sum(x["status"]=="READ COMPLETE" for x in attempts),
+        quote_successes=sum(x["age_sec"] is not None for x in quote_rows),stage_summary=stage_summary,quotes=quotes,
+        setup=setup,attempts=attempts,rounds=round_rows,quote_rows=quote_rows,elapsed_sec=round((time.perf_counter_ns()-t0)/1e9,3),authority="DISABLED")
+
+
+def show_runtime99(credentials):
+    with st.expander("Step 99 · External read-only latency and source freshness benchmark (PAPER · NO ORDERS)",expanded=True):
+        st.caption("Five fixed sequential measurement rounds; independently verified immutable Step 94 read, current paper-account identity/positions/pending and three stopped control reads, plus allowlisted BTC, ETH and DIS market-data GETs. No write RPC, order, reservation, scheduler or new database record.")
+        if not journal_access(credentials):st.session_state.pop(RUNTIME99_STATE,None);return
+        binding=account_binding(credentials);saved=st.session_state.get(RUNTIME99_STATE)
+        if (not isinstance(saved,dict) or saved.get("version")!=RUNTIME99_VERSION or saved.get("binding")!=binding
+                or not risk_snapshot_fresh(saved.get("started"),saved.get("finished"),datetime.now(timezone.utc))):
+            st.session_state.pop(RUNTIME99_STATE,None);saved=None
+        if st.button("Run / refresh bounded read-only latency benchmark",key="runtime99_run",use_container_width=True):
+            st.session_state.pop(RUNTIME99_STATE,None);saved=None
+            try:
+                with st.spinner("Measuring five independent sequential network read rounds; no submission or writes…"):
+                    result=runtime99_run(credentials)
+                if journal_access(credentials) and account_binding(credentials)==binding:
+                    saved=result;st.session_state[RUNTIME99_STATE]=saved
+            except Runtime99Blocked as exc:st.error("Benchmark withheld. "+str(exc)[:200]);return
+            except Exception:st.error("Benchmark unavailable; no order or database write attempted.");return
+        if not saved:st.info("Run explicitly. No network benchmark or live read loop starts on page refresh.");return
+        r=saved;flags_ok=fill_audit_flags_off();status=r["status"] if flags_ok else "WITHHELD"
+        a,b,c,d=st.columns(4)
+        card(a,"External read benchmark",status,GREEN if status=="COMPLETE" else AMBER,"Read-only observed measurements")
+        card(b,"Current evidence rounds",f"{r['state_rounds']} / {RUNTIME99_ROUNDS}",GREEN if r["state_rounds"]==RUNTIME99_ROUNDS and r["final_ok"] and flags_ok else AMBER,
+            "Same stopped revisions and quantities at read boundaries" if r["final_ok"] and flags_ok else "Historical samples; final boundary not verified")
+        card(c,"Market quote responses",f"{r['quote_successes']} / {RUNTIME99_ROUNDS*len(RUNTIME99_ASSETS)}",BLUE if r["quote_successes"] else AMBER,"Source age evaluated separately")
+        card(d,"Actual strategy execution","DISABLED",RED,"No submit, retry, reservation or order")
+        if status=="COMPLETE":st.success("All fixed read requests and final boundary comparisons completed. Transport measurements are not execution readiness.")
+        elif not flags_ok:st.warning("Execution flags no longer explicitly OFF; current boundary withheld. Displayed timings are historical only.")
+        elif r["reason"]:st.warning("Measurement stopped: "+r["reason"]+". Completed timings only; no missing sample inferred.")
+        else:st.warning("Some optional clock or quote evidence was unavailable. Other measured durations are retained; no automatic retry or fallback feed.")
+        st.caption(f"Run {history27_display_time(r['started'],True)} – {history27_display_time(r['finished'],True)} · {r['successful']}/{r['requests']} read responses completed · {r['elapsed_sec']:.2f}s total benchmark, including qualification and final comparisons. Five-minute expiry; not continuous monitoring.")
+        st.markdown("**Real external read measurements · milliseconds**")
+        analytics_table(r["stage_summary"])
+        st.caption("Request durations include transport, parsing and adapter validation unless explicitly labeled server body or client RPC. Serial bundle totals are directly measured, not sums of percentile estimates. Five samples maximum per stage; P95/P99 are the largest observed samples, not service guarantees. Historical qualification is outside the measured current-state bundles.")
+        st.markdown("**Market-data source age · separate from read latency**")
+        analytics_table(r["quotes"])
+        if any(q["Future timestamps"] for q in r["quotes"]):st.warning("One or more source timestamps exceed the future tolerance. These were read responses, not verified fresh quotes.")
+        st.caption(f"Equity market clock: before {r['initial_clock']} · after {r['final_clock']}. Quotes are assessed using the existing 60-second review window and 2-second future tolerance, not a production execution freshness policy. An old equity quote when the market is closed is not a slow network response.")
+        if st.checkbox("Show read rounds, request timing and individual quote timestamp observations",key="runtime99_details"):
+            analytics_table([{"Round":x["round"],"Verified Step 94 ms (separate)":x["receipt_ms"],"Current state ms":x["state_ms"],
+                "Current state + three quotes ms":x["full_bundle_ms"],"Quote responses":x["quotes"],"Within review window":x["within"]} for x in r["rounds"]])
+            analytics_table([{"Round":x["round"] if 1<=x["round"]<=RUNTIME99_ROUNDS else "Before" if x["round"]==0 else "After",
+                "Read":x["stage"],"Elapsed ms":x["ms"],"Result":x["status"]} for x in r["attempts"]])
+            analytics_table([{"Round":x["round"],"Asset":x["asset"],"Source timestamp UTC":x["source_at"],"Source age sec":x["age_sec"],"Review":x["status"]} for x in r["quote_rows"]])
+        st.info("Separate bounded reads do not establish an atomic current account snapshot, fee attribution, strategy ownership, sizing, actual permission, or broker order latency. No actual account amounts, raw quotes, credentials or provider order IDs retained by this panel. All measured samples are historical diagnostics.")
+
 # Phase 11 Step 41 — deterministic, synthetic-only position lifecycle.
 LIFE41_STATE="_alpaca_lifecycle_rehearsal"
 LIFE41_VERSION="STEP41_SYNTHETIC_LIFECYCLE_V1"
@@ -26144,6 +26432,7 @@ def show_snapshot(snapshot, credentials=None):
         show_runtime96(credentials)
         show_runtime_safety97(credentials)
         show_runtime98(credentials)
+        show_runtime99(credentials)
         show_strategy_scanner(credentials)
         show_strategy_backtest(credentials)
         show_adaptive_research(credentials)
@@ -26332,6 +26621,7 @@ def main():
         st.session_state.pop(RUNTIME96_STATE, None)
         st.session_state.pop(SAFETY97_STATE, None)
         st.session_state.pop(RUNTIME98_STATE, None)
+        st.session_state.pop(RUNTIME99_STATE, None)
         st.session_state.pop(COMPAT67_STATE, None)
         st.session_state.pop(LIFE41_STATE, None)
         st.session_state.pop(REPLAY42_STATE, None)
