@@ -368,6 +368,7 @@ def clear_desk():
     st.session_state.pop(RUNTIME95_STATE, None)
     st.session_state.pop(RUNTIME96_STATE, None)
     st.session_state.pop(SAFETY97_STATE, None)
+    st.session_state.pop(RUNTIME98_STATE, None)
     st.session_state.pop(COMPAT67_STATE, None)
     st.session_state.pop(LIFE41_STATE, None)
     st.session_state.pop(REPLAY42_STATE, None)
@@ -23090,6 +23091,391 @@ def safety97_show_runtime(report):
 def show_runtime_safety97(credentials):
     show_lifecycle_safety79(credentials,runtime97=True)
 
+# Phase 11 Step 98 — finite isolated child-process / local IPC rehearsal.
+# Only deterministic Step96 fictional events. No API credentials, broker call,
+# network, Supabase write, persistent worker, scheduler or actual order route.
+RUNTIME98_STATE="_alpaca_worker98"
+RUNTIME98_VERSION="STEP98_ISOLATED_SYNTHETIC_WORKER_V1"
+RUNTIME98_SAMPLES=32
+RUNTIME98_CASE_COUNT=49
+RUNTIME98_LABELS={
+    "SIM-U01":"Nominal append, independent probe and unique identity rollback",
+    "SIM-U02":"Post-commit child exit; exact restart readback",
+    "SIM-U03":"Two concurrent workers with the exact same review event",
+    "SIM-U04":"Actual monotonic deadline expired before write lock",
+    "SIM-U05":"Actual monotonic deadline crosses while waiting for write lock",
+    "SIM-U06":"Pre-commit child exit; exact absence and explicit interruption",
+    "SIM-U07":"Two distinct competing review identities at the same head",
+    "SIM-U08":"Actual bounded database lock timeout; no inferred review",
+    "SIM-U10":"Late local reply; exact historical original-prefix receipt retained",
+}
+RUNTIME98_WORKER_SOURCE='# Standalone temporary child. No application imports, credentials, or network.\nimport hashlib\nimport json\nimport os\nimport sqlite3\nimport sys\nimport time\n\nVERSION = "STEP98_ISOLATED_SYNTHETIC_WORKER_V1"\nMAX_REPLY = 262144\ndef canon(x):\n    return json.dumps(x,sort_keys=True,separators=(",",":"),ensure_ascii=True,allow_nan=False)\ndef digest(x):\n    return hashlib.sha256(canon(x).encode("ascii")).hexdigest()\ndef verify_event(e):\n    return e["digest"]==digest({k:v for k,v in e.items() if k!="digest"})\ndef ids(e):\n    p=e["payload"];k=e["kind"]\n    return [p["receipt_id"]] if k=="RECEIPT" else [x["id"] for x in p["post"]] if k=="REVIEW" else [p["id"]] if k=="LOOKUP" else []\ndef emit(x):\n    s=canon(x)\n    if len(s)>MAX_REPLY:raise ValueError("Bounded reply exceeded")\n    print(s,flush=True)\n\n# All filenames and manifest contents are created by the parent in one private\n# temporary directory. Fixed event aliases only, no caller-provided event data.\n_,mp,fp,db,init=sys.argv\nwith open(mp,"r",encoding="ascii") as f:\n    manifest=json.load(f)\nif digest(manifest)!=fp or manifest["version"]!=VERSION:raise ValueError("Manifest mismatch")\nbases=manifest["bases"];events=manifest["events"]\nallowed={(e["history"],e["digest"]):e for e in events.values()}\nif not all(verify_event(e) and e["history"] in bases for e in events.values()):raise ValueError("Fixture mismatch")\ncon=sqlite3.connect(db,timeout=1.0,isolation_level=None)\ncon.execute("pragma foreign_keys=on")\ncon.execute("pragma synchronous=FULL")\nif init=="INIT":\n    con.execute("pragma journal_mode=DELETE")\n    con.executescript("""\n    begin immediate;\n    create table manifest(version text not null, digest text not null);\n    create table events(history text not null,rev integer not null,kind text not null,event_id text not null,digest text not null,body text not null,\n      primary key(history,rev),unique(history,event_id),unique(history,digest),check(rev between 1 and 8),check(kind in (\'RECEIPT\',\'REVIEW\',\'ACK\',\'LOOKUP\',\'INTERRUPT\')));\n    create unique index once_receipt on events(history) where kind=\'RECEIPT\';\n    create unique index once_review on events(history) where kind=\'REVIEW\';\n    create unique index once_ack on events(history) where kind=\'ACK\';\n    create unique index once_interrupt on events(history) where kind=\'INTERRUPT\';\n    create table reads(history text not null,rev integer not null,read_id text not null,primary key(history,read_id),\n      foreign key(history,rev) references events(history,rev));\n    create trigger immutable_event_update before update on events begin select raise(abort,\'immutable\');end;\n    create trigger immutable_event_delete before delete on events begin select raise(abort,\'immutable\');end;\n    create trigger immutable_read_update before update on reads begin select raise(abort,\'immutable\');end;\n    create trigger immutable_read_delete before delete on reads begin select raise(abort,\'immutable\');end;\n    """)\n    con.execute("insert into manifest values(?,?)",(VERSION,fp))\n    con.execute("commit")\nelif init!="OPEN":raise ValueError("Invalid init")\nif con.execute("select version,digest from manifest").fetchall()!=[(VERSION,fp)]:raise ValueError("Wrong store")\ndef history(h):\n    rows=con.execute("select rev,kind,event_id,digest,body from events where history=? order by rev limit 9",(h,)).fetchall()\n    result=[];head=bases[h]["genesis"]\n    wanted=[]\n    for n,(rev,kind,eid,sha,body) in enumerate(rows,1):\n        e=json.loads(body)\n        if (rev!=n or (kind,eid,sha)!=(e["kind"],e["event_id"],e["digest"]) or allowed.get((h,sha))!=e\n                or not verify_event(e) or e["expected_revision"]!=n-1 or e["expected_head"]!=head or e["base_digest"]!=bases[h]["genesis"]):\n            raise ValueError("Stored history differs")\n        result.append(e);head=sha;wanted.extend((n,rid) for rid in sorted(ids(e)))\n    got=con.execute("select rev,read_id from reads where history=? order by rev,read_id limit 25",(h,)).fetchall()\n    if got!=wanted:raise ValueError("Stored read identities differ")\n    return result\n\ndef precheck(b,hist,e):\n    # Step98 tests the storage/worker boundary for fixed, independently\n    # qualified Step96 events, not a generic quote/strategy validation engine.\n    if any(e[k]!=b[k] for k in ("history","marker","parent_head")) or e["base_digest"]!=b["genesis"]:\n        return "PARENT_MANIFEST_MISMATCH"\n    old=next((x for x in hist if x["event_id"]==e["event_id"]),None)\n    if old is not None:return "ALREADY_RECORDED" if old==e else "EVENT_ID_CONFLICT"\n    if e["expected_revision"]!=len(hist) or e["expected_head"]!=(hist[-1]["digest"] if hist else b["genesis"]):\n        return "STALE_RUNTIME_HEAD"\n    if hist and e["tick"]<=hist[-1]["tick"]:return "EVENT_TIME_INVALID"\n    k=e["kind"];kinds={x["kind"] for x in hist}\n    if k=="RECEIPT":\n        if kinds:return "RECEIPT_ALREADY_RECORDED"\n    elif k=="REVIEW":\n        if "REVIEW" in kinds:return "HANDOFF_ALREADY_REVIEWED"\n        if "INTERRUPT" in kinds:return "CANDIDATE_INTERRUPTED"\n        if "RECEIPT" not in kinds:return "RECEIPT_REQUIRED"\n    elif k=="INTERRUPT":\n        if "RECEIPT" not in kinds:return "RECEIPT_REQUIRED"\n        if "INTERRUPT" in kinds:return "INTERRUPTION_ALREADY_RECORDED"\n    elif k in ("ACK","LOOKUP"):\n        if "REVIEW" not in kinds:return "HANDOFF_REQUIRED"\n        if k=="ACK" and "ACK" in kinds:return "ACK_ALREADY_RECORDED"\n        if k=="ACK" and "LOOKUP" in kinds:return "ACK_AFTER_LOOKUP"\n    else:return "INVALID_EVENT"\n    # All non-negative append candidates have been independently qualified by\n    # the parent using Step96. Alias allowlist is a deliberately finite fixture,\n    # not an authority token or support for arbitrary new order candidates.\n    if e["digest"] not in manifest["appendable"]:return "FIXTURE_NOT_ALLOWED"\n    r=ids(e)\n    if len(r)!=len(set(r)) or set(r)&set(b["original_reads"]):return "READ_NOT_INDEPENDENT"\n    return "RECORDED"\n\ndef append(command,e):\n    n=command["seq"];deadline=command["deadline_ns"];mode=command["mode"];signal=command["signal"]\n    if type(deadline) is not int or type(signal) is not bool or mode not in ("NORMAL","BUSY","CRASH_BEFORE","CRASH_AFTER","LATE_REPLY"):\n        return {"code":"INVALID_COMMAND"}\n    now=time.monotonic_ns()\n    if deadline<=now:return {"code":"DEADLINE_EXPIRED_BEFORE_LOCK"}\n    if deadline-now>3_000_000_000:return {"code":"INVALID_COMMAND"}\n    con.execute("pragma busy_timeout="+("60" if mode=="BUSY" else "1500"))\n    if signal:emit({"seq":n,"code":"WAITING_FOR_WRITE_LOCK"})\n    started=time.perf_counter_ns()\n    try:con.execute("begin immediate")\n    except sqlite3.OperationalError as exc:\n        if "locked" in str(exc).lower() or "busy" in str(exc).lower():return {"code":"LOCK_TIMEOUT"}\n        raise\n    locked=time.perf_counter_ns()\n    try:\n        if time.monotonic_ns()>=deadline:\n            con.execute("rollback");return {"code":"DEADLINE_EXPIRED_AFTER_LOCK"}\n        h=e["history"];hist=history(h);got=precheck(bases[h],hist,e)\n        if got!="RECORDED":\n            con.execute("rollback");return {"code":got}\n        rev=len(hist)+1\n        try:\n            con.execute("insert into events values(?,?,?,?,?,?)",(h,rev,e["kind"],e["event_id"],e["digest"],canon(e)))\n            con.executemany("insert into reads values(?,?,?)",[(h,rev,r) for r in ids(e)])\n        except sqlite3.IntegrityError as exc:\n            con.execute("rollback")\n            if "reads.history, reads.read_id" in str(exc):return {"code":"READ_NOT_INDEPENDENT"}\n            raise\n        if mode=="CRASH_BEFORE":os._exit(71)\n        if time.monotonic_ns()>=deadline:\n            con.execute("rollback");return {"code":"DEADLINE_EXPIRED_BEFORE_COMMIT"}\n        con.execute("commit")\n        if mode=="CRASH_AFTER":os._exit(72)\n        ended=time.perf_counter_ns()\n        if mode=="LATE_REPLY":\n            # Fixed deliberately delayed local response after an already completed commit.\n            time.sleep(max(0,(deadline-time.monotonic_ns())/1e9)+0.025)\n        # A commit cannot be undone because its acknowledgement arrived late.\n        # Preserve the marker and withhold current acknowledgement authority.\n        return {"code":"RECORDED_LATE" if time.monotonic_ns()>=deadline else "RECORDED",\n                "worker_ns":ended-started,"lock_ns":locked-started}\n    except BaseException:\n        if con.in_transaction:con.execute("rollback")\n        raise\ndef command(c):\n    op=c["op"]\n    if op=="PING" and set(c)=={"op","seq"}:return {"code":"PONG"}\n    if op=="SNAPSHOT" and set(c)=={"op","seq"}:\n        con.execute("begin")\n        try:\n            by={h:history(h) for h in sorted(bases)}\n            reads=[{"history":h,"revision":rev,"read_id":rid} for h,rev,rid in con.execute("select history,rev,read_id from reads order by history,rev,read_id limit 201")]\n            if sum(len(v) for v in by.values())!=con.execute("select count(*) from events").fetchone()[0] or len(reads)!=con.execute("select count(*) from reads").fetchone()[0]:\n                raise ValueError("Unexpected stored scope")\n            con.execute("commit");return {"code":"SNAPSHOT","histories":by,"reads":reads}\n        except BaseException:\n            if con.in_transaction:con.execute("rollback")\n            raise\n    if op=="PROBE" and set(c)=={"op","seq","alias"} and c["alias"] in events:\n        e=events[c["alias"]];con.execute("begin")\n        try:\n            h=history(e["history"]);old=next((x for x in h if x["event_id"]==e["event_id"]),None)\n            result="NOT_CONFIRMED" if old is None else "EVENT_ID_CONFLICT" if old!=e else "CONFIRMED_HEAD" if h[-1]==old else "CONFIRMED_HISTORICAL"\n            con.execute("commit");return {"code":result}\n        except BaseException:\n            if con.in_transaction:con.execute("rollback")\n            raise\n    if op=="APPEND" and set(c)=={"op","seq","alias","deadline_ns","mode","signal"} and c["alias"] in events:\n        return append(c,events[c["alias"]])\n    return {"code":"INVALID_COMMAND"}\nemit({"code":"READY","version":VERSION,"manifest":fp})\nfor line in sys.stdin:\n    if len(line)>4096:raise ValueError("Oversized command")\n    c=json.loads(line)\n    if not isinstance(c,dict) or type(c.get("seq")) is not int:raise ValueError("Invalid sequence")\n    t=time.perf_counter_ns();result=command(c)\n    result["service_ns"]=time.perf_counter_ns()-t\n    emit({"seq":c["seq"],**result})\ncon.close()\n'
+
+class Runtime98Blocked(ValueError):
+    pass
+
+
+def runtime98_manifest():
+    f=runtime96_fixture()
+    # Select independent original-basis alternatives; don't combine their
+    # fictional holds or read identities. An alternate review merely competes
+    # for the same exact original marker and compare-and-append revision.
+    selected=("SIM-U01","SIM-U02","SIM-U03","SIM-U04","SIM-U05","SIM-U06","SIM-U07","SIM-U08","SIM-U10")
+    bases={h:f["bases"][h] for h in selected};events={};appendable=set()
+    def add(alias,e,eligible=False):
+        if alias in events:raise Runtime98Blocked("Duplicate fixed alias")
+        events[alias]=deepcopy(e)
+        if eligible:appendable.add(e["digest"])
+    for h in selected:
+        hist=f["histories"][h]["events"];prefix=h[-2:]
+        for i,e in enumerate(hist,1):add(prefix+"-"+str(i),e,True)
+    def plan(alias,label,eligible=False):
+        hits=[x["event"] for x in f["plan"] if x["label"]==label]
+        if len(hits)!=1:raise Runtime98Blocked("Fixed event missing")
+        add(alias,hits[0],eligible)
+    plan("01-conflict","Changed content under identical receipt ID")
+    plan("01-stale","Competing worker has stale revision")
+    plan("01-head","Competing worker has wrong head digest")
+    plan("01-parent","Unrelated parent head is rejected")
+    plan("01-repeat","New candidate ID cannot review same marker again")
+    plan("01-collision","Database lookup identity collision rolls back attempted event",True)
+    plan("02-repeat","New worker cannot repeat consumed review")
+    plan("06-review","SIM-U06: one fictional handoff review",True)
+    plan("06-resume","Interrupted candidate cannot be resumed automatically")
+    alt=runtime96_reseal(events["07-2"],event_id="SIM-E96-30")
+    if runtime96_check(bases["SIM-U07"],[events["07-1"]],alt)!="RECORDED":raise Runtime98Blocked("Competing fixture differs")
+    add("07-alternate",alt,True)
+    # Worker receives only fixed IDs/genesis and event bodies. Parent keeps the
+    # independent Step96 bases and validates every actually saved raw event.
+    worker_bases={h:{k:b[k] for k in ("history","genesis","marker","parent_head")}|
+        {"original_reads":[rid for e in b["proof"]["events"] for rid in e["read_ids"]]} for h,b in bases.items()}
+    manifest={"version":RUNTIME98_VERSION,"bases":worker_bases,"events":events,"appendable":sorted(appendable)}
+    return bases,manifest
+
+
+class Runtime98Worker:
+    """One explicit local child. Bounded line protocol, no shell or inherited
+    application environment. Always reaped in finally by the parent."""
+    def __init__(self,folder,manifest_hash,initialize=False):
+        import subprocess,sys,queue
+        self.queue=queue.Queue(maxsize=8);self.seq=0;self.process=None;self.thread=None
+        self.folder=folder;self.hash=manifest_hash
+        t=time.perf_counter_ns()
+        try:
+            # Do not inherit broker, database or application environment.
+            env={k:os.environ[k] for k in ("SYSTEMROOT","SystemRoot","WINDIR") if k in os.environ}
+            self.process=subprocess.Popen([sys.executable,"-I","-S","-u",str(folder/"worker.py"),
+                str(folder/"manifest.json"),manifest_hash,str(folder/"fixture.sqlite"),"INIT" if initialize else "OPEN"],
+                cwd=str(folder),env=env,stdin=subprocess.PIPE,stdout=subprocess.PIPE,stderr=subprocess.DEVNULL,
+                close_fds=True,text=True,encoding="ascii",bufsize=1)
+            def collect():
+                try:
+                    while True:
+                        line=self.process.stdout.readline(262146)
+                        if not line:break
+                        if len(line)>262144:raise ValueError("Oversized reply")
+                        self.queue.put_nowait(json.loads(line))
+                except Exception:
+                    try:self.queue.put_nowait(None)
+                    except Exception:pass
+                finally:
+                    try:self.queue.put_nowait(None)
+                    except Exception:pass
+            self.thread=threading.Thread(target=collect,daemon=True);self.thread.start()
+            ready=self.receive()
+            if ready!={"code":"READY","version":RUNTIME98_VERSION,"manifest":manifest_hash}:raise Runtime98Blocked("Worker qualification failed")
+            self.startup_ns=time.perf_counter_ns()-t
+        except BaseException:
+            self.close()
+            raise
+
+    def send(self,op,**fields):
+        if self.process.poll() is not None:raise Runtime98Blocked("Worker already exited")
+        self.seq+=1
+        packet=json.dumps({"op":op,"seq":self.seq,**fields},separators=(",",":"),allow_nan=False)
+        if len(packet)>4095:raise Runtime98Blocked("Command exceeds bound")
+        t=time.perf_counter_ns()
+        self.process.stdin.write(packet+"\n");self.process.stdin.flush()
+        return self.seq,t
+
+    def receive(self,seq=None):
+        import queue
+        try:reply=self.queue.get(timeout=4)
+        except queue.Empty:raise Runtime98Blocked("Worker response deadline exceeded") from None
+        if reply is None:return None
+        if not isinstance(reply,dict) or not isinstance(reply.get("code"),str) or (seq is not None and reply.get("seq")!=seq):
+            raise Runtime98Blocked("Invalid worker response")
+        return reply
+
+    def request(self,op,**fields):
+        seq,t=self.send(op,**fields)
+        reply=self.receive(seq)
+        if reply is None:raise Runtime98Blocked("Unexpected worker exit")
+        return reply,time.perf_counter_ns()-t
+
+    def close(self):
+        p=self.process
+        if p is None:return
+        try:
+            if p.stdin is not None:p.stdin.close()
+        except Exception:pass
+        try:p.wait(timeout=.5)
+        except Exception:
+            try:p.terminate();p.wait(timeout=.5)
+            except Exception:
+                p.kill();p.wait(timeout=1)
+        if self.thread is not None:self.thread.join(timeout=1)
+        if p.stdout is not None:p.stdout.close()
+
+
+def runtime98_stats(label,values):
+    if not values or any(type(x) is not int or x<0 for x in values):raise Runtime98Blocked("Invalid timing sample")
+    values=sorted(values);n=len(values)
+    def q(p):return round(values[max(0,math.ceil(p*n)-1)]/1e6,4)
+    return {"Measured local stage":label,"Samples":n,"p50 ms":q(.5),"p95 ms":q(.95),"p99 ms":q(.99),"Max ms":q(1)}
+
+
+def runtime98_run():
+    """Explicit finite real process tests; all writes target a disposable local
+    SQLite file. No use of saved Step96 DB rows, account credentials or network."""
+    import tempfile,sqlite3
+    from pathlib import Path
+    full_started=time.perf_counter_ns()
+    bases,manifest=runtime98_manifest();events=manifest["events"];fp=fast93_hash(manifest)
+    fixture_ns=time.perf_counter_ns()-full_started
+    truth={h:[] for h in bases};rows=[];workers=[];startup=[];append_rtt=[];append_worker=[];append_lock=[];probe_rtt=[];probe_service=[]
+    total_started=time.perf_counter_ns()
+    crash_count=0;race_count=0
+    def verify(label,h,got,want,elapsed=None):
+        if got!=want:raise Runtime98Blocked(label+": expected "+str(want)+", observed "+str(got))
+        rows.append({"Scenario":label,"History":h,"Expected":want,"Observed":got,
+                     "Wall ms":round(elapsed/1e6,3) if elapsed is not None else None,"Test":"PASS"})
+    def recorded(alias):
+        e=events[alias];h=e["history"]
+        if runtime96_check(bases[h],truth[h],e)!="RECORDED":raise Runtime98Blocked("Independent Step96 qualification differs")
+        truth[h].append(deepcopy(e))
+    with tempfile.TemporaryDirectory(prefix="strategy98-") as td:
+        folder=Path(td)
+        (folder/"worker.py").write_text(RUNTIME98_WORKER_SOURCE,encoding="ascii")
+        (folder/"manifest.json").write_text(json.dumps(manifest,sort_keys=True,separators=(",",":"),ensure_ascii=True,allow_nan=False),encoding="ascii")
+        try:
+            def launch(init=False):
+                w=Runtime98Worker(folder,fp,init);workers.append(w);startup.append(w.startup_ns);return w
+            def normal(w,alias,want,label,mode="NORMAL",deadline_ns=None):
+                e=events[alias];deadline=deadline_ns if deadline_ns is not None else time.monotonic_ns()+2_000_000_000
+                reply,rtt=w.request("APPEND",alias=alias,deadline_ns=deadline,mode=mode,signal=False)
+                got=reply["code"]
+                if got=="RECORDED" and time.monotonic_ns()>=deadline:got="CLIENT_DEADLINE_EXPIRED_AFTER_RESPONSE"
+                verify(label,e["history"],got,want,rtt)
+                if want in ("RECORDED","RECORDED_LATE"):
+                    recorded(alias)
+                    if mode=="NORMAL":
+                        append_rtt.append(rtt);append_worker.append(reply["worker_ns"]);append_lock.append(reply["lock_ns"])
+                return reply
+            def probe(w,alias,want,label):
+                reply,t=w.request("PROBE",alias=alias)
+                verify(label,events[alias]["history"],reply["code"],want,t)
+                if runtime96_probe(truth[events[alias]["history"]],events[alias])!=want:raise Runtime98Blocked("Independent receipt probe differs")
+            def snapshot(w,label):
+                reply,t=w.request("SNAPSHOT")
+                if reply["code"]!="SNAPSHOT" or reply.get("histories")!=truth:raise Runtime98Blocked(label+": local history differs")
+                wanted=[]
+                for h,hist in truth.items():
+                    prior=[]
+                    for i,e in enumerate(hist,1):
+                        if runtime96_check(bases[h],prior,e)!="RECORDED":raise Runtime98Blocked("Independent replay differs")
+                        prior.append(e)
+                        wanted.extend(dict(history=h,revision=i,read_id=rid) for rid in sorted(runtime96_read_ids(e)))
+                if reply.get("reads")!=wanted:raise Runtime98Blocked(label+": orphan or missing read identity")
+                verify(label,"ALL","EXACT_DATA_AND_READ_IDS","EXACT_DATA_AND_READ_IDS",t)
+                return wanted
+            def kill_append(w,alias,mode,exit_code,label):
+                nonlocal crash_count
+                seq,t=w.send("APPEND",alias=alias,deadline_ns=time.monotonic_ns()+2_000_000_000,mode=mode,signal=False)
+                reply=w.receive(seq)
+                rc=w.process.wait(timeout=2)
+                if reply is not None or rc!=exit_code:raise Runtime98Blocked("Expected abrupt worker exit not observed")
+                crash_count+=1
+                verify(label,events[alias]["history"],"RESPONSE_LOST_PROCESS_EXIT","RESPONSE_LOST_PROCESS_EXIT",time.perf_counter_ns()-t)
+                if mode=="CRASH_AFTER":recorded(alias)
+                w.close()
+            def lock_holder():
+                c=sqlite3.connect(str(folder/"fixture.sqlite"),timeout=1,isolation_level=None)
+                try:c.execute("begin immediate");return c
+                except BaseException:c.close();raise
+            def competition(w1,w2,a1,a2,wanted,label):
+                nonlocal race_count
+                if w1.process.pid==w2.process.pid:raise Runtime98Blocked("Workers not independently launched")
+                c=lock_holder()
+                try:
+                    deadline=time.monotonic_ns()+2_000_000_000
+                    s1,t1=w1.send("APPEND",alias=a1,deadline_ns=deadline,mode="NORMAL",signal=True)
+                    s2,t2=w2.send("APPEND",alias=a2,deadline_ns=deadline,mode="NORMAL",signal=True)
+                    if w1.receive(s1)!={"seq":s1,"code":"WAITING_FOR_WRITE_LOCK"} or w2.receive(s2)!={"seq":s2,"code":"WAITING_FOR_WRITE_LOCK"}:
+                        raise Runtime98Blocked("Both independent workers did not reach the locked boundary")
+                    c.execute("commit")
+                    r1=w1.receive(s1);r2=w2.receive(s2)
+                    if r1 is None or r2 is None or time.monotonic_ns()>=deadline:raise Runtime98Blocked("Competing result uncertain")
+                    got=sorted([r1["code"],r2["code"]])
+                    verify(label,events[a1]["history"]," + ".join(got)," + ".join(sorted(wanted)),time.perf_counter_ns()-min(t1,t2))
+                    if [r1["code"],r2["code"]].count("RECORDED")!=1:raise Runtime98Blocked("Exactly one commit required")
+                    winner=a1 if r1["code"]=="RECORDED" else a2;recorded(winner);race_count+=1
+                    return winner
+                finally:
+                    if c.in_transaction:c.execute("rollback")
+                    c.close()
+
+            a=launch(True);b=launch()
+            # Nominal path + independent readback, stale/identity/CAS and
+            # actual uniqueness rollback within the child's local transaction.
+            normal(a,"01-1","RECORDED","Record exact fictional receipt")
+            probe(b,"01-1","CONFIRMED_HEAD","Independent worker reads exact receipt")
+            normal(b,"01-conflict","EVENT_ID_CONFLICT","Same event identity with changed content")
+            normal(b,"01-stale","STALE_RUNTIME_HEAD","Wrong compare-and-append revision")
+            normal(b,"01-head","STALE_RUNTIME_HEAD","Wrong compare-and-append digest")
+            normal(b,"01-parent","PARENT_MANIFEST_MISMATCH","Unrelated parent marker proof")
+            normal(a,"01-2","RECORDED","One fictional review committed")
+            normal(b,"01-2","ALREADY_RECORDED","Exact explicit repeat observes prior review")
+            normal(b,"01-repeat","HANDOFF_ALREADY_REVIEWED","New review identity cannot consume same marker")
+            probe(b,"01-1","CONFIRMED_HISTORICAL","Earlier receipt is historical only")
+            normal(a,"01-3","RECORDED","Record invented acknowledgement")
+            normal(a,"01-4","RECORDED","Record first independent invented lookup")
+            normal(b,"01-collision","READ_NOT_INDEPENDENT","Actual unique read ID collision rolls back whole append")
+            probe(b,"01-collision","NOT_CONFIRMED","Rejected event absent on separate connection")
+            snapshot(b,"Partial evidence and rejected append exact readback")
+            normal(a,"01-5","RECORDED","Record second exact invented lookup")
+            probe(b,"01-5","CONFIRMED_HEAD","Exact current fictional outcome evidence")
+            # Actual abrupt exit AFTER commit; fresh process must read rather
+            # than repeat the uncertain action.
+            normal(a,"02-1","RECORDED","Original receipt before post-commit crash")
+            c=launch();kill_append(c,"02-2","CRASH_AFTER",72,"Abrupt exit after commit, before pipe response")
+            d=launch()
+            probe(d,"02-2","CONFIRMED_HEAD","Fresh process recovers committed review")
+            snapshot(d,"Post-commit exit retains exact event and read identities")
+            normal(d,"02-3","RECORDED","Explicit synthetic interruption observation")
+            normal(b,"02-repeat","HANDOFF_ALREADY_REVIEWED","Another worker cannot repeat recovered review")
+            # Concurrent request delivery of an exact event.
+            normal(a,"03-1","RECORDED","Receipt for exact competing workers")
+            competition(a,b,"03-2","03-2",["RECORDED","ALREADY_RECORDED"],"Two actual workers contend; one exact review")
+            probe(d,"03-2","CONFIRMED_HEAD","Separate connection confirms sole review")
+            # Actual expired deadline before write lock, and a deadline that
+            # elapses while the real lock is held. Neither appends.
+            normal(a,"04-1","DEADLINE_EXPIRED_BEFORE_LOCK","Monotonic candidate deadline expired before lock",deadline_ns=time.monotonic_ns()-1)
+            probe(b,"04-1","NOT_CONFIRMED","Expired candidate leaves no stored event")
+            c=lock_holder()
+            try:
+                deadline=time.monotonic_ns()+300_000_000
+                seq,t=b.send("APPEND",alias="05-1",deadline_ns=deadline,mode="NORMAL",signal=True)
+                if b.receive(seq)!={"seq":seq,"code":"WAITING_FOR_WRITE_LOCK"}:raise Runtime98Blocked("Deadline boundary not observed")
+                time.sleep(max(0,(deadline-time.monotonic_ns())/1e9)+.025)
+                c.execute("commit");reply=b.receive(seq)
+                verify("Actual lock delay crosses deadline before append","SIM-U05",reply["code"],"DEADLINE_EXPIRED_AFTER_LOCK",time.perf_counter_ns()-t)
+            finally:
+                if c.in_transaction:c.execute("rollback")
+                c.close()
+            probe(d,"05-1","NOT_CONFIRMED","Deadline after lock leaves no event")
+            # Actual abrupt exit BEFORE commit, after writing event and reads.
+            normal(a,"06-1","RECORDED","Original receipt before pre-commit crash")
+            e=launch();kill_append(e,"06-review","CRASH_BEFORE",71,"Abrupt exit before commit, after inserts")
+            g=launch()
+            probe(g,"06-review","NOT_CONFIRMED","Fresh process finds no committed review")
+            snapshot(g,"Pre-commit exit rolls back event and all read identities")
+            normal(g,"06-2","RECORDED","Record explicit fictional interruption")
+            normal(b,"06-resume","CANDIDATE_INTERRUPTED","Interrupted candidate cannot auto-resume")
+            probe(d,"06-review","NOT_CONFIRMED","Original review remains absent after interruption")
+            # Distinct review IDs share exactly one original reservation marker.
+            normal(a,"07-1","RECORDED","Receipt for two distinct competing review identities")
+            winner=competition(a,b,"07-2","07-alternate",["RECORDED","STALE_RUNTIME_HEAD"],"Two actual workers contend; stale distinct candidate rejected")
+            loser="07-alternate" if winner=="07-2" else "07-2"
+            probe(g,winner,"CONFIRMED_HEAD","Independent worker confirms winning event")
+            probe(g,loser,"NOT_CONFIRMED","Losing candidate never persisted")
+            # Deliberate separate real lock contention and bounded SQLite busy timeout.
+            normal(a,"08-1","RECORDED","Receipt before bounded lock-contention test")
+            c=lock_holder()
+            try:
+                normal(b,"08-2","LOCK_TIMEOUT","Actual SQLite write lock times out",mode="BUSY")
+            finally:
+                c.execute("rollback");c.close()
+            probe(g,"08-2","NOT_CONFIRMED","Timed-out candidate not inferred or automatically retried")
+            # Actual response delay after commit, separately retained and probed.
+            normal(a,"10-1","RECORDED_LATE","Committed fictional receipt; deliberately delayed IPC acknowledgement",
+                mode="LATE_REPLY",deadline_ns=time.monotonic_ns()+300_000_000)
+            probe(g,"10-1","CONFIRMED_HEAD","Late acknowledgement recovered without duplicate append")
+            wanted=snapshot(g,"Final independent exact replay of every alternative")
+            # Warm independent read requests; no additional writes or elapsed
+            # virtual delays. This is local IPC/SQLite readback, not broker RPC.
+            for _ in range(RUNTIME98_SAMPLES):
+                reply,t=g.request("PROBE",alias="01-5")
+                if reply["code"]!="CONFIRMED_HEAD":raise Runtime98Blocked("Warm probe differs")
+                probe_rtt.append(t);probe_service.append(reply["service_ns"])
+            verify("All warm independent receipt probes","SIM-U01",f"{len(probe_rtt)} exact reads",f"{RUNTIME98_SAMPLES} exact reads")
+            snapshot(d,"Warm read-only measurements leave stored history unchanged")
+            heads=[]
+            for h,hist in truth.items():
+                p=runtime96_project(bases[h],hist,hist[-1]["tick"] if hist else 100)
+                if p["authority"]!="DISABLED" or p["hold"]!="RETAINED_FIXTURE" or p["retry"]!="DISABLED" or p["release"]!="DISABLED":
+                    raise Runtime98Blocked("Independent projection boundary differs")
+                heads.append({"History":h,"Scenario":RUNTIME98_LABELS[h],"Revision":len(hist),
+                    "Exact head":hist[-1]["digest"] if hist else bases[h]["genesis"],
+                    "Fictional phase":p["phase"],"Fictional reviews":p["review_count"],"Provider label":p["label"],
+                    "Hold":p["hold"],"Retry":p["retry"],"Release":p["release"],"Actual authority":p["authority"]})
+            if (len(rows)!=RUNTIME98_CASE_COUNT or len(heads)!=len(RUNTIME98_LABELS) or len(workers)!=6
+                    or sum(len(v) for v in truth.values())!=16 or len(wanted)!=17
+                    or sum(x["Fictional reviews"] for x in heads)!=4 or crash_count!=2 or race_count!=2):
+                raise Runtime98Blocked("Fixed review, restart or race cardinality differs")
+            timing=[runtime98_stats(label,values) for label,values in (
+                ("Worker cold launch + ready handshake",startup),("Normal successful append · client pipe RTT",append_rtt),
+                ("Normal successful append · worker lock through commit",append_worker),("Normal successful append · write lock acquisition",append_lock),
+                ("Warm exact receipt probe · client pipe RTT",probe_rtt),("Warm exact receipt probe · worker service",probe_service))]
+            result={"version":RUNTIME98_VERSION,"rows":rows,"heads":heads,"timing":timing,"workers":len(workers),
+                "crashes":crash_count,"races":race_count,"events":sum(len(v) for v in truth.values()),"reads":len(wanted)}
+        finally:
+            for w in reversed(workers):w.close()
+    complete=time.perf_counter_ns()
+    result["fixture_ms"]=round(fixture_ns/1e6,2)
+    result["worker_ms"]=round((complete-total_started)/1e6,2)
+    result["total_ms"]=round((complete-full_started)/1e6,2)
+    return result
+
+
+def show_runtime98(credentials):
+    with st.expander("Step 98 · Isolated runtime worker, real local IPC and restart rehearsal (SYNTHETIC ONLY · NO ORDERS)",expanded=True):
+        st.caption("Explicit finite local run. Separate OS child processes, pipes and a disposable local SQLite journal; exact original Step 96 fictional event definitions only. No stored Supabase receipt, actual account or quote, credentials passed to child, broker call or running strategy service.")
+        if not journal_access(credentials):st.session_state.pop(RUNTIME98_STATE,None);return
+        binding=account_binding(credentials);saved=st.session_state.get(RUNTIME98_STATE)
+        if not isinstance(saved,dict) or saved.get("binding")!=binding or saved.get("version")!=RUNTIME98_VERSION:
+            st.session_state.pop(RUNTIME98_STATE,None);saved=None
+        if st.button("Run / refresh isolated synthetic worker rehearsal",key="runtime98_run",use_container_width=True):
+            st.session_state.pop(RUNTIME98_STATE,None);saved=None
+            try:
+                with st.spinner("Launching isolated local workers, testing real lock contention, deliberate exits and exact restart readback…"):
+                    result=runtime98_run()
+                if journal_access(credentials) and account_binding(credentials)==binding:
+                    saved={"version":RUNTIME98_VERSION,"binding":binding,"at":datetime.now(timezone.utc),"result":result}
+                    st.session_state[RUNTIME98_STATE]=saved
+            except Runtime98Blocked as exc:
+                st.error("Isolated rehearsal unavailable or exact outcome differed. No authority inferred. "+str(exc)[:220]);return
+            except Exception:
+                st.error("Local child process or temporary storage unavailable. No result inferred; no actual dispatch.");return
+        if not saved:st.info("Run explicitly. No child process, local journal or external read starts on page refresh.");return
+        r=saved["result"];a,b,c,d=st.columns(4)
+        card(a,"Isolated worker checks",f"{len(r['rows'])} / {RUNTIME98_CASE_COUNT}",GREEN,"Exact observed outcomes")
+        card(b,"Real child process exits",str(r["crashes"]),BLUE,"Before and after commit")
+        card(c,"Real competing worker tests",str(r["races"]),BLUE,"One fictional review per race")
+        card(d,"Actual strategy execution","DISABLED",RED,"No broker route, actual retry or order")
+        st.success("All fixed local process, lock, deadline, exact readback and recovery outcomes matched. Temporary journal removed and child processes cleaned up.")
+        st.caption(f"Completed {history27_display_time(saved['at'],True)} · {r['workers']} finite child launches · {r['events']} ephemeral fictional events · {r['reads']} read identities · {r['total_ms']:.1f} ms total local rehearsal; {r['fixture_ms']:.1f} ms fixture construction · {r['worker_ms']:.1f} ms worker run (includes deliberate waits, exits and startup).")
+        st.markdown("**Measured real local processing · milliseconds**")
+        analytics_table(r["timing"])
+        st.caption("Worker startup is separate. Pipe round trip includes local IPC and scheduling; worker lock-through-commit includes the real local SQLite transaction. Warm reads are exact independent pipe requests. Small sample counts, no network, Supabase or broker latency; not production deadlines.")
+        if st.checkbox("Show detailed worker checks and independent fictional histories",key="runtime98_details"):
+            st.markdown("**Observed fixed worker and recovery outcomes**")
+            analytics_table(r["rows"])
+            st.markdown("**Independently reconstructed temporary fictional histories**")
+            analytics_table(r["heads"])
+        st.info("Both deliberate abrupt exits are real local child-process exits. Post-commit acknowledgement loss retained the exact review; pre-commit exit rolled back event and read identities. A late reply or timed-out lock does not create automatic retry authority. All nine original-basis alternatives are separate; no actual position, cash, hold, release or order is touched.")
+        st.caption("The child stores fixed fictional evidence only, not an executable payload. No crash of the actual app, server durability, distributed concurrency, continuous stream or actual broker submission has been tested. This is not a running execution worker.")
+
 # Phase 11 Step 41 — deterministic, synthetic-only position lifecycle.
 LIFE41_STATE="_alpaca_lifecycle_rehearsal"
 LIFE41_VERSION="STEP41_SYNTHETIC_LIFECYCLE_V1"
@@ -25757,6 +26143,7 @@ def show_snapshot(snapshot, credentials=None):
         show_runtime95(credentials)
         show_runtime96(credentials)
         show_runtime_safety97(credentials)
+        show_runtime98(credentials)
         show_strategy_scanner(credentials)
         show_strategy_backtest(credentials)
         show_adaptive_research(credentials)
@@ -25944,6 +26331,7 @@ def main():
         st.session_state.pop(RUNTIME95_STATE, None)
         st.session_state.pop(RUNTIME96_STATE, None)
         st.session_state.pop(SAFETY97_STATE, None)
+        st.session_state.pop(RUNTIME98_STATE, None)
         st.session_state.pop(COMPAT67_STATE, None)
         st.session_state.pop(LIFE41_STATE, None)
         st.session_state.pop(REPLAY42_STATE, None)
