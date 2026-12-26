@@ -401,6 +401,7 @@ def clear_desk():
     st.session_state.pop(STREAM128_STATE, None)
     st.session_state.pop(STREAM129_STATE, None)
     st.session_state.pop(STREAM130_STATE, None)
+    st.session_state.pop(STREAM131_STATE, None)
     st.session_state.pop(COMPAT67_STATE, None)
     st.session_state.pop(LIFE41_STATE, None)
     st.session_state.pop(REPLAY42_STATE, None)
@@ -37842,6 +37843,442 @@ def show_stream130(credentials):
             for key in ("asset_silence","publications","coverage","timing","gate_timing","read_counts","retirement","notices","eval_timing","setup"):analytics_table(combine(key))
         st.info("Application-side suppression rehearsal only. The restart is new finite read-only authority, not production readiness, order authority or automatic recovery. One-time authorization, hashed worker-scope fingerprints, hashed account reference and timestamp floors retained in memory only across the authorized restart boundary; no raw worker IDs, quote/feature payloads, account contents, credentials, database writes or persistent worker. The restart budget is independent; the old budget is never reset.")
 
+# Phase 11 Step131 — centralized diagnostic fault classification and recovery admission.
+STREAM131_STATE="_alpaca_stream131_fault_policy"
+STREAM131_VERSION="STEP131_UNIFIED_FAULT_POLICY_V1"
+
+# These are normalized diagnostic observations, not inferred from exception
+# message text. Missing, ambiguous and unexpected evidence fails closed.
+STREAM131_FIELDS={
+    "kind":str,"scope":str,"asset":str,"verified":bool,"scope_exact":bool,
+    "flags_off":bool,"identity_unchanged":bool,"exact_subscription":bool,
+    "gate_revoked":bool,"retirement_verified":bool,"source_fence":bool,
+    "peer_healthy":bool,"newer_source":bool,"rehearsed":bool,"matching_pong":bool,
+    "watchdogs":int,"abnormal_receive":bool,"local_status":int,
+    "budget_used":int,"terminal":bool,
+}
+STREAM131_REPLIES=frozenset(("DUPLICATE_REPLY","SUPERSEDED_REPLY","EXPIRED_REPLY","RETIRED_GENERATION_REPLY"))
+STREAM131_EVAL_FAULTS=frozenset(("EVALUATOR_EXIT","EVALUATOR_TIMEOUT","EVALUATOR_MALFORMED","EVALUATOR_WRONG_IDENTITY","EVALUATOR_RESULT_MISMATCH"))
+STREAM131_GLOBAL_FAULTS=frozenset(("FEATURE_INTEGRITY","QUEUE_OVERFLOW","PROTOCOL_MISMATCH","CLOCK_DISCONTINUITY","UNEXPECTED_FAULT"))
+STREAM131_RECOVERY_ACTIONS=frozenset(("RESERVE_EVALUATOR_GENERATION","RESERVE_ASSET_REBUILD","RESERVE_EPOCH_REBUILD"))
+
+
+def stream131_evidence(kind,scope,**values):
+    evidence={k:(False if t is bool else 0 if t is int else "") for k,t in STREAM131_FIELDS.items()}
+    evidence.update(kind=kind,scope=scope);evidence.update(values)
+    return evidence
+
+
+def stream131_decide(e):
+    """One pure, closed-schema decision boundary. RESERVE_* denotes eligibility
+    for a separate actual lifecycle/budget gate, not execution permission.
+    No I/O, market data, account data, payloads, retries or mutation here."""
+    def decision(category,action,reason):
+        return dict(category=category,action=action,reason=reason,authority="DISABLED")
+    def deny(category,reason):return decision(category,"TERMINAL_WITHHOLD",reason)
+    if (type(e) is not dict or set(e)!=set(STREAM131_FIELDS)
+            or any(type(e[k]) is not t for k,t in STREAM131_FIELDS.items())
+            or e["watchdogs"] not in (0,1,2) or e["budget_used"] not in (0,1)
+            or e["local_status"] not in (0,1006)
+            or e["scope"] not in ("EVALUATOR","ASSET","EPOCH","NONE")
+            or (e["scope"] in ("EVALUATOR","ASSET") and e["asset"] not in STREAM102_ASSETS)
+            or (e["scope"] in ("EPOCH","NONE") and e["asset"]!="")):
+        return deny("INVALID_EVIDENCE","SCHEMA_OR_SCOPE_INVALID")
+    if not e["flags_off"] or not e["identity_unchanged"]:
+        return deny("AUTHORITY_REVOKED","FLAGS_OR_IDENTITY_NOT_VERIFIED")
+    kind=e["kind"]
+    if kind in STREAM131_REPLIES:
+        if e["verified"] and e["scope_exact"] and e["scope"]=="EVALUATOR":
+            return decision("NON_CURRENT_REPLY","DROP_REPLY","NO_PROMOTION_NO_RETRY")
+        return deny("UNCLASSIFIED_FAULT","REPLY_DISPOSITION_NOT_VERIFIED")
+    if kind in STREAM131_GLOBAL_FAULTS:
+        return deny("GLOBAL_INTEGRITY_FAULT","NO_GENERIC_RECOVERY")
+    if kind=="OPERATOR_STOP":
+        if e["scope"]=="EPOCH" and e["verified"] and e["scope_exact"] and e["gate_revoked"] and e["retirement_verified"]:
+            return decision("OPERATOR_STOP","TERMINAL_RETIRE","NO_AUTOMATIC_RESTART")
+        return deny("OPERATOR_STOP","RETIREMENT_NOT_VERIFIED")
+    if kind in STREAM131_EVAL_FAULTS:category="EVALUATOR_FAULT";required_scope="EVALUATOR";action="RESERVE_EVALUATOR_GENERATION"
+    elif kind=="SINGLE_ASSET_SILENCE":category="ASSET_SILENCE";required_scope="ASSET";action="RESERVE_ASSET_REBUILD"
+    elif kind=="DUAL_ASSET_SILENCE":category="DUAL_SILENCE";required_scope="EPOCH";action="RESERVE_EPOCH_REBUILD"
+    elif kind=="ABNORMAL_TRANSPORT":category="TRANSPORT_LOSS";required_scope="EPOCH";action="RESERVE_EPOCH_REBUILD"
+    elif kind=="REPLACEMENT_WATCHDOG":category="REPLACEMENT_SILENCE";required_scope="EPOCH";action="RESERVE_EPOCH_REBUILD"
+    else:return deny("UNCLASSIFIED_FAULT","UNKNOWN_OR_UNEXPECTED_EVENT")
+    if e["scope"]!=required_scope or not e["verified"] or not e["scope_exact"] or not e["exact_subscription"]:
+        return deny(category,"FAULT_OR_SCOPE_NOT_VERIFIED")
+    if not e["gate_revoked"] or not e["retirement_verified"]:
+        return deny(category,"REVOCATION_OR_RETIREMENT_NOT_VERIFIED")
+    if not e["source_fence"]:
+        return deny(category,"SOURCE_FENCE_NOT_VERIFIED")
+    # Contradictory transport observations cannot establish a scoped silence
+    # or evaluator event. The known abnormal-receive class needs actual 1006.
+    if kind!="ABNORMAL_TRANSPORT" and (e["abnormal_receive"] or e["local_status"]!=0):
+        return deny(category,"CONFLICTING_TRANSPORT_EVIDENCE")
+    if category=="EVALUATOR_FAULT":
+        if not e["rehearsed"] or not e["peer_healthy"] or not e["newer_source"] or e["watchdogs"]!=0:
+            return deny(category,"SCOPED_REHEARSAL_OR_NEWER_SOURCE_MISSING")
+    elif category=="ASSET_SILENCE":
+        if e["watchdogs"]!=1 or not e["matching_pong"] or not e["peer_healthy"]:
+            return deny(category,"SINGLE_WATCHDOG_OR_HEALTHY_PEER_MISSING")
+    elif category=="DUAL_SILENCE":
+        if e["watchdogs"]!=2 or not e["matching_pong"]:
+            return deny(category,"DUAL_WATCHDOG_OR_PONG_MISSING")
+    elif category=="TRANSPORT_LOSS":
+        if not e["abnormal_receive"] or e["local_status"]!=1006 or e["watchdogs"]!=0 or e["matching_pong"]:
+            return deny(category,"ABNORMAL_RECEIVE_NOT_VERIFIED")
+    elif category=="REPLACEMENT_SILENCE":
+        if e["watchdogs"] not in (1,2) or not e["matching_pong"] or e["budget_used"]!=1:
+            return deny(category,"REPLACEMENT_CUT_NOT_VERIFIED")
+    if e["budget_used"]==1 or e["terminal"]:
+        return decision(category,"DENY_EXHAUSTED","NO_FURTHER_RECOVERY")
+    return decision(category,action,"ELIGIBLE_ONLY_AT_ACTUAL_BUDGET_AND_RESOURCE_GATE")
+
+
+def stream131_matrix():
+    """Fixed fictional evidence and independent expected action/reason vectors.
+    No synthetic row invokes a connector, child start, budget or broker."""
+    base=dict(verified=True,scope_exact=True,flags_off=True,identity_unchanged=True,
+        exact_subscription=True,gate_revoked=True,retirement_verified=True,source_fence=True)
+    def ev(kind,scope,**overrides):
+        return stream131_evidence(kind,scope,**{**base,**overrides})
+    def evaluator(kind="EVALUATOR_EXIT",**overrides):
+        return ev(kind,"EVALUATOR",**{**dict(asset="BTC/USD",rehearsed=True,peer_healthy=True,newer_source=True),**overrides})
+    def asset(**overrides):
+        return ev("SINGLE_ASSET_SILENCE","ASSET",**{**dict(asset="ETH/USD",watchdogs=1,matching_pong=True,peer_healthy=True),**overrides})
+    def dual(**overrides):
+        return ev("DUAL_ASSET_SILENCE","EPOCH",**{**dict(watchdogs=2,matching_pong=True),**overrides})
+    def transport(**overrides):
+        return ev("ABNORMAL_TRANSPORT","EPOCH",**{**dict(abnormal_receive=True,local_status=1006),**overrides})
+    def replacement(**overrides):
+        return ev("REPLACEMENT_WATCHDOG","EPOCH",**{**dict(watchdogs=1,matching_pong=True,budget_used=1),**overrides})
+    tests=[]
+    def add(label,e,category,action,reason):tests.append((label,e,category,action,reason))
+    eligible="ELIGIBLE_ONLY_AT_ACTUAL_BUDGET_AND_RESOURCE_GATE"
+    for label,kind in (("Expected evaluator exit","EVALUATOR_EXIT"),("Rehearsed evaluator timeout","EVALUATOR_TIMEOUT"),
+        ("Rehearsed malformed reply","EVALUATOR_MALFORMED"),("Rehearsed wrong identity","EVALUATOR_WRONG_IDENTITY"),
+        ("Rehearsed arithmetic mismatch","EVALUATOR_RESULT_MISMATCH")):
+        add(label,evaluator(kind),"EVALUATOR_FAULT","RESERVE_EVALUATOR_GENERATION",eligible)
+    add("One asset silent; healthy peer",asset(),"ASSET_SILENCE","RESERVE_ASSET_REBUILD",eligible)
+    add("Both independent watchdogs; matching pong",dual(),"DUAL_SILENCE","RESERVE_EPOCH_REBUILD",eligible)
+    add("Actual abnormal receive evidence",transport(),"TRANSPORT_LOSS","RESERVE_EPOCH_REBUILD",eligible)
+    for label,kind in (("Duplicate exact reply","DUPLICATE_REPLY"),("Superseded exact reply","SUPERSEDED_REPLY"),
+        ("Expired exact reply","EXPIRED_REPLY"),("Retired-generation exact reply","RETIRED_GENERATION_REPLY")):
+        add(label,evaluator(kind),"NON_CURRENT_REPLY","DROP_REPLY","NO_PROMOTION_NO_RETRY")
+    add("Replacement first watchdog",replacement(),"REPLACEMENT_SILENCE","DENY_EXHAUSTED","NO_FURTHER_RECOVERY")
+    add("Replacement two watchdogs",replacement(watchdogs=2),"REPLACEMENT_SILENCE","DENY_EXHAUSTED","NO_FURTHER_RECOVERY")
+    add("Scoped budget already used",asset(budget_used=1),"ASSET_SILENCE","DENY_EXHAUSTED","NO_FURTHER_RECOVERY")
+    add("Terminal latch already set",dual(terminal=True),"DUAL_SILENCE","DENY_EXHAUSTED","NO_FURTHER_RECOVERY")
+    add("Explicit operator stop",ev("OPERATOR_STOP","EPOCH"),"OPERATOR_STOP","TERMINAL_RETIRE","NO_AUTOMATIC_RESTART")
+    deny="TERMINAL_WITHHOLD"
+    for label,kind in (("Feature arithmetic integrity fault","FEATURE_INTEGRITY"),("Ordered queue overflow","QUEUE_OVERFLOW"),
+        ("Quote protocol mismatch","PROTOCOL_MISMATCH"),("Local clock discontinuity","CLOCK_DISCONTINUITY"),("Unexpected fault","UNEXPECTED_FAULT")):
+        add(label,ev(kind,"EPOCH"),"GLOBAL_INTEGRITY_FAULT",deny,"NO_GENERIC_RECOVERY")
+    add("Execution flag changed",dual(flags_off=False),"AUTHORITY_REVOKED",deny,"FLAGS_OR_IDENTITY_NOT_VERIFIED")
+    add("Account identity changed",evaluator(identity_unchanged=False),"AUTHORITY_REVOKED",deny,"FLAGS_OR_IDENTITY_NOT_VERIFIED")
+    add("Evaluator fault not rehearsed",evaluator(rehearsed=False),"EVALUATOR_FAULT",deny,"SCOPED_REHEARSAL_OR_NEWER_SOURCE_MISSING")
+    add("Evaluator newer source missing",evaluator(newer_source=False),"EVALUATOR_FAULT",deny,"SCOPED_REHEARSAL_OR_NEWER_SOURCE_MISSING")
+    add("Single asset with unhealthy peer",asset(peer_healthy=False),"ASSET_SILENCE",deny,"SINGLE_WATCHDOG_OR_HEALTHY_PEER_MISSING")
+    add("First-only expiry is not dual",dual(watchdogs=1),"DUAL_SILENCE",deny,"DUAL_WATCHDOG_OR_PONG_MISSING")
+    add("Dual silence without matching pong",dual(matching_pong=False),"DUAL_SILENCE",deny,"DUAL_WATCHDOG_OR_PONG_MISSING")
+    add("Claimed abnormal closure without receive",transport(abnormal_receive=False),"TRANSPORT_LOSS",deny,"ABNORMAL_RECEIVE_NOT_VERIFIED")
+    add("Conflicting pong and abnormal receive",transport(matching_pong=True),"TRANSPORT_LOSS",deny,"ABNORMAL_RECEIVE_NOT_VERIFIED")
+    add("Old route or gate not revoked",dual(gate_revoked=False),"DUAL_SILENCE",deny,"REVOCATION_OR_RETIREMENT_NOT_VERIFIED")
+    add("Old child/socket cleanup not confirmed",transport(retirement_verified=False),"TRANSPORT_LOSS",deny,"REVOCATION_OR_RETIREMENT_NOT_VERIFIED")
+    add("Missing source cutoff",asset(source_fence=False),"ASSET_SILENCE",deny,"SOURCE_FENCE_NOT_VERIFIED")
+    add("Wrong scope for evaluator",ev("EVALUATOR_EXIT","EPOCH"),"EVALUATOR_FAULT",deny,"FAULT_OR_SCOPE_NOT_VERIFIED")
+    add("Unverified subscription",dual(exact_subscription=False),"DUAL_SILENCE",deny,"FAULT_OR_SCOPE_NOT_VERIFIED")
+    add("Replacement without spent budget",replacement(budget_used=0),"REPLACEMENT_SILENCE",deny,"REPLACEMENT_CUT_NOT_VERIFIED")
+    add("Unknown event code",ev("UNRECOGNIZED","EPOCH"),"UNCLASSIFIED_FAULT",deny,"UNKNOWN_OR_UNEXPECTED_EVENT")
+    add("Missing field",{k:v for k,v in dual().items() if k!="verified"},"INVALID_EVIDENCE",deny,"SCHEMA_OR_SCOPE_INVALID")
+    add("Coerced boolean forbidden",dual(verified=1),"INVALID_EVIDENCE",deny,"SCHEMA_OR_SCOPE_INVALID")
+    add("Unknown asset",asset(asset="DOGE/USD"),"INVALID_EVIDENCE",deny,"SCHEMA_OR_SCOPE_INVALID")
+    add("Malformed budget",dual(budget_used=-1),"INVALID_EVIDENCE",deny,"SCHEMA_OR_SCOPE_INVALID")
+    add("Unverified operator cleanup",ev("OPERATOR_STOP","EPOCH",retirement_verified=False),"OPERATOR_STOP",deny,"RETIREMENT_NOT_VERIFIED")
+    add("Unverified reply disposition",evaluator("EXPIRED_REPLY",verified=False),"UNCLASSIFIED_FAULT",deny,"REPLY_DISPOSITION_NOT_VERIFIED")
+    add("Contradictory silence transport",dual(abnormal_receive=True,local_status=1006),"DUAL_SILENCE",deny,"CONFLICTING_TRANSPORT_EVIDENCE")
+    rows=[]
+    for label,e,category,action,reason in tests:
+        observed=stream131_decide(e)
+        passed=observed==dict(category=category,action=action,reason=reason,authority="DISABLED")
+        rows.append({"Scenario":label,"Expected class":category,"Observed class":observed["category"],
+            "Expected decision":action,"Observed decision":observed["action"],"Expected reason":reason,
+            "Observed reason":observed["reason"],"Pass":passed})
+    return rows
+
+
+class Stream131Supervisor(Stream130Supervisor):
+    """Single explicit session. Only the two genuine watchdog decisions
+    enter the existing live budget gate; no generalized live recovery."""
+    def __init__(self,binding):
+        super().__init__(binding)
+        self.version=STREAM131_VERSION
+        self.policy_rows=[];self.policy_failed=False
+        self.matrix=[];self.finished=None
+    def claim(self,binding,restart,confirmed,ticket):
+        if restart or self.claims!=0 or ticket is not None:
+            self.denied+=1;raise Stream103Blocked("Single finite policy diagnostic; no restart")
+        return super().claim(binding,restart,confirmed,ticket)
+    def request_recovery(self,budget,fence,e,*,identity_verified=False):
+        epoch=e["epoch"];watchdogs=e["watchdogs_detected"]
+        kind=("DUAL_ASSET_SILENCE" if epoch==1 and e["stop"]=="DUAL_DISTINCT_ADMISSION_SILENCE"
+            else "REPLACEMENT_WATCHDOG" if epoch==2 and e["stop"]=="RECOVERY_BUDGET_EXHAUSTION_CUT" else "UNEXPECTED_FAULT")
+        exact_scope=(self.stage=="RETIRED" and epoch==self.epoch_no and epoch in fence.all_retired
+            and len(fence.all_retired[epoch])==2 and all(not fence.permits(t) for t in fence.all_retired[epoch]))
+        source_fence=(epoch in fence.stopped and set(fence.highwater)==set(STREAM102_ASSETS)
+            and all(type(v) is int and v>0 for v in fence.highwater.values()))
+        # The live policy gate is deliberately stricter than bare arithmetic:
+        # both assets must have established exact seed and current review.
+        coverage=(len(e["seed_rows"])==2 and len(e["outcomes"])==2
+            and all(r["Verified zero-based four-quote seed"] is True for r in e["seed_rows"])
+            and all(r["Current within diagnostic windows"]>=1 for r in e["outcomes"]))
+        evidence=stream131_evidence(kind,"EPOCH",
+            verified=bool(e["silence_verified"] and e["open_at_cut"] and e["suppression_gate_verified"]
+                and not e["reason"] and coverage and (e["dual_verified"] if epoch==1 else e["terminal_cut_verified"])),
+            scope_exact=bool(exact_scope),flags_off=fill_audit_flags_off() is True,identity_unchanged=identity_verified is True,
+            exact_subscription=e["exact"] is True,gate_revoked=bool(e["silence_revoked"] and fence.active is None and not fence.tokens),
+            retirement_verified=bool(self.empty() and e["clean"] and e["closed"]=="CLOSED_CLEANLY" and epoch in fence.cleanup
+                and not any(e[k] for k in ("slots_remaining","notices_remaining","unfinished_evaluations","parent_tasks_remaining"))),
+            source_fence=bool(source_fence),watchdogs=watchdogs,matching_pong=e["matching_pong"] is True,
+            rehearsed=e["suppression_enabled"] is True,budget_used=budget.used,terminal=budget.terminal)
+        observed=stream131_decide(evidence)
+        row={"Epoch":epoch,"Observed event":kind,"Classification":observed["category"],"Policy decision":observed["action"],
+            "Reason":observed["reason"],"Watchdogs":watchdogs,"Matching pong":evidence["matching_pong"],
+            "Old identities rejected":evidence["scope_exact"],"Cleanup verified":evidence["retirement_verified"],
+            "Source fence present":evidence["source_fence"],"Exact prior coverage":coverage,
+            "Budget used before":budget.used,"Actual budget gate called":False,"Budget granted":None,"Terminal after":budget.terminal}
+        self.policy_rows.append(row)
+        expected="RESERVE_EPOCH_REBUILD" if epoch==1 else "DENY_EXHAUSTED"
+        if observed["action"]!=expected or kind=="UNEXPECTED_FAULT":
+            self.policy_failed=True
+            raise Stream103Blocked("Central fault policy withheld recovery before budget or connector entry")
+        row["Actual budget gate called"]=True
+        granted=super().request_recovery(budget,fence,e)
+        row["Budget granted"]=granted;row["Terminal after"]=budget.terminal
+        self.require(granted==(epoch==1))
+        return granted
+    def conclude(self,restart,result,budget,hashes,floor,wall,account):
+        self.initial=result;self.finished=result["finished"]
+        try:
+            self.require(not restart and self.phase=="RUNNING_INITIAL" and result["status"]=="COMPLETE"
+                and not self.policy_failed and len(self.policy_rows)==2
+                and self.policy_rows[0]["Budget granted"] is True and self.policy_rows[1]["Budget granted"] is False
+                and self.stage=="TERMINAL_LATCHED" and self.empty()
+                and self.child_start_attempts==self.children_ready==self.children_retired==8
+                and self.socket_start_attempts==self.sockets_opened==self.sockets_retired==2
+                and len(hashes)==8 and set(floor)==set(STREAM102_ASSETS) and wall is not None and account is not None)
+            self.retired_probe=stream129_probe_retired(budget)
+            self.challenge("EPOCH_STARTING")
+            self.transition("COMPLETE","Verified policy, exhausted budget and final cleanup; no restart issued")
+            self.challenge("SESSION_AUTHORIZED")
+            self.phase="COMPLETE";self.expire_private()
+        except Exception:
+            if result["status"]=="COMPLETE":
+                result["status"]="WITHHELD";result["reason"]="Central policy or final retirement not verified"
+            self.withhold()
+
+
+def stream131_restore(state,binding):
+    control=Stream131Supervisor(binding)
+    if (type(state) is dict and state.get("version")==STREAM131_VERSION and state.get("binding")==binding
+            and set(state)==set(control.__dict__)):
+        control.__dict__=state
+    return control
+
+
+
+
+def stream131_live(credentials,control,*,confirmed=False,open_once=None):
+    restart=False;ticket=None
+    import asyncio
+    started=datetime.now(timezone.utc);t0=time.perf_counter_ns();binding=account_binding(credentials)
+    if not journal_access(credentials) or not fill_audit_flags_off():
+        raise Stream103Blocked("Desk access or execution flags do not authorize a diagnostic start")
+    if not isinstance(control,Stream131Supervisor):raise Stream103Blocked("Missing explicit diagnostic authorization")
+    if not (len(control.matrix)==45 and all(row["Pass"] is True for row in control.matrix)):
+        raise Stream103Blocked("Fixed policy matrix not fully verified; no live diagnostic")
+    budget=control.claim(binding,restart,confirmed,ticket)
+    fence=Stream129Fence()
+    epochs=[];reason=None;final_ok=False;gap=[];account=None;hashes=frozenset();floor={};wall=None
+    fresh_budget=(budget.used==0 and budget.starts==0 and budget.socket_attempts==0 and not budget.terminal)
+    def guard():
+        if not journal_access(credentials) or account_binding(credentials)!=binding:raise Stream103Blocked("Desk access or account binding changed")
+        if not fill_audit_flags_off():raise Stream103Blocked("Both execution flags must remain explicitly OFF")
+        if (time.perf_counter_ns()-t0)/1e9>=STREAM130_TOTAL_SEC:raise Stream103Blocked("Finite recovery budget diagnostic expired")
+        fence.clock(time.perf_counter_ns(),time.time_ns())
+    def identity():
+        guard();ref=read_paper("journal_identity",*credentials);guard()
+        if not isinstance(ref,str) or not JOURNAL_REF.fullmatch(ref):raise Stream103Blocked("Paper account identity unavailable")
+        return ref
+    def run_epoch(epoch):
+        guard();control.begin_epoch(budget,epoch)
+        async def bounded_open():return await control.open_socket(epoch,budget,connector)
+        e=asyncio.run(stream130_epoch(credentials,guard,bounded_open,fence,epoch,control));epochs.append(e)
+        if e["reason"]:raise Stream103Blocked(e["reason"])
+        if (not e["exact"] or not e["clean"] or e["closed"]!="CLOSED_CLEANLY" or epoch not in fence.cleanup
+                or fence.active is not None or fence.tokens or e["slots_remaining"] or e["notices_remaining"]
+                or e["unfinished_evaluations"] or e["parent_tasks_remaining"]
+                or any(r["Child exit"]!="EXITED_CLEANLY" for r in e["counts"])
+                or any(r["Evaluator exit"]!="EXITED_CLEANLY" for r in e["outcomes"])):
+            raise Stream103Blocked("Exact epoch retirement and resource cleanup not verified")
+        control.retire_epoch(e)
+        return e
+    try:
+        guard();connector=open_once if open_once is not None else stream102_connector()
+        ref=identity();account=stream129_digest(ref)
+        first=run_epoch(1)
+        if identity()!=ref:raise Stream103Blocked("Paper account identity changed before reconnect")
+        if not control.request_recovery(budget,fence,first,identity_verified=True):raise Stream103Blocked("Unexpected initial recovery denial")
+        second=run_epoch(2)
+        if (not second["terminal_cut_verified"] or not second["silence_verified"] or not second["silence_revoked"]
+                or not second["suppression_enabled"] or not second["matching_pong"] or not second["suppression_gate_verified"]
+                or second["watchdogs_detected"] not in (1,2) or second["stop"]!="RECOVERY_BUDGET_EXHAUSTION_CUT"
+                or len(fence.sessions)!=8 or fence.rejected_old!=2 or fence.checked_new!=2
+                or set(fence.all_retired)!={1,2} or fence.final_rejected()!=4):
+            raise Stream103Blocked("Replacement fault or final retired scope evidence not verified")
+        # Exercise the SAME recovery admission boundary with genuine second-cut
+        # evidence after cleanup; this is a rejected request, not a connection.
+        if identity()!=ref:raise Stream103Blocked("Paper account identity changed before terminal budget review")
+        if control.request_recovery(budget,fence,second,identity_verified=True):raise Stream103Blocked("Exhausted budget incorrectly granted a recovery")
+        if (budget.requests!=2 or budget.used!=1 or budget.denied!=1 or not budget.terminal
+                or budget.starts!=2 or budget.socket_attempts!=2):
+            raise Stream103Blocked("Exact recovery denial / connection attempt accounting differs")
+        if identity()!=ref:raise Stream103Blocked("Paper account identity changed after terminal cleanup")
+        guard()
+        final_ok=True
+    except (Stream103Blocked,Stream102Blocked) as exc:reason=str(exc)
+    except Exception:reason="Required identity or bounded recovery/terminal cleanup unavailable; no further attempt"
+    finally:
+        def elapsed(x,y):
+            return round((y-x)/1e6,3) if x is not None and y is not None and y>=x else None
+        stop1=fence.stopped.get(1,(None,None))[0];clean1=fence.cleanup.get(1);ack2=fence.ack.get(2)
+        stop2=fence.stopped.get(2,(None,None))[0];clean2=fence.cleanup.get(2)
+        gap=[{"Stage":label,"Observed elapsed ms":elapsed(x,y)} for label,x,y in (
+            ("Epoch 1 dual cut to full retirement",stop1,clean1),
+            ("Epoch 1 retirement to replacement subscription",clean1,ack2),
+            ("Epoch 1 cut to replacement subscription",stop1,ack2),
+            ("Replacement subscription to terminal cut",ack2,stop2),
+            ("Terminal cut to full retirement",stop2,clean2))]
+        milestones=dict(recovery_attempts=budget.used,recovery_requests=budget.requests,recovery_denied=budget.denied,
+            epoch_starts=budget.starts,socket_attempts=budget.socket_attempts,terminal_budget_latched=budget.terminal,
+            first_dual_verified=bool(epochs and epochs[0]["dual_verified"] and epochs[0]["silence_verified"]),
+            second_cut_verified=bool(len(epochs)==2 and epochs[1]["terminal_cut_verified"]),
+            old_epoch_retired=1 in fence.cleanup,new_epoch_subscribed=2 in fence.ack,new_epoch_retired=2 in fence.cleanup,
+            distinct_worker_scopes=len(fence.sessions),old_routes_rejected_on_rebuild=fence.rejected_old,
+            new_routes_accepted=fence.checked_new,final_retired_routes_rejected=fence.final_rejected(),
+            final_route_count=len(fence.tokens),fresh_budget=fresh_budget,fresh_scopes_verified=fence.fresh_scopes_verified,
+            
+            disconnect_utc=stream109_stamp(fence.stopped[1][1]) if 1 in fence.stopped else None,
+            reconnect_ack_utc=stream109_stamp(fence.ack_wall[2]) if 2 in fence.ack_wall else None)
+        hashes=fence.fingerprints();floor=dict(fence.final_floor);wall=time.time_ns()
+        fence.clear()
+    finished=datetime.now(timezone.utc)
+    if not journal_access(credentials) or account_binding(credentials)!=binding:
+        control.withhold();raise Stream103Blocked("Desk access or scope changed")
+    if not fill_audit_flags_off() or not risk_snapshot_fresh(started,finished,finished):
+        final_ok=False;reason="Execution flags changed or observation expired"
+    status="WITHHELD"
+    if final_ok:
+        complete=(len(epochs)==2 and all(row["Verified during intake"]>=2 for e in epochs for row in e["coverage"])
+            and all(row["Current within diagnostic windows"]>=1 for e in epochs for row in e["outcomes"])
+            and all(row["Strictly after source fence"] is True for row in epochs[1]["seed_rows"])
+            and all(sum(row["Distinct rows locally suppressed"] for row in e["counts"])>0 for e in epochs))
+        status="COMPLETE" if complete else "PARTIAL"
+    result=dict(version=STREAM131_VERSION,binding=binding,started=started,finished=finished,status=status,reason=reason,
+        epochs=epochs,milestones=milestones,gap=gap,elapsed_sec=round((time.perf_counter_ns()-t0)/1e9,3),authority="DISABLED")
+    if status!="COMPLETE" and not control.policy_failed:
+        failure=stream131_decide(stream131_evidence("UNCLASSIFIED_FAILURE","NONE",
+            flags_off=fill_audit_flags_off() is True,identity_unchanged=False))
+        # Identity is not freshly verified on arbitrary exceptional exits.
+        # Never classify raw exception text as an eligible fault.
+        control.policy_rows.append({"Epoch":control.epoch_no,"Observed event":"UNCLASSIFIED_FAILURE",
+            "Classification":failure["category"],"Policy decision":failure["action"],
+            "Reason":failure["reason"],"Actual budget gate called":False,"Budget granted":None,
+            "Terminal after":budget.terminal})
+    control.conclude(restart,result,budget,hashes,floor,wall,account)
+    return result
+
+
+
+
+
+def show_stream131(credentials):
+    with st.expander("Step 131 · Unified fault classification and recovery policy (READ ONLY · NO ORDERS)",expanded=True):
+        st.caption("Fixed fictional decision cases, followed by one explicitly started bounded live watchdog session. The same strict policy classifies both genuinely observed watchdog cuts before the existing supervisor and budget gate. Other fault classes are decision rehearsals only.")
+        if not journal_access(credentials):st.session_state.pop(STREAM131_STATE,None);return
+        binding=account_binding(credentials);control=stream131_restore(st.session_state.get(STREAM131_STATE),binding)
+        st.session_state[STREAM131_STATE]=control.__dict__
+        if control.finished and control.phase!="RUNNING_INITIAL" and not risk_snapshot_fresh(control.finished,control.finished,datetime.now(timezone.utc)):
+            if control.empty():
+                control.expire_private();control=Stream131Supervisor(binding);st.session_state[STREAM131_STATE]=control.__dict__
+            else:
+                control.withhold();control.matrix.clear();control.policy_rows.clear();control.audit.clear();control.initial=None
+                st.warning("Aggregate evidence expired. Unconfirmed resource reservations remain blocked in this dashboard session.")
+        if not fill_audit_flags_off():
+            control.withhold();st.warning("Both execution flags must remain explicitly OFF. No start authorized.");return
+        if control.phase=="NEW" and st.button("Run fixed fault policy and bounded live verification",key="stream131_run",use_container_width=True):
+            try:
+                with st.spinner("Checking fixed fault classifications and observing two bounded quote epochs…"):
+                    control.matrix=stream131_matrix()
+                    if len(control.matrix)!=45 or not all(row["Pass"] is True for row in control.matrix):
+                        control.withhold();control.finished=datetime.now(timezone.utc)
+                        st.error("Fixed policy checks withheld; no live connection started.")
+                    else:
+                        stream131_live(credentials,control,confirmed=True)
+            except Exception:
+                control.withhold();control.finished=datetime.now(timezone.utc)
+                st.error("Policy diagnostic withheld; no further recovery or restart authorized.")
+        status=control.phase;passed=sum(row["Pass"] for row in control.matrix)
+        actual=sum(row.get("Actual budget gate called") is True and row.get("Budget granted") is not None for row in control.policy_rows)
+        complete=status=="COMPLETE" and passed==45 and actual==2
+        a,b,c,d=st.columns(4)
+        card(a,"Unified fault policy","COMPLETE" if complete else status.replace("_"," "),
+            GREEN if complete else AMBER,"Synthetic matrix + one live bounded session")
+        card(b,"Exact policy cases",f"{passed}/45",GREEN if passed==45 else AMBER,"Fixed fictional evidence; no I/O")
+        card(c,"Live budget decisions",f"{actual}/2",GREEN if complete else AMBER,"One allowed recovery; one terminal denial")
+        card(d,"Actual strategy execution","DISABLED",RED,"No dispatch, retry or order")
+        if complete:
+            st.success("All 45 fixed classifications, decisions and reason codes matched. Genuine dual watchdog recovery permitted once; replacement watchdog recovery denied by the actual exhausted budget. Eight distinct child scopes, two sockets retired, all four retired routes rejected. No automatic restart or actual action.")
+        elif status=="NEW":
+            st.info("Start manually. Allow roughly 40–55 seconds. If live coverage or any exact policy/retirement evidence is missing, the run is withheld.")
+        elif status=="WITHHELD":
+            st.warning("No further recovery or restart authorized. Any shown evidence is historical, not a pass.")
+        if not control.matrix and not control.policy_rows and not control.audit:return
+        st.markdown("**Policy decision coverage · fixed fictional evidence**")
+        labels=("RESERVE_EVALUATOR_GENERATION","RESERVE_ASSET_REBUILD","RESERVE_EPOCH_REBUILD","DROP_REPLY","DENY_EXHAUSTED","TERMINAL_RETIRE","TERMINAL_WITHHOLD")
+        analytics_table([{"Decision":label,"Expected cases":sum(r["Expected decision"]==label for r in control.matrix),
+            "Observed cases":sum(r["Observed decision"]==label for r in control.matrix),
+            "Exact checks passed":sum(r["Expected decision"]==label and r["Pass"] for r in control.matrix)} for label in labels])
+        st.markdown("**Genuine watchdog decisions at the shared policy and actual budget gate**")
+        analytics_table(control.policy_rows)
+        st.markdown("**Central resource reservations and exact retirement**")
+        analytics_table([{"Resource":"Isolated children","Start reservations":control.child_start_attempts,
+            "Ready / opened":control.children_ready,"Clean retirements":control.children_retired,
+            "Peak reservations / limit":f"{control.peak_children}/4","Remaining":len(control.child_leases)},
+            {"Resource":"Quote sockets","Start reservations":control.socket_start_attempts,"Ready / opened":control.sockets_opened,
+            "Clean retirements":control.sockets_retired,"Peak reservations / limit":f"{control.peak_sockets}/1","Remaining":int(control.socket_lease)}])
+        if control.initial:
+            r=control.initial;m=r["milestones"]
+            st.caption(f"Run {history27_display_time(r['started'],True)} – {history27_display_time(r['finished'],True)} · {r['elapsed_sec']:.2f}s total · five-minute aggregate display expiry.")
+            analytics_table([{"Recovery reservations / limit":f"{m['recovery_attempts']}/1","Recovery requests":m["recovery_requests"],
+                "Denied by budget":m["recovery_denied"],"Terminal budget latched":m["terminal_budget_latched"],
+                "Socket attempts / limit":f"{m['socket_attempts']}/2","Distinct child scopes":m["distinct_worker_scopes"],
+                "Retired routes rejected":m["final_retired_routes_rejected"],"Active routes at end":m["final_route_count"],
+                "Retired start/connector gates denied":control.retired_probe}])
+            if r["reason"]:st.warning(r["reason"])
+            st.markdown("**Exact live epoch evidence and cleanup**")
+            analytics_table([{"Epoch":e["epoch"],"Exact subscription":e["exact"],"Stop":e["stop"],
+                "Quote rows":e["raw_count"],"Socket exit":e["closed"],"Clean child exits":
+                sum(x["Child exit"]=="EXITED_CLEANLY" for x in e["counts"])+sum(x["Evaluator exit"]=="EXITED_CLEANLY" for x in e["outcomes"]),
+                "Slots remaining":e["slots_remaining"],"Notices remaining":e["notices_remaining"],
+                "Unfinished evaluations":e["unfinished_evaluations"],"Parent tasks remaining":e["parent_tasks_remaining"]} for e in r["epochs"]])
+            analytics_table([{"Epoch":e["epoch"],**row} for e in r["epochs"] for row in e["seed_rows"]])
+            analytics_table([{"Epoch":e["epoch"],**row} for e in r["epochs"] for row in e["outcomes"]])
+        if st.checkbox("Show all exact fault classification cases and lifecycle transitions",key="stream131_details"):
+            analytics_table(control.matrix);analytics_table(control.audit)
+            if control.initial:
+                for key in ("asset_silence","counts","publications","notices","timing","eval_timing"):
+                    analytics_table([{"Epoch":e["epoch"],**row} for e in control.initial["epochs"] for row in e[key]])
+        st.info("Scoped evaluator, asset and abnormal-transport decisions are fixed fictional eligibility rehearsals, not live fault execution or generalized recovery authorization. The live portion deliberately suppresses local quote admission; it is not a provider outage. Only the two watchdog decisions traverse the actual existing budget gate, after exact retirement. Every reservation remains diagnostic-only and any replacement seed requires new source-fenced quotes. No scheduler, database write, persistent worker, automatic restart, order, or readiness authority.")
+
 # Phase 11 Step 41 — deterministic, synthetic-only position lifecycle.
 LIFE41_STATE="_alpaca_lifecycle_rehearsal"
 LIFE41_VERSION="STEP41_SYNTHETIC_LIFECYCLE_V1"
@@ -40542,6 +40979,7 @@ def show_snapshot(snapshot, credentials=None):
         show_stream128(credentials)
         show_stream129(credentials)
         show_stream130(credentials)
+        show_stream131(credentials)
         show_strategy_scanner(credentials)
         show_strategy_backtest(credentials)
         show_adaptive_research(credentials)
@@ -40762,6 +41200,7 @@ def main():
         st.session_state.pop(STREAM128_STATE, None)
         st.session_state.pop(STREAM129_STATE, None)
         st.session_state.pop(STREAM130_STATE, None)
+        st.session_state.pop(STREAM131_STATE, None)
         st.session_state.pop(COMPAT67_STATE, None)
         st.session_state.pop(LIFE41_STATE, None)
         st.session_state.pop(REPLAY42_STATE, None)
