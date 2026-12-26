@@ -374,6 +374,7 @@ def clear_desk():
     st.session_state.pop(STREAM101_STATE, None)
     st.session_state.pop(STREAM102_STATE, None)
     st.session_state.pop(STREAM103_STATE, None)
+    st.session_state.pop(STREAM104_STATE, None)
     st.session_state.pop(COMPAT67_STATE, None)
     st.session_state.pop(LIFE41_STATE, None)
     st.session_state.pop(REPLAY42_STATE, None)
@@ -25124,6 +25125,323 @@ def show_stream103(credentials):
                 for v in r["samples"] for asset,q in v["views"].items()])
         st.info("All live quote content is discarded and the local receive task ends before the socket closes. Only historical timing/age diagnostics remain for five minutes. No continuous market stream, executable cache, strategy inventory, actual order or equity feed is established.")
 
+# Phase 11 Step 104 — bounded real-stream event reviews versus periodic cache polls.
+STREAM104_STATE="_alpaca_stream104_event_poll"
+STREAM104_VERSION="STEP104_MATCHED_CRYPTO_EVENT_POLL_V1"
+STREAM104_PERIOD_MS=100
+STREAM104_SLOTS=120
+STREAM104_MAX_MESSAGES=STREAM102_MAX_MESSAGES
+STREAM104_MAX_QUOTES=STREAM102_MAX_QUOTES
+STREAM104_TOTAL_SEC=90
+
+
+class Stream104Tracker:
+    """Observe both paths on ONE finite cache; no execution or provider sequence.
+    Exactly one event review per accepted distinct post-seed quote. A match is
+    the first actual poll of that exact per-asset source identity, never a
+    nearest-neighbor match or a reconstructed missed poll."""
+    def __init__(self,seeds):
+        self.cache=Stream103Cache(seeds)
+        self.events=[]
+        self.latest={}
+        self.closed=False
+
+    def retire(self,asset,disposition):
+        r=self.latest.pop(asset,None)
+        if r is not None and r["disposition"]=="PENDING":
+            r["disposition"]=disposition
+
+    def update(self,asset,source,prices,source_text,mono,wall,clock):
+        if self.closed:raise Stream103Blocked("Comparison already closed")
+        result=self.cache.update(asset,source,prices,source_text,mono,wall)
+        if result=="UPDATED":
+            self.retire(asset,"SUPERSEDED_BEFORE_POLL")
+            review,review_wall=clock()
+            if review<mono:raise Stream103Blocked("Local event review precedes receipt")
+            view=self.cache.project(review,review_wall)
+            q=self.cache.rows[asset]["cache"]
+            if q is None or q["source"]!=source:raise Stream103Blocked("Event identity not exact")
+            r=dict(asset=asset,source=source_text,source_ns=source,receipt_ns=mono,
+                   event=view[asset],event_joint=[all(view[a]["within"][i] for a in STREAM102_ASSETS)
+                   for i in range(len(STREAM103_WINDOWS))],
+                   poll=None,disposition="PENDING",authority="DISABLED")
+            self.events.append(r);self.latest[asset]=r
+        elif self.cache.rows[asset]["cache"] is None:
+            self.retire(asset,"INVALIDATED_BEFORE_POLL")
+        return result
+
+    def poll(self,mono,wall):
+        if self.closed:raise Stream103Blocked("Comparison already closed")
+        view=self.cache.project(mono,wall)
+        for asset,r in self.latest.items():
+            if r["disposition"]!="PENDING":continue
+            q=self.cache.rows[asset]["cache"]
+            if q is None or q["source"]!=r["source_ns"] or q["received"]!=r["receipt_ns"]:
+                raise Stream103Blocked("Poll identity not exact")
+            if mono<r["receipt_ns"] or view[asset]["arrival_ms"]<r["event"]["arrival_ms"]:
+                raise Stream103Blocked("Local poll precedes event review")
+            r["poll"]=view[asset];r["disposition"]="MATCHED_FIRST_POLL"
+        return view
+
+    def seal(self,ack):
+        self.closed=True
+        for r in self.events:
+            if r["disposition"]=="PENDING":r["disposition"]="UNOBSERVED_AT_STOP"
+            # Raw quote contents remain solely in the transient Step103 cache.
+            r.pop("source_ns",None);r.pop("receipt_ns",None)
+        self.latest.clear()
+        rows=self.cache.seal(ack)
+        return rows,self.events
+
+
+def stream104_report(events,samples,rows):
+    quotes=[];timings=[];freshness=[];details=[]
+    for scope in (*STREAM102_ASSETS,"Both assets (pooled events)"):
+        selected=[r for r in events if scope not in STREAM102_ASSETS or r["asset"]==scope]
+        paired=[r for r in selected if r["disposition"]=="MATCHED_FIRST_POLL"]
+        n=len(selected)
+        quotes.append({"Asset":scope,"Event reviews":n,"Matched first poll":len(paired),
+            "Superseded before poll":sum(r["disposition"]=="SUPERSEDED_BEFORE_POLL" for r in selected),
+            "Invalidated before poll":sum(r["disposition"]=="INVALIDATED_BEFORE_POLL" for r in selected),
+            "Unobserved at stop":sum(r["disposition"]=="UNOBSERVED_AT_STOP" for r in selected),
+            "Matched %":round(100*len(paired)/n,2) if n else None})
+        for metric,key in (("Receipt to review","arrival_ms"),("Source age at review","source_ms")):
+            for path in ("event","poll"):
+                timings.append({"Asset":scope,"Measured stage":metric,"Path":path.upper(),
+                    **stream102_percentiles([r[path][key] for r in paired])})
+        timings.append({"Asset":scope,"Measured stage":"Additional wait to first matching poll","Path":"POLL − EVENT",
+            **stream102_percentiles([r["poll"]["arrival_ms"]-r["event"]["arrival_ms"] for r in paired])})
+        for i,(label,_,_) in enumerate(STREAM103_WINDOWS):
+            freshness.append({"Asset":scope,"Diagnostic source / arrival window":label,
+                "All events":n,"Own asset within window at event":sum(r["event"]["within"][i] for r in selected),
+                "Both assets within window at event":sum(r["event_joint"][i] for r in selected),
+                "Matched events":len(paired),"Matched within at event":sum(r["event"]["within"][i] for r in paired),
+                "Same matched quotes within at first poll":sum(r["poll"]["within"][i] for r in paired)})
+    for r in events:
+        e=r["event"];q=r["poll"]
+        details.append({"Asset":r["asset"],"Exact source timestamp UTC":r["source"],"Poll disposition":r["disposition"],
+            "Receipt to event ms":round(e["arrival_ms"],3),"Receipt to first poll ms":round(q["arrival_ms"],3) if q else None,
+            "Event source age ms":round(e["source_ms"],3),"First poll source age ms":round(q["source_ms"],3) if q else None,
+            "Event 400/250 ms":e["within"][0],"Poll 400/250 ms":q["within"][0] if q else None})
+    diagnostics=[{"Asset":r["asset"],"Distinct source rows":r["distinct"],"Accepted":r["accepted"],
+        "Exact duplicates ignored":r["duplicates"],"Not newer than seed":r["not_newer"],"Source withheld":r["withheld_source"]}
+        for r in rows]
+    return dict(quotes=quotes,timings=timings,freshness=freshness,details=details,diagnostics=diagnostics,
+                event_count=len(events),matched=sum(r["disposition"]=="MATCHED_FIRST_POLL" for r in events))
+
+
+async def stream104_collect(credentials,guard,open_once,seeds):
+    import asyncio
+    tracker=Stream104Tracker(seeds);ws=None;pending=None;ack=None;reason=None;closed="NOT_OPENED";exact=False
+    sample_rows=[];timing=[];local_sample_ms=[];local_update_ms=[];data_messages=0;raw_quotes=0
+    end_reason=None;skipped=0;slot=0;observation_ms=None;t0=time.perf_counter_ns();wall0=time.time_ns()
+    period=STREAM104_PERIOD_MS*1000000
+    def clock_check(mono,wall):
+        if abs((wall-wall0)-(mono-t0))>int(QUOTE_FUTURE.total_seconds()*1e9):
+            raise Stream103Blocked("Local wall-clock jump; cache freshness withheld")
+    def review_clock():
+        mono=time.perf_counter_ns();wall=time.time_ns();clock_check(mono,wall)
+        return mono,wall
+    async def control(expected):
+        guard()
+        raw=await asyncio.wait_for(ws.recv(),timeout=STREAM102_CONTROL_SEC)
+        guard();stream102_control(stream102_decode(raw),expected)
+    async def send(body):
+        guard();await asyncio.wait_for(ws.send(json.dumps(body,separators=(",",":"))),timeout=STREAM102_CONTROL_SEC);guard()
+    async def receive():
+        # Application delivery/dequeue time, not wire time. One pending
+        # receive task only; the fixed projection schedule never sends a GET.
+        raw=await ws.recv();mono=time.perf_counter_ns();wall=time.time_ns()
+        return raw,mono,wall
+    try:
+        guard();t=time.perf_counter_ns()
+        ws=await asyncio.wait_for(open_once(),timeout=STREAM102_OPEN_SEC+0.5);guard()
+        timing.append({"Stage":"TLS / WebSocket upgrade","Elapsed ms":round((time.perf_counter_ns()-t)/1e6,3)})
+        t=time.perf_counter_ns();await control("connected")
+        await send({"action":"auth","key":credentials[0],"secret":credentials[1]});await control("authenticated")
+        timing.append({"Stage":"Connected / authentication acknowledgements","Elapsed ms":round((time.perf_counter_ns()-t)/1e6,3)})
+        t=time.perf_counter_ns();await send({"action":"subscribe","quotes":list(STREAM102_ASSETS)})
+        await control("subscription");exact=True;ack=time.perf_counter_ns()
+        timing.append({"Stage":"Exact quote subscription acknowledgement","Elapsed ms":round((ack-t)/1e6,3)})
+        deadline=ack+STREAM104_SLOTS*period
+        pending=asyncio.create_task(receive())
+        while True:
+            guard();now=time.perf_counter_ns()
+            # Observe a completed receive before projection, especially a
+            # disconnect/error. Never restore or infer snapshots between ticks.
+            if pending.done():
+                task=pending;pending=None
+                raw,mono,wall=task.result()
+                guard();clock_check(mono,wall)
+                if mono>=deadline or now>=deadline:end_reason="OBSERVATION_WINDOW";break
+                if data_messages>=STREAM104_MAX_MESSAGES or raw_quotes>=STREAM104_MAX_QUOTES:
+                    end_reason="FIXED_SAMPLE_CAP";break
+                t=time.perf_counter_ns();values=stream102_decode(raw)
+                if raw_quotes+len(values)>STREAM104_MAX_QUOTES:
+                    end_reason="FIXED_SAMPLE_CAP_BEFORE_BATCH";break
+                normalized=[stream102_normalize(v) for v in values]
+                data_messages+=1;raw_quotes+=len(normalized)
+                for asset,source,prices,source_text in normalized:
+                    if time.perf_counter_ns()>=deadline:
+                        end_reason='OBSERVATION_WINDOW_DURING_BATCH';break
+                    tracker.update(asset,source,prices,source_text,mono,wall,review_clock)
+                if end_reason:break
+                local_update_ms.append((time.perf_counter_ns()-t)/1e6)
+                # No next receive after reaching a finite data cap.
+                if data_messages>=STREAM104_MAX_MESSAGES or raw_quotes>=STREAM104_MAX_QUOTES:
+                    end_reason="FIXED_SAMPLE_CAP";break
+                pending=asyncio.create_task(receive())
+            now=time.perf_counter_ns()
+            if now>=deadline:end_reason="OBSERVATION_WINDOW";break
+            if slot<STREAM104_SLOTS and now>=ack+slot*period:
+                # If scheduling slips, observe only the CURRENT slot. Missed
+                # slots are counted and never backfilled from later state.
+                actual_slot=min(STREAM104_SLOTS-1,(now-ack)//period)
+                skipped+=max(0,actual_slot-slot);slot=actual_slot+1
+                guard();mono=time.perf_counter_ns();wall=time.time_ns();clock_check(mono,wall)
+                if mono>=deadline:end_reason="OBSERVATION_WINDOW";break
+                # Guard work may cross a slot boundary. Attribute to the true
+                # actual slot; do not duplicate or retrospectively fill slots.
+                true_slot=min(STREAM104_SLOTS-1,(mono-ack)//period)
+                if true_slot>actual_slot:skipped+=true_slot-actual_slot;actual_slot=true_slot;slot=true_slot+1
+                t=time.perf_counter_ns();view=tracker.poll(mono,wall);local_sample_ms.append((time.perf_counter_ns()-t)/1e6)
+                sample_rows.append(dict(slot=int(actual_slot),elapsed_ms=(mono-ack)/1e6,
+                    lag_ms=(mono-(ack+actual_slot*period))/1e6,views=view))
+            if pending is None:raise Stream103Blocked("Receive task unexpectedly absent")
+            wake=min(deadline,ack+slot*period) if slot<STREAM104_SLOTS else deadline
+            remaining=max(0,(wake-time.perf_counter_ns())/1e9)
+            if not pending.done():await asyncio.wait((pending,),timeout=remaining)
+        observation_ms=(time.perf_counter_ns()-ack)/1e6
+    except (Stream103Blocked,Stream102Blocked) as exc:reason=str(exc)
+    except TimeoutError:reason="Connection or control acknowledgement timed out; no retry"
+    except Exception:reason="Stream interrupted or unavailable; no automatic reconnect"
+    finally:
+        # Stop the single pending receive on every path; no loop or cache
+        # survives this finite sample. Close even when scope/flags changed.
+        if pending is not None:
+            pending.cancel()
+            try:await pending
+            except asyncio.CancelledError:pass
+            except Exception:
+                if reason is None:reason="Receive ended during cleanup; no reconnect"
+        rows,events=tracker.seal(ack)
+        if ws is not None:
+            t=time.perf_counter_ns()
+            try:
+                await asyncio.wait_for(ws.close(code=1000),timeout=STREAM102_CLOSE_SEC+0.5)
+                await asyncio.wait_for(ws.wait_closed(),timeout=STREAM102_CLOSE_SEC+0.5)
+                closed="CLOSED_CLEANLY" if ws.close_code==1000 else "CLOSED_UNCLEAN"
+            except Exception:
+                try:
+                    ws.transport.abort()
+                    await asyncio.wait_for(ws.wait_closed(),timeout=STREAM102_CLOSE_SEC+0.5)
+                    closed="LOCAL_ABORT_CLOSED"
+                except Exception:closed="CLOSE_UNCONFIRMED"
+            timing.append({"Stage":"Socket cleanup","Elapsed ms":round((time.perf_counter_ns()-t)/1e6,3)})
+            if closed!="CLOSED_CLEANLY" and reason is None:reason="Clean socket close not confirmed; no reconnect"
+    return dict(exact=exact,closed=closed,end_reason=end_reason,reason=reason,observation_ms=observation_ms,
+        messages=data_messages,raw_quotes=raw_quotes,rows=rows,samples=sample_rows,interior_skips=skipped,
+        timing=timing,local_update=local_update_ms,local_sample=local_sample_ms,events=events)
+
+
+def stream104_run(credentials,*,open_once=None):
+    import asyncio
+    start=datetime.now(timezone.utc);t0=time.perf_counter_ns();binding=account_binding(credentials)
+    context_rows=[];seeds={};ref=None;final_ok=False;reason=None;obs=None
+    def guard():
+        if not journal_access(credentials) or account_binding(credentials)!=binding:
+            raise Stream103Blocked("Desk access or account binding changed")
+        if not fill_audit_flags_off():raise Stream103Blocked("Both execution flags must remain explicitly OFF")
+        if (time.perf_counter_ns()-t0)/1e9>=STREAM104_TOTAL_SEC:raise Stream103Blocked("Finite probe window expired")
+    def identity():
+        guard();v=read_paper("journal_identity",*credentials);guard()
+        if not isinstance(v,str) or not JOURNAL_REF.fullmatch(v):raise Stream103Blocked("Paper account identity unavailable")
+        return v
+    def rest(asset,boundary):
+        guard();t=time.perf_counter_ns();q=read_market_quote(asset,credentials)
+        mono=time.perf_counter_ns();wall=time.time_ns();received=datetime.now(timezone.utc);guard()
+        meta=runtime99_quote_meta(asset,q,received)
+        context_rows.append({"Boundary":boundary,"Asset":asset,"Source timestamp UTC":meta["source_at"],
+             "Source age ms":round((received-q["timestamp"]).total_seconds()*1000,3),
+             "Read RTT ms":round((mono-t)/1e6,3),"Review":meta["status"]})
+        if meta["status"]!="WITHIN_REVIEW_WINDOW":raise Stream103Blocked("Independent REST quote outside diagnostic review window")
+        source_us=stream102_timestamp_ns(meta["source_at"])//1000
+        if source_us*1000>wall:raise Stream103Blocked("Independent REST source ahead of local clock")
+        return dict(source_us=source_us,mono=mono,wall=wall)
+    try:
+        guard();connector=open_once if open_once is not None else stream102_connector();ref=identity()
+        for asset in STREAM102_ASSETS:seeds[asset]=rest(asset,"BEFORE STREAM")
+        guard();obs=asyncio.run(stream104_collect(credentials,guard,connector,seeds))
+        if obs["reason"]:raise Stream103Blocked(obs["reason"])
+        if not obs["exact"] or obs["closed"]!="CLOSED_CLEANLY":raise Stream103Blocked("Subscription or socket cleanup not verified")
+        for asset in STREAM102_ASSETS:rest(asset,"AFTER STREAM")
+        if identity()!=ref:raise Stream103Blocked("Paper account identity changed")
+        guard();final_ok=True
+    except (Stream103Blocked,Stream102Blocked) as exc:reason=str(exc)
+    except Exception:reason="Required paper or market-data read unavailable; no automatic retry"
+    finally:seeds.clear()
+    finish=datetime.now(timezone.utc)
+    if not journal_access(credentials) or account_binding(credentials)!=binding:raise Stream103Blocked("Desk access or scope changed")
+    if not fill_audit_flags_off() or not risk_snapshot_fresh(start,finish,finish):
+        final_ok=False;reason="Execution flags changed or observation expired"
+    if obs is None:
+        obs=dict(exact=False,closed="NOT_OPENED",end_reason=None,observation_ms=None,messages=0,raw_quotes=0,rows=[],
+                 samples=[],interior_skips=0,timing=[],local_update=[],local_sample=[],events=[])
+    samples=obs["samples"];n=len(samples)
+    report=stream104_report(obs["events"],samples,obs["rows"])
+    quotes=report["quotes"]
+    status="WITHHELD" if not final_ok else ("COMPLETE" if obs["end_reason"]=="OBSERVATION_WINDOW" and n==STREAM104_SLOTS
+        and all(r["Event reviews"]>=STREAM102_MIN_DISTINCT and r["Matched first poll"]>=1 for r in quotes) else "PARTIAL")
+    return dict(version=STREAM104_VERSION,binding=binding,started=start,finished=finish,status=status,reason=reason,
+        final_ok=final_ok,exact=obs["exact"],closed=obs["closed"],end_reason=obs["end_reason"],messages=obs["messages"],
+        raw_quotes=obs["raw_quotes"],observed=n,planned=STREAM104_SLOTS,interior_skips=obs["interior_skips"],
+        observation_ms=round(obs["observation_ms"],3) if obs["observation_ms"] is not None else None,
+        **report,rest=context_rows,timing=obs["timing"],
+        samples=samples,elapsed_sec=round((time.perf_counter_ns()-t0)/1e9,3),authority="DISABLED")
+
+
+def show_stream104(credentials):
+    with st.expander("Step 104 · Real-stream event reviews versus periodic cache polls (READ ONLY · NO ORDERS)",expanded=True):
+        st.caption("One finite BTC/USD + ETH/USD quote stream. Compare immediate per-asset diagnostic review with actual 100-ms local polling of the same cache. Independently seed both assets using REST. Exact first-poll matches only; no strategy signal, per-event GET, worker, database write or order.")
+        if not journal_access(credentials):st.session_state.pop(STREAM104_STATE,None);return
+        binding=account_binding(credentials);saved=st.session_state.get(STREAM104_STATE)
+        if (not isinstance(saved,dict) or saved.get("version")!=STREAM104_VERSION or saved.get("binding")!=binding
+                or not risk_snapshot_fresh(saved.get("started"),saved.get("finished"),datetime.now(timezone.utc))):
+            st.session_state.pop(STREAM104_STATE,None);saved=None
+        if st.button("Run / refresh bounded event-versus-poll comparison",key="stream104_run",use_container_width=True):
+            st.session_state.pop(STREAM104_STATE,None);saved=None
+            try:
+                with st.spinner("Comparing observed event and periodic poll timings; no orders…"):
+                    result=stream104_run(credentials)
+                if journal_access(credentials) and account_binding(credentials)==binding:
+                    saved=result;st.session_state[STREAM104_STATE]=saved
+            except Stream103Blocked as exc:st.error("Comparison withheld. "+str(exc)[:200]);return
+            except Exception:st.error("Comparison unavailable; no actual action attempted.");return
+        if not saved:st.info("Run in only one environment at a time. No stream starts automatically.");return
+        r=saved;flags=fill_audit_flags_off();status=r["status"] if flags else "WITHHELD";a,b,c,d=st.columns(4)
+        card(a,"Event versus poll comparison",status,GREEN if status=="COMPLETE" else AMBER,"Socket "+r["closed"].replace("_"," ").lower())
+        card(b,"Distinct event reviews",str(r["event_count"]),BLUE,"Per-asset accepted post-seed updates")
+        card(c,"Exact first-poll matches",f"{r['matched']} / {r['event_count']}",BLUE,"First observed poll of same source identity")
+        card(d,"Actual strategy execution","DISABLED",RED,"No dispatch, retry or order")
+        if status=="COMPLETE":st.success("Exact subscription, both asset event paths, matched first polls and all planned local polls observed; socket closed cleanly. No actual action.")
+        elif not flags:st.warning("Execution flags no longer explicitly OFF; all displayed samples are historical diagnostics.")
+        elif r["reason"]:st.warning("Comparison withheld: "+r["reason"]+". No automatic retry or fallback.")
+        else:st.warning("Finite comparison incomplete: missing poll slots, early cap, or insufficient event / matched evidence. No unobserved timings inferred.")
+        st.caption(f"Run {history27_display_time(r['started'],True)} – {history27_display_time(r['finished'],True)} · {r['observed']}/{r['planned']} actual polls · {r['messages']} data batches · {r['raw_quotes']} received quote rows · {r['elapsed_sec']:.2f}s total. Stop: {r['end_reason'] or 'withheld'} · skipped interior slots: {r['interior_skips']}.")
+        st.markdown("**Per-asset event dispositions · exact identity accounting**")
+        analytics_table(r["quotes"])
+        st.caption("An accepted quote can be superseded or invalidated before any periodic poll sees it. A poll can match a stale quote; matching is not freshness. Unseen events at stop have no measured poll latency. No provider sequence or loss-free delivery is inferred.")
+        st.markdown("**Matched same-quote observation latency · milliseconds**")
+        analytics_table(r["timings"])
+        st.caption("Only exact first-poll pairs enter both timing paths. Receipt is application dequeue time, not wire arrival. Source age includes upstream latency and clock offset. Per-event review happens after decoding/cache validation; the poll path uses the same cache and process. Additional wait is paired poll minus event time, not subtraction of percentiles. Small samples are descriptive, not service guarantees or order latency.")
+        st.markdown("**Freshness at event and matched poll · hypothetical diagnostic windows**")
+        analytics_table(r["freshness"])
+        st.caption("The own-asset event review does not require the other asset. Joint counts check the other asset at the same event observation; they are event-weighted, not continuous time coverage. Compare the final two columns on the same matched quotes. Windows are the Step 103 diagnostics only, not live execution thresholds.")
+        if st.checkbox("Show individual event matches and probe diagnostics",key="stream104_details"):
+            analytics_table(r["details"]);analytics_table(r["diagnostics"]);analytics_table(r["rest"]);analytics_table(r["timing"])
+        st.info("The finite socket and receive task end, live quote contents are discarded, and only timing/identity diagnostics remain for five minutes. No continuous stream, trading candidate, actual reservation, submission or authority is established.")
+
+
 # Phase 11 Step 41 — deterministic, synthetic-only position lifecycle.
 LIFE41_STATE="_alpaca_lifecycle_rehearsal"
 LIFE41_VERSION="STEP41_SYNTHETIC_LIFECYCLE_V1"
@@ -27797,6 +28115,7 @@ def show_snapshot(snapshot, credentials=None):
         show_stream101(credentials)
         show_stream102(credentials)
         show_stream103(credentials)
+        show_stream104(credentials)
         show_strategy_scanner(credentials)
         show_strategy_backtest(credentials)
         show_adaptive_research(credentials)
@@ -27990,6 +28309,7 @@ def main():
         st.session_state.pop(STREAM101_STATE, None)
         st.session_state.pop(STREAM102_STATE, None)
         st.session_state.pop(STREAM103_STATE, None)
+        st.session_state.pop(STREAM104_STATE, None)
         st.session_state.pop(COMPAT67_STATE, None)
         st.session_state.pop(LIFE41_STATE, None)
         st.session_state.pop(REPLAY42_STATE, None)
