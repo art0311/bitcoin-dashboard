@@ -370,6 +370,7 @@ def clear_desk():
     st.session_state.pop(SAFETY97_STATE, None)
     st.session_state.pop(RUNTIME98_STATE, None)
     st.session_state.pop(RUNTIME99_STATE, None)
+    st.session_state.pop(RUNTIME100_STATE, None)
     st.session_state.pop(COMPAT67_STATE, None)
     st.session_state.pop(LIFE41_STATE, None)
     st.session_state.pop(REPLAY42_STATE, None)
@@ -4461,6 +4462,14 @@ def read_market_quote(symbol, credentials):
         raise PaperReadError("Quote asset is outside the core universe.")
     if not journal_access(credentials):
         raise PaperReadError("Desk access expired.")
+    return _market_quote_read_transport(symbol,credentials)
+
+
+def _market_quote_read_transport(symbol,credentials):
+    """Allowlisted read transport only. Caller must authenticate and guard
+    on the Streamlit thread before and after any finite worker wave."""
+    if symbol not in STRATEGY_CORE:
+        raise PaperReadError("Quote asset is outside the core universe.")
     if PREVIEW_ASSETS[symbol][1] == "crypto":
         path = "/v1beta3/crypto/us/latest/quotes?" + urlencode({"symbols":symbol})
     else:
@@ -23764,6 +23773,288 @@ def show_runtime99(credentials):
             analytics_table([{"Round":x["round"],"Asset":x["asset"],"Source timestamp UTC":x["source_at"],"Source age sec":x["age_sec"],"Review":x["status"]} for x in r["quote_rows"]])
         st.info("Separate bounded reads do not establish an atomic current account snapshot, fee attribution, strategy ownership, sizing, actual permission, or broker order latency. No actual account amounts, raw quotes, credentials or provider order IDs retained by this panel. All measured samples are historical diagnostics.")
 
+# Phase 11 Step 100 — finite, in-session concurrent read comparison.
+# Same allowlisted reads in both arms. No execution worker, cache, persistence,
+# new provider, order route, scheduler, streaming subscription or write RPC.
+RUNTIME100_STATE="_alpaca_read_concurrency100"
+RUNTIME100_VERSION="STEP100_PAIRED_READ_CONCURRENCY_V1"
+RUNTIME100_PAIRS=4
+RUNTIME100_WORKERS=3
+RUNTIME100_MAX_REQUESTS=89  # 7+2 qualification, 8*9 sample, 8 final
+RUNTIME100_MAX_SEC=120
+RUNTIME100_CORE=("Paper account identity GET","Paper positions GET","Paper pending orders GET",
+                 "Supabase strategy control read","Supabase gateway control read","Supabase supervised control read")
+
+
+class Runtime100Blocked(ValueError):
+    pass
+
+
+def runtime100_reduce(summary,mode,asset=None):
+    rows=[r for r in summary if r["mode"]==mode and (asset is None or r["asset"]==asset)]
+    return rows
+
+
+def runtime100_run(credentials,*,db=None,control=None,gateway=None,supervised=None):
+    """Four alternating matched pairs; fixed groups of <=3 concurrent
+    independently observed read requests. UI/secret/auth checks and all
+    comparisons remain on the calling thread; workers have no Streamlit access.
+    Any unavailable or changed required observation stops future waves.
+    Existing request timeouts apply to already-started reads; no background
+    work survives the return. No assumption of an atomic remote snapshot."""
+    from concurrent.futures import ThreadPoolExecutor
+    started=datetime.now(timezone.utc);t0=time.perf_counter_ns();binding=account_binding(credentials)
+    attempts=[];bundles=[];pairs=[];quote_rows=[]
+    ref=None;initial=None;initial_clock=final_clock="NOT OBSERVED";assets=()
+    preflight_ok=final_ok=False;reason=None;pool=None
+    lock=threading.Lock();active=0;peak=0;decimal_context=getcontext().copy()
+    def guard():
+        if not journal_access(credentials) or account_binding(credentials)!=binding:
+            raise Runtime100Blocked("Desk access or account binding changed")
+        if not fill_audit_flags_off():raise Runtime100Blocked("Both execution flags must remain explicitly OFF")
+        if (time.perf_counter_ns()-t0)/1e9>=RUNTIME100_MAX_SEC:raise Runtime100Blocked("Finite measurement window expired")
+    def worker(fn):
+        nonlocal active,peak
+        with lock:
+            active+=1;peak=max(peak,active)
+        t=time.perf_counter_ns()
+        try:
+            with localcontext(decimal_context):value=fn()
+            return (True,value,(time.perf_counter_ns()-t)/1e6)
+        except Exception:
+            # No raw exception/body/header retained, and no automatic retry.
+            return (False,None,(time.perf_counter_ns()-t)/1e6)
+        finally:
+            with lock:active-=1
+    def wave(spec,pair,mode):
+        # No queued future wave. On a failed wave drain only its submitted
+        # finite members, then stop. Serial path stops after first failure.
+        guard()
+        if not 1<=len(spec)<=RUNTIME100_WORKERS or len(attempts)+len(spec)>RUNTIME100_MAX_REQUESTS:
+            raise Runtime100Blocked("Fixed request budget exceeded")
+        if mode=="CONCURRENT":
+            fs=[]
+            for label,fn in spec:
+                a=dict(pair=pair,mode=mode,stage=label,status="UNCONFIRMED",ms=None);attempts.append(a)
+                fs.append((a,pool.submit(worker,fn)))
+            out=[(a,f.result()) for a,f in fs]
+        else:
+            out=[]
+            for label,fn in spec:
+                guard()
+                a=dict(pair=pair,mode=mode,stage=label,status="UNCONFIRMED",ms=None);attempts.append(a)
+                result=worker(fn);out.append((a,result))
+                # Record each serial completion before launching another.
+                ok,value,elapsed=result
+                a.update(status="READ COMPLETE" if ok else "UNAVAILABLE",ms=round(elapsed,3))
+                guard()
+                if not ok:raise Runtime100Blocked(label+" unavailable; no automatic retry")
+        values={};failed=None
+        for a,(ok,value,elapsed) in out:
+            a.update(status="READ COMPLETE" if ok else "UNAVAILABLE",ms=round(elapsed,3))
+            if not ok:failed=failed or a["stage"]
+            else:values[a["stage"]]=value
+        # All submitted reads drained. Reverify auth, flags and elapsed time
+        # on main thread before comparing evidence or starting the next wave.
+        guard()
+        if failed:raise Runtime100Blocked(failed+" unavailable; no automatic retry")
+        return values
+    def paper_identity():
+        v=read_paper("journal_identity",*credentials)
+        if not isinstance(v,str) or not JOURNAL_REF.fullmatch(v):raise ValueError("Invalid account")
+        return v
+    def paper_positions():
+        return baseline61_positions(read_paper("positions",*credentials))
+    def paper_pending():
+        v=read_paper("open_orders",*credentials)
+        if not isinstance(v,list) or v:raise ValueError("Pending orders not verified empty")
+        return True
+    def control_revision(reader):
+        v=reader.read(ref)
+        if (not isinstance(v,dict) or v.get("account_ref")!=ref or v.get("mode")!="STOPPED" or v.get("active")!=[]
+                or not baseline61_revisions([v.get("revision")]*3)):
+            raise ValueError("Control not stopped/clear or scope invalid")
+        return v["revision"]
+    def clock():
+        v=runtime99_clock_meta(read_paper("clock",*credentials),datetime.now(timezone.utc))
+        if v not in ("OPEN OBSERVED","CLOSED OBSERVED"):raise ValueError("Clock unverified")
+        return v
+    def quote(symbol):
+        # The existing quote wrapper checks auth on Streamlit's thread; this
+        # identical transport-only helper runs only inside a guarded wave.
+        return runtime99_quote_meta(symbol,_market_quote_read_transport(symbol,credentials),datetime.now(timezone.utc))
+    def one(label,fn,mode):
+        return wave([(label,fn)],0,mode)[label]
+    def core_specs():
+        return (
+            [(RUNTIME100_CORE[0],paper_identity),(RUNTIME100_CORE[1],paper_positions),(RUNTIME100_CORE[2],paper_pending)],
+            [(RUNTIME100_CORE[3],lambda:control_revision(control)),(RUNTIME100_CORE[4],lambda:control_revision(gateway)),
+             (RUNTIME100_CORE[5],lambda:control_revision(supervised))],
+        )
+    def core(pair,mode,expected=None):
+        # Verify completed groups immediately, including change detection.
+        p,c=core_specs()
+        pv=wave(p,pair,mode)
+        if pv[RUNTIME100_CORE[0]]!=ref:raise Runtime100Blocked("Paper account identity changed")
+        if expected is not None and pv[RUNTIME100_CORE[1]]!=expected[0]:raise Runtime100Blocked("Observed paper position quantities changed")
+        cv=wave(c,pair,mode);revisions=tuple(cv[k] for k in RUNTIME100_CORE[3:])
+        if expected is not None and revisions!=expected[1]:raise Runtime100Blocked("Critical control revision changed")
+        return (pv[RUNTIME100_CORE[1]],revisions)
+    def bundle(pair,mode):
+        t=time.perf_counter_ns()
+        core(pair,mode,initial);core_ms=(time.perf_counter_ns()-t)/1e6
+        qspec=[("Market quote "+symbol+" GET",lambda symbol=symbol:quote(symbol)) for symbol in assets]
+        result=wave(qspec,pair,mode);end=datetime.now(timezone.utc);guard()
+        # Source timestamps are independent observations, not expected to be
+        # equal across arms. Re-assess age at bundle completion as well.
+        qr=[]
+        for symbol in assets:
+            v=result["Market quote "+symbol+" GET"];ts=utc_stamp(v["source_at"])
+            if ts is None:raise Runtime100Blocked("Invalid source timestamp")
+            age=(end-ts).total_seconds()
+            status=("FUTURE_TIMESTAMP" if age < -QUOTE_FUTURE.total_seconds() or v["status"]=="FUTURE_TIMESTAMP"
+                    else "OUTSIDE_REVIEW_WINDOW" if age>=QUOTE_TTL.total_seconds() or v["status"]=="OUTSIDE_REVIEW_WINDOW"
+                    else "WITHIN_REVIEW_WINDOW")
+            qr.append(dict(pair=pair,mode=mode,asset=symbol,source_at=v["source_at"],
+                           received_age=v["age_sec"],complete_age=round(age,3),status=status))
+        total_ms=(time.perf_counter_ns()-t)/1e6
+        quote_rows.extend(qr)
+        row=dict(pair=pair,mode=mode,core_ms=core_ms,total_ms=total_ms,quotes=len(qr),
+                 within=sum(x["status"]=="WITHIN_REVIEW_WINDOW" for x in qr))
+        bundles.append(row);return row
+
+    # Deterministic fixture definitions only. Never cache actual reads or
+    # validators, and do not propagate this memo into concurrent workers.
+    memo={};token=SAFETY92_MEMO.set(memo)
+    try:
+        guard()
+        db=db if db is not None else StrategyFast94DB()
+        control=control if control is not None else StrategyControlDB()
+        gateway=gateway if gateway is not None else StrategyGatewayDB()
+        supervised=supervised if supervised is not None else SupervisedDB()
+        ref=one("Paper account identity GET",paper_identity,"BEFORE")
+        # Already read identity; no duplicate in preflight request budget.
+        pp=one(RUNTIME100_CORE[1],paper_positions,"BEFORE")
+        one(RUNTIME100_CORE[2],paper_pending,"BEFORE")
+        c=core_specs()[1];cv=wave(c,0,"BEFORE")
+        initial=(pp,tuple(cv[k] for k in RUNTIME100_CORE[3:]))
+        initial_clock=one("Paper broker clock GET",clock,"BEFORE")
+        assets=("BTC/USD","ETH/USD","DIS") if initial_clock=="OPEN OBSERVED" else ("BTC/USD","ETH/USD")
+        parent_at,_=one("Exact Step 91 parent · outside samples",lambda:db.parent(ref),"BEFORE")
+        safety87_stamp(parent_at,datetime.now(timezone.utc))
+        saved,_,_=one("Exact Step 94 receipt · outside samples",lambda:db.read(ref,parent_at),"BEFORE")
+        if not isinstance(saved,dict) or not handoff73_hash(saved.get("digest")):
+            raise Runtime100Blocked("Exact recorded Step 94 receipt required")
+        pinned=saved["digest"];preflight_ok=True
+        pool=ThreadPoolExecutor(max_workers=RUNTIME100_WORKERS,thread_name_prefix="read100")
+        for i in range(1,RUNTIME100_PAIRS+1):
+            # Counterbalance ordering to reduce warm/cold ordering bias.
+            modes=("SERIAL","CONCURRENT") if i%2 else ("CONCURRENT","SERIAL")
+            a,b=(bundle(i,mode) for mode in modes)
+            serial,concurrent=(a,b) if a["mode"]=="SERIAL" else (b,a)
+            if min(serial["total_ms"],concurrent["total_ms"],serial["core_ms"],concurrent["core_ms"])<=0:
+                raise Runtime100Blocked("Invalid measured duration")
+            pairs.append(dict(pair=i,order=" → ".join(modes),serial_core=serial["core_ms"],
+                concurrent_core=concurrent["core_ms"],serial_total=serial["total_ms"],concurrent_total=concurrent["total_ms"],
+                reduction_pct=100*(1-concurrent["total_ms"]/serial["total_ms"])))
+        # Pool is shut down before final independent serial boundary reads.
+        pool.shutdown(wait=True);pool=None
+        core(0,"AFTER",initial);final_clock=one("Paper broker clock GET",clock,"AFTER")
+        if final_clock!=initial_clock:raise Runtime100Blocked("Equity clock changed; matched market scope withheld")
+        current,_,_=one("Exact Step 94 receipt · outside samples",lambda:db.read(ref,parent_at),"AFTER")
+        if not isinstance(current,dict) or current.get("digest")!=pinned:raise Runtime100Blocked("Exact Step 94 receipt changed or missing")
+        guard();final_ok=True
+    except Runtime100Blocked as exc:
+        reason=str(exc)
+    except Exception:
+        reason="Required read or independent evidence verification unavailable"
+    finally:
+        if pool is not None:pool.shutdown(wait=True)
+        SAFETY92_MEMO.reset(token);memo.clear()
+    finished=datetime.now(timezone.utc)
+    if not journal_access(credentials) or account_binding(credentials)!=binding:
+        raise Runtime100Blocked("Desk access or scope changed")
+    if not fill_audit_flags_off() or not risk_snapshot_fresh(started,finished,finished):
+        final_ok=False;reason="Execution flags changed or observation expired"
+    status="COMPLETE" if final_ok and len(pairs)==RUNTIME100_PAIRS else "WITHHELD"
+    # Only matched pairs contribute to summary; an unmatched successful arm
+    # may be retained in detailed historical samples but never compared.
+    stages=[]
+    for label,s,c in (("Six current state reads","serial_core","concurrent_core"),
+                      ("Current state + in-scope quotes","serial_total","concurrent_total")):
+        for mode,key in (("SERIAL",s),("CONCURRENT",c)):
+            stages.append({"Matched workload":label,"Path":mode,**runtime99_stats([row[key] for row in pairs])})
+    ages=[]
+    for symbol in ("BTC/USD","ETH/USD","DIS"):
+        if symbol not in assets:
+            ages.append({"Asset":symbol,"Path":"DEFERRED" if preflight_ok and initial_clock=="CLOSED OBSERVED" else "NOT MEASURED",
+                         "Returned":0,"Within review window":0,"Older":0,"Future":0,"Max age at response sec":None,"Max age at bundle end sec":None})
+            continue
+        for mode in ("SERIAL","CONCURRENT"):
+            rows=runtime100_reduce(quote_rows,mode,symbol)
+            ages.append({"Asset":symbol,"Path":mode,"Returned":len(rows),
+                "Within review window":sum(x["status"]=="WITHIN_REVIEW_WINDOW" for x in rows),
+                "Older":sum(x["status"]=="OUTSIDE_REVIEW_WINDOW" for x in rows),"Future":sum(x["status"]=="FUTURE_TIMESTAMP" for x in rows),
+                "Max age at response sec":max((x["received_age"] for x in rows),default=None),
+                "Max age at bundle end sec":max((x["complete_age"] for x in rows),default=None)})
+    # Retain only diagnostic timing, quote timestamps/age, scope label and
+    # counts. No actual position quantity, quote price, raw account ID/response.
+    return dict(version=RUNTIME100_VERSION,binding=binding,started=started,finished=finished,status=status,reason=reason,
+        preflight_ok=preflight_ok,final_ok=final_ok,initial_clock=initial_clock,final_clock=final_clock,assets=list(assets),
+        pairs=pairs,bundles=bundles,quote_rows=quote_rows,stages=stages,ages=ages,peak=peak,attempts=attempts,
+        requests=len(attempts),successful=sum(a["status"]=="READ COMPLETE" for a in attempts),
+        elapsed_sec=round((time.perf_counter_ns()-t0)/1e9,3),authority="DISABLED")
+
+
+def show_runtime100(credentials):
+    with st.expander("Step 100 · Matched sequential vs bounded concurrent read benchmark (PAPER · NO ORDERS)",expanded=True):
+        st.caption("Four alternating matched pairs: six current read requests and market quotes using the same asset scope. Maximum three concurrent read-only requests per wave; each wave drains before the next. Initial and final independent account/control/clock and historical receipt comparisons are outside sample timings.")
+        if not journal_access(credentials):st.session_state.pop(RUNTIME100_STATE,None);return
+        binding=account_binding(credentials);saved=st.session_state.get(RUNTIME100_STATE)
+        if (not isinstance(saved,dict) or saved.get("version")!=RUNTIME100_VERSION or saved.get("binding")!=binding
+                or not risk_snapshot_fresh(saved.get("started"),saved.get("finished"),datetime.now(timezone.utc))):
+            st.session_state.pop(RUNTIME100_STATE,None);saved=None
+        if st.button("Run / refresh matched concurrent read benchmark",key="runtime100_run",use_container_width=True):
+            st.session_state.pop(RUNTIME100_STATE,None);saved=None
+            try:
+                with st.spinner("Measuring four matched read-only pairs; no orders or writes…"):
+                    result=runtime100_run(credentials)
+                if journal_access(credentials) and account_binding(credentials)==binding:
+                    saved=result;st.session_state[RUNTIME100_STATE]=saved
+            except Runtime100Blocked as exc:st.error("Benchmark withheld. "+str(exc)[:200]);return
+            except Exception:st.error("Benchmark unavailable; no order or database write attempted.");return
+        if not saved:st.info("Explicit finite benchmark only; no worker or request loop starts automatically.");return
+        r=saved;flags_ok=fill_audit_flags_off();complete=r["status"]=="COMPLETE" and flags_ok
+        a,b,c,d=st.columns(4)
+        card(a,"Matched read benchmark","COMPLETE" if complete else "WITHHELD",GREEN if complete else AMBER,
+             "Verified read boundaries" if complete else "Completed samples are historical only")
+        card(b,"Matched pairs",f"{len(r['pairs'])} / {RUNTIME100_PAIRS}",GREEN if complete else AMBER,"Identical workloads in each pair")
+        med=lambda v:runtime99_stats(v)["p50 ms"]
+        sp=med([x["serial_total"] for x in r["pairs"]]);cp=med([x["concurrent_total"] for x in r["pairs"]])
+        ratio=sp/cp if complete and sp is not None and cp else None
+        card(c,"Observed bundle speedup",f"{ratio:.2f}×" if ratio is not None else "—",BLUE if ratio is not None else AMBER,
+             "Serial p50 / concurrent p50 · not order latency")
+        card(d,"Actual strategy execution","DISABLED",RED,"No worker dispatch, retry or order")
+        if complete:st.success("All matched read pairs and final boundary comparisons completed. No actual action or order.")
+        else:st.warning("Benchmark withheld: "+("Execution flags no longer explicitly OFF." if not flags_ok else (r["reason"] or "Incomplete matched pairs."))+" Completed measured pairs are diagnostic only.")
+        st.caption(f"Run {history27_display_time(r['started'],True)} – {history27_display_time(r['finished'],True)} · {r['successful']}/{r['requests']} read responses completed · peak {r['peak']} in flight · {r['elapsed_sec']:.2f}s total, including qualification and final comparisons. Five-minute display expiry.")
+        st.caption("Matched quote scope: "+(", ".join(r["assets"]) or "not established")+f". Equity market clock: before {r['initial_clock']} · after {r['final_clock']}.")
+        if r["initial_clock"]=="CLOSED OBSERVED":st.info("DIS deferred for both paths because the equity market was observed closed. Equity quote performance is not established by this run.")
+        st.markdown("**Measured matched bundle latency · milliseconds**")
+        analytics_table(r["stages"])
+        st.caption("Measured elapsed bundle time, not summed percentiles. Four pairs maximum; nearest-rank p95/p99 are the largest observations, not service guarantees. Equal scope and request count; order alternates to reduce ordering effects. Includes transport, local validation, wave and worker overhead. Historical receipt qualification is excluded.")
+        st.markdown("**Quote source freshness · at response and bundle completion**")
+        analytics_table(r["ages"])
+        st.caption("The 60-second review window and 2-second future tolerance are existing diagnostic limits, not trading limits. A fast response is not necessarily a fresh quote; current source timestamps need not be equal in paired observations.")
+        if any(q["Future"] or q["Older"] for q in r["ages"]):st.warning("Some returned quotes are outside the source review window; read timing is not evidence of current quote readiness.")
+        if st.checkbox("Show matched pairs and individual request timings",key="runtime100_details"):
+            analytics_table([{"Pair":p["pair"],"Order":p["order"],"Serial core ms":round(p["serial_core"],3),"Concurrent core ms":round(p["concurrent_core"],3),
+                "Serial bundle ms":round(p["serial_total"],3),"Concurrent bundle ms":round(p["concurrent_total"],3),"Reduction %":round(p["reduction_pct"],2)} for p in r["pairs"]])
+            analytics_table([{"Pair":x["pair"] or "—","Path":x["mode"],"Read":x["stage"],"Elapsed ms":x["ms"],"Result":x["status"]} for x in r["attempts"]])
+            analytics_table([{"Pair":q["pair"],"Path":q["mode"],"Asset":q["asset"],"Source timestamp UTC":q["source_at"],
+                "Age at response sec":q["received_age"],"Age at bundle end sec":q["complete_age"],"Review":q["status"]} for q in r["quote_rows"]])
+        st.info("Read-only concurrency is not an atomic remote snapshot or production runtime. Waves stop on a missing/changed observation; already-started reads finish under existing request timeouts. No persistent worker, live stream, reservation, ownership, broker route or submission has been implemented.")
+
 # Phase 11 Step 41 — deterministic, synthetic-only position lifecycle.
 LIFE41_STATE="_alpaca_lifecycle_rehearsal"
 LIFE41_VERSION="STEP41_SYNTHETIC_LIFECYCLE_V1"
@@ -26433,6 +26724,7 @@ def show_snapshot(snapshot, credentials=None):
         show_runtime_safety97(credentials)
         show_runtime98(credentials)
         show_runtime99(credentials)
+        show_runtime100(credentials)
         show_strategy_scanner(credentials)
         show_strategy_backtest(credentials)
         show_adaptive_research(credentials)
@@ -26622,6 +26914,7 @@ def main():
         st.session_state.pop(SAFETY97_STATE, None)
         st.session_state.pop(RUNTIME98_STATE, None)
         st.session_state.pop(RUNTIME99_STATE, None)
+        st.session_state.pop(RUNTIME100_STATE, None)
         st.session_state.pop(COMPAT67_STATE, None)
         st.session_state.pop(LIFE41_STATE, None)
         st.session_state.pop(REPLAY42_STATE, None)
