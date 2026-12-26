@@ -371,6 +371,7 @@ def clear_desk():
     st.session_state.pop(RUNTIME98_STATE, None)
     st.session_state.pop(RUNTIME99_STATE, None)
     st.session_state.pop(RUNTIME100_STATE, None)
+    st.session_state.pop(STREAM101_STATE, None)
     st.session_state.pop(COMPAT67_STATE, None)
     st.session_state.pop(LIFE41_STATE, None)
     st.session_state.pop(REPLAY42_STATE, None)
@@ -24055,6 +24056,390 @@ def show_runtime100(credentials):
                 "Age at response sec":q["received_age"],"Age at bundle end sec":q["complete_age"],"Review":q["status"]} for q in r["quote_rows"]])
         st.info("Read-only concurrency is not an atomic remote snapshot or production runtime. Waves stop on a missing/changed observation; already-started reads finish under existing request timeouts. No persistent worker, live stream, reservation, ownership, broker route or submission has been implemented.")
 
+# Phase 11 Step 101 — finite fictional stream and freshness foundation.
+# Invented epochs, envelope sequences, clocks and quote ticks only. Real
+# provider sequence semantics are NOT assumed. No network, connection,
+# persistent queue, scheduler, database, execution payload or authority.
+STREAM101_STATE="_alpaca_stream101_rehearsal"
+STREAM101_VERSION="STEP101_SYNTHETIC_STREAM_V1"
+STREAM101_CHANNELS={"SIM-CRYPTO":("BTC/USD","ETH/USD"),"SIM-EQUITY":("DIS",)}
+STREAM101_ASSETS=("BTC/USD","ETH/USD","DIS")
+STREAM101_SOURCE_MS=400
+STREAM101_RECEIPT_MS=250
+STREAM101_PULSE_MS=1500
+STREAM101_SEED_MS=500
+STREAM101_CLOCK_MS=3000
+STREAM101_MAX_EVENTS=96
+STREAM101_MAX_TICK=1000000
+STREAM101_ID=re.compile(r"SIM-[A-Z0-9-]{1,40}\Z")
+STREAM101_VALUE_FIELDS=("bid","ask","bid_size","ask_size")
+
+
+def stream101_int(v,low=0,high=STREAM101_MAX_TICK):
+    return type(v) is int and low<=v<=high
+
+
+def stream101_fingerprint(event):
+    # Delivery tick can change on an exact replay; every other field must match.
+    return hashlib.sha256(json.dumps({k:v for k,v in event.items() if k!="tick"},
+        sort_keys=True,separators=(",",":"),allow_nan=False).encode()).hexdigest()
+
+
+def stream101_new_channel(epoch=0,phase="DISCONNECTED"):
+    return dict(epoch=epoch,phase=phase,sequence=0,pulse=None,seen={},seeds={},quotes={})
+
+
+class Stream101:
+    """Deterministic single-consumer state machine, per-channel epoch and
+    sequence, per-asset seed/source/arrival evidence, separate clock and pulse.
+    State is entirely fictional and ephemeral. No adapter to a real stream."""
+    def __init__(self):
+        self.channels={c:stream101_new_channel() for c in STREAM101_CHANNELS}
+        self.tick=0;self.count=0;self.exhausted=False
+        self.clock=None;self.clock_seen={};self.clock_watermark=None
+
+    def _reset(self,channel,phase):
+        self.channels[channel]=stream101_new_channel(self.channels[channel]["epoch"],phase)
+
+    def _quarantine(self,channel,reason):
+        self._reset(channel,"QUARANTINED");return reason
+
+    def _all_block(self,reason):
+        for c in self.channels:self._reset(c,"QUARANTINED")
+        self.clock=None
+        return reason
+
+    def _clock_status(self,now):
+        c=self.clock
+        if c is None or not 0<=now-c["source"]<STREAM101_CLOCK_MS or not 0<=now-c["arrival"]<STREAM101_CLOCK_MS:
+            return "CLOCK_UNVERIFIED"
+        return "OPEN_FIXTURE" if c["open"] else "MARKET_CLOSED"
+
+    def _quote_values(self,event):
+        # Exact bounded strings, positive two-sided price and size, no floats.
+        values=[]
+        for key in STREAM101_VALUE_FIELDS:
+            v=event[key]
+            if not isinstance(v,str) or not re.fullmatch(r"[0-9]{1,10}(?:\.[0-9]{1,8})?",v):raise ValueError("Bad quote")
+            num=Decimal(v)
+            if not num.is_finite() or num<=0:raise ValueError("Bad quote")
+            values.append(num)
+        if values[0]>values[1]:raise ValueError("Crossed quote")
+        return tuple(values)
+
+    def _clock_event(self,event):
+        c="SIM-EQUITY";now=self.tick
+        if (set(event)!={"kind","channel","tick","id","source_tick","open"} or not STREAM101_ID.fullmatch(str(event["id"]))
+                or type(event["id"]) is not str or type(event["open"]) is not bool
+                or not stream101_int(event["source_tick"]) or not 0<=now-event["source_tick"]<STREAM101_CLOCK_MS):
+            self.clock=None;return self._quarantine(c,"CLOCK_INVALID")
+        fp=stream101_fingerprint(event);prior=self.clock_seen.get(event["id"])
+        if prior is not None:
+            if prior==fp:return "DUPLICATE_IGNORED"
+            self.clock=None;return self._quarantine(c,"CLOCK_ID_CONFLICT")
+        self.clock_seen[event["id"]]=fp
+        old=self.clock_watermark;before=self._clock_status(now)
+        if old is not None and event["source_tick"]<=old["source"]:
+            if event["source_tick"]==old["source"] and event["open"]==old["open"]:return "CLOCK_SOURCE_UNCHANGED"
+            self.clock=None;return self._quarantine(c,"CLOCK_SOURCE_CONFLICT")
+        self.clock=dict(source=event["source_tick"],arrival=now,open=event["open"]);self.clock_watermark=dict(self.clock)
+        if not event["open"]:
+            self._reset(c,"DISCONNECTED");return "CLOCK_CLOSED"
+        # New open after close/expiry requires new session and seed. A fresh
+        # same-open clock update cannot restore a quarantined stream.
+        if before!="OPEN_FIXTURE":self._reset(c,"DISCONNECTED")
+        return "CLOCK_OPEN"
+
+    def apply(self,event):
+        if self.exhausted:return "EVENT_BUDGET_EXHAUSTED"
+        if self.count>=STREAM101_MAX_EVENTS:
+            self.exhausted=True;return self._all_block("EVENT_BUDGET_EXHAUSTED")
+        self.count+=1
+        if (not isinstance(event,dict) or not stream101_int(event.get("tick")) or event["tick"]<self.tick):
+            return self._all_block("INVALID_ARRIVAL_TICK")
+        self.tick=event["tick"];c=event.get("channel");kind=event.get("kind")
+        if not isinstance(c,str) or c not in self.channels:return self._all_block("CHANNEL_SCOPE_INVALID")
+        ch=self.channels[c];now=self.tick
+        try:
+            if kind=="CLOCK":
+                if c!="SIM-EQUITY":return self._quarantine(c,"CHANNEL_SCOPE_INVALID")
+                return self._clock_event(event)
+            if not stream101_int(event.get("epoch"),1):return self._quarantine(c,"EPOCH_INVALID")
+            ep=event["epoch"]
+            if ep<ch["epoch"]:return "OLD_EPOCH_IGNORED"
+            common={"kind","channel","tick","epoch"}
+            if kind=="CONNECT":
+                if set(event)!=common:return self._quarantine(c,"MALFORMED_EVENT")
+                if ep==ch["epoch"] and ch["phase"] in ("WAIT_ACK","SUBSCRIBED"):return "CONNECT_ALREADY_ACTIVE"
+                if ep!=ch["epoch"]+1 or ch["phase"] not in ("DISCONNECTED","QUARANTINED"):
+                    return self._quarantine(c,"EPOCH_INVALID")
+                if c=="SIM-EQUITY" and self._clock_status(now)!="OPEN_FIXTURE":return "EQUITY_CLOCK_BLOCK"
+                self.channels[c]=stream101_new_channel(ep,"WAIT_ACK");return "CONNECTED_WAIT_ACK"
+            if ep!=ch["epoch"]:return self._quarantine(c,"EPOCH_INVALID")
+            if kind=="DISCONNECT":
+                if set(event)!=common:return self._quarantine(c,"MALFORMED_EVENT")
+                self._reset(c,"DISCONNECTED");return "DISCONNECTED_INVALIDATED"
+            if kind=="DROP_NOTICE":
+                if set(event)!=common:return self._quarantine(c,"MALFORMED_EVENT")
+                return self._quarantine(c,"DROP_QUARANTINED")
+            if ch["phase"] not in ("WAIT_ACK","SUBSCRIBED"):return "SESSION_NOT_ACTIVE"
+            if c=="SIM-EQUITY" and self._clock_status(now)!="OPEN_FIXTURE":
+                self._reset(c,"DISCONNECTED");return "EQUITY_CLOCK_BLOCK"
+            if kind=="SUBACK":
+                if set(event)!=common|{"assets"} or event["assets"]!=list(STREAM101_CHANNELS[c]):
+                    return self._quarantine(c,"SUBSCRIPTION_MISMATCH")
+                if ch["phase"]=="SUBSCRIBED":return "ACK_ALREADY_CONFIRMED"
+                ch["phase"]="SUBSCRIBED";ch["pulse"]=now;return "SUBSCRIPTION_CONFIRMED"
+            if ch["phase"]!="SUBSCRIBED":return self._quarantine(c,"SUBSCRIPTION_REQUIRED")
+            if kind not in ("SEED","QUOTE","HEARTBEAT"):return self._quarantine(c,"MALFORMED_EVENT")
+            quote_fields={"asset","source_tick",*STREAM101_VALUE_FIELDS}
+            expected=common|{"id"}|(quote_fields if kind in ("SEED","QUOTE") else set())|({"seq"} if kind!="SEED" else set())
+            if set(event)!=expected or type(event["id"]) is not str or not STREAM101_ID.fullmatch(event["id"]):
+                return self._quarantine(c,"MALFORMED_EVENT")
+            # Exact duplicate is idempotent only within this active epoch.
+            # It may not update pulse, arrival, source or sequence.
+            fp=stream101_fingerprint(event)
+            if event["id"] in ch["seen"]:
+                return "DUPLICATE_IGNORED" if ch["seen"][event["id"]]==fp else self._quarantine(c,"EVENT_ID_CONFLICT")
+            if ch["pulse"] is None or now-ch["pulse"]>=STREAM101_PULSE_MS:
+                return self._quarantine(c,"PULSE_EXPIRED_QUARANTINED")
+            if kind in ("SEED","QUOTE"):
+                asset=event["asset"];src=event["source_tick"]
+                if asset not in STREAM101_CHANNELS[c]:return self._quarantine(c,"ASSET_SCOPE_INVALID")
+                if not stream101_int(src) or src>now:return self._quarantine(c,"SOURCE_TIME_INVALID")
+                values=self._quote_values(event)
+                value=dict(source=src,arrival=now,values=values)
+            if kind=="SEED":
+                # A delivered read identity can never be recycled into a new
+                # seed, even if stale or redundant when first observed.
+                ch["seen"][event["id"]]=fp
+                if asset in ch["seeds"]:return "SEED_ALREADY_PRESENT"
+                if now-src>=STREAM101_SOURCE_MS:return "SEED_SOURCE_EXPIRED"
+                ch["seeds"][asset]=value
+                return "SEED_REVIEW_ONLY"
+            if not stream101_int(event["seq"],1) or event["seq"]!=ch["sequence"]+1:
+                return self._quarantine(c,"SEQUENCE_GAP_OR_REPLAY")
+            ch["sequence"]=event["seq"];ch["seen"][event["id"]]=fp;ch["pulse"]=now
+            if kind=="HEARTBEAT":return "PULSE_ONLY"
+            seed=ch["seeds"].get(asset);prior=ch["quotes"].get(asset)
+            if seed is None:return "QUOTE_WITHHELD_NO_SEED"
+            if prior is None and (now-seed["arrival"]>=STREAM101_SEED_MS or now-seed["source"]>=STREAM101_SEED_MS):
+                ch["seeds"].pop(asset,None);return "QUOTE_WITHHELD_SEED_EXPIRED"
+            base=prior if prior is not None else seed
+            if src<base["source"]:return self._quarantine(c,"SOURCE_REGRESSION")
+            if src==base["source"]:
+                if values!=base["values"]:return self._quarantine(c,"SOURCE_CONTENT_CONFLICT")
+                return "SOURCE_UNCHANGED"  # no arrival rejuvenation
+            # New source; the latest observation replaces the former quote,
+            # even if its source is too old for the review window.
+            ch["quotes"][asset]=value
+            return "QUOTE_SOURCE_EXPIRED" if now-src>=STREAM101_SOURCE_MS else "QUOTE_RECORDED_FIXTURE"
+        except (ValueError,TypeError,KeyError,DecimalException,OverflowError):
+            return self._quarantine(c,"MALFORMED_EVENT")
+
+    def view(self,now):
+        out={}
+        bad=not stream101_int(now) or now<self.tick
+        for c,assets in STREAM101_CHANNELS.items():
+            ch=self.channels[c]
+            for asset in assets:
+                q=ch["quotes"].get(asset);seed=ch["seeds"].get(asset)
+                age=now-q["source"] if q and not bad else None
+                arrival=now-q["arrival"] if q and not bad else None
+                pulse=now-ch["pulse"] if ch["pulse"] is not None and not bad else None
+                if bad:status="INVALID_REVIEW_TICK"
+                elif self.exhausted:status="EVENT_BUDGET_EXHAUSTED"
+                elif c=="SIM-EQUITY" and self._clock_status(now)!="OPEN_FIXTURE":status=self._clock_status(now)
+                elif ch["phase"]!="SUBSCRIBED":status=ch["phase"]
+                elif pulse is None or pulse>=STREAM101_PULSE_MS:status="PULSE_EXPIRED"
+                elif seed is None:status="SEED_REQUIRED"
+                elif q is None:status="POST_SEED_QUOTE_REQUIRED"
+                elif age>=STREAM101_SOURCE_MS:status="SOURCE_EXPIRED"
+                elif arrival>=STREAM101_RECEIPT_MS:status="RECEIPT_EXPIRED"
+                else:status="FRESH_FIXTURE_ONLY"
+                out[asset]=dict(status=status,channel=c,epoch=ch["epoch"],sequence=ch["sequence"],
+                    source_age_ms=age,receipt_age_ms=arrival,pulse_age_ms=pulse,actual_authority="DISABLED")
+        return out
+
+
+def stream101_fixture():
+    """Independent expected response/asset review codes, fixed invented ticks.
+    Each named case starts from a new instance; never combines alternatives."""
+    C="SIM-CRYPTO";E="SIM-EQUITY";B="BTC/USD";H="ETH/USD";D="DIS"
+    F="FRESH_FIXTURE_ONLY";W="POST_SEED_QUOTE_REQUIRED";N="SEED_REQUIRED";Q="QUARANTINED";K="CLOCK_UNVERIFIED"
+    def ev(kind,t,ep=1,c=C,**extra):return dict(kind=kind,tick=t,epoch=ep,channel=c,**extra)
+    def connect(t=10,ep=1,c=C):return ev("CONNECT",t,ep,c)
+    def ack(t=11,ep=1,c=C,assets=None):return ev("SUBACK",t,ep,c,assets=list(STREAM101_CHANNELS[c]) if assets is None else assets)
+    def seed(t=15,asset=B,src=None,id="SIM-S1",ep=1,c=C,**edit):
+        return {**ev("SEED",t,ep,c,id=id,asset=asset,source_tick=t-1 if src is None else src,
+            bid="100",ask="101",bid_size="1",ask_size="2"),**edit}
+    def quote(t=20,asset=B,src=None,seq=1,id="SIM-Q1",ep=1,c=C,**edit):
+        return {**ev("QUOTE",t,ep,c,id=id,seq=seq,asset=asset,source_tick=t-1 if src is None else src,
+            bid="100",ask="101",bid_size="1",ask_size="2"),**edit}
+    def pulse(t=25,seq=2,id="SIM-H1",ep=1,c=C):return ev("HEARTBEAT",t,ep,c,id=id,seq=seq)
+    def clk(t=1,is_open=True,id="SIM-C1",src=None):return dict(kind="CLOCK",channel=E,tick=t,id=id,source_tick=t if src is None else src,open=is_open)
+    def step(event,expected):return (event,expected)
+    co=[step(connect(),"CONNECTED_WAIT_ACK"),step(ack(),"SUBSCRIPTION_CONFIRMED")]
+    bs=co+[step(seed(),"SEED_REVIEW_ONLY")]
+    base=bs+[step(quote(),"QUOTE_RECORDED_FIXTURE")]
+    ec=[step(clk(),"CLOCK_OPEN"),step(connect(c=E),"CONNECTED_WAIT_ACK"),step(ack(c=E),"SUBSCRIPTION_CONFIRMED")]
+    eb=ec+[step(seed(asset=D,c=E),"SEED_REVIEW_ONLY"),step(quote(asset=D,c=E),"QUOTE_RECORDED_FIXTURE")]
+    def case(name,steps,tick,want):
+        assert set(want)==set(STREAM101_ASSETS)
+        return (name,steps,tick,want)
+    def btc(name,steps,tick,status,eth=N,dis=K):return case(name,steps,tick,{B:status,H:eth,D:dis})
+    def eq(name,steps,tick,status):return case(name,steps,tick,{B:"DISCONNECTED",H:"DISCONNECTED",D:status})
+    cases=[
+        btc("No connection: no fictional current quote",[],0,"DISCONNECTED","DISCONNECTED"),
+        btc("Connect without subscription acknowledgement",[step(connect(),"CONNECTED_WAIT_ACK")],10,"WAIT_ACK","WAIT_ACK"),
+        btc("Exact acknowledgement alone does not establish a quote",co,11,N),
+        btc("Independent seed alone is review only",bs,15,W),
+        btc("Nominal BTC post-seed source confirmation",base,20,F),
+        btc("Both crypto assets independently seeded and observed",base+[step(seed(21,H,id="SIM-S2"),"SEED_REVIEW_ONLY"),step(quote(22,H,seq=2,id="SIM-Q2"),"QUOTE_RECORDED_FIXTURE")],22,F,F),
+        btc("Other crypto asset remains withheld",base,21,F),
+        btc("Stream arrives before independent seed",co+[step(quote(),"QUOTE_WITHHELD_NO_SEED")],20,N),
+        btc("New seed and newer frame recover unseeded stream",co+[step(quote(),"QUOTE_WITHHELD_NO_SEED"),step(seed(21),"SEED_REVIEW_ONLY"),step(quote(22,seq=2,id="SIM-Q2"),"QUOTE_RECORDED_FIXTURE")],22,F),
+        btc("Frame equal to seed is not new source evidence",bs+[step(quote(src=14),"SOURCE_UNCHANGED")],20,W),
+        btc("Same source tick with different contents quarantines",base+[step(quote(21,src=19,seq=2,id="SIM-Q2",ask="102"),"SOURCE_CONTENT_CONFLICT")],21,Q,Q),
+        btc("Strictly later source updates quote",base+[step(quote(21,seq=2,id="SIM-Q2",ask="102"),"QUOTE_RECORDED_FIXTURE")],21,F),
+        btc("Source unchanged under new frame ID cannot refresh receipt",base+[step(quote(269,src=19,seq=2,id="SIM-Q2"),"SOURCE_UNCHANGED")],270,"RECEIPT_EXPIRED"),
+        btc("Exact duplicate delivery cannot refresh source or receipt",base+[step({**quote(),"tick":269},"DUPLICATE_IGNORED")],270,"RECEIPT_EXPIRED"),
+        btc("Same frame ID changed content quarantines",base+[step({**quote(),"tick":21,"ask":"102"},"EVENT_ID_CONFLICT")],21,Q,Q),
+        btc("Missing invented envelope sequence quarantines feed",base+[step(quote(21,seq=3,id="SIM-Q3"),"SEQUENCE_GAP_OR_REPLAY")],21,Q,Q),
+        btc("New ID under old envelope sequence quarantines feed",base+[step(quote(21,seq=1,id="SIM-Q2"),"SEQUENCE_GAP_OR_REPLAY")],21,Q,Q),
+        btc("Later apparent exact frame cannot restore quarantine",base+[step(quote(21,seq=3,id="SIM-Q3"),"SEQUENCE_GAP_OR_REPLAY"),step(quote(22,seq=2,id="SIM-Q2"),"SESSION_NOT_ACTIVE")],22,Q,Q),
+        btc("Modeled ingress overflow/drop invalidates feed",base+[step(ev("DROP_NOTICE",25),"DROP_QUARANTINED")],25,Q,Q),
+        btc("Wrong subscription scope fails closed",[step(connect(),"CONNECTED_WAIT_ACK"),step(ack(assets=[B]),"SUBSCRIPTION_MISMATCH")],11,Q,Q),
+        btc("Quote before exact subscription acknowledgement",[step(connect(),"CONNECTED_WAIT_ACK"),step(quote(),"SUBSCRIPTION_REQUIRED")],20,Q,Q),
+        btc("Cross-channel asset is rejected",base+[step(quote(21,D,seq=2,id="SIM-Q2"),"ASSET_SCOPE_INVALID")],21,Q,Q),
+        btc("Future source timestamp quarantines",bs+[step(quote(src=21),"SOURCE_TIME_INVALID")],20,Q,Q),
+        btc("Crossed prices are malformed",bs+[step(quote(bid="102"),"MALFORMED_EVENT")],20,Q,Q),
+        btc("Zero size is malformed",bs+[step(quote(ask_size="0"),"MALFORMED_EVENT")],20,Q,Q),
+        btc("Regressing source tick quarantines",base+[step(quote(21,src=18,seq=2,id="SIM-Q2"),"SOURCE_REGRESSION")],21,Q,Q),
+        btc("Receipt still within fictional window",base,269,F),
+        btc("Receipt exact expiry boundary",base,270,"RECEIPT_EXPIRED"),
+        btc("Heartbeat cannot renew receipt",base+[step(pulse(269),"PULSE_ONLY")],270,"RECEIPT_EXPIRED"),
+        btc("Heartbeat cannot renew source",base+[step(pulse(418),"PULSE_ONLY")],419,"SOURCE_EXPIRED"),
+        btc("Exact duplicate heartbeat cannot renew pulse",base+[step(pulse(25),"PULSE_ONLY"),step({**pulse(25),"tick":1524},"DUPLICATE_IGNORED")],1525,"PULSE_EXPIRED","PULSE_EXPIRED"),
+        btc("New heartbeat after pulse outage requires reconnect",base+[step(pulse(1520),"PULSE_EXPIRED_QUARANTINED")],1520,Q,Q),
+        btc("New quote after pulse outage requires reconnect",base+[step(quote(1520,seq=2,id="SIM-Q2"),"PULSE_EXPIRED_QUARANTINED")],1520,Q,Q),
+        btc("Reconnect after gap establishes a new independent source",base+[step(quote(21,seq=3,id="SIM-Q3"),"SEQUENCE_GAP_OR_REPLAY"),step(connect(22,2),"CONNECTED_WAIT_ACK"),step(ack(23,2),"SUBSCRIPTION_CONFIRMED"),step(seed(24,ep=2),"SEED_REVIEW_ONLY"),step(quote(25,ep=2),"QUOTE_RECORDED_FIXTURE")],25,F),
+        btc("Fresh transport with older source cannot imply fresh quote",base+[step(quote(430,src=30,seq=2,id="SIM-Q2"),"QUOTE_SOURCE_EXPIRED")],430,"SOURCE_EXPIRED"),
+        btc("Later fresh source can recover expired quote in intact session",base+[step(quote(430,src=30,seq=2,id="SIM-Q2"),"QUOTE_SOURCE_EXPIRED"),step(quote(431,seq=3,id="SIM-Q3"),"QUOTE_RECORDED_FIXTURE")],431,F),
+        btc("Seed expiry before first confirming stream frame",bs+[step(quote(515,src=514),"QUOTE_WITHHELD_SEED_EXPIRED")],515,N),
+        btc("Expired seed can be replaced by independent new read",bs+[step(quote(515,src=514),"QUOTE_WITHHELD_SEED_EXPIRED"),step(seed(516,id="SIM-S2"),"SEED_REVIEW_ONLY"),step(quote(517,seq=2,id="SIM-Q2"),"QUOTE_RECORDED_FIXTURE")],517,F),
+        btc("Stale seed does not establish baseline",co+[step(seed(500,src=100),"SEED_SOURCE_EXPIRED")],500,N),
+        btc("Repeated seed cannot overwrite an established seed",bs+[step(seed(16,id="SIM-S2"),"SEED_ALREADY_PRESENT")],16,W),
+        btc("Redundant seed identity cannot be reused as a new read",bs+[step(seed(16,id="SIM-S2"),"SEED_ALREADY_PRESENT"),step(quote(515,src=514),"QUOTE_WITHHELD_SEED_EXPIRED"),step(seed(516,id="SIM-S2"),"EVENT_ID_CONFLICT")],516,Q,Q),
+        btc("Exact duplicate seed does not reset seed age",bs+[step({**seed(),"tick":514},"DUPLICATE_IGNORED"),step(quote(515,src=514),"QUOTE_WITHHELD_SEED_EXPIRED")],515,N),
+        btc("Disconnect clears all cached quotes",base+[step(ev("DISCONNECT",21),"DISCONNECTED_INVALIDATED")],21,"DISCONNECTED","DISCONNECTED"),
+        btc("Reconnect invalidates original seed and quote",base+[step(ev("DISCONNECT",21),"DISCONNECTED_INVALIDATED"),step(connect(22,2),"CONNECTED_WAIT_ACK"),step(ack(23,2),"SUBSCRIPTION_CONFIRMED")],23,N),
+        btc("Old epoch quote ignored after new subscription",base+[step(ev("DISCONNECT",21),"DISCONNECTED_INVALIDATED"),step(connect(22,2),"CONNECTED_WAIT_ACK"),step(ack(23,2),"SUBSCRIPTION_CONFIRMED"),step(quote(24,seq=2,id="SIM-Q2"),"OLD_EPOCH_IGNORED")],24,N),
+        btc("Reconnect requires new independent seed and new frame",base+[step(ev("DISCONNECT",21),"DISCONNECTED_INVALIDATED"),step(connect(22,2),"CONNECTED_WAIT_ACK"),step(ack(23,2),"SUBSCRIPTION_CONFIRMED"),step(seed(24,ep=2),"SEED_REVIEW_ONLY"),step(quote(25,ep=2),"QUOTE_RECORDED_FIXTURE")],25,F),
+        btc("New epoch frame without handshake is blocked",base+[step(quote(21,ep=2),"EPOCH_INVALID")],21,Q,Q),
+        btc("Exact re-ack cannot refresh transport pulse",base+[step(ack(1519),"ACK_ALREADY_CONFIRMED")],1520,"PULSE_EXPIRED","PULSE_EXPIRED"),
+        btc("Invalid backwards arrival quarantines all",base+[step(pulse(19),"INVALID_ARRIVAL_TICK")],20,Q,Q),
+        eq("Unknown equity clock blocks subscription",[step(connect(c=E),"EQUITY_CLOCK_BLOCK")],10,K),
+        eq("Closed equity clock blocks subscription",[step(clk(is_open=False),"CLOCK_CLOSED"),step(connect(c=E),"EQUITY_CLOCK_BLOCK")],10,"MARKET_CLOSED"),
+        eq("Open equity clock and independent DIS quote",eb,20,F),
+        eq("Observed close invalidates DIS quote and session",eb+[step(clk(21,False,"SIM-C2"),"CLOCK_CLOSED")],21,"MARKET_CLOSED"),
+        eq("Reopen does not adopt previous DIS quote",eb+[step(clk(21,False,"SIM-C2"),"CLOCK_CLOSED"),step(clk(22,True,"SIM-C3"),"CLOCK_OPEN")],22,"DISCONNECTED"),
+        eq("Reopen requires new subscription and independent DIS seed",eb+[step(clk(21,False,"SIM-C2"),"CLOCK_CLOSED"),step(clk(22,True,"SIM-C3"),"CLOCK_OPEN"),step(connect(23,2,E),"CONNECTED_WAIT_ACK"),step(ack(24,2,E),"SUBSCRIPTION_CONFIRMED"),step(seed(25,D,c=E,ep=2),"SEED_REVIEW_ONLY"),step(quote(26,D,c=E,ep=2),"QUOTE_RECORDED_FIXTURE")],26,F),
+        eq("Clock exact expiry withholds equity",eb,3001,K),
+        eq("Repeated clock read cannot refresh clock",eb+[step({**clk(),"tick":3000},"DUPLICATE_IGNORED")],3001,K),
+        eq("Clock identity conflict invalidates equity",eb+[step({**clk(),"tick":21,"open":False},"CLOCK_ID_CONFLICT")],21,K),
+        eq("Fresh clock after expired session requires reconnect",eb+[step(clk(3001,True,"SIM-C2"),"CLOCK_OPEN")],3001,"DISCONNECTED"),
+        eq("Invalid clock cannot reset accepted source watermark",eb+[step(clk(21,True,src=22),"CLOCK_INVALID"),step(clk(22,True,"SIM-C2",src=0),"CLOCK_SOURCE_CONFLICT")],22,K),
+        case("Crypto sequence gap leaves independent equity quote intact",eb+[step(connect(21),"CONNECTED_WAIT_ACK"),step(ack(22),"SUBSCRIPTION_CONFIRMED"),step(seed(23),"SEED_REVIEW_ONLY"),step(quote(24),"QUOTE_RECORDED_FIXTURE"),step(quote(25,seq=3,id="SIM-Q3"),"SEQUENCE_GAP_OR_REPLAY")],25,{B:Q,H:Q,D:F}),
+        case("Crypto scope remains isolated when equity closes",base+[step(clk(21,False),"CLOCK_CLOSED")],21,{B:F,H:N,D:"MARKET_CLOSED"}),
+        case("Equity clock failure never contaminates crypto cache",base+[step(clk(21,True,src=22),"CLOCK_INVALID")],21,{B:F,H:N,D:K}),
+    ]
+    # Real finite model bound, rather than simulated delivery of a drop notice.
+    cap=base+[step(pulse(21+i,seq=2+i,id="SIM-CAP-"+str(i)),"PULSE_ONLY") for i in range(STREAM101_MAX_EVENTS-len(base))]
+    cap.append(step(pulse(120,seq=STREAM101_MAX_EVENTS,id="SIM-CAP-END"),"EVENT_BUDGET_EXHAUSTED"))
+    cases.append(btc("Finite model event budget blocks additional delivery",cap,120,"EVENT_BUDGET_EXHAUSTED","EVENT_BUDGET_EXHAUSTED","EVENT_BUDGET_EXHAUSTED"))
+    return cases
+
+
+def stream101_run():
+    t0=time.perf_counter_ns();checks=stream101_fixture();rows=[];details=[];passed=0;events_total=0
+    for i,(name,events,tick,expected) in enumerate(checks,1):
+        model=Stream101();actual=[]
+        for event,want in events:
+            got=model.apply(event);actual.append(dict(tick=event["tick"],channel=event["channel"],kind=event["kind"],
+                epoch=event.get("epoch"),seq=event.get("seq"),expected=want,result=got,match=got==want))
+        observed=model.view(tick);statuses={asset:r["status"] for asset,r in observed.items()}
+        # Exact independent expectations for every event and all three assets,
+        # and explicit absence of any actual authority in every projection.
+        ok=all(a["match"] for a in actual) and statuses==expected and all(r["actual_authority"]=="DISABLED" for r in observed.values())
+        passed+=int(ok);events_total+=len(events)
+        rows.append({"Case":f"SIM-S{i:02d}","Scenario":name,"Events":len(events),"Review tick":tick,
+            "BTC/USD":statuses["BTC/USD"],"ETH/USD":statuses["ETH/USD"],"DIS":statuses["DIS"],"Test":"PASS" if ok else "FAIL"})
+        details.append(dict(id=f"SIM-S{i:02d}",name=name,events=actual,expected=expected,observed=observed))
+    # Real local state update and projection time, with a new fictional
+    # scenario per sample. No sleeps, wire latency, live feed or clock.
+    samples=[];views=[];nominal=checks[4]
+    for i in range(200):
+        subject=Stream101()
+        for event,want in nominal[1][:-1]:
+            if subject.apply(event)!=want:raise ValueError("Invalid timing fixture")
+        event,want=nominal[1][-1];start=time.perf_counter_ns()
+        got=subject.apply(event);samples.append((time.perf_counter_ns()-start)/1e6)
+        start=time.perf_counter_ns();view=subject.view(nominal[2]);views.append((time.perf_counter_ns()-start)/1e6)
+        if got!=want or {a:v["status"] for a,v in view.items()}!=nominal[3]:raise ValueError("Invalid timing fixture")
+    timing=[{"Measured local path":"Apply exact fictional quote",**runtime99_stats(samples)},
+            {"Measured local path":"Project three asset freshness states",**runtime99_stats(views)}]
+    return dict(rows=rows,details=details,passed=passed,total=len(checks),events=events_total,
+        timing=timing,total_ms=round((time.perf_counter_ns()-t0)/1e6,3),authority="DISABLED")
+
+
+def show_stream101(credentials):
+    with st.expander("Step 101 · Event-driven market-data stream and freshness foundation (SYNTHETIC ONLY · NO ORDERS)",expanded=True):
+        st.caption("Explicit finite fictional events only. Separate crypto/equity channels, invented connection epochs and envelope sequences, exact subscriptions, independent seeds and newer source observations. No real provider sequence field is assumed; no network, live stream, worker, persistence or orders.")
+        if not journal_access(credentials):st.session_state.pop(STREAM101_STATE,None);return
+        binding=account_binding(credentials);saved=st.session_state.get(STREAM101_STATE)
+        if not isinstance(saved,dict) or saved.get("version")!=STREAM101_VERSION or saved.get("binding")!=binding:
+            st.session_state.pop(STREAM101_STATE,None);saved=None
+        if st.button("Run / refresh synthetic stream and freshness rehearsal",key="stream101_run",use_container_width=True):
+            st.session_state.pop(STREAM101_STATE,None);saved=None
+            try:
+                with st.spinner("Testing fixed independent event histories and measuring local processing…"):
+                    result=stream101_run()
+                if journal_access(credentials) and account_binding(credentials)==binding:
+                    saved=dict(version=STREAM101_VERSION,binding=binding,at=datetime.now(timezone.utc),result=result)
+                    st.session_state[STREAM101_STATE]=saved
+            except Exception:st.error("Synthetic stream rehearsal unavailable. No current evidence or authority inferred.");return
+        if not saved:st.info("Explicit local fixture rehearsal only; no automatic connection or receive loop.");return
+        r=saved["result"];ok=r["passed"]==r["total"];a,b,c,d=st.columns(4)
+        card(a,"Synthetic stream checks",f"{r['passed']} / {r['total']}",GREEN if ok else RED,"Every event and final asset status checked")
+        card(b,"Independent fictional histories",str(r["total"]),BLUE,"No state shared between alternatives")
+        card(c,"Local quote update p95",f"{r['timing'][0]['p95 ms']:.3f} ms",BLUE,"200 in-process samples · no network")
+        card(d,"Actual strategy execution","DISABLED",RED,"No real stream, order or dispatch")
+        if ok:st.success("All fixed fictional subscription, source freshness, gap, duplicate, reconnect and isolation expectations matched. No actual action.")
+        else:st.error("One or more independent synthetic expectations differ. No readiness inferred.")
+        st.caption(f"Completed {history27_display_time(saved['at'],True)} · {r['events']} fixed events across separate alternatives · {r['total_ms']:.1f} ms total local rehearsal.")
+        st.markdown("**Invented stream policy · not production deadlines**")
+        analytics_table([{"Boundary":"Source timestamp age","Virtual limit ms":STREAM101_SOURCE_MS},
+                         {"Boundary":"Quote arrival age","Virtual limit ms":STREAM101_RECEIPT_MS},
+                         {"Boundary":"Transport pulse age","Virtual limit ms":STREAM101_PULSE_MS},
+                         {"Boundary":"Seed before first confirming quote","Virtual limit ms":STREAM101_SEED_MS},
+                         {"Boundary":"Equity market clock age","Virtual limit ms":STREAM101_CLOCK_MS}])
+        st.markdown("**Measured real in-process work · milliseconds**")
+        analytics_table(r["timing"])
+        st.caption("These durations are Python update and projection timings only; the model does not sleep virtual time. No feed transport, provider source age or order latency is measured.")
+        st.markdown("**Independent fictional stream scenarios**")
+        analytics_table(r["rows"])
+        if st.checkbox("Inspect event-by-event stream histories",key="stream101_details"):
+            choice=st.selectbox("Fictional scenario",[x["id"] for x in r["details"]],key="stream101_history")
+            detail=next(x for x in r["details"] if x["id"]==choice)
+            st.markdown("**"+detail["name"]+"**")
+            analytics_table([{"Invented tick":e["tick"],"Channel":e["channel"],"Kind":e["kind"],"Epoch":e["epoch"],"Envelope sequence":e["seq"],
+                "Expected":e["expected"],"Observed":e["result"],"Test":"PASS" if e["match"] else "FAIL"} for e in detail["events"]])
+            analytics_table([{"Asset":asset,"Expected":detail["expected"][asset],"Observed":v["status"],"Epoch":v["epoch"],
+                "Envelope sequence":v["sequence"],"Source age ms":v["source_age_ms"],"Arrival age ms":v["receipt_age_ms"],
+                "Pulse age ms":v["pulse_age_ms"],"Actual authority":v["actual_authority"]} for asset,v in detail["observed"].items()])
+        st.info("Pulse freshness is not quote freshness. Repeated or old-epoch frames cannot renew evidence, and a gap, drop or expired transport pulse on new delivery quarantines the channel. Reconnection requires a new epoch, exact subscription and a fresh independent seed followed by a newer source observation. Fictional evidence never authorizes trading.")
+
 # Phase 11 Step 41 — deterministic, synthetic-only position lifecycle.
 LIFE41_STATE="_alpaca_lifecycle_rehearsal"
 LIFE41_VERSION="STEP41_SYNTHETIC_LIFECYCLE_V1"
@@ -26725,6 +27110,7 @@ def show_snapshot(snapshot, credentials=None):
         show_runtime98(credentials)
         show_runtime99(credentials)
         show_runtime100(credentials)
+        show_stream101(credentials)
         show_strategy_scanner(credentials)
         show_strategy_backtest(credentials)
         show_adaptive_research(credentials)
@@ -26915,6 +27301,7 @@ def main():
         st.session_state.pop(RUNTIME98_STATE, None)
         st.session_state.pop(RUNTIME99_STATE, None)
         st.session_state.pop(RUNTIME100_STATE, None)
+        st.session_state.pop(STREAM101_STATE, None)
         st.session_state.pop(COMPAT67_STATE, None)
         st.session_state.pop(LIFE41_STATE, None)
         st.session_state.pop(REPLAY42_STATE, None)
