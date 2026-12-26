@@ -386,6 +386,7 @@ def clear_desk():
     st.session_state.pop(STREAM113_STATE, None)
     st.session_state.pop(STREAM114_STATE, None)
     st.session_state.pop(STREAM115_STATE, None)
+    st.session_state.pop(STREAM116_STATE, None)
     st.session_state.pop(COMPAT67_STATE, None)
     st.session_state.pop(LIFE41_STATE, None)
     st.session_state.pop(REPLAY42_STATE, None)
@@ -29591,6 +29592,471 @@ def show_stream115(credentials):
             st.caption("Source age includes upstream delay and clock offset; receipt is application dequeue time. Pipe and calculation timings are local; receipt-to-review during intake includes queue, worker and parent verification. Tail observations are separated; no order or strategy timing is measured.")
         st.info("No loss-free delivery or provider sequence is established. All FIFO observations, raw quote values and worker state are discarded at the finite boundary; only aggregate timing/counts and last verified historical statistics remain for five minutes. No continuous worker, trading signal, database write or execution authority.")
 
+# Phase 11 Step116 — ordered feature computation and separate latest-only publication.
+STREAM116_STATE="_alpaca_stream116_feature_publication"
+STREAM116_VERSION="STEP116_LATEST_FEATURE_PUBLICATION_V1"
+STREAM116_OBSERVE_SEC=18
+STREAM116_DRAIN_SEC=2
+STREAM116_PENDING_LIMIT=64
+STREAM116_TOTAL_SEC=75
+STREAM116_POLL_SEC=.05
+STREAM116_SOURCE_NS=400_000_000
+STREAM116_ARRIVAL_NS=250_000_000
+
+
+class Stream116Gate:
+    """Single in-memory slot per scoped child; never a queue of feature
+    snapshots. Only parent-verified windows may enter. Every later admission
+    revokes the older slot before further computation. Read is separately
+    guarded, one diagnostic delivery per published identity, no strategy."""
+    def __init__(self,sessions):
+        if (set(sessions)!=set(STREAM102_ASSETS) or len(set(sessions.values()))!=len(sessions)
+                or any(type(v) is not str or not re.fullmatch(r"[0-9a-f]{32}",v) for v in sessions.values())):
+            raise Stream103Blocked("Publication lane identity scope differs")
+        self.sessions=dict(sessions);self.latest={};self.slots={};self.deadline=None;self.closed=False
+        self.stats={a:dict(reviews=0,published=0,superseded=0,outside=0,tail=0,
+            read=0,repeat=0,empty=0,expired_read=0,closed_read=0,retired_new=0,retired_expired=0,
+            retired_stop=0,retired_fault=0,unread_retired=0,peak=0,
+            pub_ms=[],pub_source_ms=[],read_ms=[],read_age_ms=[],pub_read_ms=[]) for a in sessions}
+
+    def begin(self,deadline):
+        if self.deadline is not None or self.closed or type(deadline) is not int:
+            raise Stream103Blocked("Publication gate start boundary differs")
+        self.deadline=deadline
+
+    def _retire(self,a,why):
+        item=self.slots.pop(a,None)
+        if item is not None:
+            s=self.stats[a];s["retired_"+why]+=1
+            if not item["read"]:s["unread_retired"]+=1
+
+    def admit(self,a,row,receipt):
+        if self.closed or self.deadline is None or receipt>=self.deadline or a not in self.sessions:
+            raise Stream103Blocked("Publication admission outside exact session")
+        if (type(row) is not list or len(row)!=4 or any(type(v) is not int for v in row)
+                or type(receipt) is not int or not 0<=row[0]<STREAM102_MAX_QUOTES
+                or not 0<row[1]<2**63 or not 0<row[2]<=row[3]<=STREAM114_PRICE_BOUND):
+            raise Stream103Blocked("Publication admission shape differs")
+        prev=self.latest.get(a)
+        if ((prev is None and row[0]!=0) or (prev is not None and
+                (row[0]!=prev[0][0]+1 or row[1]<=prev[0][1] or receipt<prev[1]))):
+            raise Stream103Blocked("Publication admission progression differs")
+        self._retire(a,"new")
+        self.latest[a]=(tuple(row),receipt)
+
+    @staticmethod
+    def _ages(source,receipt,mono,wall):
+        src=wall-source;arr=mono-receipt
+        if src<0 or arr<0:raise Stream103Blocked("Publication/read clock regressed")
+        return src,arr
+
+    @staticmethod
+    def _record_digest(rec):
+        fields=("asset","session","seq","row","receipt","publication","window_digest","payload_digest")
+        return hashlib.sha256(stream106_canonical({key:rec[key] for key in fields})).hexdigest()
+
+    def review(self,a,session,seq,window,receipt,want,mono,wall):
+        # Called only AFTER stream115_verify has matched exact request,
+        # state digest and arithmetic. Local ordinals cannot skip.
+        s=self.stats[a];latest=self.latest.get(a)
+        if (session!=self.sessions[a] or len(window)!=STREAM114_WINDOW or latest is None
+                or type(seq) is not int or seq!=s["reviews"]+1
+                or window[-1][0]!=seq+STREAM114_WINDOW-2
+                or window[-1][0]>latest[0][0] or receipt>latest[1]):
+            raise Stream103Blocked("Verified feature publication identity differs")
+        s["reviews"]+=1
+        if self.closed or self.deadline is None or mono>=self.deadline:
+            s["tail"]+=1;return "TAIL_WITHHELD"
+        row=tuple(window[-1])
+        if row[0]!=latest[0][0]:
+            s["superseded"]+=1;return "SUPERSEDED_WITHHELD"
+        if row!=latest[0] or receipt!=latest[1]:
+            raise Stream103Blocked("Latest publication source identity differs")
+        source_age,arrival_age=self._ages(row[1],receipt,mono,wall)
+        if source_age>=STREAM116_SOURCE_NS or arrival_age>=STREAM116_ARRIVAL_NS:
+            s["outside"]+=1;return "FRESHNESS_WITHHELD"
+        if a in self.slots:raise Stream103Blocked("Unexpected occupied latest publication slot")
+        payload=stream106_canonical(want)
+        rec=dict(asset=a,session=session,seq=seq,row=row,receipt=receipt,publication=mono,
+                 window_digest=stream114_digest(a,session,window),payload=payload,
+                 payload_digest=hashlib.sha256(payload).hexdigest(),read=False)
+        rec["record_digest"]=self._record_digest(rec)
+        self.slots[a]=rec;s["published"]+=1;s["peak"]=max(s["peak"],1)
+        s["pub_ms"].append(arrival_age/1e6);s["pub_source_ms"].append(source_age/1e6)
+        return "PUBLISHED_DIAGNOSTIC_ONLY"
+
+    def read(self,a,mono,wall):
+        s=self.stats[a]
+        if self.closed or self.deadline is None or mono>=self.deadline:
+            self._retire(a,"stop");s["closed_read"]+=1;return None
+        rec=self.slots.get(a)
+        if rec is None:s["empty"]+=1;return None
+        latest=self.latest.get(a)
+        if (latest is None or (rec["row"],rec["receipt"])!=latest or rec["asset"]!=a
+                or rec["session"]!=self.sessions[a] or rec["seq"]!=rec["row"][0]-STREAM114_WINDOW+2
+                or not isinstance(rec["payload"],bytes) or hashlib.sha256(rec["payload"]).hexdigest()!=rec["payload_digest"]
+                or not re.fullmatch(r"[0-9a-f]{64}",rec["window_digest"]) or mono<rec["publication"]
+                or self._record_digest(rec)!=rec["record_digest"]):
+            raise Stream103Blocked("Latest feature read identity or integrity differs")
+        source_age,arrival_age=self._ages(rec["row"][1],rec["receipt"],mono,wall)
+        if source_age>=STREAM116_SOURCE_NS or arrival_age>=STREAM116_ARRIVAL_NS:
+            self._retire(a,"expired");s["expired_read"]+=1;return None
+        if rec["read"]:s["repeat"]+=1;return None
+        rec["read"]=True;s["read"]+=1
+        s["read_ms"].append(arrival_age/1e6);s["read_age_ms"].append(source_age/1e6)
+        s["pub_read_ms"].append((mono-rec["publication"])/1e6)
+        # Immutable feature bytes are exposed only to the local diagnostic
+        # consumer. Neither the slot nor these values leave the finite run.
+        return (rec["asset"],rec["session"],rec["seq"],rec["row"][0],rec["row"][1],
+                rec["window_digest"],rec["payload_digest"],rec["payload"])
+
+    def close(self,why):
+        self.closed=True
+        for a in tuple(self.slots):self._retire(a,why)
+
+    def finish(self,verified,polls=None):
+        if not self.closed or self.slots:raise Stream103Blocked("Publication slot cleanup not verified")
+        for a,s in self.stats.items():
+            if (s["reviews"]!=verified[a] or s["reviews"]!=s["published"]+s["superseded"]+s["outside"]+s["tail"]
+                or s["published"]!=s["retired_new"]+s["retired_expired"]+s["retired_stop"]+s["retired_fault"]
+                or s["published"]!=s["read"]+s["unread_retired"] or s["peak"]>1
+                or (polls is not None and polls!=sum(s[k] for k in ("read","repeat","empty","expired_read","closed_read")))):
+                raise Stream103Blocked("Exact publication/read/retirement accounting differs")
+        self.latest.clear()
+
+    def reports(self):
+        rows=[];retirement=[];timings=[];poll=[]
+        for a,s in self.stats.items():
+            rows.append({"Asset":a,"Exact windows at gate":s["reviews"],"Published diagnostic snapshots":s["published"],
+                "Superseded withheld":s["superseded"],"Freshness withheld":s["outside"],"Tail withheld":s["tail"],
+                "Unique diagnostic reads":s["read"],"Published but unread":s["unread_retired"],"Peak slot / limit":f"{s['peak']}/1"})
+            retirement.append({"Asset":a,"Retired on newer admission":s["retired_new"],"Retired on read expiry":s["retired_expired"],
+                "Retired at normal stop":s["retired_stop"],"Retired at fault":s["retired_fault"],"Slots remaining":int(a in self.slots)})
+            poll.append({"Asset":a,"Unique reads":s["read"],"Already read identity":s["repeat"],"No published slot":s["empty"],
+                "Expired at read":s["expired_read"],"Closed/deadline withheld":s["closed_read"]})
+            for label,key in (("Receipt to publication","pub_ms"),("Source age at publication","pub_source_ms"),
+                    ("Receipt to unique diagnostic read","read_ms"),("Source age at unique diagnostic read","read_age_ms"),
+                    ("Publication to unique diagnostic read","pub_read_ms")):
+                timings.append({"Asset":a,"Measured stage":label,**stream102_percentiles(s[key])})
+        return rows,retirement,timings,poll
+
+
+async def stream116_session(credentials,guard,open_once):
+    import asyncio
+    from collections import deque
+    assets=STREAM102_ASSETS;width=STREAM114_WINDOW
+    workers={a:Stream114Child(a) for a in assets}
+    q={a:deque() for a in assets};wake={a:asyncio.Event() for a in assets}
+    gate=Stream116Gate({a:w.session for a,w in workers.items()});stop_event=asyncio.Event()
+    polls=0;poll_lag=[]
+    prior={};first={};last={};active={};tasks=[]
+    stats={a:dict(admitted=0,duplicates=0,verified=0,seed=0,warm=0,processed=0,
+        live=0,tail=0,current_fresh=0,current_outside=0,superseded=0,peak=0,peak_active=0,
+        ages=[],seed_compute=[],warm_compute=[],queue=[],rtt=[],verify=[],receipt_review=[],review_age=[],
+        tail_receipt_review=[],last=None,closed="NOT_STARTED") for a in assets}
+    ws=None;exact=False;closed="NOT_OPENED";reason=None;stop=None;ack=None;stop_ns=None;deadline=None
+    messages=raw_count=peak_pending=peak_active=0
+    setup=[];started=time.perf_counter_ns();wall0=time.time_ns()
+
+    def clock(mono,wall):
+        if abs((wall-wall0)-(mono-started))>int(QUOTE_FUTURE.total_seconds()*1e9):
+            raise Stream103Blocked("Local wall-clock jump; active run invalidated")
+    async def control(want):
+        guard();raw=await asyncio.wait_for(ws.recv(),STREAM102_CONTROL_SEC);guard()
+        stream102_control(stream102_decode(raw),want)
+    async def send(body):
+        guard();await asyncio.wait_for(ws.send(json.dumps(body,separators=(",",":"))),STREAM102_CONTROL_SEC);guard()
+
+    async def receive():
+        nonlocal messages,raw_count,stop,stop_ns,peak_pending
+        while True:
+            guard();remaining=(deadline-time.perf_counter_ns())/1e9
+            if remaining<=0:stop="OBSERVATION_WINDOW";break
+            try:raw=await asyncio.wait_for(ws.recv(),remaining)
+            except TimeoutError:stop="OBSERVATION_WINDOW";break
+            mono=time.perf_counter_ns();wall=time.time_ns();guard()
+            if mono>=deadline:stop="OBSERVATION_WINDOW";break
+            clock(mono,wall)
+            values=stream102_decode(raw)
+            if raw_count+len(values)>STREAM102_MAX_QUOTES:stop="FIXED_SAMPLE_CAP_BEFORE_BATCH";break
+            normalized=[stream102_normalize(v) for v in values]
+            messages+=1;raw_count+=len(normalized)
+            for asset,source,prices,_ in normalized:
+                guard();age=wall-source;s=stats[asset];old=prior.get(asset)
+                if age < -int(QUOTE_FUTURE.total_seconds()*1e9):
+                    raise Stream103Blocked("Future quote outside review tolerance")
+                if old is not None:
+                    if source<old[0]:raise Stream103Blocked("Regressing per-asset source; active run invalidated")
+                    if source==old[0]:
+                        if prices!=old[1]:raise Stream103Blocked("Conflicting same-source quote; active run invalidated")
+                        s["duplicates"]+=1;continue
+                if not 0<=age<int(QUOTE_TTL.total_seconds()*1e9):
+                    raise Stream103Blocked("Distinct quote outside nonnegative 60-second diagnostic source window")
+                bid,ask=stream114_units(prices[0]),stream114_units(prices[1])
+                if not 0<source<2**63 or bid>ask:raise Stream103Blocked("Quote scope or price bound invalid")
+                # Feature state is history-sensitive: never replace a queued
+                # observation with a later one, or invent skipped values.
+                if len(q[asset])>=STREAM116_PENDING_LIMIT:
+                    raise Stream103Blocked("Ordered observation FIFO capacity exceeded; whole run withheld, no coalescing")
+                row=[s["admitted"],source,bid,ask]
+                gate.admit(asset,row,mono)
+                q[asset].append((row,mono));s["admitted"]+=1;s["ages"].append(age/1e6)
+                prior[asset]=(source,prices);first.setdefault(asset,source);last[asset]=source
+                s["peak"]=max(s["peak"],len(q[asset]));peak_pending=max(peak_pending,sum(map(len,q.values())))
+                wake[asset].set()
+            if messages>=STREAM102_MAX_MESSAGES or raw_count>=STREAM102_MAX_QUOTES:
+                stop="FIXED_SAMPLE_CAP";break
+        guard();stop_ns=time.perf_counter_ns()
+        # Close publication immediately, before any intake-stop tail work.
+        gate.close("stop");stop_event.set()
+        for event in wake.values():event.set()
+
+    async def diagnostic_consumer():
+        nonlocal polls
+        # Actual 50-ms poll instants; missed slots are not reconstructed.
+        period=max(1,int(STREAM116_POLL_SEC*1e9));target=ack
+        while not stop_event.is_set():
+            now=time.perf_counter_ns()
+            if now>=deadline:
+                await stop_event.wait();return
+            if now<target:
+                try:await asyncio.wait_for(stop_event.wait(),(target-now)/1e9);return
+                except TimeoutError:continue
+            guard();now=time.perf_counter_ns()
+            if now>=deadline:continue
+            polls+=1;poll_lag.append((now-target)/1e6)
+            for a in assets:
+                guard();mono=time.perf_counter_ns();wall=time.time_ns();clock(mono,wall)
+                snapshot=gate.read(a,mono,wall)
+                if snapshot is not None:
+                    # No inference, dispatch or durable retention. The
+                    # diagnostic read consumes only this exact immutable copy.
+                    if snapshot[0]!=a or hashlib.sha256(snapshot[-1]).hexdigest()!=snapshot[-2]:
+                        raise Stream103Blocked("Diagnostic consumer evidence differs")
+            target+=((max(0,time.perf_counter_ns()-target)//period)+1)*period
+
+    async def lane(asset):
+        nonlocal peak_active
+        s=stats[asset];worker=workers[asset];window=deque(maxlen=width)
+        while True:
+            guard();need=width if s["verified"]==0 else 1
+            if len(q[asset])<need:
+                if stop_ns is not None:return
+                wake[asset].clear()
+                await wake[asset].wait();continue
+            if stop_ns is not None and time.perf_counter_ns()>=stop_ns+int(STREAM116_DRAIN_SEC*1e9):
+                raise Stream103Blocked("Bounded intake-stop drain expired")
+            items=[q[asset].popleft() for _ in range(need)]
+            rows=[item[0] for item in items];receipt=items[-1][1]
+            for row in rows:
+                if window and (row[0]!=window[-1][0]+1 or row[1]<=window[-1][1]):
+                    raise Stream103Blocked("Parent observation progression differs")
+                if not window and row[0]!=0:raise Stream103Blocked("Parent seed ordinal differs")
+                window.append(row)
+            ordered=list(window)
+            job=dict(kind="SEED" if need==width else "ADVANCE",session=worker.session,asset=asset,seq=s["verified"]+1,rows=rows)
+            begun=time.perf_counter_ns()
+            active[asset]=need;s["peak_active"]=1;peak_active=max(peak_active,len(active))
+            reply=await worker.exchange(job);received=time.perf_counter_ns();guard()
+            v0=time.perf_counter_ns();want=stream115_verify(worker,job,ordered,reply,received-begun)
+            reviewed=time.perf_counter_ns();wall=time.time_ns();clock(reviewed,wall);guard()
+            if stop_ns is not None and reviewed>=stop_ns+int(STREAM116_DRAIN_SEC*1e9):
+                raise Stream103Blocked("Verified response exceeded bounded intake-stop drain")
+            # These are application-dequeue observations. Latest means latest
+            # admitted for this asset, not latest exchange/provider quote.
+            during=reviewed<deadline and (stop_ns is None or reviewed<stop_ns)
+            arrival_age=reviewed-receipt;source_age=wall-ordered[-1][1]
+            if arrival_age<0 or source_age<0:raise Stream103Blocked("Invalid review clock or source age")
+            s["verified"]+=1;s["seed"]+=int(need==width);s["warm"]+=int(need==1);s["processed"]+=need
+            s["seed_compute" if need==width else "warm_compute"].append(reply["compute_ns"]/1e6)
+            s["queue"].append((begun-receipt)/1e6);s["rtt"].append((received-begun)/1e6)
+            s["verify"].append((reviewed-v0)/1e6)
+            if during:
+                s["live"]+=1;s["receipt_review"].append(arrival_age/1e6);s["review_age"].append(source_age/1e6)
+                if ordered[-1][1]!=last[asset]:s["superseded"]+=1
+                elif source_age<400_000_000 and arrival_age<250_000_000:s["current_fresh"]+=1
+                else:s["current_outside"]+=1
+            else:
+                s["tail"]+=1;s["tail_receipt_review"].append(arrival_age/1e6)
+            pub_mono=time.perf_counter_ns();pub_wall=time.time_ns();clock(pub_mono,pub_wall);guard()
+            gate.review(asset,worker.session,job["seq"],ordered,receipt,want,pub_mono,pub_wall)
+            # Retain only aggregate metrics and identities in the gate report,
+            # never raw quote or feature payload values after shutdown.
+            active.pop(asset)
+    try:
+        # Both real processes are ready before opening the one finite socket.
+        t=time.perf_counter_ns()
+        for w in workers.values():guard();await w.start();guard()
+        setup.append({"Stage":"Both isolated children ready","Elapsed ms":round((time.perf_counter_ns()-t)/1e6,3)})
+        t=time.perf_counter_ns();ws=await asyncio.wait_for(open_once(),STREAM102_OPEN_SEC+.5);guard()
+        await control("connected");await send({"action":"auth","key":credentials[0],"secret":credentials[1]});await control("authenticated")
+        await send({"action":"subscribe","quotes":list(assets)});await control("subscription")
+        exact=True;ack=time.perf_counter_ns();deadline=ack+int(STREAM116_OBSERVE_SEC*1e9)
+        gate.begin(deadline)
+        setup.append({"Stage":"Socket connect/auth/exact subscription","Elapsed ms":round((ack-t)/1e6,3)})
+        intake=asyncio.create_task(receive())
+        tasks=[intake]+[asyncio.create_task(lane(a)) for a in assets]+[asyncio.create_task(diagnostic_consumer())]
+        # A fault in either lane interrupts receipt immediately. Normal lane
+        # exit is possible only once intake has stopped. Drain happens with
+        # the socket still open, without accepting any further observations.
+        done,pending=await asyncio.wait(tasks,return_when=asyncio.FIRST_COMPLETED)
+        for task in done:task.result()
+        if not intake.done() or stop_ns is None:raise Stream103Blocked("Unexpected early worker lane exit")
+        if pending:
+            remaining=(stop_ns+int(STREAM116_DRAIN_SEC*1e9)-time.perf_counter_ns())/1e9
+            if remaining<=0:raise Stream103Blocked("Bounded intake-stop drain expired")
+            try:await asyncio.wait_for(asyncio.gather(*pending),remaining)
+            except TimeoutError:raise Stream103Blocked("Bounded intake-stop drain expired") from None
+        guard()
+        if active:raise Stream103Blocked("Unfinished isolated feature request")
+        for a,s in stats.items():
+            n=s["admitted"];expected=max(0,n-width+1);left=len(q[a])
+            if (s["verified"]!=expected or s["seed"]!=int(expected>0) or s["warm"]!=max(0,expected-1)
+                or s["processed"]!=(n if expected else 0) or left!=(0 if expected else n)
+                or s["live"]+s["tail"]!=expected or s["current_fresh"]+s["current_outside"]+s["superseded"]!=s["live"]):
+                raise Stream103Blocked("Exact ordered feature accounting differs")
+    except (Stream103Blocked,Stream102Blocked) as exc:reason=str(exc)
+    except TimeoutError:reason="Connection or control acknowledgement timed out; no retry"
+    except Exception:reason="Stream or isolated feature lane interrupted; no reconnect or restart"
+    finally:
+        gate.close("fault" if reason is not None else "stop");stop_event.set()
+        for task in tasks:
+            if not task.done():task.cancel()
+        if tasks:await asyncio.gather(*tasks,return_exceptions=True)
+        if ws is not None:
+            t=time.perf_counter_ns()
+            try:
+                await asyncio.wait_for(ws.close(code=1000),STREAM102_CLOSE_SEC+.5)
+                await asyncio.wait_for(ws.wait_closed(),STREAM102_CLOSE_SEC+.5)
+                closed="CLOSED_CLEANLY" if ws.close_code==1000 else "CLOSED_UNCLEAN"
+            except Exception:
+                try:
+                    ws.transport.abort();await asyncio.wait_for(ws.wait_closed(),STREAM102_CLOSE_SEC+.5)
+                    closed="LOCAL_ABORT_CLOSED"
+                except Exception:closed="CLOSE_UNCONFIRMED"
+            setup.append({"Stage":"Socket cleanup","Elapsed ms":round((time.perf_counter_ns()-t)/1e6,3)})
+        async def close_one(a,w):
+            try:stats[a]["closed"]=await w.close()
+            except Exception:stats[a]["closed"]="CLEANUP_UNVERIFIED"
+        t=time.perf_counter_ns();await asyncio.gather(*(close_one(a,w) for a,w in workers.items()))
+        setup.append({"Stage":"Both child shutdown/reap","Elapsed ms":round((time.perf_counter_ns()-t)/1e6,3)})
+        if reason is None and (closed!="CLOSED_CLEANLY" or not exact or any(s["closed"]!="EXITED_CLEANLY" for s in stats.values())):
+            reason="Exact subscription or clean socket/child closure not verified"
+        for queue in q.values():queue.clear()
+        prior.clear();active.clear()
+        if reason is None:
+            try:
+                period=max(1,int(STREAM116_POLL_SEC*1e9))
+                max_polls=(int(STREAM116_OBSERVE_SEC*1e9)+period-1)//period
+                if polls>max_polls:raise Stream103Blocked("Local diagnostic poll bound exceeded")
+                gate.finish({a:s["verified"] for a,s in stats.items()},polls)
+            except Stream103Blocked as exc:reason=str(exc)
+        gate.latest.clear()
+    counts=[];timings=[];coverage=[]
+    for a,s in stats.items():
+        expected=max(0,s["admitted"]-width+1)
+        counts.append({"Asset":a,"Admitted observations":s["admitted"],"Duplicates ignored":s["duplicates"],
+            "Eligible windows":expected,"Exact seeds":s["seed"],"Exact advances":s["warm"],"Exact replies":s["verified"],
+            "Sample values processed":s["processed"],"Unprocessed observations":s["admitted"]-s["processed"],
+            "Peak FIFO / limit":f"{s['peak']}/{STREAM116_PENDING_LIMIT}","Peak in-flight / limit":f"{s['peak_active']}/1","Child exit":s["closed"]})
+        coverage.append({"Asset":a,"Verified during intake":s["live"],"Verified after intake stop or deadline":s["tail"],
+            "Latest admitted within diagnostic windows":s["current_fresh"],"Latest admitted outside windows":s["current_outside"],
+            "Superseded before verification":s["superseded"],"First source UTC":stream109_stamp(first[a]) if a in first else None,
+            "Last source UTC":stream109_stamp(last[a]) if a in last else None})
+        for label,key in (("Source age at receipt","ages"),("Child initial seed calculation","seed_compute"),
+                ("Child warm incremental calculation","warm_compute"),("Latest window receipt to worker send","queue"),
+                ("Parent pipe round trip","rtt"),("Independent parent reference and validation","verify"),
+                ("Receipt to verified review · during intake","receipt_review"),("Source age at verified review · during intake","review_age"),
+                ("Receipt to verified review · intake-stop tail","tail_receipt_review")):
+            timings.append({"Asset":a,"Measured stage":label,**stream102_percentiles(s[key])})
+    publications,retirement,gate_timing,poll_counts=gate.reports()
+    return dict(reason=reason,exact=exact,closed=closed,stop=stop,messages=messages,raw_count=raw_count,
+        intake_ms=round((stop_ns-ack)/1e6,3) if stop_ns is not None and ack is not None else None,
+        peak_pending=peak_pending,peak_active=peak_active,counts=counts,coverage=coverage,timing=timings,setup=setup,
+        publications=publications,retirement=retirement,gate_timing=gate_timing,poll_counts=poll_counts,
+        polls=polls,poll_lag=stream102_percentiles(poll_lag),slots_remaining=len(gate.slots))
+
+
+def stream116_run(credentials,*,open_once=None):
+    import asyncio
+    started=datetime.now(timezone.utc);t0=time.perf_counter_ns();binding=account_binding(credentials)
+    session=None;reason=None;final_ok=False
+    def guard():
+        if not journal_access(credentials) or account_binding(credentials)!=binding:raise Stream103Blocked("Desk access or account binding changed")
+        if not fill_audit_flags_off():raise Stream103Blocked("Both execution flags must remain explicitly OFF")
+        if (time.perf_counter_ns()-t0)/1e9>=STREAM116_TOTAL_SEC:raise Stream103Blocked("Finite publication observation expired")
+    def identity():
+        guard();ref=read_paper("journal_identity",*credentials);guard()
+        if not isinstance(ref,str) or not JOURNAL_REF.fullmatch(ref):raise Stream103Blocked("Paper account identity unavailable")
+        return ref
+    try:
+        guard();connector=open_once if open_once is not None else stream102_connector()
+        ref=identity();session=asyncio.run(stream116_session(credentials,guard,connector))
+        if session["reason"]:raise Stream103Blocked(session["reason"])
+        if identity()!=ref:raise Stream103Blocked("Paper account identity changed")
+        guard();final_ok=True
+    except (Stream103Blocked,Stream102Blocked) as exc:reason=str(exc)
+    except Exception:reason="Required identity or bounded publication observation unavailable; no retry"
+    finished=datetime.now(timezone.utc)
+    if not journal_access(credentials) or account_binding(credentials)!=binding:raise Stream103Blocked("Desk access or scope changed")
+    if not fill_audit_flags_off() or not risk_snapshot_fresh(started,finished,finished):
+        final_ok=False;reason="Execution flags changed or observation expired"
+    status="WITHHELD" if not final_ok else ("COMPLETE" if session and all(
+        row["Verified during intake"]>=2 for row in session["coverage"]) and all(
+        row["Unique diagnostic reads"]>=1 for row in session["publications"]) else "PARTIAL")
+    return dict(version=STREAM116_VERSION,binding=binding,started=started,finished=finished,status=status,reason=reason,
+        session=session,elapsed_sec=round((time.perf_counter_ns()-t0)/1e9,3),authority="DISABLED")
+
+
+def show_stream116(credentials):
+    with st.expander("Step 116 · Latest-feature publication gate (READ ONLY · NO ORDERS)",expanded=True):
+        st.caption("One finite 18-second BTC/USD + ETH/USD quote intake, or earlier fixed sample cap. Both isolated workers retain ordered four-observation computation with 64 pending observations per asset and bounded intake-stop drain. A separate one-slot-per-asset publication gate and 50-ms local diagnostic reader verify exact latest-admitted identity and freshness. No strategy.")
+        if not journal_access(credentials):st.session_state.pop(STREAM116_STATE,None);return
+        binding=account_binding(credentials);saved=st.session_state.get(STREAM116_STATE)
+        if (not isinstance(saved,dict) or saved.get("version")!=STREAM116_VERSION or saved.get("binding")!=binding
+                or not risk_snapshot_fresh(saved.get("started"),saved.get("finished"),datetime.now(timezone.utc))):
+            st.session_state.pop(STREAM116_STATE,None);saved=None
+        if st.button("Run / refresh bounded latest-feature publication gate",key="stream116_run",use_container_width=True):
+            st.session_state.pop(STREAM116_STATE,None);saved=None
+            try:
+                with st.spinner("Observing real quotes, verifying ordered rolling features and exercising only the local latest-feature read gate…"):
+                    result=stream116_run(credentials)
+                if journal_access(credentials) and account_binding(credentials)==binding:
+                    saved=result;st.session_state[STREAM116_STATE]=saved
+            except Stream103Blocked as exc:st.error("Probe withheld. "+str(exc)[:200]);return
+            except Exception:st.error("Probe unavailable; no actual action attempted.");return
+        if not saved:st.info("Run in one environment at a time. No connection or worker starts automatically.");return
+        flags=fill_audit_flags_off();status=saved["status"] if flags else "WITHHELD";r=saved["session"]
+        eligible=sum(q["Eligible windows"] for q in r["counts"]) if r else 0
+        verified=sum(q["Exact replies"] for q in r["counts"]) if r else 0
+        pubs=sum(q["Published diagnostic snapshots"] for q in r["publications"]) if r else 0
+        reads=sum(q["Unique diagnostic reads"] for q in r["publications"]) if r else 0
+        a,b,c,d=st.columns(4)
+        card(a,"Latest-feature gate",status,GREEN if status=="COMPLETE" else AMBER,"Finite in-memory diagnostic only")
+        card(b,"Exact computed windows",f"{verified} / {eligible}" if status!="WITHHELD" else "WITHHELD",BLUE,"Ordered computation; no coalescing")
+        card(c,"Published / uniquely read",f"{pubs} / {reads}" if status!="WITHHELD" else "WITHHELD",BLUE,"Exact latest-admitted feature only")
+        card(d,"Actual strategy execution","DISABLED",RED,"No dispatch, retry or order")
+        if status=="COMPLETE":st.success("Both assets verified seed and advance during intake and at least one exact latest-slot diagnostic read. All window, publication, retirement and read identities/accounting and clean socket/child exits verified. All slots cleared. No actual action.")
+        elif not flags:st.warning("Execution flags no longer explicitly OFF. All displayed measurements are historical only.")
+        elif saved["reason"]:st.warning("Probe withheld: "+saved["reason"]+". Any earlier publication or read counts are invalidated diagnostic history; no retry or reconnect.")
+        else:st.warning("Clean finite run, but at least one asset lacked a seed and advance during intake or a unique eligible diagnostic read. No missing observation was invented.")
+        st.caption(f"Run {history27_display_time(saved['started'],True)} – {history27_display_time(saved['finished'],True)} · {saved['elapsed_sec']:.2f}s total · five-minute aggregate display expiry.")
+        if r:
+            st.caption(f"{r['messages']} data batches · {r['raw_count']} quote rows · {r['polls']} actual local reader polls · intake {r['intake_ms']} ms · stop {r['stop'] or 'withheld'} · socket {r['closed']} · peak pending {r['peak_pending']}/{2*STREAM116_PENDING_LIMIT} · peak in-flight {r['peak_active']}/2 · publication slots remaining {r['slots_remaining']}.")
+            st.markdown("**Exact ordered computation and separate publication outcome**")
+            analytics_table(r["counts"]);analytics_table(r["publications"])
+            st.caption("Every eligible ordered window must independently match. Superseded, outside-window and intake-stop-tail results cannot publish. A new distinct admission immediately revokes its old slot; exact duplicates neither republish nor refresh age. Publication is not a strategy dispatch.")
+            st.markdown("**Publication retirement and local read accounting**")
+            analytics_table(r["retirement"]);analytics_table(r["poll_counts"])
+            st.caption("One local diagnostic read is allowed per published identity. Repeated polls without a new exact snapshot cannot deliver again. Source age must be strictly below 400 ms and arrival age strictly below 250 ms both at publication and at read. Expired slots are removed at the read boundary; this is not a production freshness policy.")
+            st.markdown("**Observed publication and diagnostic read timings · milliseconds**")
+            analytics_table(r["gate_timing"])
+            analytics_table([{"Measured stage":"Actual local poll scheduling lag",**r["poll_lag"]}])
+            st.caption("Polls are actual observations; missed slots are not reconstructed. Timing uses application dequeue and provider source timestamps, not wire arrival or market execution latency.")
+            if st.checkbox("Show ordered computation timing and lifecycle",key="stream116_details"):
+                analytics_table(r["coverage"]);analytics_table(r["timing"]);analytics_table(r["setup"])
+        st.info("The finite reader is a no-op diagnostic. No provider sequence completeness, continuous availability, decision, reservation or execution authority is established. All raw inputs, feature values and slots are discarded; only historical aggregate counts/timings remain for five minutes.")
+
 # Phase 11 Step 41 — deterministic, synthetic-only position lifecycle.
 LIFE41_STATE="_alpaca_lifecycle_rehearsal"
 LIFE41_VERSION="STEP41_SYNTHETIC_LIFECYCLE_V1"
@@ -32276,6 +32742,7 @@ def show_snapshot(snapshot, credentials=None):
         show_stream113(credentials)
         show_stream114(credentials)
         show_stream115(credentials)
+        show_stream116(credentials)
         show_strategy_scanner(credentials)
         show_strategy_backtest(credentials)
         show_adaptive_research(credentials)
@@ -32481,6 +32948,7 @@ def main():
         st.session_state.pop(STREAM113_STATE, None)
         st.session_state.pop(STREAM114_STATE, None)
         st.session_state.pop(STREAM115_STATE, None)
+        st.session_state.pop(STREAM116_STATE, None)
         st.session_state.pop(COMPAT67_STATE, None)
         st.session_state.pop(LIFE41_STATE, None)
         st.session_state.pop(REPLAY42_STATE, None)
