@@ -375,6 +375,7 @@ def clear_desk():
     st.session_state.pop(STREAM102_STATE, None)
     st.session_state.pop(STREAM103_STATE, None)
     st.session_state.pop(STREAM104_STATE, None)
+    st.session_state.pop(STREAM105_STATE, None)
     st.session_state.pop(COMPAT67_STATE, None)
     st.session_state.pop(LIFE41_STATE, None)
     st.session_state.pop(REPLAY42_STATE, None)
@@ -25442,6 +25443,350 @@ def show_stream104(credentials):
         st.info("The finite socket and receive task end, live quote contents are discarded, and only timing/identity diagnostics remain for five minutes. No continuous stream, trading candidate, actual reservation, submission or authority is established.")
 
 
+# Phase 11 Step 105 — read-only real-stream bounded quote mailbox rehearsal.
+STREAM105_STATE="_alpaca_stream105_mailbox"
+STREAM105_VERSION="STEP105_BOUNDED_LATEST_QUOTE_MAILBOX_V1"
+STREAM105_OBSERVE_SEC=12
+STREAM105_SERVICE_MS=100
+STREAM105_MAX_MESSAGES=STREAM102_MAX_MESSAGES
+STREAM105_MAX_QUOTES=STREAM102_MAX_QUOTES
+STREAM105_TOTAL_SEC=90
+STREAM105_DISPOSITIONS=("CURRENT_FRESH_REVIEW_ONLY","SUPERSEDED_PENDING","INVALIDATED_PENDING",
+                        "SUPERSEDED_IN_SERVICE","INVALIDATED_IN_SERVICE","FRESHNESS_WITHHELD",
+                        "PENDING_AT_STOP","IN_SERVICE_AT_STOP")
+
+
+class Stream105Mailbox:
+    """Single event-loop diagnostic; bounded outstanding work: one latest
+    pending source per asset and one in-service review globally. Pending slot
+    replacement preserves FIFO order between assets. No payload/price enters
+    the mailbox; coalescing is for quote snapshots ONLY, not a fill/control log.
+    All timings are measured local observations; a deliberate service wait
+    models downstream pressure, not actual strategy work or execution."""
+    def __init__(self,seeds,service_ms):
+        if type(service_ms) is not int or service_ms<=0:raise Stream103Blocked("Invalid finite service wait")
+        self.cache=Stream103Cache(seeds);self.service_ns=service_ms*1000000
+        self.pending={};self.active=None;self.events=[];self.peak_pending=0;self.peak_outstanding=0
+        self.closed=False
+
+    def _bounds(self):
+        n=len(self.pending);out=n+int(self.active is not None)
+        if n>len(STREAM102_ASSETS) or out>len(STREAM102_ASSETS)+1:
+            raise Stream103Blocked("Mailbox bound exceeded")
+        self.peak_pending=max(self.peak_pending,n);self.peak_outstanding=max(self.peak_outstanding,out)
+
+    def _end(self,r,disposition):
+        if r["disposition"] not in ("PENDING","IN_SERVICE"):raise Stream103Blocked("Already disposed quote")
+        r["disposition"]=disposition
+
+    def update(self,asset,source,prices,source_text,mono,wall,clock):
+        if self.closed:raise Stream103Blocked("Mailbox closed")
+        result=self.cache.update(asset,source,prices,source_text,mono,wall)
+        if result=="DUPLICATE_IGNORED":return result
+        if result=="UPDATED":
+            reviewed,review_wall=clock()
+            if reviewed<mono:raise Stream103Blocked("Review precedes quote receipt")
+            q=self.cache.project(reviewed,review_wall)[asset]
+            r=dict(asset=asset,source=source_text,source_ns=source,receipt_ns=mono,
+                   enqueued_ns=reviewed,event_age=q["source_ms"],event_delay=q["arrival_ms"],event_fresh=q["within"][0],
+                   disposition="PENDING",start_ns=None,end_ns=None,queue_ms=None,service_ms=None,
+                   end_age=None,end_delay=None,end_fresh=None,invalidation=None,authority="DISABLED")
+            old=self.pending.get(asset)
+            if old is not None:self._end(old,"SUPERSEDED_PENDING")
+            # Assignment to existing dict key keeps its inter-asset position.
+            self.pending[asset]=r;self.events.append(r)
+            if self.active is not None and self.active["asset"]==asset and self.active["invalidation"] is None:
+                self.active["invalidation"]="SUPERSEDED_IN_SERVICE"
+        elif self.cache.rows[asset]["cache"] is None:
+            old=self.pending.pop(asset,None)
+            if old is not None:self._end(old,"INVALIDATED_PENDING")
+            if self.active is not None and self.active["asset"]==asset:
+                self.active["invalidation"]="INVALIDATED_IN_SERVICE"
+        self._bounds();return result
+
+    def due(self):
+        return None if self.active is None else self.active["start_ns"]+self.service_ns
+
+    def advance(self,mono,wall):
+        """Called at actual loop observations; no retroactive start or finish."""
+        if self.closed:raise Stream103Blocked("Mailbox closed")
+        if self.active is not None and mono>=self.due():
+            r=self.active;self.active=None
+            r["end_ns"]=mono;r["service_ms"]=(mono-r["start_ns"])/1e6
+            r["end_delay"]=(mono-r["receipt_ns"])/1e6;r["end_age"]=(wall-r["source_ns"])/1e6
+            asset=r["asset"];q=self.cache.rows[asset]["cache"]
+            exact=bool(q is not None and q["source"]==r["source_ns"] and q["received"]==r["receipt_ns"])
+            r["end_fresh"]=bool(exact and self.cache.project(mono,wall)[asset]["within"][0])
+            if r["invalidation"] is not None:disposition=r["invalidation"]
+            elif not exact:raise Stream103Blocked("Unexplained in-service identity change")
+            elif r["end_fresh"]:disposition="CURRENT_FRESH_REVIEW_ONLY"
+            else:disposition="FRESHNESS_WITHHELD"
+            self._end(r,disposition)
+        if self.active is None and self.pending:
+            asset=next(iter(self.pending));r=self.pending.pop(asset)
+            q=self.cache.rows[asset]["cache"]
+            if q is None or q["source"]!=r["source_ns"] or q["received"]!=r["receipt_ns"]:
+                raise Stream103Blocked("Pending quote identity mismatch")
+            if mono<r["enqueued_ns"]:raise Stream103Blocked("Service precedes enqueue")
+            r["start_ns"]=mono;r["queue_ms"]=(mono-r["enqueued_ns"])/1e6
+            r["disposition"]="IN_SERVICE";self.active=r
+        self._bounds()
+
+    def seal(self,ack):
+        self.closed=True
+        for r in self.pending.values():self._end(r,"PENDING_AT_STOP")
+        self.pending.clear()
+        if self.active is not None:self._end(self.active,"IN_SERVICE_AT_STOP");self.active=None
+        rows=self.cache.seal(ack)
+        if any(r["disposition"] not in STREAM105_DISPOSITIONS for r in self.events):
+            raise Stream103Blocked("Incomplete mailbox disposition")
+        for r in self.events:
+            for k in ("source_ns","receipt_ns","enqueued_ns","start_ns","end_ns","invalidation"):r.pop(k,None)
+        return rows,self.events
+
+
+def stream105_report(events,rows):
+    dispositions=[];timings=[];details=[]
+    for asset in (*STREAM102_ASSETS,"Both assets (pooled events)"):
+        selected=[r for r in events if asset not in STREAM102_ASSETS or r["asset"]==asset]
+        counts={v:sum(r["disposition"]==v for r in selected) for v in STREAM105_DISPOSITIONS}
+        dispositions.append({"Asset":asset,"Accepted events":len(selected),"Current fresh review":counts["CURRENT_FRESH_REVIEW_ONLY"],
+            "Coalesced pending":counts["SUPERSEDED_PENDING"],"Invalidated pending":counts["INVALIDATED_PENDING"],
+            "Superseded in service":counts["SUPERSEDED_IN_SERVICE"],"Invalidated in service":counts["INVALIDATED_IN_SERVICE"],
+            "Freshness withheld":counts["FRESHNESS_WITHHELD"],"Pending at stop":counts["PENDING_AT_STOP"],
+            "In service at stop":counts["IN_SERVICE_AT_STOP"],"Accounted":sum(counts.values())})
+        completed=[r for r in selected if r["service_ms"] is not None]
+        for label,key,pool in (("Immediate receipt to enqueue","event_delay",selected),
+            ("Enqueue to service start","queue_ms",selected),("Deliberate service wait · observed","service_ms",completed),
+            ("Receipt to service completion","end_delay",completed),("Source age at enqueue · completed subset","event_age",completed),
+            ("Source age at completion · same subset","end_age",completed)):
+            timings.append({"Asset":asset,"Measured stage":label,**stream102_percentiles([r[key] for r in pool if r[key] is not None])})
+    for r in events:
+        details.append({"Asset":r["asset"],"Exact source timestamp UTC":r["source"],"Disposition":r["disposition"],
+            "Immediate review ms":round(r["event_delay"],3),"Strict fresh at enqueue":r["event_fresh"],
+            "Queue ms":round(r["queue_ms"],3) if r["queue_ms"] is not None else None,
+            "Service ms":round(r["service_ms"],3) if r["service_ms"] is not None else None,
+            "Source age at completion ms":round(r["end_age"],3) if r["end_age"] is not None else None,
+            "Exact current and strict fresh at completion":r["end_fresh"],"Actual authority":"DISABLED"})
+    diagnostics=[{"Asset":r["asset"],"Distinct sources":r["distinct"],"Accepted":r["accepted"],
+        "Exact duplicates ignored":r["duplicates"],"Not newer than seed":r["not_newer"],"Source withheld":r["withheld_source"]} for r in rows]
+    return dict(dispositions=dispositions,timings=timings,details=details,diagnostics=diagnostics,
+        event_count=len(events),fresh=sum(r["disposition"]=="CURRENT_FRESH_REVIEW_ONLY" for r in events),
+        coalesced=sum(r["disposition"]=="SUPERSEDED_PENDING" for r in events),
+        completed=sum(r["service_ms"] is not None for r in events))
+
+
+async def stream105_collect(credentials,guard,open_once,seeds):
+    import asyncio
+    tracker=Stream105Mailbox(seeds,STREAM105_SERVICE_MS);ws=None;pending=None;ack=None;reason=None;closed="NOT_OPENED";exact=False
+    timing=[];data_messages=0;raw_quotes=0
+    end_reason=None;observation_ms=None;t0=time.perf_counter_ns();wall0=time.time_ns()
+    def clock_check(mono,wall):
+        if abs((wall-wall0)-(mono-t0))>int(QUOTE_FUTURE.total_seconds()*1e9):
+            raise Stream103Blocked("Local wall-clock jump; cache freshness withheld")
+    def review_clock():
+        mono=time.perf_counter_ns();wall=time.time_ns();clock_check(mono,wall)
+        return mono,wall
+    async def control(expected):
+        guard()
+        raw=await asyncio.wait_for(ws.recv(),timeout=STREAM102_CONTROL_SEC)
+        guard();stream102_control(stream102_decode(raw),expected)
+    async def send(body):
+        guard();await asyncio.wait_for(ws.send(json.dumps(body,separators=(",",":"))),timeout=STREAM102_CONTROL_SEC);guard()
+    async def receive():
+        # Application delivery/dequeue time, not wire time. One pending
+        # receive task only; the fixed projection schedule never sends a GET.
+        raw=await ws.recv();mono=time.perf_counter_ns();wall=time.time_ns()
+        return raw,mono,wall
+    try:
+        guard();t=time.perf_counter_ns()
+        ws=await asyncio.wait_for(open_once(),timeout=STREAM102_OPEN_SEC+0.5);guard()
+        timing.append({"Stage":"TLS / WebSocket upgrade","Elapsed ms":round((time.perf_counter_ns()-t)/1e6,3)})
+        t=time.perf_counter_ns();await control("connected")
+        await send({"action":"auth","key":credentials[0],"secret":credentials[1]});await control("authenticated")
+        timing.append({"Stage":"Connected / authentication acknowledgements","Elapsed ms":round((time.perf_counter_ns()-t)/1e6,3)})
+        t=time.perf_counter_ns();await send({"action":"subscribe","quotes":list(STREAM102_ASSETS)})
+        await control("subscription");exact=True;ack=time.perf_counter_ns()
+        timing.append({"Stage":"Exact quote subscription acknowledgement","Elapsed ms":round((ack-t)/1e6,3)})
+        deadline=ack+int(STREAM105_OBSERVE_SEC*1e9)
+        pending=asyncio.create_task(receive())
+        while True:
+            guard();now=time.perf_counter_ns()
+            # Observe a completed receive before projection, especially a
+            # disconnect/error. Never restore or infer snapshots between ticks.
+            if pending.done():
+                task=pending;pending=None
+                raw,mono,wall=task.result()
+                guard();clock_check(mono,wall)
+                if mono>=deadline or now>=deadline:end_reason="OBSERVATION_WINDOW";break
+                if data_messages>=STREAM105_MAX_MESSAGES or raw_quotes>=STREAM105_MAX_QUOTES:
+                    end_reason="FIXED_SAMPLE_CAP";break
+                values=stream102_decode(raw)
+                if raw_quotes+len(values)>STREAM105_MAX_QUOTES:
+                    end_reason="FIXED_SAMPLE_CAP_BEFORE_BATCH";break
+                normalized=[stream102_normalize(v) for v in values]
+                data_messages+=1;raw_quotes+=len(normalized)
+                for asset,source,prices,source_text in normalized:
+                    if time.perf_counter_ns()>=deadline:
+                        end_reason='OBSERVATION_WINDOW_DURING_BATCH';break
+                    tracker.update(asset,source,prices,source_text,mono,wall,review_clock)
+                if end_reason:break
+                # No next receive after reaching a finite data cap.
+                if data_messages>=STREAM105_MAX_MESSAGES or raw_quotes>=STREAM105_MAX_QUOTES:
+                    end_reason="FIXED_SAMPLE_CAP";break
+                pending=asyncio.create_task(receive())
+            now=time.perf_counter_ns()
+            if now>=deadline:end_reason="OBSERVATION_WINDOW";break
+            # Receive completion takes priority over service completion.
+            # Only actual current observations count; a slow service never
+            # blocks the receive task or creates a retrospective review.
+            mono,wall=review_clock()
+            if mono>=deadline:end_reason="OBSERVATION_WINDOW";break
+            tracker.advance(mono,wall)
+            if pending is None:raise Stream103Blocked("Receive task unexpectedly absent")
+            due=tracker.due()
+            wake=min(deadline,due) if due is not None else deadline
+            remaining=max(0,(wake-time.perf_counter_ns())/1e9)
+            if not pending.done():await asyncio.wait((pending,),timeout=remaining)
+        observation_ms=(time.perf_counter_ns()-ack)/1e6
+    except (Stream103Blocked,Stream102Blocked) as exc:reason=str(exc)
+    except TimeoutError:reason="Connection or control acknowledgement timed out; no retry"
+    except Exception:reason="Stream interrupted or unavailable; no automatic reconnect"
+    finally:
+        # Stop the single pending receive on every path; no loop or cache
+        # survives this finite sample. Close even when scope/flags changed.
+        if pending is not None:
+            pending.cancel()
+            try:await pending
+            except asyncio.CancelledError:pass
+            except Exception:
+                if reason is None:reason="Receive ended during cleanup; no reconnect"
+        try:rows,events=tracker.seal(ack)
+        except Exception:
+            rows=[];events=[];reason="Mailbox sealing not verified; review withheld"
+            tracker.pending.clear();tracker.active=None;tracker.events.clear()
+            tracker.cache.seeds.clear()
+            for row in tracker.cache.rows.values():row["cache"]=None;row["last"]=None
+            tracker.closed=True;tracker.cache.closed=True
+        if ws is not None:
+            t=time.perf_counter_ns()
+            try:
+                await asyncio.wait_for(ws.close(code=1000),timeout=STREAM102_CLOSE_SEC+0.5)
+                await asyncio.wait_for(ws.wait_closed(),timeout=STREAM102_CLOSE_SEC+0.5)
+                closed="CLOSED_CLEANLY" if ws.close_code==1000 else "CLOSED_UNCLEAN"
+            except Exception:
+                try:
+                    ws.transport.abort()
+                    await asyncio.wait_for(ws.wait_closed(),timeout=STREAM102_CLOSE_SEC+0.5)
+                    closed="LOCAL_ABORT_CLOSED"
+                except Exception:closed="CLOSE_UNCONFIRMED"
+            timing.append({"Stage":"Socket cleanup","Elapsed ms":round((time.perf_counter_ns()-t)/1e6,3)})
+            if closed!="CLOSED_CLEANLY" and reason is None:reason="Clean socket close not confirmed; no reconnect"
+    return dict(exact=exact,closed=closed,end_reason=end_reason,reason=reason,observation_ms=observation_ms,
+        messages=data_messages,raw_quotes=raw_quotes,rows=rows,events=events,timing=timing,
+        peak_pending=tracker.peak_pending,peak_outstanding=tracker.peak_outstanding)
+
+
+def stream105_run(credentials,*,open_once=None):
+    import asyncio
+    start=datetime.now(timezone.utc);t0=time.perf_counter_ns();binding=account_binding(credentials)
+    context_rows=[];seeds={};ref=None;final_ok=False;reason=None;obs=None
+    def guard():
+        if not journal_access(credentials) or account_binding(credentials)!=binding:
+            raise Stream103Blocked("Desk access or account binding changed")
+        if not fill_audit_flags_off():raise Stream103Blocked("Both execution flags must remain explicitly OFF")
+        if (time.perf_counter_ns()-t0)/1e9>=STREAM105_TOTAL_SEC:raise Stream103Blocked("Finite probe window expired")
+    def identity():
+        guard();v=read_paper("journal_identity",*credentials);guard()
+        if not isinstance(v,str) or not JOURNAL_REF.fullmatch(v):raise Stream103Blocked("Paper account identity unavailable")
+        return v
+    def rest(asset,boundary):
+        guard();t=time.perf_counter_ns();q=read_market_quote(asset,credentials)
+        mono=time.perf_counter_ns();wall=time.time_ns();received=datetime.now(timezone.utc);guard()
+        meta=runtime99_quote_meta(asset,q,received)
+        context_rows.append({"Boundary":boundary,"Asset":asset,"Source timestamp UTC":meta["source_at"],
+             "Source age ms":round((received-q["timestamp"]).total_seconds()*1000,3),
+             "Read RTT ms":round((mono-t)/1e6,3),"Review":meta["status"]})
+        if meta["status"]!="WITHIN_REVIEW_WINDOW":raise Stream103Blocked("Independent REST quote outside diagnostic review window")
+        source_us=stream102_timestamp_ns(meta["source_at"])//1000
+        if source_us*1000>wall:raise Stream103Blocked("Independent REST source ahead of local clock")
+        return dict(source_us=source_us,mono=mono,wall=wall)
+    try:
+        guard();connector=open_once if open_once is not None else stream102_connector();ref=identity()
+        for asset in STREAM102_ASSETS:seeds[asset]=rest(asset,"BEFORE STREAM")
+        guard();obs=asyncio.run(stream105_collect(credentials,guard,connector,seeds))
+        if obs["reason"]:raise Stream103Blocked(obs["reason"])
+        if not obs["exact"] or obs["closed"]!="CLOSED_CLEANLY":raise Stream103Blocked("Subscription or socket cleanup not verified")
+        for asset in STREAM102_ASSETS:rest(asset,"AFTER STREAM")
+        if identity()!=ref:raise Stream103Blocked("Paper account identity changed")
+        guard();final_ok=True
+    except (Stream103Blocked,Stream102Blocked) as exc:reason=str(exc)
+    except Exception:reason="Required paper or market-data read unavailable; no automatic retry"
+    finally:seeds.clear()
+    finish=datetime.now(timezone.utc)
+    if not journal_access(credentials) or account_binding(credentials)!=binding:raise Stream103Blocked("Desk access or scope changed")
+    if not fill_audit_flags_off() or not risk_snapshot_fresh(start,finish,finish):
+        final_ok=False;reason="Execution flags changed or observation expired"
+    if obs is None:
+        obs=dict(exact=False,closed="NOT_OPENED",end_reason=None,observation_ms=None,messages=0,raw_quotes=0,
+                 rows=[],events=[],timing=[],peak_pending=0,peak_outstanding=0)
+    report=stream105_report(obs["events"],obs["rows"])
+    counts=report["dispositions"]
+    accounted=all(r["Accepted events"]==r["Accounted"] for r in counts)
+    if (not accounted or any(r["accepted"]!=next(x["Accepted events"] for x in counts if x["Asset"]==r["asset"]) for r in obs["rows"])
+            or obs["peak_pending"]>len(STREAM102_ASSETS) or obs["peak_outstanding"]>len(STREAM102_ASSETS)+1):
+        final_ok=False;reason="Exact mailbox accounting or bound not verified"
+    status="WITHHELD" if not final_ok else ("COMPLETE" if obs["end_reason"]=="OBSERVATION_WINDOW"
+        and all(r["Accepted events"]>=STREAM102_MIN_DISTINCT for r in counts[:len(STREAM102_ASSETS)])
+        and report["completed"]>0 else "PARTIAL")
+    return dict(version=STREAM105_VERSION,binding=binding,started=start,finished=finish,status=status,reason=reason,
+        final_ok=final_ok,exact=obs["exact"],closed=obs["closed"],end_reason=obs["end_reason"],messages=obs["messages"],
+        raw_quotes=obs["raw_quotes"],observation_ms=round(obs["observation_ms"],3) if obs["observation_ms"] is not None else None,
+        peak_pending=obs["peak_pending"],peak_outstanding=obs["peak_outstanding"],accounted=accounted,
+        **report,rest=context_rows,timing=obs["timing"],service_ms=STREAM105_SERVICE_MS,
+        elapsed_sec=round((time.perf_counter_ns()-t0)/1e9,3),authority="DISABLED")
+
+
+def show_stream105(credentials):
+    with st.expander("Step 105 · Real-stream bounded latest-quote mailbox and backpressure (READ ONLY · NO ORDERS)",expanded=True):
+        st.caption("One explicit 12-second BTC/USD + ETH/USD quote stream. One latest pending quote slot per asset and one simulated busy consumer globally. The 100-ms deliberate service wait rehearses slow downstream work while quotes keep arriving. No worker, strategy, per-event GET, database write or order.")
+        if not journal_access(credentials):st.session_state.pop(STREAM105_STATE,None);return
+        binding=account_binding(credentials);saved=st.session_state.get(STREAM105_STATE)
+        if (not isinstance(saved,dict) or saved.get("version")!=STREAM105_VERSION or saved.get("binding")!=binding
+                or not risk_snapshot_fresh(saved.get("started"),saved.get("finished"),datetime.now(timezone.utc))):
+            st.session_state.pop(STREAM105_STATE,None);saved=None
+        if st.button("Run / refresh bounded quote mailbox rehearsal",key="stream105_run",use_container_width=True):
+            st.session_state.pop(STREAM105_STATE,None);saved=None
+            try:
+                with st.spinner("Observing one finite stream and deliberate downstream service wait; no orders…"):
+                    result=stream105_run(credentials)
+                if journal_access(credentials) and account_binding(credentials)==binding:
+                    saved=result;st.session_state[STREAM105_STATE]=saved
+            except Stream103Blocked as exc:st.error("Mailbox rehearsal withheld. "+str(exc)[:200]);return
+            except Exception:st.error("Mailbox rehearsal unavailable; no actual action attempted.");return
+        if not saved:st.info("Run in only one environment at a time. No connection or consumer starts automatically.");return
+        r=saved;flags=fill_audit_flags_off();status=r["status"] if flags else "WITHHELD";a,b,c,d=st.columns(4)
+        card(a,"Bounded quote mailbox",status,GREEN if status=="COMPLETE" else AMBER,"Socket "+r["closed"].replace("_"," ").lower())
+        card(b,"Peak outstanding reviews",f"{r['peak_outstanding']} / 3",BLUE,"Two pending slots + one in service")
+        card(c,"Current fresh reviews",f"{r['fresh']} / {r['event_count']}",BLUE,"Exact source rechecked at completion")
+        card(d,"Actual strategy execution","DISABLED",RED,"No dispatch, retry or order")
+        if status=="COMPLETE":st.success("Exact subscription, bounded mailbox, full accepted-event accounting and clean socket closure verified. No actual action.")
+        elif not flags:st.warning("Execution flags no longer explicitly OFF; displayed samples are historical diagnostics.")
+        elif r["reason"]:st.warning("Rehearsal withheld: "+r["reason"]+". No automatic retry or fallback.")
+        else:st.warning("Finite rehearsal ended early or with insufficient observed sources or completions. No unobserved service time inferred.")
+        st.caption(f"Run {history27_display_time(r['started'],True)} – {history27_display_time(r['finished'],True)} · {r['messages']} data batches · {r['raw_quotes']} received quote rows · {r['elapsed_sec']:.2f}s total. Stop: {r['end_reason'] or 'withheld'} · peak pending slots: {r['peak_pending']}/2 · {r['service_ms']} ms deliberate wait · {r['completed']} completed service waits.")
+        st.markdown("**Exact event dispositions · bounded latest-quote mailbox**")
+        analytics_table(r["dispositions"])
+        st.caption("Every accepted source has one disposition. Newer pending quotes replace that asset's pending slot; its position relative to the other asset is preserved. A newer or withheld source during service prevents an old source from becoming a current review. Pending and in-service work at stop are abandoned, never resumed or retried.")
+        st.markdown("**Measured local ingestion, queue wait and service timing · milliseconds**")
+        analytics_table([x for x in r["timings"] if x["Asset"]=="Both assets (pooled events)"])
+        st.caption("Application dequeue time is not wire time. The deliberate service wait is real elapsed local time, not measured strategy compute or order latency. Source ages at enqueue and completion use the same completed subset, including withheld reviews. Strict freshness uses the Step 103 400/250-ms hypothetical source/arrival window, not a production limit. No provider sequence or completeness inferred.")
+        if st.checkbox("Show per-asset timings and individual source dispositions",key="stream105_details"):
+            analytics_table(r["timings"]);analytics_table(r["details"]);analytics_table(r["diagnostics"])
+            analytics_table(r["rest"]);analytics_table(r["timing"])
+        st.info("Quote-snapshot coalescing is not appropriate for order, fill, fee, execution-marker or control events. This finite local diagnostic discards live content and all outstanding work. Only historical timing/identity observations remain for five minutes. No continuous worker, execution authority or actual order established.")
+
+
 # Phase 11 Step 41 — deterministic, synthetic-only position lifecycle.
 LIFE41_STATE="_alpaca_lifecycle_rehearsal"
 LIFE41_VERSION="STEP41_SYNTHETIC_LIFECYCLE_V1"
@@ -28116,6 +28461,7 @@ def show_snapshot(snapshot, credentials=None):
         show_stream102(credentials)
         show_stream103(credentials)
         show_stream104(credentials)
+        show_stream105(credentials)
         show_strategy_scanner(credentials)
         show_strategy_backtest(credentials)
         show_adaptive_research(credentials)
@@ -28310,6 +28656,7 @@ def main():
         st.session_state.pop(STREAM102_STATE, None)
         st.session_state.pop(STREAM103_STATE, None)
         st.session_state.pop(STREAM104_STATE, None)
+        st.session_state.pop(STREAM105_STATE, None)
         st.session_state.pop(COMPAT67_STATE, None)
         st.session_state.pop(LIFE41_STATE, None)
         st.session_state.pop(REPLAY42_STATE, None)
