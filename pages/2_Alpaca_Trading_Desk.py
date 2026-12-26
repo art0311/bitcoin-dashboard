@@ -389,6 +389,7 @@ def clear_desk():
     st.session_state.pop(STREAM116_STATE, None)
     st.session_state.pop(STREAM117_STATE, None)
     st.session_state.pop(STREAM118_STATE, None)
+    st.session_state.pop(STREAM119_STATE, None)
     st.session_state.pop(COMPAT67_STATE, None)
     st.session_state.pop(LIFE41_STATE, None)
     st.session_state.pop(REPLAY42_STATE, None)
@@ -31120,6 +31121,502 @@ def show_stream118(credentials):
                 analytics_table(r["coverage"]);analytics_table(r["timing"]);analytics_table(r["setup"])
         st.info("Only a non-trading diagnostic evaluation is performed. No provider completeness, continuous availability, reservation, trading signal or order authority is established. Raw inputs, feature bytes, evaluation results, pending notices and slots are discarded. Only historical aggregate counts and timings remain for five minutes.")
 
+# Phase 11 Step119 — matched fixed synthetic event-evaluation workloads.
+STREAM119_STATE="_alpaca_stream119_evaluation_load"
+STREAM119_VERSION="STEP119_CONTROLLED_EVALUATION_LOAD_V1"
+STREAM119_PROFILES=(("Baseline",0,0),("Moderate balanced",50_000,50_000),
+                    ("Heavy balanced",500_000,500_000),("Heavy BTC / baseline ETH",500_000,0))
+STREAM119_BATCHES=40
+STREAM119_CADENCE_MS=40
+STREAM119_OBSERVE_MS=2000
+STREAM119_SOURCE_AGE_MS=30
+STREAM119_ORIGIN_NS=1_600_000_000_000_000_000
+STREAM119_PENDING_LIMIT=64
+STREAM119_DRAIN_SEC=2
+STREAM119_TOTAL_SEC=75
+STREAM119_MOD=(1<<61)-1
+STREAM119_MULT=48271
+STREAM119_ADD=12345
+
+
+def stream119_manifest():
+    # Deliberately fictional deterministic inputs, exact scaled integers.
+    # Source identities stay identical across passes; their age is measured
+    # against the same synthetic origin anchored to each actual monotonic run.
+    manifest=[]
+    for i in range(STREAM119_BATCHES):
+        offset=i*STREAM119_CADENCE_MS
+        source=STREAM119_ORIGIN_NS+(offset-STREAM119_SOURCE_AGE_MS)*1_000_000
+        values=[]
+        for k,a in enumerate(STREAM102_ASSETS):
+            base=(50_000 if k==0 else 1_500)*STREAM114_SCALE
+            bid=base+((i*17+k*11)%23-11)*STREAM114_SCALE//10
+            ask=bid+(2+(i*5+k)%13)*STREAM114_SCALE//100
+            values.append([a,[i,source,bid,ask]])
+        manifest.append([offset,values])
+    return manifest
+
+
+def stream119_reference(job):
+    want=stream118_reference(job["features"])
+    n=job["iterations"]
+    if type(n) is not int or n not in (0,50_000,500_000):raise Stream103Blocked("Unexpected workload iteration count")
+    # Independent closed form for n modular affine updates, rather than
+    # repeating the child's measured CPU loop in the parent.
+    mod=STREAM119_MOD;a=STREAM119_MULT;b=STREAM119_ADD
+    seed=int(job["feature_digest"],16)%mod
+    factor=pow(a,n,mod);series=((factor-1)*pow(a-1,-1,mod))%mod
+    want["workload_residue"]=(seed*factor+b*series)%mod
+    want["workload_iterations"]=n
+    return want
+
+
+# The scoped Step118 worker protocol is retained, with a fixed extra workload
+# and exact iteration/profile binding. No sleep, strategy or network in child.
+def stream119_worker_source():
+    source=STREAM118_WORKER_SOURCE
+    edits=(
+      ('VERSION="STEP118_EVENT_DIAGNOSTIC_EVALUATION_V1"','VERSION="STEP119_CONTROLLED_EVALUATION_LOAD_V1"'),
+      ('_,session,asset,feature_session=sys.argv','_,session,asset,feature_session,work_arg=sys.argv\nWORK=int(work_arg);MOD=(1<<61)-1\nif WORK not in (0,50000,500000):raise ValueError("workload bound")'),
+      ('feature_session=feature_session))','feature_session=feature_session,iterations=WORK))'),
+      ('"feature_digest","features"}','"feature_digest","features","iterations"}'),
+      ('x["kind"]!="DIAGNOSTIC_ARITHMETIC_ONLY"','x["kind"]!="SYNTHETIC_WORKLOAD_EVALUATION_ONLY" or type(x["iterations"]) is not int or x["iterations"]!=WORK'),
+      ('    compute=time.perf_counter_ns()-t;cpu_elapsed=time.process_time_ns()-cpu',
+       '    value=int(x["feature_digest"],16)%MOD\n    for _ in range(WORK):value=(value*48271+12345)%MOD\n    evaluation["workload_residue"]=value;evaluation["workload_iterations"]=WORK\n    compute=time.perf_counter_ns()-t;cpu_elapsed=time.process_time_ns()-cpu'))
+    for old,new in edits:
+        if source.count(old)!=1:raise Stream103Blocked("Fixed workload worker source manifest differs")
+        source=source.replace(old,new,1)
+    return source
+
+
+class Stream119EvaluationChild(Stream118EvaluationChild):
+    def __init__(self,asset,feature_session,iterations):
+        super().__init__(asset,feature_session)
+        if type(iterations) is not int or iterations not in (0,50_000,500_000):
+            raise Stream103Blocked("Workload iteration bound differs")
+        self.iterations=iterations
+    async def start(self):
+        import asyncio,sys
+        self.process=await asyncio.create_subprocess_exec(sys.executable,"-I","-S","-u","-c",stream119_worker_source(),
+            self.session,self.asset,self.feature_session,str(self.iterations),stdin=asyncio.subprocess.PIPE,stdout=asyncio.subprocess.PIPE,
+            stderr=asyncio.subprocess.DEVNULL,env={},limit=2049)
+        try:
+            raw=await asyncio.wait_for(self.process.stdout.readline(),STREAM106_READY_SEC)
+            want=dict(kind="READY",version=STREAM119_VERSION,session=self.session,asset=self.asset,
+                      feature_session=self.feature_session,iterations=self.iterations)
+            if stream106_canonical(stream106_parse(raw))!=stream106_canonical(want):
+                raise Stream103Blocked("Exact workload evaluator readiness not verified")
+            self.ready=True
+        except TimeoutError:raise Stream103Blocked("Workload evaluator readiness timed out") from None
+        except Stream103Blocked:raise
+        except Exception:raise Stream103Blocked("Workload evaluator startup unavailable") from None
+
+
+def stream119_verify(job,reply,rtt_ns):
+    want=stream119_reference(job)
+    try:
+        if (set(reply)!={"kind","job","request_digest","evaluation","compute_ns","cpu_ns","service_ns"}
+                or reply["kind"]!="DIAGNOSTIC_EVALUATION_ONLY"
+                or stream106_canonical(reply["job"])!=stream106_canonical(job)
+                or reply["request_digest"]!=hashlib.sha256(stream106_canonical(job)).hexdigest()
+                or stream106_canonical(reply["evaluation"])!=stream106_canonical(want)
+                or any(type(reply[k]) is not int for k in ("compute_ns","cpu_ns","service_ns"))
+                or not 0<reply["compute_ns"]<=reply["service_ns"]<=min(rtt_ns,int(STREAM106_REPLY_SEC*1e9))
+                or not 0<=reply["cpu_ns"]<=reply["service_ns"]):
+            raise ValueError("Workload evaluation mismatch")
+    except Exception:raise Stream103Blocked("Exact workload result or identity mismatch; pass invalidated") from None
+    return want
+
+
+class Stream119Pipeline(Stream118Pipeline):
+    def __init__(self,sessions):
+        super().__init__(sessions)
+        self.records={a:{} for a in sessions}
+    def prepare(self,a,snapshot,worker):
+        job,_=super().prepare(a,snapshot,worker)
+        job["kind"]="SYNTHETIC_WORKLOAD_EVALUATION_ONLY";job["iterations"]=worker.iterations
+        return job,hashlib.sha256(stream106_canonical(job)).hexdigest()
+    def complete(self,a,job,reply,received,verified_mono,wall):
+        active=self.active[a];identity,receipt,_,_=active
+        category=super().complete(a,job,reply,received,verified_mono,wall)
+        # Session IDs necessarily differ across passes; exact stable synthetic
+        # source identity and feature digest are the matching key.
+        key=(identity[3],identity[4],identity[6])
+        if key in self.records[a]:raise Stream103Blocked("Duplicate workload comparison identity")
+        self.records[a][key]={"receipt":(verified_mono-receipt)/1e6,
+            "compute":reply["compute_ns"]/1e6,"cpu":reply["cpu_ns"]/1e6,"current":category=="CURRENT"}
+        return category
+
+
+async def stream119_pass(guard,profile,manifest):
+    import asyncio
+    from collections import deque
+    assets=STREAM102_ASSETS;width=STREAM114_WINDOW
+    workers={a:Stream114Child(a) for a in assets}
+    q={a:deque() for a in assets};wake={a:asyncio.Event() for a in assets}
+    if profile not in STREAM119_PROFILES:raise Stream103Blocked("Unknown fixed workload profile")
+    iterations=dict(zip(assets,profile[1:]))
+    evaluators={a:Stream119EvaluationChild(a,w.session,iterations[a]) for a,w in workers.items()}
+    gate=Stream119Pipeline({a:w.session for a,w in workers.items()});stop_event=asyncio.Event()
+    signal={a:asyncio.Event() for a in assets}
+    prior={};first={};last={};active={};tasks=[]
+    stats={a:dict(admitted=0,duplicates=0,verified=0,seed=0,warm=0,processed=0,
+        live=0,tail=0,current_fresh=0,current_outside=0,superseded=0,peak=0,peak_active=0,
+        ages=[],seed_compute=[],warm_compute=[],queue=[],rtt=[],verify=[],receipt_review=[],review_age=[],
+        tail_receipt_review=[],last=None,closed="NOT_STARTED") for a in assets}
+    exact=False;reason=None;stop=None;ack=None;stop_ns=None;deadline=None
+    messages=raw_count=peak_pending=peak_active=0
+    setup=[];injected=[];lag=[];started=time.perf_counter_ns()
+    expected_digest=hashlib.sha256(stream106_canonical(stream119_manifest())).hexdigest()
+    if hashlib.sha256(stream106_canonical(manifest)).hexdigest()!=expected_digest:
+        raise Stream103Blocked("Fixed synthetic input manifest differs")
+
+    def synthetic_wall(mono):
+        return STREAM119_ORIGIN_NS+mono-ack
+
+    async def receive():
+        nonlocal messages,raw_count,stop,stop_ns,peak_pending,exact
+        for offset,values in manifest:
+            target=ack+offset*1_000_000
+            await asyncio.sleep(max(0,(target-time.perf_counter_ns())/1e9))
+            mono=time.perf_counter_ns();guard()
+            if mono>=deadline:raise Stream103Blocked("Fixed synthetic input schedule not fully admitted before deadline")
+            if mono<target:
+                await asyncio.sleep((target-mono)/1e9);mono=time.perf_counter_ns();guard()
+                if not target<=mono<deadline:raise Stream103Blocked("Synthetic injection clock boundary differs")
+            wall=synthetic_wall(mono);lag.append((mono-target)/1e6)
+            admitted_batch=[]
+            for asset,row in values:
+                guard();s=stats[asset];age=wall-row[1]
+                if (row[0]!=s["admitted"] or not 0<=age<int(QUOTE_TTL.total_seconds()*1e9)
+                        or not 0<row[2]<=row[3]<=STREAM114_PRICE_BOUND):
+                    raise Stream103Blocked("Exact synthetic input row differs")
+                if len(q[asset])>=STREAM119_PENDING_LIMIT:
+                    raise Stream103Blocked("Ordered synthetic observation FIFO capacity exceeded")
+                gate.admit(asset,row,mono)
+                q[asset].append((row,mono));s["admitted"]+=1;s["ages"].append(age/1e6)
+                first.setdefault(asset,row[1]);last[asset]=row[1]
+                s["peak"]=max(s["peak"],len(q[asset]));peak_pending=max(peak_pending,sum(map(len,q.values())))
+                admitted_batch.append([asset,list(row)]);wake[asset].set()
+            injected.append([offset,admitted_batch]);messages+=1;raw_count+=len(admitted_batch)
+        exact=hashlib.sha256(stream106_canonical(injected)).hexdigest()==expected_digest
+        if not exact or messages!=STREAM119_BATCHES or raw_count!=STREAM119_BATCHES*len(assets):
+            raise Stream103Blocked("Exact scheduled synthetic manifest accounting differs")
+        # Actual quiet tail, no fabricated arrivals or delayed CPU model.
+        while time.perf_counter_ns()<deadline:
+            await asyncio.sleep(max(0,(deadline-time.perf_counter_ns())/1e9));guard()
+        stop="FIXED_SYNTHETIC_OBSERVATION";stop_ns=time.perf_counter_ns()
+        gate.close("stop");stop_event.set()
+        for event in (*wake.values(),*signal.values()):event.set()
+
+    async def event_consumer(a):
+        worker=evaluators[a]
+        while not stop_event.is_set():
+            await signal[a].wait();signal[a].clear()
+            if stop_event.is_set():return
+            guard();mono=time.perf_counter_ns();wall=synthetic_wall(mono)
+            taken=gate.take(a,mono,wall)
+            if taken is None:continue
+            snapshot,receipt=taken
+            prepared=gate.prepare(a,snapshot,worker)
+            guard();send_mono=time.perf_counter_ns();send_wall=synthetic_wall(send_mono)
+            job=gate.start(a,snapshot,receipt,mono,send_mono,send_wall,prepared)
+            if job is None:continue
+            reply=await worker.exchange(job);received=time.perf_counter_ns();guard()
+            stream119_verify(job,reply,received-send_mono)
+            reviewed=time.perf_counter_ns();wall=synthetic_wall(reviewed);guard()
+            if stop_ns is not None and reviewed>=stop_ns+int(STREAM119_DRAIN_SEC*1e9):
+                raise Stream103Blocked("Verified evaluation exceeded bounded intake-stop drain")
+            gate.complete(a,job,reply,received,reviewed,wall)
+
+    async def lane(asset):
+        nonlocal peak_active
+        s=stats[asset];worker=workers[asset];window=deque(maxlen=width)
+        while True:
+            guard();need=width if s["verified"]==0 else 1
+            if len(q[asset])<need:
+                if stop_ns is not None:return
+                wake[asset].clear()
+                await wake[asset].wait();continue
+            if stop_ns is not None and time.perf_counter_ns()>=stop_ns+int(STREAM119_DRAIN_SEC*1e9):
+                raise Stream103Blocked("Bounded intake-stop drain expired")
+            items=[q[asset].popleft() for _ in range(need)]
+            rows=[item[0] for item in items];receipt=items[-1][1]
+            for row in rows:
+                if window and (row[0]!=window[-1][0]+1 or row[1]<=window[-1][1]):
+                    raise Stream103Blocked("Parent observation progression differs")
+                if not window and row[0]!=0:raise Stream103Blocked("Parent seed ordinal differs")
+                window.append(row)
+            ordered=list(window)
+            job=dict(kind="SEED" if need==width else "ADVANCE",session=worker.session,asset=asset,seq=s["verified"]+1,rows=rows)
+            begun=time.perf_counter_ns()
+            active[asset]=need;s["peak_active"]=1;peak_active=max(peak_active,len(active))
+            reply=await worker.exchange(job);received=time.perf_counter_ns();guard()
+            v0=time.perf_counter_ns();want=stream115_verify(worker,job,ordered,reply,received-begun)
+            reviewed=time.perf_counter_ns();wall=synthetic_wall(reviewed);guard()
+            if stop_ns is not None and reviewed>=stop_ns+int(STREAM119_DRAIN_SEC*1e9):
+                raise Stream103Blocked("Verified response exceeded bounded intake-stop drain")
+            # These are application-dequeue observations. Latest means latest
+            # admitted for this asset, not latest exchange/provider quote.
+            during=reviewed<deadline and (stop_ns is None or reviewed<stop_ns)
+            arrival_age=reviewed-receipt;source_age=wall-ordered[-1][1]
+            if arrival_age<0 or source_age<0:raise Stream103Blocked("Invalid review clock or source age")
+            s["verified"]+=1;s["seed"]+=int(need==width);s["warm"]+=int(need==1);s["processed"]+=need
+            s["seed_compute" if need==width else "warm_compute"].append(reply["compute_ns"]/1e6)
+            s["queue"].append((begun-receipt)/1e6);s["rtt"].append((received-begun)/1e6)
+            s["verify"].append((reviewed-v0)/1e6)
+            if during:
+                s["live"]+=1;s["receipt_review"].append(arrival_age/1e6);s["review_age"].append(source_age/1e6)
+                if ordered[-1][1]!=last[asset]:s["superseded"]+=1
+                elif source_age<400_000_000 and arrival_age<250_000_000:s["current_fresh"]+=1
+                else:s["current_outside"]+=1
+            else:
+                s["tail"]+=1;s["tail_receipt_review"].append(arrival_age/1e6)
+            pub_mono=time.perf_counter_ns();pub_wall=synthetic_wall(pub_mono);guard()
+            if gate.review(asset,worker.session,job["seq"],ordered,receipt,want,pub_mono,pub_wall):
+                signal[asset].set()
+            # Retain only aggregate metrics and identities in the gate report,
+            # never raw quote or feature payload values after shutdown.
+            active.pop(asset)
+    try:
+        # All four processes are ready before the fixed synthetic schedule.
+        t=time.perf_counter_ns()
+        for w in workers.values():guard();await w.start();guard()
+        setup.append({"Stage":"Both isolated feature children ready","Elapsed ms":round((time.perf_counter_ns()-t)/1e6,3)})
+        t=time.perf_counter_ns()
+        for w in evaluators.values():guard();await w.start();guard()
+        setup.append({"Stage":"Both isolated evaluation children ready","Elapsed ms":round((time.perf_counter_ns()-t)/1e6,3)})
+        ack=time.perf_counter_ns();deadline=ack+STREAM119_OBSERVE_MS*1_000_000
+        gate.begin(deadline)
+        intake=asyncio.create_task(receive())
+        tasks=[intake]+[asyncio.create_task(lane(a)) for a in assets]+[asyncio.create_task(event_consumer(a)) for a in assets]
+        # A fault in either lane interrupts receipt immediately. Normal lane
+        # exit is possible only once intake has stopped. Drain happens with
+        # no further synthetic observations accepted.
+        done,pending=await asyncio.wait(tasks,return_when=asyncio.FIRST_COMPLETED)
+        for task in done:task.result()
+        if not intake.done() or stop_ns is None:raise Stream103Blocked("Unexpected early worker lane exit")
+        if pending:
+            remaining=(stop_ns+int(STREAM119_DRAIN_SEC*1e9)-time.perf_counter_ns())/1e9
+            if remaining<=0:raise Stream103Blocked("Bounded intake-stop drain expired")
+            try:await asyncio.wait_for(asyncio.gather(*pending),remaining)
+            except TimeoutError:raise Stream103Blocked("Bounded intake-stop drain expired") from None
+        guard()
+        if active:raise Stream103Blocked("Unfinished isolated feature request")
+        for a,s in stats.items():
+            n=s["admitted"];expected=max(0,n-width+1);left=len(q[a])
+            if (s["verified"]!=expected or s["seed"]!=int(expected>0) or s["warm"]!=max(0,expected-1)
+                or s["processed"]!=(n if expected else 0) or left!=(0 if expected else n)
+                or s["live"]+s["tail"]!=expected or s["current_fresh"]+s["current_outside"]+s["superseded"]!=s["live"]):
+                raise Stream103Blocked("Exact ordered feature accounting differs")
+    except (Stream103Blocked,Stream102Blocked) as exc:reason=str(exc)
+    except TimeoutError:reason="Bounded workload operation timed out; no retry"
+    except Exception:reason="Synthetic workload or isolated lane interrupted; no restart"
+    finally:
+        gate.close("fault" if reason is not None else "stop");stop_event.set()
+        for task in tasks:
+            if not task.done():task.cancel()
+        if tasks:await asyncio.gather(*tasks,return_exceptions=True)
+        async def close_one(a,w):
+            try:stats[a]["closed"]=await w.close()
+            except Exception:stats[a]["closed"]="CLEANUP_UNVERIFIED"
+        t=time.perf_counter_ns();await asyncio.gather(*(close_one(a,w) for a,w in workers.items()))
+        setup.append({"Stage":"Both feature children shutdown/reap","Elapsed ms":round((time.perf_counter_ns()-t)/1e6,3)})
+        async def close_eval(a,w):
+            try:gate.stats[a]["closed"]=await w.close()
+            except Exception:gate.stats[a]["closed"]="CLEANUP_UNVERIFIED"
+        t=time.perf_counter_ns();await asyncio.gather(*(close_eval(a,w) for a,w in evaluators.items()))
+        setup.append({"Stage":"Both evaluation children shutdown/reap","Elapsed ms":round((time.perf_counter_ns()-t)/1e6,3)})
+        if reason is None and (not exact or any(s["closed"]!="EXITED_CLEANLY" for s in stats.values())
+                or any(s["closed"]!="EXITED_CLEANLY" for s in gate.stats.values())):
+            reason="Exact synthetic manifest or clean child closure not verified"
+        for queue in q.values():queue.clear()
+        prior.clear();active.clear()
+        if reason is None:
+            try:
+                gate.finish({a:s["verified"] for a,s in stats.items()})
+            except Stream103Blocked as exc:reason=str(exc)
+
+    counts=[];timings=[];coverage=[]
+    for a,s in stats.items():
+        expected=max(0,s["admitted"]-width+1)
+        counts.append({"Asset":a,"Admitted observations":s["admitted"],"Duplicates ignored":s["duplicates"],
+            "Eligible windows":expected,"Exact seeds":s["seed"],"Exact advances":s["warm"],"Exact replies":s["verified"],
+            "Sample values processed":s["processed"],"Unprocessed observations":s["admitted"]-s["processed"],
+            "Peak FIFO / limit":f"{s['peak']}/{STREAM119_PENDING_LIMIT}","Peak in-flight / limit":f"{s['peak_active']}/1","Child exit":s["closed"]})
+        coverage.append({"Asset":a,"Verified during intake":s["live"],"Verified after intake stop or deadline":s["tail"],
+            "Latest admitted within diagnostic windows":s["current_fresh"],"Latest admitted outside windows":s["current_outside"],
+            "Superseded before verification":s["superseded"],"First fictional source UTC":stream109_stamp(first[a]) if a in first else None,
+            "Last fictional source UTC":stream109_stamp(last[a]) if a in last else None})
+        for label,key in (("Source age at receipt","ages"),("Child initial seed calculation","seed_compute"),
+                ("Child warm incremental calculation","warm_compute"),("Latest window receipt to worker send","queue"),
+                ("Parent pipe round trip","rtt"),("Independent parent reference and validation","verify"),
+                ("Receipt to verified review · during intake","receipt_review"),("Source age at verified review · during intake","review_age"),
+                ("Receipt to verified review · intake-stop tail","tail_receipt_review")):
+            timings.append({"Asset":a,"Measured stage":label,**stream102_percentiles(s[key])})
+    try:
+        comparison=gate.reports()
+        records={a:dict(gate.records[a]) for a in assets} if reason is None else {}
+    finally:
+        gate.discard()
+        for values in gate.records.values():values.clear()
+        injected.clear()
+    return dict(profile=profile[0],iterations=iterations,reason=reason,exact=exact,stop=stop,messages=messages,raw_count=raw_count,
+        manifest_digest=expected_digest if exact else None,scheduling=stream102_percentiles(lag),records=records,
+        intake_ms=round((stop_ns-ack)/1e6,3) if stop_ns is not None and ack is not None else None,
+        peak_pending=peak_pending,peak_active=peak_active,counts=counts,coverage=coverage,timing=timings,setup=setup,
+        **comparison)
+
+def stream119_pairs(reports,expected):
+    pairs=[];timings=[]
+    if not reports:return pairs,timings
+    baseline=reports[0]["records"]
+    for r in reports[1:]:
+        for a in (*STREAM102_ASSETS,"Both assets"):
+            assets=STREAM102_ASSETS if a=="Both assets" else (a,)
+            b={(asset,k):v for asset in assets for k,v in baseline[asset].items()}
+            w={(asset,k):v for asset in assets for k,v in r["records"][asset].items()}
+            universe=sum(len(expected[asset]) for asset in assets)
+            common=b.keys()&w.keys()
+            pairs.append({"Profile vs baseline":r["profile"],"Asset":a,"Common eligible input windows":universe,
+                "Exact replies both":len(common),"Baseline only":len(b.keys()-w.keys()),
+                "Workload only":len(w.keys()-b.keys()),"Neither reply":universe-len(b.keys()|w.keys()),
+                "Current in both":sum(b[k]["current"] and w[k]["current"] for k in common)})
+            for label,key in (("Child arithmetic wall","compute"),("Child arithmetic CPU","cpu"),("Receipt to exact evaluation review","receipt")):
+                base=stream102_percentiles([b[k][key] for k in common]);load=stream102_percentiles([w[k][key] for k in common])
+                delta=stream102_percentiles([w[k][key]-b[k][key] for k in common])
+                timings.append({"Profile vs baseline":r["profile"],"Asset":a,"Stage":label,"Exact pairs":len(common),
+                    "Baseline p50 ms":base["p50 ms"],"Workload p50 ms":load["p50 ms"],
+                    "Baseline p95 ms":base["p95 ms"],"Workload p95 ms":load["p95 ms"],
+                    "Paired workload minus baseline p50 ms":delta["p50 ms"],"Paired workload minus baseline p95 ms":delta["p95 ms"]})
+    return pairs,timings
+
+
+def stream119_run(credentials):
+    import asyncio
+    started=datetime.now(timezone.utc);t0=time.perf_counter_ns();binding=account_binding(credentials)
+    reports=[];reason=None;final_ok=False;pairs=[];paired_timing=[]
+    manifest=stream119_manifest();digest=hashlib.sha256(stream106_canonical(manifest)).hexdigest()
+    expected={a:set() for a in STREAM102_ASSETS}
+    rows={a:[] for a in STREAM102_ASSETS}
+    for _,batch in manifest:
+        for a,row in batch:
+            rows[a].append(row)
+            if len(rows[a])>=STREAM114_WINDOW:
+                feature=stream114_ref(rows[a][-STREAM114_WINDOW:])
+                expected[a].add((row[0],row[1],hashlib.sha256(stream106_canonical(feature)).hexdigest()))
+    def guard():
+        if not journal_access(credentials) or account_binding(credentials)!=binding:raise Stream103Blocked("Desk access or account binding changed")
+        if not fill_audit_flags_off():raise Stream103Blocked("Both execution flags must remain explicitly OFF")
+        if (time.perf_counter_ns()-t0)/1e9>=STREAM119_TOTAL_SEC:raise Stream103Blocked("Finite synthetic workload benchmark expired")
+    async def suite():
+        for profile in STREAM119_PROFILES:
+            guard();r=await stream119_pass(guard,profile,manifest);reports.append(r)
+            if r["reason"]:raise Stream103Blocked(r["reason"])
+            if (not r["exact"] or r["manifest_digest"]!=digest or r["raw_count"]!=STREAM119_BATCHES*len(STREAM102_ASSETS)
+                or r["messages"]!=STREAM119_BATCHES or r["slots_remaining"] or r["notices_remaining"] or r["unfinished_evaluations"]):
+                raise Stream103Blocked("Exact workload pass accounting differs")
+            for row in r["outcomes"]:
+                a=row["Asset"];rec=r["records"][a]
+                if (not rec.keys()<=expected[a] or len(rec)!=row["Exact evaluation replies"]
+                    or sum(v["current"] for v in rec.values())!=row["Current within diagnostic windows"]):
+                    raise Stream103Blocked("Matched evaluation identity coverage differs")
+            if any(row["Admitted observations"]!=STREAM119_BATCHES or row["Exact replies"]!=len(expected[row["Asset"]])
+                   or row["Unprocessed observations"]!=0 for row in r["counts"]):
+                raise Stream103Blocked("Exact ordered workload window coverage differs")
+            guard()
+    try:
+        guard();asyncio.run(suite());guard()
+        if len(reports)!=len(STREAM119_PROFILES):raise Stream103Blocked("Fixed workload pass count differs")
+        pairs,paired_timing=stream119_pairs(reports,expected);guard();final_ok=True
+    except (Stream103Blocked,Stream102Blocked) as exc:reason=str(exc)
+    except Exception:reason="Bounded synthetic workload benchmark unavailable; no retry"
+    finally:
+        for r in reports:r.pop("records",None)
+        for value in rows.values():value.clear()
+        for value in expected.values():value.clear()
+        manifest.clear()
+    finished=datetime.now(timezone.utc)
+    if not journal_access(credentials) or account_binding(credentials)!=binding:raise Stream103Blocked("Desk access or scope changed")
+    if not fill_audit_flags_off() or not risk_snapshot_fresh(started,finished,finished):
+        final_ok=False;reason="Execution flags changed or observation expired"
+    status="WITHHELD" if not final_ok else ("COMPLETE" if all(row["Exact evaluation replies"]>=1
+        for r in reports for row in r["outcomes"]) else "PARTIAL")
+    return dict(version=STREAM119_VERSION,binding=binding,started=started,finished=finished,status=status,reason=reason,
+        reports=reports,pairs=pairs if final_ok else [],paired_timing=paired_timing if final_ok else [],
+        elapsed_sec=round((time.perf_counter_ns()-t0)/1e9,3),authority="DISABLED")
+
+
+def show_stream119(credentials):
+    with st.expander("Step 119 · Controlled evaluation workload and backpressure benchmark (SYNTHETIC · NO ORDERS)",expanded=True):
+        st.caption("Four separate fixed synthetic passes. 40 simultaneous BTC/USD + ETH/USD batches per pass at 40-ms target cadence. Four isolated children per pass: two ordered feature workers and two event-driven evaluators. Evaluators perform bounded actual CPU arithmetic, not modeled waits. No market connection, broker call, strategy, signal or order. Allow about 9–15 seconds.")
+        if not journal_access(credentials):st.session_state.pop(STREAM119_STATE,None);return
+        binding=account_binding(credentials);saved=st.session_state.get(STREAM119_STATE)
+        if (not isinstance(saved,dict) or saved.get("version")!=STREAM119_VERSION or saved.get("binding")!=binding
+                or not risk_snapshot_fresh(saved.get("started"),saved.get("finished"),datetime.now(timezone.utc))):
+            st.session_state.pop(STREAM119_STATE,None);saved=None
+        if st.button("Run / refresh controlled evaluation workload benchmark",key="stream119_run",use_container_width=True):
+            st.session_state.pop(STREAM119_STATE,None);saved=None
+            try:
+                with st.spinner("Running four exact synthetic arrival schedules with independent evaluation workload verification…"):
+                    result=stream119_run(credentials)
+                if journal_access(credentials) and account_binding(credentials)==binding:
+                    saved=result;st.session_state[STREAM119_STATE]=saved
+            except Stream103Blocked as exc:st.error("Probe withheld. "+str(exc)[:200]);return
+            except Exception:st.error("Probe unavailable; no actual action attempted.");return
+        if not saved:st.info("Run manually in one environment at a time. No background worker or connection starts automatically.");return
+        flags=fill_audit_flags_off();status=saved["status"] if flags else "WITHHELD"
+        reports=saved["reports"];count=sum(r["exact"] and not r["reason"] for r in reports)
+        inputs=sum(r["raw_count"] for r in reports if r["exact"] and not r["reason"])
+        current=sum(row["Current within diagnostic windows"] for r in reports for row in r["outcomes"])
+        a,b,c,d=st.columns(4)
+        card(a,"Evaluation workload benchmark",status,GREEN if status=="COMPLETE" else AMBER,f"{count}/4 fixed passes verified" if status!="WITHHELD" else "Invalidated diagnostic history")
+        card(b,"Exact scheduled inputs",f"{inputs} / 320" if status!="WITHHELD" else "WITHHELD",BLUE,"80 repeated invented events per pass")
+        card(c,"Current within-window results",str(current) if status!="WITHHELD" else "WITHHELD",BLUE,"Synthetic across passes · not readiness")
+        card(d,"Actual strategy execution","DISABLED",RED,"No dispatch, retry or order")
+        if status=="COMPLETE":st.success("All four fixed manifests, ordered feature windows, exact evaluation identities and arithmetic, publication/notification/request accounting and child exits verified. No actual action.")
+        elif not flags:st.warning("Execution flags no longer explicitly OFF. All measurements are historical only.")
+        elif saved["reason"]:st.warning("Probe withheld: "+saved["reason"]+". Earlier counts are invalidated diagnostic history; no restart or retry.")
+        else:st.warning("Clean fixed schedules, but at least one asset/profile had no exact evaluation reply. No missing measurement was invented.")
+        st.caption(f"Run {history27_display_time(saved['started'],True)} – {history27_display_time(saved['finished'],True)} · {saved['elapsed_sec']:.2f}s total · four children maximum concurrently · five-minute aggregate display expiry.")
+        st.markdown("**Fixed workload profiles · same fictional input manifest**")
+        analytics_table([{"Profile":p,"BTC iterations":b,"ETH iterations":e,"Batches":STREAM119_BATCHES,
+            "Invented events":2*STREAM119_BATCHES,"Cadence ms":STREAM119_CADENCE_MS,"Observation ms":STREAM119_OBSERVE_MS}
+            for p,b,e in STREAM119_PROFILES])
+        if reports:
+            def combine(key):return [{"Profile":r["profile"],**row} for r in reports for row in r[key]]
+            st.markdown("**Ordered feature computation and evaluation backpressure**")
+            analytics_table([{"Profile":r["profile"],"Asset":o["Asset"],"Iterations":r["iterations"][o["Asset"]],
+                "Exact feature windows":c["Exact replies"],"Published":o["Published"],"Unique event reads":o["Unique event reads"],
+                "Notices revoked on newer admission":n["Revoked on new admission"],"Pre-send withheld":o["Pre-send withheld"],
+                "Requests":o["Evaluation requests"],"Exact replies":o["Exact evaluation replies"],
+                "Current within windows":o["Current within diagnostic windows"],"Superseded":o["Superseded results withheld"],
+                "Stale":o["Stale results withheld"],"Tail":o["Tail results withheld"],"Peak active / limit":o["Peak active / limit"]}
+                for r in reports for o,c,n in zip(r["outcomes"],r["counts"],r["notices"])])
+            st.caption("Every ordered feature observation is processed; only a latest publication/notice may be replaced. Exact arithmetic replies are distinct from results that remain latest-admitted and within the hypothetical 400-ms source / 250-ms arrival windows at final review. Synthetic source age starts at 30 ms at each target arrival, plus actual local scheduling lag.")
+            st.markdown("**Measured local CPU, wall and evaluation review · milliseconds**")
+            stages={"Child diagnostic arithmetic (wall)","Child diagnostic arithmetic (CPU)","Receipt to exact evaluation review","Receipt to current within-window evaluation"}
+            analytics_table([row for row in combine("eval_timing") if row["Measured stage"] in stages])
+            st.caption("Independent rational reference plus modular closed-form verification; the child actually iterates the fixed arithmetic loop. No sleep in arithmetic. Actual host scheduling, CPU contention and IPC are included in appropriate stages; not measured strategy or order latency.")
+            if saved["pairs"] and status!="WITHHELD":
+                st.markdown("**Same-input reply coverage against the baseline**")
+                analytics_table(saved["pairs"])
+                st.markdown("**Exact same-identity paired latency · milliseconds**")
+                analytics_table([row for row in saved["paired_timing"] if row["Asset"]=="Both assets"])
+                st.caption("Only identical asset/source ordinal/timestamp and independently verified feature digest pairs enter matched timing. Workload minus baseline is calculated per identity before percentiles. Unpaired exact replies still count toward throughput. Sequential passes have the same target schedule, not identical host wake times.")
+            st.markdown("**Actual scheduling lag and lifecycle integrity**")
+            analytics_table([{"Profile":r["profile"],**r["scheduling"]} for r in reports])
+            analytics_table([{"Profile":r["profile"],"Input":"EXACT" if r["exact"] else "WITHHELD","Batches":r["messages"],
+                "Feature FIFO peak / limit":f"{r['peak_pending']}/128","Feature active peak / limit":f"{r['peak_active']}/2",
+                "Clean child exits":sum(row["Child exit"]=="EXITED_CLEANLY" for row in r["counts"])+sum(row["Evaluator exit"]=="EXITED_CLEANLY" for row in r["outcomes"]),
+                "Slots remaining":r["slots_remaining"],"Notices remaining":r["notices_remaining"],
+                "Unfinished evaluations":r["unfinished_evaluations"]} for r in reports])
+            if st.checkbox("Show detailed per-asset pairing, timing, publication and child lifecycle",key="stream119_details"):
+                for k in ("counts","outcomes","notices","publications","retirement","read_counts","eval_timing","gate_timing","timing","setup"):
+                    analytics_table(combine(k))
+                if status!="WITHHELD" and saved["paired_timing"]:analytics_table(saved["paired_timing"])
+        st.info("Fixed synthetic CPU/backpressure diagnostic only. The workload levels are experimental, not production capacity or a strategy budget. All child state, fictional inputs, feature and evaluation payloads, identities, slots and notices are discarded. No database write, scheduling, account request, execution or readiness authority. Only aggregate diagnostics remain for five minutes.")
+
 # Phase 11 Step 41 — deterministic, synthetic-only position lifecycle.
 LIFE41_STATE="_alpaca_lifecycle_rehearsal"
 LIFE41_VERSION="STEP41_SYNTHETIC_LIFECYCLE_V1"
@@ -33808,6 +34305,7 @@ def show_snapshot(snapshot, credentials=None):
         show_stream116(credentials)
         show_stream117(credentials)
         show_stream118(credentials)
+        show_stream119(credentials)
         show_strategy_scanner(credentials)
         show_strategy_backtest(credentials)
         show_adaptive_research(credentials)
@@ -34016,6 +34514,7 @@ def main():
         st.session_state.pop(STREAM116_STATE, None)
         st.session_state.pop(STREAM117_STATE, None)
         st.session_state.pop(STREAM118_STATE, None)
+        st.session_state.pop(STREAM119_STATE, None)
         st.session_state.pop(COMPAT67_STATE, None)
         st.session_state.pop(LIFE41_STATE, None)
         st.session_state.pop(REPLAY42_STATE, None)
