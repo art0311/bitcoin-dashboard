@@ -382,6 +382,7 @@ def clear_desk():
     st.session_state.pop(STREAM109_STATE, None)
     st.session_state.pop(STREAM110_STATE, None)
     st.session_state.pop(STREAM111_STATE, None)
+    st.session_state.pop(STREAM112_STATE, None)
     st.session_state.pop(COMPAT67_STATE, None)
     st.session_state.pop(LIFE41_STATE, None)
     st.session_state.pop(REPLAY42_STATE, None)
@@ -27996,6 +27997,461 @@ def show_stream111(credentials):
         st.info("The finite feature kernel is a reference-verified local CPU workload, not the dashboard prediction model, actual strategy evaluation or a production latency budget. All synthetic sample values, results, processes and outstanding work are discarded; aggregate diagnostics expire after five minutes. No execution authority established.")
 
 
+# Phase 11 Step112 — same exact invented features, incremental vs full window.
+STREAM112_STATE="_alpaca_stream112_incremental_compute"
+STREAM112_VERSION="STEP112_INCREMENTAL_FEATURE_COMPARE_V1"
+STREAM112_WINDOWS=STREAM111_WINDOWS
+STREAM112_SPEC=STREAM111_SPEC
+STREAM112_MODES=("FULL","INCREMENTAL")
+STREAM112_TOTAL_SEC=75
+STREAM112_POOLED=STREAM111_POOLED
+STREAM112_GAP_ORDINALS=(0,1,4,10,39)
+
+
+# A separate, bounded child program. Full mode uses the exact Step111 kernel.
+# Incremental mode maintains O(window) bounded state private to the child.
+# Since the fixture is deterministic, skipped synthetic indices can be
+# reconstructed exactly; never infer a missing live-market sample.
+STREAM112_INCREMENTAL_SOURCE=r'''
+from collections import deque
+class Rolling:
+    def __init__(self,n):
+        self.values=deque();self.mins=deque();self.maxs=deque()
+        self.total=self.squares=self.absolute=self.tail8=self.tail32=self.r8sq=self.r32sq=0
+        self.head8=self.head32=0
+        self.n=n-window
+        for i in range(n-window+1,n+1):self.append(i)
+        self.head8=sum(self.values[k] for k in range(8))
+        self.head32=sum(self.values[k] for k in range(32))
+    def append(self,i):
+        if i!=self.n+1:raise ValueError("noncontiguous synthetic index")
+        q=self.values;k=len(q)
+        v=1000+(i*i+31*i+salt*13)%257+3*((i+salt)%19)
+        if k==window:
+            old=q[0]
+            self.total-=old;self.squares-=old*old
+            self.absolute-=abs(q[1]-old)
+            self.r8sq-=self.head8*self.head8
+            self.r32sq-=self.head32*self.head32
+            self.head8+=q[8]-old
+            self.head32+=q[32]-old
+        if k:self.absolute+=abs(v-q[-1])
+        self.total+=v;self.squares+=v*v
+        self.tail8+=v-(q[-8] if k>=8 else 0)
+        self.tail32+=v-(q[-32] if k>=32 else 0)
+        if k>=7:self.r8sq+=self.tail8*self.tail8
+        if k>=31:self.r32sq+=self.tail32*self.tail32
+        if k==window:q.popleft()
+        q.append(v)
+        cutoff=i-window+1
+        while self.mins and self.mins[0][0]<cutoff:self.mins.popleft()
+        while self.maxs and self.maxs[0][0]<cutoff:self.maxs.popleft()
+        while self.mins and self.mins[-1][1]>=v:self.mins.pop()
+        while self.maxs and self.maxs[-1][1]<=v:self.maxs.pop()
+        self.mins.append((i,v));self.maxs.append((i,v));self.n=i
+        if not (0<len(q)<=window and 0<len(self.mins)<=window and 0<len(self.maxs)<=window):
+            raise ValueError("state bound")
+    def advance(self,n):
+        if not 0<n-self.n<40:raise ValueError("invalid advance")
+        for i in range(self.n+1,n+1):self.append(i)
+    def result(self):
+        q=self.values
+        if len(q)!=window:raise ValueError("incomplete state")
+        return dict(samples=window,total=self.total,squares=self.squares,minimum=self.mins[0][1],
+                    maximum=self.maxs[0][1],last=q[-1],abs_changes=self.absolute,last8=self.tail8,
+                    last32=self.tail32,delta=q[-1]-q[0],rolling8_squares=self.r8sq,rolling32_squares=self.r32sq)
+'''
+
+
+def stream112_worker_source():
+    # Exact Step111 code for the full calculation and bounded IPC envelope.
+    # The only changes are mode binding, incremental state and reply metadata.
+    s=STREAM111_WORKER_SOURCE
+    replacements=(
+        ('VERSION="STEP111_BOUNDED_FEATURE_COMPUTE_V1"','VERSION="STEP112_INCREMENTAL_FEATURE_COMPARE_V1"'),
+        ('_,session,width,asset=sys.argv','_,session,width,asset,mode=sys.argv'),
+        ('or asset not in ("BTC/USD","ETH/USD"):','or asset not in ("BTC/USD","ETH/USD") or mode not in ("FULL","INCREMENTAL"):'),
+        ('emit({"kind":"READY","version":VERSION,"session":session,"asset":asset,"window":window})',
+         STREAM112_INCREMENTAL_SOURCE+'\nemit({"kind":"READY","version":VERSION,"session":session,"asset":asset,"window":window,"mode":mode})\nstate=None'),
+        ('prior=x["seq"];prior_n=n;t=time.perf_counter_ns();cpu0=time.process_time_ns()\n    result=features(n)',
+         '''advance=0 if prior_n==-1 else n-prior_n
+    prior=x["seq"];prior_n=n;t=time.perf_counter_ns();cpu0=time.process_time_ns()
+    if mode=="FULL":
+        result=features(n);phase="FULL_REBUILD";processed=window
+    elif state is None:
+        state=Rolling(n);result=state.result();phase="INITIAL_BUILD";processed=window
+    else:
+        state.advance(n);result=state.result();phase="INCREMENTAL_ADVANCE";processed=advance'''),
+        ('"window":window,"features":result,"compute_ns":compute_ns,"cpu_ns":cpu_ns})',
+         '"window":window,"features":result,"compute_ns":compute_ns,"cpu_ns":cpu_ns,\n          "mode":mode,"phase":phase,"advance":advance,"processed":processed})'),
+    )
+    for a,b in replacements:
+        if s.count(a)!=1:raise Stream103Blocked("Fixed compute worker source boundary differs")
+        s=s.replace(a,b)
+    return s
+
+
+class Stream112Child(Stream107Child):
+    def __init__(self,asset,window,mode,expected):
+        super().__init__(asset)
+        if type(window) is not int or window not in STREAM112_WINDOWS or mode not in STREAM112_MODES:
+            raise Stream103Blocked("Unexpected fixed incremental configuration")
+        if set(expected)!={STREAM111_FIRST_NS+i*STREAM111_PERIOD_NS for i in range(40)}:
+            raise Stream103Blocked("Incomplete fixed reference identity set")
+        self.window=window;self.mode=mode;self.expected=expected;self.prior_n=None
+
+    async def start(self):
+        import asyncio,sys
+        self.process=await asyncio.create_subprocess_exec(sys.executable,"-I","-S","-u","-c",stream112_worker_source(),
+            self.session,str(self.window),self.asset,self.mode,stdin=asyncio.subprocess.PIPE,stdout=asyncio.subprocess.PIPE,
+            stderr=asyncio.subprocess.DEVNULL,env={},limit=2049)
+        try:
+            raw=await asyncio.wait_for(self.process.stdout.readline(),STREAM106_READY_SEC)
+            want={"kind":"READY","version":STREAM112_VERSION,"session":self.session,"asset":self.asset,
+                  "window":self.window,"mode":self.mode}
+            if stream106_canonical(stream106_parse(raw))!=stream106_canonical(want):
+                raise Stream103Blocked("Exact incremental worker readiness not verified")
+            self.ready=True
+        except TimeoutError:raise Stream103Blocked("Incremental worker ready timed out; no restart") from None
+        except Stream103Blocked:raise
+        except Exception:raise Stream103Blocked("Incremental worker startup unavailable") from None
+
+    async def exchange(self,job):
+        n=stream111_ordinal(job.get("source_ns"))
+        advance=0 if self.prior_n is None else n-self.prior_n
+        if self.prior_n is not None and not 0<advance<40:
+            raise Stream103Blocked("Repeated or regressed worker source identity")
+        phase="FULL_REBUILD" if self.mode=="FULL" else ("INITIAL_BUILD" if self.prior_n is None else "INCREMENTAL_ADVANCE")
+        processed=self.window if phase!="INCREMENTAL_ADVANCE" else advance
+        reply=await super().exchange(job)
+        try:
+            if (set(reply)!={"kind","job","digest","service_ns","window","features","compute_ns","cpu_ns","mode","phase","advance","processed"}
+                    or reply["kind"]!="SYNTHETIC_FEATURE_REVIEW_ONLY"
+                    or stream106_canonical([reply["window"],reply["mode"],reply["phase"],reply["advance"],reply["processed"]])!=
+                    stream106_canonical([self.window,self.mode,phase,advance,processed])
+                    or stream106_canonical(reply["features"])!=stream106_canonical(self.expected[job["source_ns"]])):
+                raise ValueError("Feature or path mismatch")
+            compute,cpu,service=reply["compute_ns"],reply["cpu_ns"],reply["service_ns"]
+            if (any(type(v) is not int for v in (compute,cpu,service)) or
+                    not 0<compute<=service<=int(STREAM106_REPLY_SEC*1e9) or not 0<=cpu<=int(STREAM106_REPLY_SEC*1e9)):
+                raise ValueError("Timing mismatch")
+            normalized={"kind":"IDENTITY_REVIEW_ONLY","job":reply["job"],"digest":reply["digest"],"service_ns":service}
+            stream106_verify(job,normalized)
+            self.prior_n=n
+            return normalized,compute/1e6,cpu/1e6,phase,advance,processed
+        except Exception:raise Stream103Blocked("Exact incremental feature, path or identity not verified") from None
+
+
+async def stream112_gap_probe(guard,fixture):
+    import asyncio
+    fixed,_=stream109_fixture(STREAM112_SPEC)
+    if fixture!=fixed:raise Stream103Blocked("Exact fixed gap probe manifest not verified")
+    expected,_=stream111_prepare(guard,fixture,4096)
+    workers={a:Stream112Child(a,4096,"INCREMENTAL",expected[a]) for a in STREAM102_ASSETS}
+    result=[];reason=None;closed={a:"NOT_STARTED" for a in workers}
+    try:
+        for worker in workers.values():
+            guard();await worker.start();guard()
+        for a,worker in workers.items():
+            for seq,n in enumerate(STREAM112_GAP_ORDINALS,1):
+                guard()
+                source=STREAM111_FIRST_NS+n*STREAM111_PERIOD_NS
+                job=dict(kind="REVIEW_IDENTITY_ONLY",session=worker.session,seq=seq,asset=a,source_ns=source)
+                t=time.perf_counter_ns()
+                reply,compute,cpu,phase,advance,processed=await worker.exchange(job)
+                elapsed=(time.perf_counter_ns()-t)/1e6
+                guard()
+                if stream106_verify(job,reply)>elapsed:raise Stream103Blocked("Gap probe service duration exceeds parent observation")
+                result.append({"Asset":a,"Invented source ordinal":n,"Phase":phase,
+                               "Skipped source identities":max(0,advance-1),"Sample values processed":processed,
+                               "Exact reference matched":True})
+    except (Stream103Blocked,Stream102Blocked) as exc:reason=str(exc)
+    except Exception:reason="Fixed incremental gap probe unavailable; no retry"
+    finally:
+        async def close_one(a,w):
+            try:closed[a]=await w.close()
+            except Exception:closed[a]="CLEANUP_UNVERIFIED"
+        await asyncio.gather(*(close_one(a,w) for a,w in workers.items()))
+        for by_asset in expected.values():by_asset.clear()
+        expected.clear()
+    if reason is None and any(v!="EXITED_CLEANLY" for v in closed.values()):
+        reason="Gap probe cleanup not verified"
+    return dict(rows=result,closed=closed,reason=reason,verified=reason is None and len(result)==10)
+
+
+async def stream112_replay(guard,fixture,seeds,window,mode):
+    import asyncio
+    # Compare the entire fixed manifest AND the fixed seed context before
+    # launching children; even a self-consistent altered digest is rejected.
+    expected_fixture,expected_seeds=stream109_fixture(STREAM112_SPEC)
+    if fixture!=expected_fixture or seeds!=expected_seeds:
+        raise Stream103Blocked("Exact Step109 overload manifest not verified")
+    trace=fixture["trace"];span=fixture["span_ns"]
+    tracker=Stream107Lanes(seeds);tracker.cache=Stream108ReplayCache(seeds)
+    expected,preparation_ms=stream111_prepare(guard,fixture,window)
+    workers={a:Stream112Child(a,window,mode,expected[a]) for a in STREAM102_ASSETS}
+    jobs={};exits={};closed={a:"NOT_STARTED" for a in workers};ready={a:False for a in workers}
+    start=None;index=0;injected=[];lags=[];lifecycle=[];reason=None;events=[];rows=[]
+    def clock():return time.perf_counter_ns(),0
+    try:
+        for a,worker in workers.items():
+            guard();t=time.perf_counter_ns();await worker.start();ready[a]=True;guard()
+            lifecycle.append({"Asset":a,"Stage":"Launch and ready","Elapsed ms":round((time.perf_counter_ns()-t)/1e6,3)})
+            exits[a]=asyncio.create_task(worker.process.wait())
+        start=time.perf_counter_ns();deadline=start+span
+        while True:
+            guard();now=time.perf_counter_ns()
+            if now>=deadline:break
+            if any(t.done() for t in exits.values()):
+                raise Stream103Blocked("Incremental comparison worker exited unexpectedly; no restart")
+            # As in Step108/109, due arrivals precede ready replies. No
+            # backdated admissions or completions when real wakeups are late.
+            while index<len(trace) and start+trace[index]["offset_ns"]<=now:
+                guard();mono=time.perf_counter_ns()
+                if mono>=deadline:break
+                batch=trace[index];lags.append((mono-start-batch["offset_ns"])/1e6)
+                for q in batch["rows"]:
+                    if tracker.update(q["asset"],q["source_ns"],(q["kind"],q["age_ns"]),q["source_text"],mono,0,clock)!="UPDATED":
+                        raise Stream103Blocked("Fixed input classification differs")
+                injected.append(batch);index+=1;now=time.perf_counter_ns()
+            if time.perf_counter_ns()>=deadline:break
+            completed={a:t.result() for a,t in jobs.items() if t.done()}
+            for a,(reply,compute_ms,cpu_ms,phase,advance,processed) in completed.items():
+                guard();mono=time.perf_counter_ns()
+                if mono>=deadline:break
+                active=tracker.active[a]
+                # The replay cache uses captured synthetic age + elapsed;
+                # pass the corresponding invented wall value for end_age.
+                wall=active["source_ns"]+STREAM109_AGE_NS+(mono-active["receipt_ns"])
+                tracker.finish_job(a,mono,wall,reply)
+                active.update(compute_ms=compute_ms,cpu_ms=cpu_ms,phase=phase,advance=advance,processed=processed);jobs.pop(a)
+            for a,worker in workers.items():
+                if a in jobs:continue
+                guard();mono=time.perf_counter_ns()
+                if mono>=deadline:break
+                job=tracker.start_job(a,mono,worker.session) if a not in tracker.active and a in tracker.pending else None
+                if job is not None:jobs[a]=asyncio.create_task(worker.exchange(job))
+            wake=min(deadline,start+trace[index]["offset_ns"]) if index<len(trace) else deadline
+            await asyncio.wait([*exits.values(),*jobs.values()],timeout=max(0,(wake-time.perf_counter_ns())/1e9),
+                               return_when=asyncio.FIRST_COMPLETED)
+    except (Stream103Blocked,Stream102Blocked) as exc:reason=str(exc)
+    except Exception:reason="Finite local incremental comparison unavailable; no retry"
+    finally:
+        if reason is not None:tracker.fail_jobs()
+        for task in jobs.values():task.cancel()
+        if jobs:await asyncio.gather(*jobs.values(),return_exceptions=True)
+        async def close_one(a,worker):
+            t=time.perf_counter_ns()
+            try:closed[a]=await worker.close()
+            except Exception:closed[a]="CLEANUP_UNVERIFIED"
+            if worker.process is not None:
+                lifecycle.append({"Asset":a,"Stage":"Shutdown and reap","Elapsed ms":round((time.perf_counter_ns()-t)/1e6,3)})
+        await asyncio.gather(*(close_one(a,w) for a,w in workers.items()))
+        for task in exits.values():
+            if not task.done():task.cancel()
+        if exits:await asyncio.gather(*exits.values(),return_exceptions=True)
+        if reason is None and any(v!="EXITED_CLEANLY" for v in closed.values()):
+            reason="All clean comparison child exits not verified"
+        try:rows,events=tracker.seal(start)
+        except Exception:
+            reason="Comparison sealing not verified; results withheld"
+            tracker.pending.clear();tracker.active.clear();tracker.events.clear();tracker.cache.seeds.clear()
+            for row in tracker.cache.rows.values():row["last"]=None;row["cache"]=None
+            tracker.closed=True;tracker.cache.closed=True
+    for by_asset in expected.values():by_asset.clear()
+    expected.clear()
+    injected_digest=stream108_trace_digest(injected)
+    expected=[(q["asset"],q["source_text"]) for b in injected for q in b["rows"]]
+    accepted=[(r["asset"],r["source"]) for r in events]
+    report=stream106_report(events,rows)
+    # Replace the old wait-specific label. These are measured, verified
+    # computation samples; no synthetic feature values leave this function.
+    for row in report["timings"]:
+        if row["Measured stage"]=="Child measured service incl. deliberate wait":
+            row["Measured stage"]="Child service incl. computation and identity hash"
+    for a in (*STREAM102_ASSETS,STREAM112_POOLED):
+        selected=[e for e in events if (a==STREAM112_POOLED or e["asset"]==a) and e.get("worker_ms") is not None]
+        for label,key in (("Child feature calculation (elapsed wall)","compute_ms"),("Child feature calculation (process CPU)","cpu_ms")):
+            report["timings"].append({"Asset":a,"Measured stage":label,**stream102_percentiles([e[key] for e in selected])})
+    input_ok=bool(accepted==expected and len(set(accepted))==len(accepted)
+                  and all(q["Accepted events"]==q["Accounted"] for q in report["dispositions"]))
+    input_ok=bool(input_ok and all((e.get("worker_ms") is not None)==(e.get("compute_ms") is not None and e.get("cpu_ms") is not None and e.get("phase") is not None and type(e.get("processed")) is int) for e in events))
+    full=bool(index==len(trace) and injected_digest==fixture["digest"] and input_ok)
+    bounds_ok=bool(tracker.peak_outstanding<=4 and tracker.peak_active<=2 and tracker.peak_pending<=2
+                   and all(r["peak"]<=2 for r in tracker.lane_stats.values()))
+    if not input_ok or not bounds_ok:reason="Comparison input accounting or work bounds not verified"
+    return dict(events=events,report=report,reason=reason,full=full,input_ok=input_ok,bounds_ok=bounds_ok,
+                closed=closed,ready=ready,lifecycle=lifecycle,preparation_ms=preparation_ms,lag=stream102_percentiles(lags),
+                injected=index,injected_digest=injected_digest,peak=tracker.peak_outstanding,
+                active_peak=tracker.peak_active,pending_peak=tracker.peak_pending,lane_stats=tracker.lane_stats)
+
+
+def stream112_result(window,mode,fixture,replay):
+    # Preserve Step111 accounting rules, but count actually processed sample
+    # values: full rebuilds, first initialization, or exact forward advances.
+    r=stream111_result(window,fixture,replay)
+    r["mode"]=mode
+    for key in ("summary","timings","dispositions","lanes","lifecycle"):
+        r[key]=[{"Path":mode,**q} for q in r[key]]
+    for key in ("integrity","lag"):r[key]={"Path":mode,**r[key]}
+    for q in r["summary"]:
+        a=q["Asset"]
+        ev=[e for e in replay["events"] if (a==STREAM112_POOLED or e["asset"]==a) and e.get("worker_ms") is not None]
+        q["Verified computed samples"]=sum(e["processed"] for e in ev)
+        q["First verified request"]=sum(e["advance"]==0 for e in ev)
+        q["One-step verified requests"]=sum(e["advance"]==1 for e in ev)
+        q["Gap verified requests"]=sum(e["advance"]>1 for e in ev)
+    return r
+
+
+def stream112_pair(window,full,incremental):
+    a={(e["asset"],e["source"]):e for e in full}
+    b={(e["asset"],e["source"]):e for e in incremental}
+    if list(a)!=list(b) or len(a)!=len(full) or len(b)!=len(incremental):
+        raise Stream103Blocked("Exact scheduled source input differs between compute paths")
+    coverage=[];timing=[]
+    for asset in (*STREAM102_ASSETS,STREAM112_POOLED):
+        pairs=[(a[k],b[k]) for k in a if asset==STREAM112_POOLED or k[0]==asset]
+        both=[(u,v) for u,v in pairs if u.get("worker_ms") is not None and v.get("worker_ms") is not None]
+        # Compare identical input/source with actual verified replies on each
+        # path, and a preceding verified request at the immediately prior
+        # synthetic index on BOTH paths. Separate first and gap progression.
+        warm=[(u,v) for u,v in both if u["advance"]==v["advance"]==1 and v["phase"]=="INCREMENTAL_ADVANCE"]
+        cold=[(u,v) for u,v in both if u["advance"]==v["advance"]==0 and v["phase"]=="INITIAL_BUILD"]
+        coverage.append({"Window samples":window,"Asset":asset,"Exact input pairs":len(pairs),"Exact replies both":len(both),
+                         "Full only":sum(u.get("worker_ms") is not None and v.get("worker_ms") is None for u,v in pairs),
+                         "Incremental only":sum(v.get("worker_ms") is not None and u.get("worker_ms") is None for u,v in pairs),
+                         "Neither":sum(u.get("worker_ms") is None and v.get("worker_ms") is None for u,v in pairs),
+                         "Warm contiguous pairs":len(warm),"Cold first pairs":len(cold),"Other matched progression":len(both)-len(warm)-len(cold)})
+        for group,selected in (("Warm contiguous",warm),("Cold first request",cold)):
+            for stage,key in (("Child feature calculation (elapsed wall)","compute_ms"),
+                              ("Child feature calculation (process CPU)","cpu_ms"),
+                              ("Receipt to verified review","end_delay")):
+                xs=[u[key] for u,v in selected];ys=[v[key] for u,v in selected]
+                p=stream102_percentiles(xs);q=stream102_percentiles(ys)
+                d=stream102_percentiles([u-v for u,v in zip(xs,ys)])
+                ratio=stream102_percentiles([u/v for u,v in zip(xs,ys) if v>0])
+                timing.append({"Window samples":window,"Asset":asset,"Subset":group,"Stage":stage,"Exact pairs":len(selected),
+                               "Full p50 ms":p["p50 ms"],"Incremental p50 ms":q["p50 ms"],
+                               "Full p95 ms":p["p95 ms"],"Incremental p95 ms":q["p95 ms"],
+                               "Paired full minus incremental p50 ms":d["p50 ms"],
+                               "Median paired full / incremental ratio":ratio["p50 ms"]})
+    return coverage,timing
+
+
+def stream112_run(credentials):
+    import asyncio
+    started=datetime.now(timezone.utc);t0=time.perf_counter_ns();binding=account_binding(credentials)
+    out=[];paired=[];coverage=[];gap=None;reason=None;final_ok=False
+    def guard():
+        if not journal_access(credentials) or account_binding(credentials)!=binding:
+            raise Stream103Blocked("Desk access or account binding changed")
+        if not fill_audit_flags_off():raise Stream103Blocked("Both execution flags must remain explicitly OFF")
+        if (time.perf_counter_ns()-t0)/1e9>=STREAM112_TOTAL_SEC:raise Stream103Blocked("Finite incremental benchmark window expired")
+    async def suite():
+        nonlocal gap
+        guard();f,sd=stream109_fixture(STREAM112_SPEC)
+        try:
+            gap=await stream112_gap_probe(guard,f)
+            if not gap["verified"]:raise Stream103Blocked(gap["reason"] or "Fixed gap probe incomplete")
+        finally:f.clear();sd.clear()
+        for window in STREAM112_WINDOWS:
+            baseline=[]
+            try:
+                for mode in STREAM112_MODES:
+                    guard();fixture,seeds=stream109_fixture(STREAM112_SPEC);replay=None
+                    try:
+                        replay=await stream112_replay(guard,fixture,seeds,window,mode)
+                        result=stream112_result(window,mode,fixture,replay);out.append(result)
+                        if replay["reason"]:raise Stream103Blocked(replay["reason"])
+                        if not result["clean"] or not replay["input_ok"] or not replay["bounds_ok"]:
+                            raise Stream103Blocked("Incremental comparison integrity or cleanup not verified")
+                        if result["verified"]:
+                            if mode=="FULL":baseline.extend(replay["events"])
+                            elif baseline:
+                                pairs,timing=stream112_pair(window,baseline,replay["events"])
+                                coverage.extend(pairs);paired.extend(timing)
+                        guard()
+                    finally:
+                        if replay is not None:replay["events"].clear()
+                        fixture.clear();seeds.clear()
+            finally:baseline.clear()
+    try:
+        guard();asyncio.run(suite());guard();final_ok=True
+    except (Stream103Blocked,Stream102Blocked) as exc:reason=str(exc)
+    except Exception:reason="Finite incremental comparison unavailable; no retry"
+    finished=datetime.now(timezone.utc)
+    if not journal_access(credentials) or account_binding(credentials)!=binding:
+        raise Stream103Blocked("Desk access or scope changed")
+    if not fill_audit_flags_off() or not risk_snapshot_fresh(started,finished,finished):
+        final_ok=False;reason="Execution flags changed or observation expired"
+    verified=sum(r["verified"] for r in out);planned=len(STREAM112_WINDOWS)*len(STREAM112_MODES)
+    status="WITHHELD" if not final_ok else ("COMPLETE" if verified==planned and gap and gap["verified"] else "PARTIAL")
+    return dict(version=STREAM112_VERSION,binding=binding,started=started,finished=finished,status=status,reason=reason,
+                verified=verified,planned=planned,completed=len(out),results=out,gap=gap,coverage=coverage,paired=paired,
+                elapsed_sec=round((time.perf_counter_ns()-t0)/1e9,3),authority="DISABLED")
+
+
+def show_stream112(credentials):
+    with st.expander("Step 112 · Exact incremental rolling features versus full-window calculations (SYNTHETIC INPUT · NO ORDERS)",expanded=True):
+        st.caption("Six separate timed passes of the exact Step109 40-ms overload schedule, with two isolated asset workers per pass. Compare full rebuilding and incremental rolling state at 64, 512 and 4,096 invented samples. A separate fixed skipped-identity probe tests safe synthetic advances. No sleep, live data, strategy signal, order, database write or scheduler. Allow approximately 14–17 seconds.")
+        if not journal_access(credentials):st.session_state.pop(STREAM112_STATE,None);return
+        binding=account_binding(credentials);saved=st.session_state.get(STREAM112_STATE)
+        if (not isinstance(saved,dict) or saved.get("version")!=STREAM112_VERSION or saved.get("binding")!=binding
+                or not risk_snapshot_fresh(saved.get("started"),saved.get("finished"),datetime.now(timezone.utc))):
+            st.session_state.pop(STREAM112_STATE,None);saved=None
+        if st.button("Run / refresh exact incremental feature comparison",key="stream112_run",use_container_width=True):
+            st.session_state.pop(STREAM112_STATE,None);saved=None
+            try:
+                with st.spinner("Checking fixed synthetic gaps, then six finite compute passes; no orders…"):
+                    result=stream112_run(credentials)
+                if journal_access(credentials) and account_binding(credentials)==binding:
+                    saved=result;st.session_state[STREAM112_STATE]=saved
+            except Stream103Blocked as exc:st.error("Benchmark withheld. "+str(exc)[:200]);return
+            except Exception:st.error("Benchmark unavailable; no actual action attempted.");return
+        if not saved:st.info("Run in only one environment at a time. No worker starts automatically.");return
+        r=saved;flags=fill_audit_flags_off();status=r["status"] if flags else "WITHHELD";a,b,c,d=st.columns(4)
+        pooled=[q for s in r["results"] for q in s["summary"] if q["Asset"]==STREAM112_POOLED]
+        exact=sum(q["Exact feature replies"] for q in pooled);fresh=sum(q["Current fresh (synthetic)"] for q in pooled)
+        full=sum(s["accepted"] for s in r["results"] if s["full"])
+        card(a,"Incremental comparison",status,GREEN if status=="COMPLETE" else AMBER,f"{r['verified']}/{r['planned']} timed passes verified")
+        card(b,"Exact scheduled inputs",f"{full} / 480",GREEN if full==480 else AMBER,"80 repeated invented events per pass")
+        card(c,"Exact feature replies",f"{exact} / 480" if status!="WITHHELD" and full else "WITHHELD",
+             BLUE if status!="WITHHELD" and full else AMBER,f"{fresh} current fresh synthetic reviews · not readiness" if status!="WITHHELD" else "No result promotion")
+        card(d,"Actual strategy execution","DISABLED",RED,"No dispatch, retry or order")
+        if status=="COMPLETE":st.success("Fixed gap probe, all six scheduled input passes, exact feature values and reply identities, bounded work, disposition accounting and clean child exits verified. No actual action.")
+        elif not flags:st.warning("Execution flags no longer explicitly OFF; measurements are historical only.")
+        elif r["reason"]:st.warning("Comparison withheld: "+r["reason"]+". No automatic retry or fallback.")
+        else:st.warning("Finite comparison incomplete; missing observations were not reconstructed.")
+        st.caption(f"Run {history27_display_time(r['started'],True)} – {history27_display_time(r['finished'],True)} · {r['elapsed_sec']:.2f}s total · {r['completed']}/{r['planned']} timed pass reports · two children maximum concurrently · five-minute display expiry.")
+        st.markdown("**Fixed workload and exact outcome accounting**")
+        analytics_table([{k:v for k,v in q.items() if k not in ("Asset","Verified / accepted %","Verified replies / planned sec","First verified request","One-step verified requests","Gap verified requests")} for q in pooled])
+        st.caption("Same 40 batches of both assets, 80 invented events, 40-ms target cadence and 2,000-ms observation including quiet tail in each pass. The verified computed sample count is the number of sample values actually processed by exact replies: full-window rebuilds versus initial window plus strictly forward increments. Freshness is the Step103 hypothetical 400/250-ms exact-current synthetic check, not a production threshold.")
+        st.markdown("**Exact warm contiguous source pairs · actual calculation and review latency**")
+        warm=[q for q in r["paired"] if q["Asset"]==STREAM112_POOLED and q["Subset"]=="Warm contiguous"]
+        analytics_table([{k:v for k,v in q.items() if k not in ("Asset","Subset")} for q in warm])
+        st.caption("Only exact asset/source pairs with independently verified replies and a preceding request at the immediately prior invented index on both paths enter this comparison. Median paired ratio is computed per identity; first initialization and other progression are excluded. Separate timed passes share host resources over time but not actual injection instants. Small denominators and host scheduling can change results.")
+        st.markdown("**Paired reply coverage and progression**")
+        analytics_table([{k:v for k,v in q.items() if k!="Asset"} for q in r["coverage"] if q["Asset"]==STREAM112_POOLED])
+        st.markdown("**First-request initialization · separate from incremental updates**")
+        analytics_table([{k:v for k,v in q.items() if k not in ("Asset","Subset")} for q in r["paired"]
+                         if q["Asset"]==STREAM112_POOLED and q["Subset"]=="Cold first request" and q["Stage"]!="Child feature calculation (process CPU)"])
+        st.caption("The first incremental request builds the entire window and monotonic min/max queues; it is not a warm update. Each child is new and all state is discarded at the pass boundary.")
+        st.markdown("**Independent fixed skipped-identity probe · 4,096 samples**")
+        if r["gap"]:
+            g=r["gap"];st.caption(f"{len(g['rows'])}/10 reference-verified replies · {sum(v=='EXITED_CLEANLY' for v in g['closed'].values())}/2 clean probe exits. Not part of the 480 timed inputs or freshness sample.")
+            analytics_table(g["rows"])
+        st.caption("The probe visits ordinals 0, 1, 4, 10 and 39 per asset. Intermediate values are exactly defined by the synthetic fixture, so advancing across them is valid only here. A missing live-market observation cannot be regenerated by this method.")
+        st.markdown("**Actual arrival scheduling lag and input integrity**")
+        analytics_table([s["lag"] for s in r["results"]])
+        analytics_table([{k:v for k,v in s["integrity"].items() if k not in ("Fixture digest","Injected digest")} for s in r["results"]])
+        if st.checkbox("Show per-asset outcome accounting, paired subsets, timings, child lifecycle and manifest digests",key="stream112_details"):
+            for key in ("summary","dispositions","timings","lanes","lifecycle"):
+                analytics_table([q for s in r["results"] for q in s[key]])
+            analytics_table(r["coverage"]);analytics_table(r["paired"]);analytics_table([s["integrity"] for s in r["results"]])
+        st.info("Exact synthetic rolling arithmetic only. No production cache, feature stream, strategy evaluation, market signal or execution authority is established. All artificial values, references and rolling state are discarded; aggregate diagnostics expire after five minutes.")
+
+
 # Phase 11 Step 41 — deterministic, synthetic-only position lifecycle.
 LIFE41_STATE="_alpaca_lifecycle_rehearsal"
 LIFE41_VERSION="STEP41_SYNTHETIC_LIFECYCLE_V1"
@@ -30677,6 +31133,7 @@ def show_snapshot(snapshot, credentials=None):
         show_stream109(credentials)
         show_stream110(credentials)
         show_stream111(credentials)
+        show_stream112(credentials)
         show_strategy_scanner(credentials)
         show_strategy_backtest(credentials)
         show_adaptive_research(credentials)
@@ -30878,6 +31335,7 @@ def main():
         st.session_state.pop(STREAM109_STATE, None)
         st.session_state.pop(STREAM110_STATE, None)
         st.session_state.pop(STREAM111_STATE, None)
+        st.session_state.pop(STREAM112_STATE, None)
         st.session_state.pop(COMPAT67_STATE, None)
         st.session_state.pop(LIFE41_STATE, None)
         st.session_state.pop(REPLAY42_STATE, None)
