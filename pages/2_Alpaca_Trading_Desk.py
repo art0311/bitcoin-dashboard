@@ -420,6 +420,7 @@ def clear_desk():
     st.session_state.pop(STREAM148_STATE, None)
     st.session_state.pop(STREAM149_STATE, None)
     st.session_state.pop(STREAM150_STATE, None)
+    st.session_state.pop(STREAM151_STATE, None)
     st.session_state.pop(COMPAT67_STATE, None)
     st.session_state.pop(LIFE41_STATE, None)
     st.session_state.pop(REPLAY42_STATE, None)
@@ -45420,9 +45421,9 @@ class Stream150Lane(Stream149Lane):
                 "Neutral holding closes":self.neutral_held_closes}
 
 
-def stream150_evaluate(data,period,guard):
-    rows,summary,curve,weekly=stream149_evaluate(data,period,guard,_models=STREAM150_MODELS,
-                                                _lane_class=Stream150Lane,_adaptive=STREAM150_ADAPTIVE)
+def stream150_evaluate(data,period,guard,*,_models=STREAM150_MODELS,_adaptive=STREAM150_ADAPTIVE):
+    rows,summary,curve,weekly=stream149_evaluate(data,period,guard,_models=_models,
+                                                _lane_class=Stream150Lane,_adaptive=_adaptive)
     for r in summary:
         group=[x for x in rows if x["Strategy"]==r["Strategy"]]
         r.update({"Buffered qualifying closes withheld":sum(x["Buffered qualifying closes withheld"] for x in group),
@@ -45436,8 +45437,8 @@ def stream150_run(credentials,*,confirmed=False,now=None,fetch_page=None,progres
     return {**r,"version":STREAM150_VERSION}
 
 
-def stream150_summary(blocks):
-    grouped=stream148_block_summary(blocks,names=STREAM150_NAMES)
+def stream150_summary(blocks,*,names=STREAM150_NAMES):
+    grouped=stream148_block_summary(blocks,names=names)
     capital=STREAM142_CAPITAL*len(STREAM102_ASSETS)
     with localcontext() as ctx:
         ctx.prec=80
@@ -45558,6 +45559,169 @@ def show_stream150(credentials):
             analytics_table(stream142_display_rows(saved["annual_assets"] if annual else [],("Strategy","Asset","Evaluation hours","Invested hours %",
                 "Buffered qualifying closes withheld","Neutral holding closes","Net return %","Ledger reconciled")))
         st.caption("Fixed 0.25% buffer is an exploratory threshold, not a claim of expected profit or guaranteed cost recovery. Same 0.25% fee and 0.10% extra slippage per side, 0.05% assumed full spread; open model inventory is marked after estimated exit costs. Completed 4H bars and next-open simulated fills only. No automatic promotion, persistence, or actual orders.")
+
+# Phase 11 Step 151 — frozen candidate validation on disjoint earlier dates.
+STREAM151_STATE="_alpaca_stream151_disjoint_validation"
+STREAM151_VERSION="STEP151_DISJOINT_VALIDATION_V1"
+# Step 150 production development range shown by the user: Dec 28 2025
+# through Dec 27 2026, end exclusive. Its warmup begins Dec 14 2025.
+# The validation sample ends at that warmup boundary, entirely disjoint.
+STREAM151_VALIDATION_END=datetime(2025,12,14,tzinfo=timezone.utc)
+STREAM151_DEV_START="2025-12-28"
+STREAM151_DEV_END="2026-12-27"
+STREAM151_DEV_WARMUP_START="2025-12-14"
+STREAM151_ADAPTIVE=(STREAM150_CONTROL,STREAM150_REFINEMENTS[2])
+STREAM151_MODELS=tuple(model for model in STREAM150_MODELS
+                      if model[0] in ("4H Breakout",*STREAM151_ADAPTIVE,"Buy and hold"))
+STREAM151_NAMES=tuple(n for n,_,_ in STREAM151_MODELS)+(STREAM148_CASH,)
+STREAM151_MIN_BLOCKS=10
+STREAM151_MIN_TRADES=10
+# Display-only, rounded reference figures from the actual Step 150
+# production screenshot. Not recomputed, not used in signals or screening.
+STREAM151_DEV_REFERENCE={STREAM150_CONTROL:Decimal("-0.27"),
+                         STREAM150_REFINEMENTS[2]:Decimal("-0.22")}
+STREAM151_COLORS=("#64748b","#2563eb","#0f9d79","#7c3aed","#526c3c")
+
+
+def stream151_evaluate(data,period,guard):
+    return stream150_evaluate(data,period,guard,_models=STREAM151_MODELS,_adaptive=STREAM151_ADAPTIVE)
+
+
+def stream151_run(credentials,*,confirmed=False,fetch_page=None,progress=None):
+    # Deliberately no rolling 'now' or adjustable date/parameter controls.
+    # Reuse exact Step150 event chronology, cost ledger, fixed block
+    # construction and bounded Alpaca GET pagination. Only end date/grid differ.
+    r=stream148_run(credentials,confirmed=confirmed,now=STREAM151_VALIDATION_END,
+                    fetch_page=fetch_page,progress=progress,_evaluate=stream151_evaluate,_names=STREAM151_NAMES)
+    return {**r,"version":STREAM151_VERSION}
+
+
+def stream151_screen(grouped):
+    overall={r["Strategy"]:r for r in grouped if r["Regime"]=="All windows"}
+    benchmark=overall.get("Buy and hold")
+    checks=[]
+    for name in STREAM151_ADAPTIVE:
+        r=overall.get(name)
+        if r is None or benchmark is None:
+            checks.append({"Strategy":name,"Research screen":"INSUFFICIENT COVERAGE","Paired blocks":0,
+                          "Positive mean net":None,"Positive majority":None,"Mean beats buy & hold":None,
+                          "At least 10 closed trades":None})
+            continue
+        enough=r["Completed windows"]>=STREAM151_MIN_BLOCKS
+        positive=r["Mean block return %"]>0
+        majority=2*r["Positive windows"]>r["Completed windows"]
+        relative=r["Mean block return %"]>benchmark["Mean block return %"]
+        activity=r["Closed trades"]>=STREAM151_MIN_TRADES
+        status="INSUFFICIENT COVERAGE" if not enough else "REVIEW ONLY" if positive and majority and relative and activity else "NO PASS"
+        checks.append({"Strategy":name,"Research screen":status,"Paired blocks":r["Completed windows"],
+                       "Positive mean net":positive,"Positive majority":majority,"Mean beats buy & hold":relative,
+                       "At least 10 closed trades":activity})
+    return checks
+
+
+def show_stream151(credentials):
+    with st.expander("Step 151 · Disjoint historical validation (READ ONLY · NO ORDERS)",expanded=True):
+        st.caption("Freeze the Step 149 adaptive breakout and Step 150 buffered-entry + neutral-hold refinement. Test the earlier fixed 364-day period: Dec 15, 2024 – Dec 14, 2025 UTC (exclusive), with warmup from Dec 1, 2024. This ends before the Dec 14, 2025 warmup for the Step 150 development sample. Same BTC/USD and ETH/USD hourly bars, 4H completed-bar decisions, next-open simulated fills and costs. No fitting.")
+        if not journal_access(credentials):
+            st.session_state.pop(STREAM151_STATE,None);return
+        binding=account_binding(credentials);saved=st.session_state.get(STREAM151_STATE)
+        if not isinstance(saved,dict) or saved.get("version")!=STREAM151_VERSION or saved.get("binding")!=binding:
+            st.session_state.pop(STREAM151_STATE,None);saved=None
+        if saved and not risk_snapshot_fresh(saved.get("finished"),saved.get("finished"),datetime.now(timezone.utc)):
+            st.session_state.pop(STREAM151_STATE,None);saved=None
+        flags=fill_audit_flags_off()
+        if not flags:st.warning("Both execution flags must remain explicitly OFF.")
+        if st.button("Run independent historical validation",key="stream151_run",use_container_width=True,disabled=not flags) and flags:
+            progress=None
+            try:
+                progress=st.progress(0.0,text="Requesting fixed earlier-period hourly bars…")
+                result=stream151_run(credentials,confirmed=True,progress=lambda f,msg:progress.progress(f,text=msg))
+                if journal_access(credentials) and account_binding(credentials)==binding:
+                    saved=result;st.session_state[STREAM151_STATE]=saved
+            except Exception:
+                st.error("Independent historical validation unavailable; no alternate feed or order.");return
+            finally:
+                if progress is not None:progress.empty()
+        if not saved:
+            st.info("Run manually. Earlier feed coverage is not assumed. Missing common bars exclude the affected fixed 28-day block; the continuous year is shown only if all 13 blocks are complete.")
+            return
+        status=saved["status"] if flags else "WITHHELD"
+        blocks=saved["blocks"] if flags else [];annual=saved["annual"] if flags else []
+        grouped=stream150_summary(blocks,names=STREAM151_NAMES)
+        overall={x["Strategy"]:x for x in grouped if x["Regime"]=="All windows"}
+        checks=stream151_screen(grouped)
+        control=overall.get(STREAM151_ADAPTIVE[0]);refined=overall.get(STREAM151_ADAPTIVE[1])
+        reviews=sum(x["Research screen"]=="REVIEW ONLY" for x in checks)
+        enough=all(x["Paired blocks"]>=STREAM151_MIN_BLOCKS for x in checks)
+        screen="REVIEW ONLY" if reviews else "NO PASS" if enough else "INSUFFICIENT"
+        cols=st.columns(4)
+        for col,row,label in ((cols[0],control,"Adaptive breakout · earlier mean"),(cols[1],refined,"Combined refinement · earlier mean")):
+            card(col,label,f"{row['Mean block return %']:+.2f}%" if row else "—",
+                 GREEN if row and row["Mean block return %"]>0 else RED if row and row["Mean block return %"]<0 else BLUE,
+                 f"{row['Positive windows']}/{row['Completed windows']} positive blocks · {row['Closed trades']} closed trades" if row else "No paired result")
+        card(cols[2],"Earlier-period research screen",screen,GREEN if reviews else RED if enough else BLUE,
+             f"{reviews}/2 meet fixed screen · no promotion" if enough else f"Need ≥{STREAM151_MIN_BLOCKS} paired blocks")
+        card(cols[3],"Actual strategy execution","DISABLED",RED,"No dispatch, retry or order")
+        msg=f"{status} · {stream109_stamp(saved['start'])[:10]} to {stream109_stamp(saved['end'])[:10]} UTC (exclusive) · {saved['completed']}/{saved['planned']} paired blocks · {saved['requests']} historical GET requests."
+        if status=="COMPLETE":st.success(msg+" Continuous and independent block ledgers reconciled.")
+        else:st.warning(msg+" "+str(saved["reason"] or "Incomplete earlier fixed blocks excluded; continuous annual result withheld."))
+        if enough and not reviews:
+            st.info("Neither frozen candidate meets the fixed earlier-period research screen. The latest development sample also had negative mean net returns. This is evidence against spending more time tuning this strategy family.")
+        elif reviews:
+            st.info("A candidate meets the exploratory earlier-period screen, but the later development sample remained negative. Cross-period evidence is mixed; no strategy is approved for execution.")
+        else:
+            st.info("Not enough complete paired older blocks to apply the research screen. Missing historical data is not evidence for or against a trading edge.")
+        st.caption(f"Run {history27_display_time(saved['started'],True)} – {history27_display_time(saved['finished'],True)} · {saved['elapsed_sec']:.2f}s · Five-minute display expiry.")
+        st.markdown("**Fixed evaluation screen · research only**")
+        analytics_table(checks)
+        st.caption("Advance for research review only if at least 10 of 13 matched blocks, at least 10 closed trades, positive mean net return, strictly more than half of blocks positive, and mean net return above buy-and-hold. These are predeclared practical screening criteria, not proof of statistical significance or trading readiness.")
+        if overall:
+            st.markdown("**Earlier-period net return · independent four-week blocks**")
+            fig=go.Figure()
+            fig.add_trace(go.Bar(x=list(STREAM151_NAMES),y=[float(overall[n]["Mean block return %"]) for n in STREAM151_NAMES],
+                marker_color=list(STREAM151_COLORS),
+                customdata=[[overall[n]["Positive windows"],overall[n]["Closed trades"]] for n in STREAM151_NAMES],
+                hovertemplate="%{x}<br>Mean net return: %{y:.3f}%<br>Positive windows: %{customdata[0]}<br>Closed trades: %{customdata[1]}<extra></extra>"))
+            fig.update_layout(height=345,margin=dict(l=20,r=20,t=10,b=20),yaxis_title="Mean independent 28-day net return (%)",showlegend=False)
+            st.plotly_chart(fig,use_container_width=True)
+            st.markdown("**Disjoint earlier validation versus recorded development sample**")
+            fig=go.Figure()
+            fig.add_trace(go.Bar(name="Earlier validation · recalculated",x=list(STREAM151_ADAPTIVE),
+                y=[float(overall[n]["Mean block return %"]) for n in STREAM151_ADAPTIVE],marker_color="#0f9d79"))
+            fig.add_trace(go.Bar(name="Later development · recorded",x=list(STREAM151_ADAPTIVE),
+                y=[float(STREAM151_DEV_REFERENCE[n]) for n in STREAM151_ADAPTIVE],marker_color="#64748b"))
+            fig.update_layout(barmode="group",height=315,margin=dict(l=20,r=20,t=10,b=20),
+                              yaxis_title="Mean independent 28-day net return (%)",legend=dict(orientation="h"))
+            st.plotly_chart(fig,use_container_width=True)
+            st.caption("Later development reference: Step 150 production screenshot, 11/13 paired windows, Dec 28 2025 – Dec 27 2026 UTC (exclusive), displayed rounded values −0.27% / −0.22%. Not rerun or used by the earlier-period screening calculation. Different realized regimes and coverage may explain differences.")
+            st.markdown("**Earlier-period profitability, costs and consistency**")
+            analytics_table(stream142_display_rows(list(overall.values()),("Strategy","Completed windows","Windows with entries","Positive windows",
+                "Closed trades","Mean gross reference return %","Mean cost drag pp","Mean block return %","Median block return %",
+                "Worst block return %","Worst block drawdown %","Mean invested hours %","Beat buy & hold","Mean excess vs buy & hold pp",
+                "Mean excess vs adaptive control pp")))
+            with st.expander("Earlier-period market-regime and fixed-block detail",expanded=False):
+                analytics_table(stream142_display_rows([x for x in grouped if x["Regime"]!="All windows"],("Regime","Strategy","Completed windows",
+                    "Positive windows","Mean gross reference return %","Mean cost drag pp","Mean block return %","Closed trades","Mean invested hours %")))
+                matrix=[]
+                for b in blocks:
+                    row={"Start UTC":stream109_stamp(b["start"])[:10],"End UTC":stream109_stamp(b["end"])[:10],"Regime":b["regime"]}
+                    if b["complete"]:row.update({r["Strategy"]:round(float(r["Net return %"]),3) for r in b["summary"]})
+                    else:row["Issue"]=b["issue"]
+                    matrix.append(row)
+                analytics_table(matrix)
+        if annual:
+            st.markdown("**Earlier continuous 364-day model equity · no capital resets**")
+            fig=go.Figure()
+            for name,color in zip(STREAM151_NAMES,STREAM151_COLORS):
+                fig.add_trace(go.Scatter(name=name,x=[x["UTC"] for x in saved["curve"]],y=[x[name] for x in saved["curve"]],
+                    mode="lines",line=dict(color=color,width=2,dash="dash" if name in ("Buy and hold",STREAM148_CASH) else "solid")))
+            fig.update_layout(height=380,margin=dict(l=20,r=20,t=10,b=20),yaxis_title="Net model equity (USD)",legend=dict(orientation="h"))
+            st.plotly_chart(fig,use_container_width=True)
+            analytics_table(stream142_display_rows(annual,("Strategy","Closed trades","Net P&L USD","Net return %","Portfolio max drawdown %","Invested hours %","Modeled costs USD")))
+        with st.expander("Earlier feed data coverage and annual per-asset results",expanded=False):
+            analytics_table(saved["coverage"])
+            analytics_table(stream142_display_rows(saved["annual_assets"] if annual else [],("Strategy","Asset","Evaluation hours","Invested hours %","Net return %","Ledger reconciled")))
+        st.caption("Disjoint historical check, not prospective forward testing. Same Step 150 0.25% breakout buffer, neutral-hold rule, 0.25% modeled fee and 0.10% extra slippage per side, 0.05% assumed full spread, zero-interest cash. Each complete block resets $2,000 model capital; mean block return is not compounded annual return. No orders or database storage.")
 
 # Phase 11 Step 41 — deterministic, synthetic-only position lifecycle.
 LIFE41_STATE="_alpaca_lifecycle_rehearsal"
@@ -48278,6 +48442,7 @@ def show_snapshot(snapshot, credentials=None):
         show_stream148(credentials)
         show_stream149(credentials)
         show_stream150(credentials)
+        show_stream151(credentials)
         show_strategy_scanner(credentials)
         show_strategy_backtest(credentials)
         show_adaptive_research(credentials)
@@ -48517,6 +48682,7 @@ def main():
         st.session_state.pop(STREAM148_STATE, None)
         st.session_state.pop(STREAM149_STATE, None)
         st.session_state.pop(STREAM150_STATE, None)
+        st.session_state.pop(STREAM151_STATE, None)
         st.session_state.pop(COMPAT67_STATE, None)
         st.session_state.pop(LIFE41_STATE, None)
         st.session_state.pop(REPLAY42_STATE, None)
