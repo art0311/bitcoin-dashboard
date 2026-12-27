@@ -426,6 +426,7 @@ def clear_desk():
     st.session_state.pop(STREAM154_STATE, None)
     st.session_state.pop(STREAM155_STATE, None)
     st.session_state.pop(STREAM156_STATE, None)
+    st.session_state.pop(STREAM157_STATE, None)
     st.session_state.pop(COMPAT67_STATE, None)
     st.session_state.pop(LIFE41_STATE, None)
     st.session_state.pop(REPLAY42_STATE, None)
@@ -46278,7 +46279,7 @@ def stream154_fetch_page(asset,token,credentials,*,begin=STREAM154_BEGIN,end=STR
     return stream154_get(MARKET_DATA_ORIGIN+"/v2/stocks/bars?"+urlencode(params),credentials,"Historical SIP ETF bars")
 
 
-def stream154_calendar(payload,*,begin=STREAM154_BEGIN,periods=STREAM154_PERIODS):
+def stream154_calendar(payload,*,begin=STREAM154_BEGIN,periods=STREAM154_PERIODS,minimum_sessions=200):
     end=periods[-1][2]
     if not isinstance(payload,list) or not 0<len(payload)<=max(700,(end-begin).days):raise PaperReadError("Historical trading calendar shape differs")
     days=[];previous=None
@@ -46292,7 +46293,7 @@ def stream154_calendar(payload,*,begin=STREAM154_BEGIN,periods=STREAM154_PERIODS
         except (KeyError,TypeError,ValueError):
             raise PaperReadError("Invalid or unordered historical trading calendar") from None
         days.append(day);previous=day
-    if any(sum(lo<=d<hi for d in days)<200 for _,lo,hi in periods) or sum(d<periods[0][1] for d in days)<STREAM154_WARMUP:
+    if any(sum(lo<=d<hi for d in days)<minimum_sessions for _,lo,hi in periods) or sum(d<periods[0][1] for d in days)<STREAM154_WARMUP:
         raise PaperReadError("Historical trading calendar coverage insufficient")
     return days
 
@@ -46918,6 +46919,234 @@ def show_stream156(credentials):
             analytics_table([{"Period":p["label"],"Start ET":p["start"],"End ET (exclusive)":p["end"],"Evaluation sessions":p["sessions"],
                 **{f"{a} missing incl. warmup":p["missing"][a] for a in STREAM154_ASSETS},"Complete":p["complete"]} for p in periods])
         st.caption("Passive alternatives buy the three ETFs equally at the first reference open, hold continuously and retain their initial cash reserve; weights drift with prices. The 100% and cash models are unchanged Step 154 benchmarks. Both periods start separately with $3,000; CAGR uses elapsed calendar years including the partial 2026 year. Drawdown uses daily close net liquidation value, not intraday prices. Adjusted SIP OHLC references and modeled friction are not actual fills; no dividends counted separately, interest, taxes, parameters fitted to returns, orders or database writes.")
+
+
+# Phase 11 Step 157 — forward-dated daily breakout shadow replay.
+STREAM157_STATE="_alpaca_stream157_forward_breakout"
+STREAM157_VERSION="STEP157_FORWARD_BREAKOUT_V1"
+STREAM157_BEGIN=date(2026,10,1)
+STREAM157_START=date(2026,12,28)
+STREAM157_END=date(2028,1,1)
+STREAM157_MAX_REQUESTS=24
+STREAM157_TOTAL_SEC=60
+STREAM157_NAMES=("Daily breakout",)+STREAM156_PASSIVE
+STREAM157_COLORS=("#0f9d79","#475569","#64748b","#94a3b8","#b3bdca","#526c3c")
+
+
+def stream157_bounds(now):
+    if not isinstance(now,datetime) or now.tzinfo is None:raise PaperReadError("Forward clock invalid")
+    # Only prior ET dates. Allow for the historical SIP delay boundary even
+    # at ET midnight; never assume today's daily bar is complete.
+    cutoff=min((now-timedelta(minutes=16)).astimezone(STRATEGY_ET).date(),STREAM157_END)
+    if cutoff<=STREAM157_BEGIN:raise PaperReadError("Forward warmup calendar not yet available")
+    calendar_end=min(STREAM157_END,max(cutoff+timedelta(days=14),STREAM157_START+timedelta(days=14)))
+    return cutoff,calendar_end
+
+
+def stream157_replay(data,days,calendar,guard,*,cutoff):
+    before=[d for d in days if d<STREAM157_START][-STREAM154_WARMUP:]
+    evaluation=[d for d in days if STREAM157_START<=d<cutoff]
+    sample=before+evaluation
+    if len(before)!=STREAM154_WARMUP:raise PaperReadError("Forward initial warmup incomplete")
+    if any(d not in data[a] for a in STREAM154_ASSETS for d in sample):
+        raise PaperReadError("Required completed daily bar or warmup missing; forward results withheld")
+    first_index=len(before)
+    ledgers={a:Stream153Ledger("Daily breakout",assets=(a,),capital=STREAM142_CAPITAL,fee=Decimal(0),
+                               slip=STREAM154_COST,half_spread=Decimal(0)) for a in STREAM154_ASSETS}
+    pending={a:None for a in ledgers};history={a:[] for a in ledgers}
+    reviews={};fills=[];signals=[];peak=STREAM154_CAPITAL;max_dd=Decimal(0)
+    with localcontext() as ctx:
+        ctx.prec=80
+        for i,d in enumerate(sample):
+            if i%31==0:guard()
+            bars={a:data[a][d] for a in STREAM154_ASSETS}
+            opens={a:b[1] for a,b in bars.items()};closes={a:b[4] for a,b in bars.items()}
+            if i>=first_index:
+                for a,l in ledgers.items():
+                    if pending[a] is not None:
+                        action,source=pending[a]
+                        if source>=d:raise PaperReadError("Forward signal does not precede modeled fill")
+                        old_qty=l.qty;prior_cash=l.cash;prior_realized=l.realized
+                        l.set_target(a if action=="SHADOW_ENTRY" else "Cash",opens)
+                        qty=l.qty if action=="SHADOW_ENTRY" else old_qty
+                        price=opens[a]*(1+STREAM154_COST if action=="SHADOW_ENTRY" else 1-STREAM154_COST)
+                        if qty<=0 or (action=="SHADOW_ENTRY")!=(l.held==a):
+                            raise PaperReadError("Forward signal and modeled fill differ")
+                        fills.append({"Asset":a,"Signal session ET":source.isoformat(),"Modeled open session ET":d.isoformat(),
+                            "Side":"BUY (SHADOW)" if action=="SHADOW_ENTRY" else "SELL (SHADOW)",
+                            "Reference open USD":opens[a],"Modeled price USD":price,"Model quantity":qty,
+                            "Modeled friction USD":qty*abs(price-opens[a]),"Cash change USD":l.cash-prior_cash,
+                            "Model cash USD":l.cash,"Closed net P&L USD":l.realized-prior_realized if action=="SHADOW_EXIT" else None})
+                        pending[a]=None
+                    l.mark(closes)
+                equity=sum(l.equity for l in ledgers.values());peak=max(peak,equity)
+                max_dd=max(max_dd,(peak-equity)/peak*100)
+            for a in bars:
+                history[a].append(bars[a]);history[a]=history[a][-STREAM154_WARMUP:]
+            if i<first_index-1:continue
+            later=next((x for x in calendar if x>d and x>=STREAM157_START),None)
+            for a,l in ledgers.items():
+                action=stream147_decision(history[a],"Breakout",l.held is not None)
+                label="ENTRY SIGNAL" if action=="SHADOW_ENTRY" else "EXIT SIGNAL" if action=="SHADOW_EXIT" else "HOLD" if l.held else "WAIT"
+                reviews[a]={"Asset":a,"Completed session ET":d.isoformat(),"Reference close USD":closes[a],
+                    "Prior 20-session high USD":max(b[2] for b in history[a][-21:-1]),
+                    "Prior 10-session low USD":min(b[3] for b in history[a][-11:-1]),
+                    "Model holding":"LONG" if l.held else "FLAT","Decision":label,
+                    "Next calendar session ET":later.isoformat() if later else None,
+                    "Pending modeled transaction":bool(action and later)}
+                if action:
+                    pending[a]=(action,d)
+                    signals.append({"Asset":a,"Signal session ET":d.isoformat(),"Decision":label,
+                        "Next calendar session ET":later.isoformat() if later else None})
+        rows=[];expected=len(evaluation)
+        for a,l in ledgers.items():
+            report=l.report(closes,expected,pending[a]) if expected else {
+                "Model buys":0,"Closed trades":0,"Realized net P&L USD":Decimal(0),"Unrealized net P&L USD":Decimal(0),
+                "Net P&L USD":Decimal(0),"End equity USD":STREAM142_CAPITAL,"Portfolio max drawdown %":Decimal(0),
+                "Modeled costs USD":Decimal(0),"Ledger reconciled":True}
+            rows.append({"Asset":a,"Model cash USD":l.cash,"Model quantity":l.qty,**report})
+        net=sum(r["Net P&L USD"] for r in rows);equity=sum(r["End equity USD"] for r in rows)
+        if net!=equity-STREAM154_CAPITAL or len(fills)!=sum(r["Model buys"]+r["Closed trades"] for r in rows):
+            raise PaperReadError("Forward signal portfolio reconciliation differs")
+        if expected:
+            # Use the existing fixed evaluation and passive benchmark engine
+            # to independently reconcile the reconstructed breakout ledger.
+            all_rows,curve=stream156_evaluate(data,sample,first_index,STREAM154_COST,guard,period_end=cutoff)
+            summary=[next(r for r in all_rows if r["Strategy"]==n) for n in STREAM157_NAMES]
+            active=summary[0]
+            if any(active[k]!=v for k,v in (("Net P&L USD",net),("End equity USD",equity),("Portfolio drawdown %",max_dd),
+                    ("Model buys",sum(r["Model buys"] for r in rows)),("Closed trades",sum(r["Closed trades"] for r in rows)),
+                    ("Modeled costs USD",sum(r["Modeled costs USD"] for r in rows)),
+                    ("Unfilled final signals",sum(v is not None for v in pending.values())))):
+                raise PaperReadError("Forward breakout differs from frozen historical evaluator")
+            # Do not retain unrelated active model paths in the shadow snapshot.
+            curve=[{k:v for k,v in point.items() if k in ("Date","Point",*STREAM157_NAMES)} for point in curve]
+        else:
+            summary=[];curve=[]
+        next_session=next((d for d in calendar if d>=STREAM157_START and d>sample[-1]),None)
+        return {"sessions":expected,"last_completed":sample[-1].isoformat(),"next_session":next_session.isoformat() if next_session else None,
+                "reviews":list(reviews.values()),"positions":rows,"fills":fills,"signals":signals,"summary":summary,"curve":curve,
+                "net":net,"equity":equity,"drawdown":max_dd,"pending_count":sum(v is not None for v in pending.values())}
+
+
+def stream157_run(credentials,*,confirmed=False,now=None,fetch_calendar=None,fetch_page=None,progress=None):
+    started=datetime.now(timezone.utc);binding=account_binding(credentials);t0=time.perf_counter_ns()
+    reference_now=now or started;requests=0;coverage=[];reason=None;result=None;cutoff=None
+    def guard():
+        if not journal_access(credentials) or account_binding(credentials)!=binding or not fill_audit_flags_off():
+            raise PaperReadError("Desk access, binding or execution flags changed")
+        if (time.perf_counter_ns()-t0)/1e9>=STREAM157_TOTAL_SEC:raise PaperReadError("Forward shadow time budget reached")
+    def reserve():
+        nonlocal requests
+        if requests>=STREAM157_MAX_REQUESTS:raise PaperReadError("Forward shadow historical request budget reached")
+        requests+=1
+    try:
+        if not confirmed:raise PaperReadError("Explicit shadow refresh required")
+        guard();cutoff,calendar_end=stream157_bounds(reference_now)
+        cal=fetch_calendar if fetch_calendar is not None else lambda:stream154_fetch_calendar(credentials,begin=STREAM157_BEGIN,end=calendar_end)
+        reserve()
+        calendar=stream154_calendar(cal(),begin=STREAM157_BEGIN,periods=(("Forward",STREAM157_START,calendar_end),),minimum_sessions=0)
+        days=[d for d in calendar if d<cutoff]
+        # Before first session, at least 31 genuinely completed warmup bars;
+        # after inception do not advance over a missing expected trading date.
+        before=[d for d in days if d<STREAM157_START]
+        if len(before)<STREAM154_WARMUP or (cutoff-days[-1]).days>7:
+            raise PaperReadError("Forward calendar incomplete")
+        if cutoff<STREAM157_END and not any(d>=max(STREAM157_START,cutoff) for d in calendar):
+            raise PaperReadError("Next exchange session not verified")
+        fetch=fetch_page if fetch_page is not None else lambda a,t:stream154_fetch_page(a,t,credentials,begin=STREAM157_BEGIN,end=cutoff)
+        data={}
+        for i,a in enumerate(STREAM154_ASSETS):
+            data[a],row=stream154_read_asset(a,days,fetch,guard,reserve);coverage.append(row)
+            if progress is not None:progress((i+1)*.25,f"{a} completed daily history loaded")
+        result=stream157_replay(data,days,calendar,guard,cutoff=cutoff)
+        guard()
+        if progress is not None:progress(1.0,"Forward breakout shadow portfolio reconciled")
+    except (PaperReadError,Stream102Blocked,Stream103Blocked) as exc:reason=str(exc)
+    except Exception:reason="Forward shadow research unavailable or invalid"
+    if not journal_access(credentials) or account_binding(credentials)!=binding or not fill_audit_flags_off():
+        reason="Desk access, binding or execution flags changed";coverage=[]
+    if reason:result=None
+    status="WITHHELD" if result is None else "COMPLETE" if result["sessions"] else "AWAITING FIRST SESSION"
+    return {"version":STREAM157_VERSION,"binding":binding,"status":status,"reason":reason,"result":result,
+        "coverage":coverage,"requests":requests,"cutoff":cutoff.isoformat() if cutoff else None,
+        "started":started,"finished":datetime.now(timezone.utc),"elapsed_sec":round((time.perf_counter_ns()-t0)/1e9,3),
+        "authority":"DISABLED"}
+
+
+def show_stream157(credentials):
+    with st.expander("Step 157 · Forward daily breakout shadow tracker (READ ONLY · NO ORDERS)",expanded=True):
+        st.caption("Frozen daily breakout: close above the prior 20-session high enters; close below the prior 10-session low exits. Three independent $1,000 fictional sleeves (SPY, QQQ, IWM), 5 bps assumed friction per side, long/cash only. Forward inception December 28, 2026 ET; the preceding completed session supplies initial intent. Reconstruct on explicit refresh from historical adjusted SIP daily bars, through the latest eligible prior ET date. No today's partial bar, assumed open, broker order or persistent worker.")
+        if not journal_access(credentials):
+            st.session_state.pop(STREAM157_STATE,None);return
+        binding=account_binding(credentials);saved=st.session_state.get(STREAM157_STATE)
+        if not isinstance(saved,dict) or saved.get("version")!=STREAM157_VERSION or saved.get("binding")!=binding:
+            st.session_state.pop(STREAM157_STATE,None);saved=None
+        if saved and not risk_snapshot_fresh(saved.get("finished"),saved.get("finished"),datetime.now(timezone.utc)):
+            st.session_state.pop(STREAM157_STATE,None);saved=None
+        flags=fill_audit_flags_off()
+        if not flags:st.warning("Both execution flags must remain explicitly OFF.")
+        if st.button("Refresh forward daily breakout shadow tracker",key="stream157_run",use_container_width=True,disabled=not flags) and flags:
+            progress=None
+            try:
+                progress=st.progress(0.0,text="Requesting completed exchange sessions…")
+                result=stream157_run(credentials,confirmed=True,progress=lambda f,msg:progress.progress(f,text=msg))
+                if journal_access(credentials) and account_binding(credentials)==binding:
+                    saved=result;st.session_state[STREAM157_STATE]=saved
+            except Exception:
+                st.session_state.pop(STREAM157_STATE,None)
+                st.error("Forward shadow unavailable; no fallback feed or order.");return
+            finally:
+                if progress is not None:progress.empty()
+        if not saved:
+            st.info("Refresh after a completed exchange date is available. The forward model will reconstruct from inception rather than reset capital on refresh. No database writes or automatic trading.")
+            return
+        status=saved["status"] if flags else "WITHHELD";r=saved["result"] if flags else None
+        cols=st.columns(4)
+        def tint(v):return GREEN if v>0 else RED if v<0 else BLUE
+        card(cols[0],"Forward shadow tracker",status,GREEN if status=="COMPLETE" else BLUE if r else RED,
+             f"{r['sessions']} completed forward sessions" if r else "No verified portfolio")
+        card(cols[1],"Net model equity",f"${r['equity']:,.2f}" if r else "—",tint(r["net"]) if r else BLUE,
+             f"${r['net']:+,.2f} net P&L" if r else "No fictional mark")
+        card(cols[2],"Pending shadow intents",str(r["pending_count"]) if r else "—",BLUE,
+             f"Next calendar session {r['next_session']}" if r and r["next_session"] else "No future session within tracker horizon")
+        card(cols[3],"Actual strategy execution","DISABLED",RED,"No dispatch, retry or order")
+        msg=f"{status} · {saved['requests']} historical GET requests."
+        if status=="COMPLETE":st.success(msg+f" Last eligible completed session {r['last_completed']} ET. All shadow and passive model ledgers reconciled.")
+        elif status=="AWAITING FIRST SESSION":st.info(msg+f" Completed warmup through {r['last_completed']} ET. Next exchange session {r['next_session']} ET. No model fills or forward returns yet.")
+        else:st.warning(msg+" "+str(saved["reason"] or "Forward shadow results unavailable."))
+        st.caption(f"Run {history27_display_time(saved['started'],True)} – {history27_display_time(saved['finished'],True)} · {saved['elapsed_sec']:.2f}s · Five-minute display expiry.")
+        if not r:return
+        st.markdown("**Latest completed-bar signal and model holdings**")
+        analytics_table(stream142_display_rows(r["reviews"],("Asset","Completed session ET","Reference close USD","Prior 20-session high USD",
+            "Prior 10-session low USD","Model holding","Decision","Next calendar session ET","Pending modeled transaction"),
+            price_keys=("Reference close USD","Prior 20-session high USD","Prior 10-session low USD")))
+        st.caption("Signal labels are fictional strategy intent only. A pending entry or exit is not a fill and does not change model cash or holdings until that next session's completed daily bar is retrieved. No broker account position or order is implied.")
+        st.markdown("**Shadow positions and reconciled performance**")
+        analytics_table(stream142_display_rows(r["positions"],("Asset","Model cash USD","Model quantity","Model buys","Closed trades","Realized net P&L USD",
+            "Unrealized net P&L USD","Net P&L USD","End equity USD","Modeled costs USD","Ledger reconciled"),quantity_keys=("Model quantity",)))
+        if r["summary"]:
+            st.markdown("**Forward shadow equity versus passive benchmarks**")
+            fig=go.Figure()
+            for n,col in zip(STREAM157_NAMES,STREAM157_COLORS):
+                fig.add_trace(go.Scatter(name=n,x=[p["Date"] for p in r["curve"]],y=[p[n] for p in r["curve"]],mode="lines",
+                    line=dict(color=col,width=2,dash="solid" if n=="Daily breakout" else "dash")))
+            fig.update_layout(height=350,margin=dict(l=20,r=20,t=10,b=20),yaxis_title="Net model equity (USD)",legend=dict(orientation="h"))
+            st.plotly_chart(fig,use_container_width=True)
+            analytics_table(stream142_display_rows(r["summary"],("Strategy","Net return %","Net P&L USD","Portfolio drawdown %",
+                "End equity USD","Modeled costs USD","Model buys","Closed trades","Ledger reconciled")))
+        with st.expander("Reconstructed shadow transactions and signal history",expanded=False):
+            if r["fills"]:
+                analytics_table(stream142_display_rows(r["fills"][-30:],("Asset","Signal session ET","Modeled open session ET","Side","Reference open USD",
+                    "Modeled price USD","Model quantity","Modeled friction USD","Model cash USD","Closed net P&L USD"),
+                    quantity_keys=("Model quantity",),price_keys=("Reference open USD","Modeled price USD")))
+            else:st.info("No modeled forward open transactions yet.")
+            if r["signals"]:analytics_table(r["signals"][-30:])
+            else:st.info("No transition signal yet.")
+        with st.expander("Historical data coverage and reconstruction assumptions",expanded=False):
+            analytics_table(saved["coverage"])
+            st.caption(f"Daily history cutoff {saved['cutoff']} ET (exclusive). Initial warmup begins before {STREAM157_START.isoformat()}; finite forward horizon ends {STREAM157_END.isoformat()} ET (exclusive). A missing required matched bar withholds the result instead of skipping a session.")
+        st.caption("Forward-dated replay, not an immutable live observation journal or persistent service. Each explicit refresh reconstructs from the same start; provider corrections/corporate-action adjustments may revise prior modeled outcomes. Adjusted session opens and closes are indicative references, not executable orders; costs, including estimated liquidation friction, are modeled. Cash earns no interest. Passive alternatives use the fixed initial allocations from Step 156. No actual order or database storage.")
 
 
 # Phase 11 Step 41 — deterministic, synthetic-only position lifecycle.
@@ -49645,6 +49874,7 @@ def show_snapshot(snapshot, credentials=None):
         show_stream154(credentials)
         show_stream155(credentials)
         show_stream156(credentials)
+        show_stream157(credentials)
         show_strategy_scanner(credentials)
         show_strategy_backtest(credentials)
         show_adaptive_research(credentials)
@@ -49890,6 +50120,7 @@ def main():
         st.session_state.pop(STREAM154_STATE, None)
         st.session_state.pop(STREAM155_STATE, None)
         st.session_state.pop(STREAM156_STATE, None)
+        st.session_state.pop(STREAM157_STATE, None)
         st.session_state.pop(COMPAT67_STATE, None)
         st.session_state.pop(LIFE41_STATE, None)
         st.session_state.pop(REPLAY42_STATE, None)
