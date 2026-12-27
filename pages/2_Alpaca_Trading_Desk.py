@@ -454,6 +454,7 @@ def clear_desk():
     st.session_state.pop(STREAM169_STATE, None)
     st.session_state.pop(STREAM170_STATE, None)
     st.session_state.pop(STREAM171_STATE, None)
+    st.session_state.pop(STREAM173_STATE, None)
     st.session_state.pop(STREAM162_CONFIRM, None)
     st.session_state.pop(COMPAT67_STATE, None)
     st.session_state.pop(LIFE41_STATE, None)
@@ -47469,7 +47470,7 @@ def show_stream159(credentials):
 
 
 # Phase 11 Step 160 — compact read-only operational view of the frozen ETF model.
-STREAM160_VIEWS=("ETF operations","Full trading desk / diagnostics","Cross-asset strategy research","Crypto volatility research","Multi-asset portfolio research","Market opportunity scanner","Opportunity dashboard")
+STREAM160_VIEWS=("ETF operations","Full trading desk / diagnostics","Cross-asset strategy research","Crypto volatility research","Multi-asset portfolio research","Market opportunity scanner","Opportunity dashboard","Multi-timeframe crypto scanner")
 
 
 def stream160_capture_status(saved,*,now):
@@ -50132,6 +50133,289 @@ def show_stream172(credentials):
     st.caption("Uses existing Step 168, 170 and 171 reads only. No additional provider, scheduled job, database table or broker order. Existing ETF operations and manual SPY paper trial remain separate.")
 
 
+# Phase 11 Step 173 — current multi-timeframe crypto observations only.
+STREAM173_VIEW="Multi-timeframe crypto scanner"
+STREAM173_STATE="_alpaca_stream173_crypto_scanner"
+STREAM173_VERSION="STEP173_CRYPTO_MULTIFRAME_V1"
+STREAM173_ASSETS=STREAM164_GROUPS["Crypto"]
+# UTC bar grids; modest publication buffer, not a finality guarantee.
+STREAM173_FRAMES={"15m":("15Min",900,120),"1H":("1Hour",3600,120),
+                  "4H":("4Hour",14400,120),"Daily":("1Day",86400,960)}
+STREAM173_LOOKBACK=45
+STREAM173_PAGE_LIMIT=3
+STREAM173_REQUEST_LIMIT=len(STREAM173_ASSETS)*len(STREAM173_FRAMES)*STREAM173_PAGE_LIMIT
+STREAM173_TIME_LIMIT=90
+STREAM173_NS=1_000_000_000
+
+
+def stream173_window(frame,asof):
+    if frame not in STREAM173_FRAMES or not isinstance(asof,datetime) or asof.tzinfo is None:
+        raise PaperReadError("Invalid crypto scanner timeframe or clock")
+    _,seconds,lag=STREAM173_FRAMES[frame]
+    step=seconds*STREAM173_NS
+    stamp=stream102_timestamp_ns(asof.astimezone(timezone.utc).isoformat())
+    hi=((stamp-lag*STREAM173_NS)//step)*step
+    return hi-STREAM173_LOOKBACK*step,hi
+
+
+def stream173_fetch(frame,asset,lo,hi,token,credentials):
+    if frame not in STREAM173_FRAMES or asset not in STREAM173_ASSETS:
+        raise PaperReadError("Crypto scanner scope invalid")
+    tf,seconds,_=STREAM173_FRAMES[frame];step=seconds*STREAM173_NS
+    _,current_hi=stream173_window(frame,datetime.now(timezone.utc))
+    if (type(lo) is not int or type(hi) is not int or not 0<lo<hi
+        or hi-lo!=STREAM173_LOOKBACK*step or hi%step or not 0<=current_hi-hi<=step
+        or (token is not None and (not isinstance(token,str) or not 0<len(token)<=2048))):
+        raise PaperReadError("Crypto scanner request outside eligible grid")
+    # Inclusive API end; never request a bar starting at the cutoff.
+    params={"symbols":asset,"timeframe":tf,"start":stream109_stamp(lo),"end":stream109_stamp(hi-1),
+            "limit":STREAM154_PAGE_SIZE,"sort":"asc"}
+    if token is not None:params["page_token"]=token
+    return stream154_get(MARKET_DATA_ORIGIN+"/v1beta3/crypto/us/bars?"+urlencode(params),
+                         credentials,"Crypto timeframe completed OHLCV")
+
+
+def stream173_read(frame,asset,lo,hi,fetch,guard,reserve):
+    step=STREAM173_FRAMES[frame][1]*STREAM173_NS
+    if hi-lo!=STREAM173_LOOKBACK*step or hi%step:
+        raise PaperReadError("Crypto scanner history window invalid")
+    bars={};bad=set();seen=set();last=None;token=None;pages=raw=dupes=invalid=0
+    for _ in range(STREAM173_PAGE_LIMIT):
+        guard();reserve();page=fetch(frame,asset,lo,hi,token);pages+=1
+        if not isinstance(page,dict) or "bars" not in page or "next_page_token" not in page:
+            raise PaperReadError("Crypto scanner page shape differs")
+        payload=page["bars"] if page["bars"] is not None else {}
+        if not isinstance(payload,dict) or set(payload)-{asset}:
+            raise PaperReadError("Crypto scanner symbol scope differs")
+        rows=payload.get(asset,[])
+        if not isinstance(rows,list) or len(rows)>STREAM154_PAGE_SIZE:
+            raise PaperReadError("Crypto scanner page row bound")
+        for r in rows:
+            raw+=1
+            if raw>STREAM173_LOOKBACK+STREAM154_PAGE_SIZE or not isinstance(r,dict):
+                raise PaperReadError("Crypto scanner row bound or shape differs")
+            t=stream102_timestamp_ns(r.get("t"))
+            if not lo<=t<hi or t%step or (last is not None and t<last):
+                raise PaperReadError("Bar outside ordered completed UTC grid")
+            last=t
+            try:
+                o,h,l,c=(stream147_price(r.get(k)) for k in ("o","h","l","c"));v=r.get("v")
+                if isinstance(v,bool) or not isinstance(v,(int,str,Decimal)):
+                    raise PaperReadError("Invalid volume")
+                v=Decimal(v)
+                if not v.is_finite() or not 0<=v<=Decimal("1e18") or not 0<l<=min(o,c)<=max(o,c)<=h:
+                    raise PaperReadError("Invalid OHLCV")
+                value=(t,o,h,l,c,v)
+            except (PaperReadError,DecimalException,ValueError,TypeError):
+                invalid+=1;bad.add(t);bars.pop(t,None);continue
+            if t in bad:continue
+            if t in bars:
+                if bars[t]==value:dupes+=1
+                else:bad.add(t);bars.pop(t,None)
+            else:bars[t]=value
+        token=page["next_page_token"]
+        if token is None:break
+        if not isinstance(token,str) or not 0<len(token)<=2048 or token in seen:
+            raise PaperReadError("Crypto scanner pagination invalid or repeated")
+        seen.add(token)
+    guard()
+    complete=token is None and len(bars)==STREAM173_LOOKBACK
+    info={"Complete":complete,"Pages":pages,"Expected bars":STREAM173_LOOKBACK,"Valid bars":len(bars),
+          "Missing / invalid bars":STREAM173_LOOKBACK-len(bars),"Zero-volume bars":sum(b[5]==0 for b in bars.values()),
+          "Duplicate rows":dupes,"Invalid rows":invalid,"Conflicted / invalid timestamps":len(bad),
+          "Issue":None if complete else "Unfinished pagination" if token is not None else "Incomplete exact UTC grid"}
+    return ([bars[t] for t in range(lo,hi,step)] if complete else None),info
+
+
+def stream173_features(history):
+    # Same frozen Step 168 completed-bar feature definitions; do not transfer
+    # any daily research result to a different bar duration.
+    f=stream168_features(history)
+    return {**{k:v for k,v in f.items() if k not in ("1-session %","5-session %","20-session %","Setups",
+                                                     "Prior 20 high","Prior 10 low")},
+            "1-bar %":f["1-session %"],"5-bar %":f["5-session %"],"20-bar %":f["20-session %"],
+            "Prior 20-bar high":f["Prior 20 high"],"Prior 10-bar low":f["Prior 10 low"],
+            "Setups":f["Setups"].replace("-session","-bar")}
+
+
+def stream173_run(credentials,*,confirmed=False,clock=None,fetch_page=None,progress=None):
+    if not confirmed:raise PaperReadError("Explicit multi-timeframe refresh required")
+    clock=clock or (lambda:datetime.now(timezone.utc))
+    started=clock();binding=account_binding(credentials);t0=time.perf_counter_ns()
+    windows={f:stream173_window(f,started) for f in STREAM173_FRAMES}
+    rows=[];coverage=[];requests=0
+    def access_ok():
+        return journal_access(credentials) and fill_audit_flags_off() and account_binding(credentials)==binding
+    def guard():
+        if not access_ok():raise PaperReadError("Desk access, binding or execution flags changed")
+        if (time.perf_counter_ns()-t0)/1e9>=STREAM173_TIME_LIMIT:raise PaperReadError("Crypto scanner time budget reached")
+    def reserve():
+        nonlocal requests
+        if requests>=STREAM173_REQUEST_LIMIT:raise PaperReadError("Crypto scanner request budget reached")
+        requests+=1
+    if not access_ok():raise PaperReadError("Desk access or execution flags block crypto scanner")
+    fetch=fetch_page or (lambda f,a,lo,hi,t:stream173_fetch(f,a,lo,hi,t,credentials))
+    # Longest frame first isn't necessary: all grids are frozen at one clock.
+    for frame,(lo,hi) in windows.items():
+        step=STREAM173_FRAMES[frame][1]*STREAM173_NS
+        for asset in STREAM173_ASSETS:
+            pre=requests
+            cov={"Asset":asset,"Timeframe":frame,"Expected close UTC":stream109_stamp(hi),
+                 "Complete":False,"Expected bars":STREAM173_LOOKBACK}
+            try:
+                guard()
+                data,info=stream173_read(frame,asset,lo,hi,fetch,guard,reserve)
+                cov.update(info)
+                if data is not None:
+                    features=stream173_features(data)
+                    rows.append({"Asset":asset,"Timeframe":frame,"Bar start UTC":stream109_stamp(hi-step),
+                                 "Bar close UTC":stream109_stamp(hi),**features})
+            except (PaperReadError,Stream102Blocked,Stream103Blocked) as exc:
+                cov.update({"Complete":False,"Issue":str(exc)})
+            except Exception:
+                cov.update({"Complete":False,"Issue":"Crypto scanner history unavailable or invalid"})
+            cov["Historical GETs"]=requests-pre;coverage.append(cov)
+            if progress:progress(len(coverage)/(len(STREAM173_ASSETS)*len(STREAM173_FRAMES)),
+                                 f"Reviewed {asset} · {frame} completed bars")
+    finished=clock()
+    if not access_ok():
+        rows=[];coverage=[dict(c,Complete=False,Issue="Desk access, binding or execution flags changed") for c in coverage]
+    return {"version":STREAM173_VERSION,"binding":binding,"authority":"DISABLED","started":started,"finished":finished,
+            "windows":windows,"rows":rows,"coverage":coverage,"requests":requests}
+
+
+def stream173_current(saved,binding,now):
+    """Return only current windows; do not present an expired frame as current."""
+    if (not isinstance(saved,dict) or saved.get("version")!=STREAM173_VERSION or
+        saved.get("binding")!=binding or saved.get("authority")!="DISABLED" or
+        not risk_snapshot_fresh(saved.get("finished"),saved.get("finished"),now)):
+        return None
+    try:
+        stale={f for f in STREAM173_FRAMES if tuple(saved["windows"][f])!=stream173_window(f,now)}
+        rows=[r for r in saved["rows"] if r["Timeframe"] not in stale]
+        cov=[dict(c,Complete=False,Issue="Eligible completed-bar cutoff advanced; refresh")
+             if c["Timeframe"] in stale else c for c in saved["coverage"]]
+        return {"rows":rows,"coverage":cov,"stale":stale}
+    except (KeyError,TypeError,ValueError,PaperReadError,Stream102Blocked):
+        return None
+
+
+def stream173_alignment(rows):
+    lookup={(r["Asset"],r["Timeframe"]):r for r in rows}
+    result=[]
+    for asset in STREAM173_ASSETS:
+        cells=[lookup[(asset,f)] for f in STREAM173_FRAMES if (asset,f) in lookup]
+        bull=sum(r["Regime"]=="Bullish" for r in cells);bear=sum(r["Regime"]=="Bearish" for r in cells)
+        n=len(cells)
+        result.append({"Asset":asset,"Current frames":n,"Bullish frames":bull,"Bearish frames":bear,
+                       "Upside watches":sum(r["Watch"]=="UPSIDE WATCH" for r in cells),
+                       "Downside watches":sum(r["Watch"]=="DOWNSIDE WATCH" for r in cells),
+                       "Regime alignment":"INCOMPLETE" if n!=4 else "ALL FOUR BULLISH" if bull==4 else
+                                          "ALL FOUR BEARISH" if bear==4 else "NOT UNANIMOUS"})
+    return result
+
+
+def show_stream173(credentials):
+    st.subheader("Step 173 · Multi-timeframe crypto scanner")
+    st.caption("READ ONLY · NO ORDERS · Nine crypto pairs · 15m / 1H / 4H / daily completed-bar observations · No intraday performance validation")
+    if not journal_access(credentials) or not fill_audit_flags_off():
+        st.session_state.pop(STREAM173_STATE,None)
+        st.warning("Desk access and both legacy execution flags must permit read-only research.")
+        return
+    binding=account_binding(credentials)
+    saved=st.session_state.get(STREAM173_STATE)
+    if st.button("Scan all crypto timeframes",key="stream173_refresh",use_container_width=True):
+        progress=None
+        # Explicit refresh never falls back to an earlier scan on failure.
+        st.session_state.pop(STREAM173_STATE,None);saved=None
+        try:
+            progress=st.progress(0.0,text="Reading completed crypto bars…")
+            saved=stream173_run(credentials,confirmed=True,progress=lambda f,msg:progress.progress(f,text=msg))
+            st.session_state[STREAM173_STATE]=saved
+        except Exception:
+            st.warning("Multi-timeframe crypto scanner unavailable. No market results inferred.")
+        finally:
+            if progress is not None:progress.empty()
+    if not journal_access(credentials) or not fill_audit_flags_off() or account_binding(credentials)!=binding:
+        st.session_state.pop(STREAM173_STATE,None)
+        st.warning("Desk access, binding or execution flags changed. Results withheld.")
+        return
+    current=stream173_current(saved,binding,datetime.now(timezone.utc))
+    if current is None:
+        st.session_state.pop(STREAM173_STATE,None)
+        st.info("Scan to inspect 36 asset/timeframe combinations. No automatic requests, scheduled job, stored observations or order submission. Data displays expire after five minutes or when the eligible bar cutoff advances.")
+        return
+    rows=current["rows"];cov=current["coverage"];aligned=stream173_alignment(rows)
+    n=len(STREAM173_ASSETS)*len(STREAM173_FRAMES)
+    up=sum(r["Watch"]=="UPSIDE WATCH" for r in rows);down=sum(r["Watch"]=="DOWNSIDE WATCH" for r in rows)
+    bull=sum(r["Regime alignment"]=="ALL FOUR BULLISH" for r in aligned)
+    bear=sum(r["Regime alignment"]=="ALL FOUR BEARISH" for r in aligned)
+    cols=st.columns(4)
+    card(cols[0],"Current asset / frame coverage",f"{len(rows)}/{n}",GREEN if len(rows)==n else AMBER,"45 consecutive bars per combination")
+    card(cols[1],"Setup watches",f"{up} upside / {down} downside",BLUE,"Observed conditions · not orders")
+    card(cols[2],"Four-frame regime alignment",f"{bull} bullish / {bear} bearish",GREEN if bull else BLUE,"All four verified · descriptive")
+    card(cols[3],"Strategy execution","DISABLED",RED,"No orders, jobs or database writes")
+    if len(rows)==n:st.success(f"COMPLETE · {saved['requests']} historical GET requests · {n}/{n} current verified histories.")
+    elif rows:st.warning(f"PARTIAL · {saved['requests']} historical GET requests · {len(rows)}/{n} current verified histories. Missing frames are not inferred.")
+    else:st.warning(f"WITHHELD · {saved['requests']} historical GET requests · no current verified histories. Inspect coverage below.")
+    if current["stale"]:
+        st.warning("Cutoff advanced for: "+", ".join(f for f in STREAM173_FRAMES if f in current["stale"])+". Refresh for those frames.")
+    st.caption(f"Observed {history27_display_time(saved['finished'],True)} · fixed UTC grid in each timeframe · two-minute intraday / 16-minute daily publication buffer · five-minute display expiry · no live quotes.")
+    st.markdown("**Crypto regime and setup map · all four timeframes**")
+    lookup={(r["Asset"],r["Timeframe"]):r for r in rows}
+    z=[];labels=[];hover=[]
+    watch_labels={"UPSIDE WATCH":"Upside watch","DOWNSIDE WATCH":"Downside watch",
+                  "QUOTE / NO VOLUME":"Quote only","NO NEW SETUP":"No new setup"}
+    for asset in STREAM173_ASSETS:
+        zr=[];lr=[];hr=[]
+        for frame in STREAM173_FRAMES:
+            r=lookup.get((asset,frame))
+            if r is None:zr.append(0);lr.append("Unavailable");hr.append("No verified current history")
+            else:
+                zr.append({"Bearish":1,"Mixed":2,"Bullish":3}[r["Regime"]])
+                watch=watch_labels[r["Watch"]]+(" · zero vol." if r["Watch"]=="DOWNSIDE WATCH" and r["Source volume"]==0 else "")
+                lr.append(r["Regime"]+"<br>"+watch)
+                hr.append("Bar close: "+r["Bar close UTC"]+"<br>Setups: "+r["Setups"])
+        z.append(zr);labels.append(lr);hover.append(hr)
+    fig=go.Figure(go.Heatmap(x=list(STREAM173_FRAMES),y=list(STREAM173_ASSETS),z=z,zmin=-.5,zmax=3.5,
+        colorscale=[[0,"#94a3b8"],[.25,"#94a3b8"],[.25,"#be2448"],[.5,"#be2448"],
+                    [.5,"#526780"],[.75,"#526780"],[.75,"#087f62"],[1,"#087f62"]],
+        text=labels,texttemplate="%{text}",textfont=dict(size=12,color="white"),customdata=hover,
+        hovertemplate="%{y} · %{x}<br>%{text}<br>%{customdata}<extra></extra>",showscale=False,xgap=3,ygap=3))
+    fig.update_layout(height=465,margin=dict(l=15,r=15,t=12,b=15),yaxis=dict(autorange="reversed"),
+                      xaxis=dict(side="top"))
+    st.plotly_chart(fig,use_container_width=True)
+    st.caption("Colors show observed regime, not an opportunity rank. Each column uses its own latest eligible completed bar and duration; simultaneous bullish conditions do not establish a profitable strategy.")
+    st.markdown("**Cross-timeframe alignment by asset**")
+    analytics_table(aligned)
+    frame=st.radio("Detailed timeframe",tuple(STREAM173_FRAMES),horizontal=True,key="stream173_frame")
+    detail=[r for r in rows if r["Timeframe"]==frame]
+    if detail:
+        def f(v):return None if v is None else round(float(v),4)
+        ordered=sorted(detail,key=lambda r:(-r["20-bar %"],r["Asset"]))
+        st.markdown(f"**Observed momentum · {frame} completed bars**")
+        fig=go.Figure()
+        for k,c in (("5-bar %","#2563eb"),("20-bar %","#0f9d79")):
+            fig.add_trace(go.Bar(name=k,x=[r["Asset"] for r in ordered],y=[f(r[k]) for r in ordered],marker_color=c))
+        fig.update_layout(height=330,barmode="group",margin=dict(l=20,r=15,t=10,b=15),
+                          yaxis_title="Observed close-to-close change (%)",legend=dict(orientation="h"))
+        st.plotly_chart(fig,use_container_width=True)
+        st.markdown(f"**Current {frame} setup observations**")
+        analytics_table([{"Asset":r["Asset"],"Bar close UTC":r["Bar close UTC"],"Regime":r["Regime"],"Watch":r["Watch"],
+                          "Setups":r["Setups"],"Close USD":r["Close USD"],"1-bar %":f(r["1-bar %"]),
+                          "5-bar %":f(r["5-bar %"]),"20-bar %":f(r["20-bar %"]),"ATR14 %":f(r["ATR14 %"]),
+                          "Volatility":r["Volatility"],"Source volume":r["Source volume"],
+                          "Volume / prior 20 mean":f(r["Volume / prior 20 mean"]),
+                          "Prior 20-bar high":r["Prior 20-bar high"],"Prior 10-bar low":r["Prior 10-bar low"]} for r in ordered])
+    else:st.info(f"No current verified {frame} observations. Inspect coverage or refresh.")
+    with st.expander("Completed-bar coverage · all timeframes",expanded=False):
+        analytics_table(cov)
+    with st.expander("Fixed observations and limitations",expanded=False):
+        st.caption("The unchanged Step 168 regime, volatility, breakout, volume breakout, compression expansion, oversold rebound and pullback recovery logic uses a 45-bar lookback independently on each timeframe. Bar counts, not calendar days: 15m = 11h15m of history; 1H = 45 hours; 4H = 7.5 days; daily = 45 days.")
+        st.caption("Alpaca US crypto historical OHLCV only; exact contiguous UTC grid, bounded pagination and no filled-in bars or fallback feed. Zero-volume bars may reflect quote prices; upside requires positive source volume. A downside watch on a zero-volume bar is a quote-derived risk observation, not a short opportunity. Provider delay, late revisions, outages or missing history may reduce coverage.")
+        st.caption("Manual scan only. No new hypothesis fitting, expected returns, portfolio sizing or holding-period recommendations. Daily prospective research from Steps 169–172 is not treated as evidence for any intraday timeframe. This view is separate from the ETF paper trial.")
+
+
 # Phase 11 Step 41 — deterministic, synthetic-only position lifecycle.
 LIFE41_STATE="_alpaca_lifecycle_rehearsal"
 LIFE41_VERSION="STEP41_SYNTHETIC_LIFECYCLE_V1"
@@ -52778,6 +53062,9 @@ def show_snapshot(snapshot, credentials=None):
         if view==STREAM167_VIEW:
             show_stream167(credentials)
             return
+        if view==STREAM173_VIEW:
+            show_stream173(credentials)
+            return
         if view==STREAM172_VIEW:
             show_stream172(credentials)
             return
@@ -53144,6 +53431,7 @@ def main():
         st.session_state.pop(STREAM169_STATE, None)
         st.session_state.pop(STREAM170_STATE, None)
         st.session_state.pop(STREAM171_STATE, None)
+        st.session_state.pop(STREAM173_STATE, None)
         st.session_state.pop(STREAM162_CONFIRM, None)
         st.session_state.pop(COMPAT67_STATE, None)
         st.session_state.pop(LIFE41_STATE, None)
