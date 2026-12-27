@@ -21,11 +21,14 @@ from market_opportunity_capture import (
 VERSION="STEP170_FORWARD_OPPORTUNITY_V1"
 HORIZONS=(1,3,5,10,20)
 SOURCE_DAYS=120
+EXTENDED_SOURCE_DAYS=365
 PAGE_SIZE=250
 MAX_ROWS=(SOURCE_DAYS+1)*len(MARKET_BY_ASSET)
+MAX_EXTENDED_ROWS=(EXTENDED_SOURCE_DAYS+1)*len(MARKET_BY_ASSET)
 MAX_DB_PAGES=40  # also tolerates a server-configured per-page cap below PAGE_SIZE
 MAX_GETS=105
 MAX_SECONDS=120
+MAX_EXTENDED_SECONDS=180
 COMPLETE="COMPLETE"
 PENDING_OPEN="AWAITING REFERENCE OPEN"
 PENDING_SESSIONS="AWAITING COMPLETED SESSIONS"
@@ -37,17 +40,20 @@ COSTS={"Crypto":((Decimal(".0025"),Decimal(".001"),Decimal(".00025")),
        "Stocks":((Decimal(0),Decimal(".0005"),Decimal(0)),(Decimal(0),Decimal(".001"),Decimal(0)))}
 
 
-def read_receipts(store,asof,guard):
+def read_receipts(store,asof,guard,source_days=SOURCE_DAYS):
     """Fixed issuance upper bound prevents later inserts from shifting pagination."""
-    since=asof.date()-timedelta(days=SOURCE_DAYS)
+    if type(source_days) is not int or source_days not in (SOURCE_DAYS,EXTENDED_SOURCE_DAYS):raise ValueError("Invalid research source window")
+    since=asof.date()-timedelta(days=source_days)
+    max_rows=(source_days+1)*len(MARKET_BY_ASSET)
+    max_pages=max(MAX_DB_PAGES,(max_rows+99)//100+2)
     rows=[];keys=set();previous=None;pages=0
-    for _ in range(MAX_DB_PAGES):
+    for _ in range(max_pages):
         guard();offset=len(rows)
         q={"select":",".join(ROW_FIELDS),"experiment":"eq."+EXPERIMENT,"source_date":"gte."+since.isoformat(),
            "issued_at":"lte."+asof.isoformat(),"order":"issued_at.desc,asset.asc,source_date.desc",
            "limit":str(PAGE_SIZE),"offset":str(offset)}
         p=store._request(q);pages+=1
-        if not isinstance(p,list) or len(p)>PAGE_SIZE or len(rows)+len(p)>MAX_ROWS:
+        if not isinstance(p,list) or len(p)>PAGE_SIZE or len(rows)+len(p)>max_rows:
             raise ValueError("Opportunity receipt read limit exceeded")
         for r in p:
             validate_row(r,stored=True)
@@ -86,9 +92,10 @@ def calendar_sessions(payload,begin,end,cutoff):
     return sessions
 
 
-def fetch_bars(asset,days,token,credentials):
-    if (asset not in MARKET_BY_ASSET or not 1<=len(days)<=SOURCE_DAYS+2 or
-        list(days)!=sorted(set(days)) or (days[-1]-days[0]).days>SOURCE_DAYS+1 or
+def fetch_bars(asset,days,token,credentials,*,source_days=SOURCE_DAYS):
+    if (type(source_days) is not int or source_days not in (SOURCE_DAYS,EXTENDED_SOURCE_DAYS) or
+        asset not in MARKET_BY_ASSET or not 1<=len(days)<=source_days+2 or
+        list(days)!=sorted(set(days)) or (days[-1]-days[0]).days>source_days+1 or
         token is not None and (not isinstance(token,str) or not 0<len(token)<=2048)):
         raise ValueError("Invalid outcome history request")
     crypto=MARKET_BY_ASSET[asset]=="Crypto";tz=timezone.utc if crypto else STRATEGY_ET
@@ -163,21 +170,23 @@ def returns(opened,closed,market):
         return gross,net(COSTS[market][0]),net(COSTS[market][1])
 
 
-def evaluate(credentials,*,store,asof=None,guard=None,fetch_calendar=None,fetch_page=None,progress=None):
+def evaluate(credentials,*,store,asof=None,guard=None,fetch_calendar=None,fetch_page=None,progress=None,source_days=SOURCE_DAYS):
     """One explicit refresh. Fixed as-of, no reference price before its receipt, no historical signal reconstruction."""
+    if type(source_days) is not int or source_days not in (SOURCE_DAYS,EXTENDED_SOURCE_DAYS):raise ValueError("Invalid research source window")
+    budget=MAX_EXTENDED_SECONDS if source_days==EXTENDED_SOURCE_DAYS else MAX_SECONDS
     asof=asof or datetime.now(timezone.utc)
     if not isinstance(asof,datetime) or asof.tzinfo is None:raise ValueError("Invalid evaluation clock")
     asof=asof.astimezone(timezone.utc);t0=time.monotonic();gets=0
     external_guard=guard or (lambda:None)
     def check():
         external_guard()
-        if time.monotonic()-t0>=MAX_SECONDS:raise ValueError("Outcome refresh time budget reached")
+        if time.monotonic()-t0>=budget:raise ValueError("Outcome refresh time budget reached")
     def reserve():
         nonlocal gets
         check()
         if gets>=MAX_GETS:raise ValueError("Outcome historical request budget reached")
         gets+=1
-    receipts,db_pages,since=read_receipts(store,asof,check)
+    receipts,db_pages,since=read_receipts(store,asof,check,source_days)
     crypto_cut,equity_cut=stream168_cutoffs(asof)
     # An empty table or a genuinely future reference does not require a historical call.
     equity_mature=[day(r["reference_date"]) for r in receipts if r["market"]!="Crypto" and day(r["reference_date"])<equity_cut]
@@ -226,7 +235,7 @@ def evaluate(credentials,*,store,asof=None,guard=None,fetch_calendar=None,fetch_
                 result["end_date"]=required[-1].isoformat()
                 groups[asset].append((record,h,required))
                 needs[asset].update(required)
-    coverage=[];fetch=fetch_page or (lambda a,d,t:fetch_bars(a,d,t,credentials))
+    coverage=[];fetch=fetch_page or (lambda a,d,t:fetch_bars(a,d,t,credentials,source_days=source_days))
     for i,asset in enumerate(sorted(needs)):
         check()
         needed=needs[asset];lo=min(needed);hi=max(needed)
@@ -254,7 +263,7 @@ def evaluate(credentials,*,store,asof=None,guard=None,fetch_calendar=None,fetch_
         if progress:progress((i+1)/len(needs),f"Measured {asset} reference windows")
     check()
     finished=datetime.now(timezone.utc)
-    return {"version":VERSION,"asof":asof,"finished":finished,"since":since.isoformat(),"receipts":planned,
+    return {"version":VERSION,"asof":asof,"finished":finished,"since":since.isoformat(),"source_days":source_days,"receipts":planned,
             "db_pages":db_pages,"historical_gets":gets,"coverage":coverage,"calendar_issue":calendar_issue,
             "crypto_cutoff":crypto_cut.isoformat(),"equity_cutoff":equity_cut.isoformat(),"authority":"DISABLED"}
 
