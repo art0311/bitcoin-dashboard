@@ -458,6 +458,7 @@ def clear_desk():
     st.session_state.pop(STREAM174_STATE, None)
     st.session_state.pop(STREAM175_STATE, None)
     st.session_state.pop(STREAM176_STATE, None)
+    st.session_state.pop(STREAM177_STATE, None)
     st.session_state.pop(STREAM162_CONFIRM, None)
     st.session_state.pop(COMPAT67_STATE, None)
     st.session_state.pop(LIFE41_STATE, None)
@@ -47473,7 +47474,7 @@ def show_stream159(credentials):
 
 
 # Phase 11 Step 160 — compact read-only operational view of the frozen ETF model.
-STREAM160_VIEWS=("ETF operations","Full trading desk / diagnostics","Cross-asset strategy research","Crypto volatility research","Multi-asset portfolio research","Market opportunity scanner","Opportunity dashboard","Multi-timeframe crypto scanner","Multi-timeframe crypto backtesting","Crypto entry and exit research","Crypto trading cost intelligence")
+STREAM160_VIEWS=("ETF operations","Full trading desk / diagnostics","Cross-asset strategy research","Crypto volatility research","Multi-asset portfolio research","Market opportunity scanner","Opportunity dashboard","Multi-timeframe crypto scanner","Multi-timeframe crypto backtesting","Crypto entry and exit research","Crypto trading cost intelligence","Crypto liquidity & data intelligence")
 
 
 def stream160_capture_status(saved,*,now):
@@ -51559,6 +51560,300 @@ def show_stream176(credentials):
         st.caption("The 2023/2025 comparison is reserved from this specific 2024/2026 study, not necessarily untouched by prior studies or chronologically forward. No parameter optimization, actual fee recommendation, execution model verification, prospective validation, or trading authorization.")
 
 
+# Phase 11 Step 177 — bar-volume evidence and historical action audit.
+STREAM177_VIEW="Crypto liquidity & data intelligence"
+STREAM177_STATE="_alpaca_stream177_liquidity_audit"
+STREAM177_VERSION="STEP177_CRYPTO_LIQUIDITY_AUDIT_V1"
+STREAM177_CURRENT="Current · all four timeframes"
+STREAM177_SCOPES=(STREAM177_CURRENT,*STREAM175_STAGES)
+STREAM177_CURRENT_TTL=300
+STREAM177_HIST_TTL=1800
+
+
+def stream177_plan(scope,frame,asof):
+    if scope not in STREAM177_SCOPES or (scope==STREAM177_CURRENT and frame!="All") or (
+        scope!=STREAM177_CURRENT and frame not in STREAM174_CONFIG):
+        raise PaperReadError("Invalid fixed liquidity audit scope")
+    if scope==STREAM177_CURRENT:
+        return [(f,a,"Current",lo,hi,None) for f in STREAM173_FRAMES
+                for lo,hi in (stream173_window(f,asof),) for a in STREAM173_ASSETS]
+    return [(frame,a,str(w["year"]),*w["base"],w) for a in stream174_assets(frame)
+            for w in stream175_windows(frame,scope)]
+
+
+def stream177_metrics(data,lo,hi,step):
+    """Complete exact grid only; no price filling or liquidity extrapolation."""
+    if not 0<lo<hi or lo%step or hi%step or any(t not in data for t in range(lo,hi,step)):
+        raise PaperReadError("Complete volume summary grid required")
+    n=(hi-lo)//step
+    positive=zero=run=longest=0;notionals=[]
+    with localcontext() as ctx:
+        ctx.prec=80
+        for t in range(lo,hi,step):
+            b=data[t];v=b[5]
+            if v==0:
+                zero+=1;run+=1;longest=max(longest,run)
+            else:
+                positive+=1;run=0
+            notionals.append(v*b[4])
+        ordered=sorted(notionals)
+        median=(ordered[(n-1)//2]+ordered[n//2])/2
+        total=sum(notionals,Decimal(0))
+        hours=Decimal(hi-lo)/Decimal(3600*STREAM173_NS)
+        return {"Evaluated bars":n,"Positive-volume bars":positive,"Zero-volume bars":zero,
+                "Positive-volume %":Decimal(positive)*100/n,"Longest zero-volume run":longest,
+                "Longest zero-volume hours":Decimal(longest*step)/Decimal(3600*STREAM173_NS),
+                "Median volume × close USD / bar":median,"Volume × close USD / hour":total/hours,
+                "Latest bar volume":data[hi-step][5]}
+
+
+def stream177_run(credentials,*,scope,frame,confirmed=False,clock=None,fetch_page=None,progress=None):
+    if not confirmed:raise PaperReadError("Explicit liquidity audit refresh required")
+    clock=clock or (lambda:datetime.now(timezone.utc));started=clock()
+    plan=stream177_plan(scope,frame,started);current=scope==STREAM177_CURRENT
+    ceiling=STREAM173_REQUEST_LIMIT if current else STREAM175_REQUEST_LIMIT
+    time_limit=STREAM173_TIME_LIMIT if current else STREAM175_TIME_LIMIT
+    binding=account_binding(credentials);t0=time.monotonic();requests=0
+    rows=[];actions=[];coverage=[]
+    def access_ok():
+        return journal_access(credentials) and fill_audit_flags_off() and account_binding(credentials)==binding
+    def guard():
+        if not access_ok():raise PaperReadError("Desk access, binding or execution flags changed")
+        if time.monotonic()-t0>=time_limit:raise PaperReadError("Liquidity audit time budget reached")
+    def reserve():
+        nonlocal requests
+        if requests>=ceiling:raise PaperReadError("Liquidity audit request budget reached")
+        requests+=1
+    if not access_ok():raise PaperReadError("Desk access or execution flags block liquidity audit")
+    fetch=fetch_page or (lambda s,f,a,l,h,t:stream173_fetch(f,a,l,h,t,credentials) if current else
+                         stream175_fetch(s,f,f,a,l,h,t,credentials))
+    for f,a,period,lo,hi,w in plan:
+        step=stream174_step(f);before=requests
+        ident={"Asset":a,"Timeframe":f,"Window":period}
+        cov={**ident,"Complete":False,"Start UTC":stream109_stamp(lo),"End UTC exclusive":stream109_stamp(hi),
+             "Expected bars":(hi-lo)//step,"Replay":"Not applicable" if current else "Withheld"}
+        try:
+            guard()
+            if current:
+                bars,info=stream173_read(f,a,lo,hi,lambda fr,asset,l,h,t:fetch(scope,fr,asset,l,h,t),guard,reserve)
+                data={b[0]:b for b in bars} if bars is not None else None
+            else:
+                data,info=stream174_read(f,f,a,lo,hi,lambda s,fr,asset,l,h,t:fetch(scope,fr,asset,l,h,t),guard,reserve)
+            cov.update(info)
+            # Counts retained only if the reader returned validated observations.
+            # Unfinished pagination is unverified coverage, not proof of missing bars.
+            cov["Observed positive-volume bars"]=info["Valid bars"]-info["Zero-volume bars"]
+            cov["Observed zero-volume bars"]=info["Zero-volume bars"]
+            cov["Unverified bars"]=info["Expected bars"]-info["Valid bars"]
+            cov.pop("Missing / invalid bars",None);cov.pop("Zero-volume bars",None)
+            if data is not None:
+                start=w["start"] if w else lo
+                stats=stream177_metrics(data,start,hi,step)
+                rows.append({**ident,"Evaluation start UTC":stream109_stamp(start),"End UTC exclusive":stream109_stamp(hi),**stats})
+                if not current:
+                    # Reuse the exact Step 175 rules and base-friction replay.
+                    # Whole action-bar volume is post-hoc diagnostic evidence only.
+                    try:
+                        ds=stream175_decisions(f,data,w,guard)
+                        result=stream175_evaluate(f,a,data,w,ds,STREAM164_COSTS["Crypto"][0],guard)
+                        audit=[]
+                        for r in result:
+                            if r["Strategy"] not in STREAM175_VARIANTS:continue
+                            n=r["Actions"];z=r["Zero-volume action bars"]
+                            if not 0<=z<=n:raise PaperReadError("Action count reconciliation differs")
+                            audit.append({**ident,"Variant":r["Strategy"],"Model buys":r["Buys"],
+                                "Closed trades":r["Closed trades"],"Modeled actions":n,
+                                "Actions / 100 bars":r["Actions / 100 bars"],
+                                "Action bars with positive volume":n-z,"Action bars with zero volume":z,
+                                "Zero-volume actions %":Decimal(z)*100/n if n else None,
+                                "All evaluation zero-volume %":Decimal(stats["Zero-volume bars"])*100/stats["Evaluated bars"],
+                                "Final held mark zero-volume":r["Final mark zero volume"]})
+                        if len(audit)!=len(STREAM175_VARIANTS):raise PaperReadError("Incomplete variant diagnostic")
+                        actions.extend(audit);cov["Replay"]="Complete"
+                    except (PaperReadError,Stream102Blocked,Stream103Blocked,DecimalException):
+                        cov["Replay"]="Withheld: unavailable or budget reached"
+                    except Exception:
+                        cov["Replay"]="Withheld: replay invalid"
+        except (PaperReadError,Stream102Blocked,Stream103Blocked,DecimalException) as exc:
+            cov.update(Complete=False,Issue=str(exc))
+        except Exception:
+            cov.update(Complete=False,Issue="History audit unavailable or invalid")
+        cov["GET requests"]=requests-before;coverage.append(cov)
+        if progress:progress(len(coverage)/len(plan),f"Audited {a} · {f} · {period}")
+    guard_access=access_ok()
+    if not guard_access:
+        rows=[];actions=[];coverage=[]
+    return {"version":STREAM177_VERSION,"binding":binding,"authority":"DISABLED","scope":scope,"frame":frame,
+            "started":started,"finished":clock(),"requests":requests,"planned":len(plan),"rows":rows,
+            "coverage":coverage,"actions":actions,"access_ok":guard_access}
+
+
+def stream177_cached(saved,binding,now,scope,frame):
+    ttl=STREAM177_CURRENT_TTL if scope==STREAM177_CURRENT else STREAM177_HIST_TTL
+    return (isinstance(saved,dict) and saved.get("version")==STREAM177_VERSION and saved.get("binding")==binding
+            and saved.get("authority")=="DISABLED" and saved.get("access_ok") is True
+            and saved.get("scope")==scope and saved.get("frame")==frame
+            and isinstance(saved.get("finished"),datetime) and saved["finished"].tzinfo is not None
+            and 0<=(now-saved["finished"]).total_seconds()<=ttl)
+
+
+def stream177_visible(saved,now):
+    # Preserve still-current frames at rollover, never display expired counts.
+    stale=set()
+    if saved["scope"]==STREAM177_CURRENT:
+        stale={f for f in STREAM173_FRAMES if stream173_window(f,saved["started"])!=stream173_window(f,now)}
+    rows=[r for r in saved["rows"] if r["Timeframe"] not in stale]
+    cov=[{"Asset":c["Asset"],"Timeframe":c["Timeframe"],"Window":c["Window"],"Complete":False,
+          "Expected bars":STREAM173_LOOKBACK,"Issue":"Completed-bar cutoff advanced; refresh"}
+         if c["Timeframe"] in stale else c for c in saved["coverage"]]
+    return rows,cov,stale
+
+
+def stream177_map(rows,cov,scope,frame):
+    current=scope==STREAM177_CURRENT
+    columns=list(STREAM173_FRAMES) if current else [str(y) for y in STREAM175_STAGES[scope]]
+    assets=STREAM173_ASSETS if current else stream174_assets(frame)
+    key=lambda r:(r["Asset"],r["Timeframe"] if current else r["Window"])
+    lookup={key(r):r for r in rows};coverage={key(c):c for c in cov}
+    z=[];labels=[];hover=[]
+    for a in assets:
+        zr=[];lr=[];hr=[]
+        for c in columns:
+            r=lookup.get((a,c));v=coverage.get((a,c),{})
+            if r is None:
+                zr.append(-1)
+                valid=v.get("Valid bars")
+                lr.append(f"Partial<br>{valid}/{v['Expected bars']} observed" if valid is not None else "Unavailable")
+                hr.append(v.get("Issue") or "No complete verified history")
+            else:
+                p=r["Positive-volume bars"];n=r["Evaluated bars"]
+                zr.append(float(r["Positive-volume %"]))
+                lr.append(f"{p}/{n} positive<br>{r['Zero-volume bars']} zero")
+                hr.append(f"Longest zero-volume run: {r['Longest zero-volume run']} bars")
+        z.append(zr);labels.append(lr);hover.append(hr)
+    # Gray is a distinct sentinel, not a zero-volume cell.
+    fig=go.Figure(go.Heatmap(x=columns,y=list(assets),z=z,zmin=-1,zmax=100,
+        colorscale=[[0,"#64748b"],[.00495,"#64748b"],[.00990,"#a52446"],[.5,"#a76e17"],[1,"#087f62"]],
+        colorbar=dict(title="Positive %",tickvals=[0,25,50,75,100]),text=labels,texttemplate="%{text}",
+        textfont=dict(size=12,color="white"),customdata=hover,
+        hovertemplate="%{y} · %{x}<br>%{text}<br>%{customdata}<extra></extra>",xgap=3,ygap=3))
+    fig.update_layout(height=max(275,50*len(assets)+65),margin=dict(l=15,r=20,t=10,b=15),
+                      yaxis=dict(autorange="reversed"),xaxis=dict(side="top"))
+    st.plotly_chart(fig,use_container_width=True)
+
+
+def show_stream177(credentials):
+    st.subheader("Step 177 · Crypto liquidity & market data intelligence")
+    st.caption("READ ONLY · NO ORDERS · Completed OHLCV · Reported trade volume vs zero-volume prices · No spread, depth or fill estimates")
+    if not journal_access(credentials) or not fill_audit_flags_off():
+        st.session_state.pop(STREAM177_STATE,None)
+        st.warning("Desk access and both legacy execution flags must permit read-only research.");return
+    binding=account_binding(credentials)
+    scope=st.radio("Audit scope",STREAM177_SCOPES,horizontal=True,key="stream177_scope")
+    current=scope==STREAM177_CURRENT
+    frame="All" if current else st.radio("Historical timeframe",tuple(STREAM174_CONFIG),horizontal=True,key="stream177_histframe")
+    if current:st.caption("Nine pairs × four timeframes · 45 completed bars per combination · ≤108 historical GETs · five-minute expiry or cutoff advance.")
+    else:
+        years=STREAM175_STAGES[scope];days=STREAM174_CONFIG[frame][0]
+        st.caption(f"{len(stream174_assets(frame))} pairs · {days}-day evaluation windows ending Dec 26 UTC in {years[0]} and {years[1]} · "
+                   "46-bar warmup · six existing Step 175 variants at base friction · ≤144 GETs · 30-minute expiry.")
+    stored=st.session_state.get(STREAM177_STATE,{})
+    if not isinstance(stored,dict):stored={}
+    now=datetime.now(timezone.utc)
+    stored={k:v for k,v in stored.items() if isinstance(k,tuple) and len(k)==2 and stream177_cached(v,binding,now,*k)}
+    key=(scope,frame)
+    if st.button("Run current liquidity audit" if current else f"Run {frame} historical volume audit",
+                 key="stream177_run",use_container_width=True):
+        stored.pop(key,None);progress=None
+        try:
+            progress=st.progress(0.0,text="Checking exact crypto bar grids and reported volumes…")
+            stored[key]=stream177_run(credentials,scope=scope,frame=frame,confirmed=True,
+                                      progress=lambda f,msg:progress.progress(f,text=msg))
+        except Exception:st.warning("Liquidity audit unavailable. No missing volume or executable liquidity inferred.")
+        finally:
+            if progress is not None:progress.empty()
+    if not journal_access(credentials) or not fill_audit_flags_off() or account_binding(credentials)!=binding:
+        st.session_state.pop(STREAM177_STATE,None);st.warning("Desk access, binding or execution flags changed. Results withheld.");return
+    now=datetime.now(timezone.utc)
+    stored={k:v for k,v in stored.items() if stream177_cached(v,binding,now,*k)}
+    st.session_state[STREAM177_STATE]=stored
+    saved=stored.get(key)
+    if saved is None:
+        st.info("Run an audit explicitly. Changing filters does not fetch market history. Nothing is stored outside this session.")
+        return
+    rows,cov,stale=stream177_visible(saved,now)
+    n=len(rows);planned=saved["planned"];all_positive=sum(r["Zero-volume bars"]==0 for r in rows)
+    zero=sum(r["Zero-volume bars"] for r in rows);total=sum(r["Evaluated bars"] for r in rows)
+    cols=st.columns(4)
+    card(cols[0],"Verified histories",f"{n}/{planned}",GREEN if n==planned else AMBER,"Exact UTC grid · no synthetic bars")
+    card(cols[1],"All bars positive volume",f"{all_positive}/{n}" if n else "—",GREEN if n and all_positive==n else BLUE,"Complete histories only")
+    card(cols[2],"Zero-volume bars",f"{zero:,} / {total:,}" if total else "—",AMBER if zero else BLUE,"Complete evaluation grids · not missing bars")
+    card(cols[3],"Actual strategy execution","DISABLED",RED,"No orders, jobs or database writes")
+    msg=f"{'COMPLETE' if n==planned else 'PARTIAL' if n else 'WITHHELD'} · {saved['requests']} historical GETs · {n}/{planned} verified histories."
+    if n==planned:st.success(msg)
+    else:st.warning(msg+" Partial or unavailable histories are not scored.")
+    if stale:st.warning("Cutoff advanced for: "+", ".join(f for f in STREAM173_FRAMES if f in stale)+". Refresh to inspect those frames.")
+    st.caption(f"Run {history27_display_time(saved['started'],True)} – {history27_display_time(saved['finished'],True)}. "
+               "Alpaca US crypto feed only; positive volume is not a tradable open, and zero-volume prices may be quote-derived.")
+    st.markdown("**Reported volume map · complete histories only**")
+    stream177_map(rows,cov,scope,frame)
+    st.caption("Green indicates a larger fraction of bars with positive reported volume; red indicates little or none; gray is incomplete or unavailable. Not an opportunity or execution ranking.")
+    detail=st.radio("Detailed timeframe",tuple(STREAM173_FRAMES),horizontal=True,key="stream177_detail") if current else frame
+    rr=[r for r in rows if r["Timeframe"]==detail]
+    cc=[c for c in cov if c["Timeframe"]==detail]
+    if cc:
+        st.markdown(f"**{detail} data coverage · fetched grid (including historical warmup)**")
+        labels=[c["Asset"]+(f" · {c['Window']}" if not current else "") for c in cc]
+        pos=[];zeros=[];unknown=[]
+        for c in cc:
+            expected=c["Expected bars"]
+            # Unfinished or failed histories are not represented as confirmed
+            # absence. Observations from a returned reader may be partial.
+            p=c.get("Observed positive-volume bars",0);z=c.get("Observed zero-volume bars",0)
+            pos.append(p);zeros.append(z);unknown.append(expected-p-z)
+        fig=go.Figure()
+        for name,values,color in (("Observed positive volume",pos,"#0f9d79"),("Observed zero volume",zeros,"#d69b27"),
+                                  ("Unverified / missing",unknown,"#94a3b8")):
+            fig.add_trace(go.Bar(name=name,x=labels,y=values,marker_color=color))
+        fig.update_layout(height=320,barmode="stack",margin=dict(l=20,r=15,t=10,b=15),
+                          yaxis_title="Bars",legend=dict(orientation="h"))
+        st.plotly_chart(fig,use_container_width=True)
+    if rr:
+        st.markdown(f"**{detail} volume observations · complete evaluation grids**")
+        def fmt(v):return round(float(v),4) if isinstance(v,Decimal) else v
+        analytics_table([{k:fmt(v) for k,v in r.items() if k!="Timeframe"} for r in rr])
+        st.caption("USD volume estimates use reported base-asset volume × bar close, not exact executed notional or order-book size. Median includes zero-volume bars. USD/hour normalizes elapsed time; it is not a capacity or fill estimate.")
+    else:st.info("No complete evaluation grid for this selection. Inspect coverage below.")
+    if not current:
+        st.markdown("**Historical modeled action audit · base friction (37.5 nominal bp per side)**")
+        actions=saved["actions"]
+        complete_replays=sum(c.get("Replay")=="Complete" for c in cov)
+        st.caption(f"{complete_replays}/{planned} complete replays · same six frozen variants as Step 175. Independent fictional trials, not actual executions.")
+        if actions:
+            variant=st.radio("Frozen variant",tuple(STREAM175_VARIANTS),horizontal=True,key="stream177_variant")
+            aa=[r for r in actions if r["Variant"]==variant]
+            fig=go.Figure()
+            labels=[r["Asset"]+" · "+r["Window"] for r in aa]
+            for name,color in (("Action bars with positive volume","#0f9d79"),("Action bars with zero volume","#d69b27")):
+                fig.add_trace(go.Bar(name=name,x=labels,y=[r[name] for r in aa],marker_color=color))
+            fig.update_layout(height=320,barmode="stack",margin=dict(l=20,r=15,t=10,b=15),
+                              yaxis_title="Modeled buy / sell actions",legend=dict(orientation="h"))
+            st.plotly_chart(fig,use_container_width=True)
+            analytics_table([{k:round(float(v),4) if isinstance(v,Decimal) else v for k,v in r.items()
+                              if k not in ("Timeframe","Variant")} for r in aa])
+            st.caption("Action-bar volume is observed over the entire bar AFTER the simulated open. Positive volume does not establish liquidity at that open; a zero-volume action or terminal mark is a quote-price warning. No action means no action-volume percentage, not a passing result.")
+            with st.expander("All six frozen variant action diagnostics",expanded=False):
+                analytics_table(actions)
+        else:st.info("No complete historical action replay. No execution-quality inference.")
+    with st.expander("Historical OHLCV coverage and data gaps",expanded=False):
+        analytics_table(cov)
+        st.caption("Observed row counts are distinct from verified full coverage. Unfinished pagination and failures remain unverified. Zero-volume is a valid bar with reported volume zero; missing, invalid or conflicting timestamps are not filled. Historical coverage includes warmup; evaluation metrics exclude it.")
+    with st.expander("Data source and interpretation",expanded=False):
+        st.caption("Alpaca's historical crypto data documentation explains that bars can contain quote midpoint prices, including bars with no trades. Even positive-volume OHLC prices may include quotes. The audit does not inspect tick trades, spreads, depth or account order acceptance.")
+        st.markdown("[Alpaca historical crypto data documentation](https://docs.alpaca.markets/us/docs/historical-crypto-data-1)")
+        st.caption("Current scope follows Step 173's 45-bar windows and nine pairs. Historical scope follows Step 175's fixed assets, evaluation dates, warmup and cost model. No parameters are optimized; no score authorizes promotion. No new endpoint, database records, jobs, broker orders or changes to the independent ETF trial.")
+
+
 # Phase 11 Step 41 — deterministic, synthetic-only position lifecycle.
 LIFE41_STATE="_alpaca_lifecycle_rehearsal"
 LIFE41_VERSION="STEP41_SYNTHETIC_LIFECYCLE_V1"
@@ -54205,6 +54500,9 @@ def show_snapshot(snapshot, credentials=None):
         if view==STREAM167_VIEW:
             show_stream167(credentials)
             return
+        if view==STREAM177_VIEW:
+            show_stream177(credentials)
+            return
         if view==STREAM176_VIEW:
             show_stream176(credentials)
             return
@@ -54587,6 +54885,7 @@ def main():
         st.session_state.pop(STREAM174_STATE, None)
         st.session_state.pop(STREAM175_STATE, None)
         st.session_state.pop(STREAM176_STATE, None)
+        st.session_state.pop(STREAM177_STATE, None)
         st.session_state.pop(STREAM162_CONFIRM, None)
         st.session_state.pop(COMPAT67_STATE, None)
         st.session_state.pop(LIFE41_STATE, None)
