@@ -447,6 +447,7 @@ def clear_desk():
     st.session_state.pop(STREAM161_STATE, None)
     st.session_state.pop(STREAM162_STATE, None)
     st.session_state.pop(STREAM163_STATE, None)
+    st.session_state.pop(STREAM164_STATE, None)
     st.session_state.pop(STREAM162_CONFIRM, None)
     st.session_state.pop(COMPAT67_STATE, None)
     st.session_state.pop(LIFE41_STATE, None)
@@ -47462,7 +47463,7 @@ def show_stream159(credentials):
 
 
 # Phase 11 Step 160 — compact read-only operational view of the frozen ETF model.
-STREAM160_VIEWS=("ETF operations","Full trading desk / diagnostics")
+STREAM160_VIEWS=("ETF operations","Full trading desk / diagnostics","Cross-asset strategy research")
 
 
 def stream160_capture_status(saved,*,now):
@@ -48171,6 +48172,324 @@ def show_stream163(credentials):
                 ("Paper symbol","Net paper side","Net paper quantity","Broker market value USD","Broker unrealized P&L USD"),quantity_keys=("Net paper quantity",)))
             st.caption("Account-wide SPY inventory and broker-reported unrealized P&L, not an isolated trial ledger or shadow strategy return.")
         st.caption(f"Fixed client ID {STREAM162_CLIENT_ID} · {saved['requests']} paper GETs · read {history27_display_time(saved['finished'],True)}. Separate reads; gross quantity reconciled exactly, consideration within one cent. Five-minute display expiry. No inferred order execution or real-money position.")
+
+
+# Phase 11 Step 164 — cross-asset, multi-horizon historical research only.
+STREAM164_STATE="_alpaca_stream164_cross_asset_research"
+STREAM164_VERSION="STEP164_CROSS_ASSET_V1"
+STREAM164_VIEW="Cross-asset strategy research"
+STREAM164_GROUPS={
+    "Crypto":("BTC/USD","ETH/USD","SOL/USD","DOGE/USD","XRP/USD","LINK/USD","AVAX/USD","LTC/USD","BCH/USD"),
+    "ETFs":("SPY","QQQ","IWM","XLK","XLF","XLE","XLV","XLI","GLD","TLT"),
+    "Stocks":("AAPL","MSFT","NVDA","AMZN","META","GOOGL","DIS"),
+}
+STREAM164_ASSETS=tuple(a for group in STREAM164_GROUPS.values() for a in group)
+STREAM164_BEGIN=date(2022,1,3)
+STREAM164_PERIODS=(("2023–2024",date(2023,1,1),date(2025,1,1)),
+                   ("2025–2026 YTD",date(2025,1,1),date(2026,12,26)))
+STREAM164_END=STREAM164_PERIODS[-1][2]
+STREAM164_RULES=tuple((f"{frame} {rule.lower()}",frame,rule)
+                     for frame in ("Daily","Weekly") for rule in ("Trend","Breakout","Pullback"))
+STREAM164_NAMES=tuple(n for n,_,_ in STREAM164_RULES)+("Buy and hold","Cash")
+STREAM164_COSTS={"Crypto":((Decimal(".0025"),Decimal(".001"),Decimal(".00025")),
+                           (Decimal(".0025"),Decimal(".003"),Decimal(".0005"))),
+                 "ETFs":((Decimal(0),Decimal(".0005"),Decimal(0)),(Decimal(0),Decimal(".001"),Decimal(0))),
+                 "Stocks":((Decimal(0),Decimal(".0005"),Decimal(0)),(Decimal(0),Decimal(".001"),Decimal(0)))}
+STREAM164_MAX_REQUESTS=180
+STREAM164_TOTAL_SEC=180
+
+
+def stream164_fetch(asset,token,credentials):
+    if asset not in STREAM164_ASSETS or (token is not None and (not isinstance(token,str) or not 0<len(token)<=2048)):
+        raise PaperReadError("Invalid cross-asset history request")
+    crypto=asset in STREAM164_GROUPS["Crypto"]
+    tz=timezone.utc if crypto else STRATEGY_ET
+    begin=datetime.combine(STREAM164_BEGIN,datetime.min.time(),tzinfo=tz)
+    end=datetime.combine(STREAM164_END,datetime.min.time(),tzinfo=tz)-timedelta(seconds=1)
+    if end.astimezone(timezone.utc)>datetime.now(timezone.utc)-timedelta(minutes=15):
+        raise PaperReadError("Fixed historical end not yet available")
+    params={"symbols":asset,"timeframe":"1Day","start":begin.isoformat(),"end":end.isoformat(),
+            "limit":STREAM154_PAGE_SIZE,"sort":"asc"}
+    if token is not None:params["page_token"]=token
+    route="/v1beta3/crypto/us/bars" if crypto else "/v2/stocks/bars"
+    if not crypto:params.update({"feed":"sip","adjustment":"all"})
+    return stream154_get(MARKET_DATA_ORIGIN+route+"?"+urlencode(params),credentials,"Cross-asset daily bars")
+
+
+def stream164_crypto_days():
+    return [STREAM164_BEGIN+timedelta(days=i) for i in range((STREAM164_END-STREAM164_BEGIN).days)]
+
+
+def stream164_read_asset(asset,days,fetch,guard,reserve):
+    # Equity parsing remains the existing Step 154 calendar-bound implementation.
+    if asset not in STREAM164_GROUPS["Crypto"]:
+        return stream154_read_asset(asset,days,fetch,guard,reserve)
+    timestamps={stream102_timestamp_ns(datetime.combine(d,datetime.min.time(),tzinfo=timezone.utc).isoformat()):d for d in days}
+    result={};bad=set();seen=set();token=None;last=None;raw=dupes=invalid=pages=0
+    while True:
+        guard();reserve();p=fetch(asset,token);pages+=1
+        if not isinstance(p,dict) or "bars" not in p or "next_page_token" not in p:
+            raise PaperReadError("Crypto daily bar page shape differs")
+        payload=p["bars"] if p["bars"] is not None else {}
+        if not isinstance(payload,dict) or set(payload)-{asset}:raise PaperReadError("Crypto daily symbol scope differs")
+        rows=payload.get(asset,[])
+        if not isinstance(rows,list) or len(rows)>STREAM154_PAGE_SIZE:raise PaperReadError("Crypto daily page row bound")
+        for b in rows:
+            raw+=1
+            if raw>len(days)+STREAM154_PAGE_SIZE or not isinstance(b,dict):raise PaperReadError("Crypto daily row bound or shape differs")
+            t=stream102_timestamp_ns(b.get("t"))
+            if t not in timestamps or (last is not None and t<last):raise PaperReadError("Crypto bars not ordered UTC daily starts")
+            last=t;d=timestamps[t]
+            try:
+                o,h,l,c=(stream147_price(b.get(k)) for k in ("o","h","l","c"))
+                if not 0<l<=min(o,c)<=max(o,c)<=h:raise PaperReadError("Invalid OHLC")
+                value=(t,o,h,l,c)
+            except (PaperReadError,DecimalException,ValueError,TypeError):
+                invalid+=1;bad.add(d);result.pop(d,None);continue
+            if d in bad:continue
+            if d in result:
+                if result[d]==value:dupes+=1
+                else:bad.add(d);result.pop(d,None)
+            else:result[d]=value
+        token=p["next_page_token"]
+        if token is None:break
+        if not isinstance(token,str) or not 0<len(token)<=2048 or token in seen:raise PaperReadError("Crypto daily pagination invalid or repeated")
+        seen.add(token)
+    guard()
+    return result,{"Asset":asset,"Pages":pages,"Expected calendar sessions":len(days),"Valid sessions":len(result),
+                   "Missing / invalid sessions":len(days)-len(result),"Duplicate rows":dupes,"Invalid rows":invalid,
+                   "Conflicted / invalid dates":len(bad)}
+
+
+def stream164_sample(days,lo,hi):
+    # Start at a full calendar week, 32 completed weeks before the period's week.
+    # Crypto includes weekends; equities use the actual exchange calendar.
+    first=lo-timedelta(days=lo.weekday()+32*7)
+    sample=[d for d in days if first<=d<hi]
+    return sample,sum(d<lo for d in sample)
+
+
+def stream164_features(data,days):
+    """Completed daily and full calendar-week OHLC; no use of later prices."""
+    daily=[];weekly=[];group=[]
+    for i,d in enumerate(days):
+        b=data[d];daily.append(b);daily=daily[-31:]
+        group.append(b)
+        week_done=i+1<len(days) and d.isocalendar()[:2]!=days[i+1].isocalendar()[:2]
+        if week_done:
+            weekly.append((group[0][0],group[0][1],max(x[2] for x in group),min(x[3] for x in group),group[-1][4]))
+            weekly=weekly[-31:];group=[]
+        yield daily,weekly,week_done
+
+
+def stream164_evaluate(asset,data,days,start,cost,guard,*,lo,hi,features=None):
+    fee,slip,half_spread=cost
+    if start<31 or start>=len(days):raise PaperReadError("Cross-asset warmup or evaluation missing")
+    names=STREAM164_NAMES[:-1]
+    lanes={n:Stream153Ledger(n,assets=(asset,),capital=STREAM142_CAPITAL,fee=fee,slip=slip,half_spread=half_spread) for n in names}
+    pending={n:None for n in names};entered={n:None for n in names};hold_days={n:[] for n in names}
+    market=days[start:]
+    with localcontext() as ctx:
+        ctx.prec=80
+        for i,(daily,weekly,week_done) in enumerate(stream164_features(data,days)):
+            if i%128==0:guard()
+            d=days[i];o,c=data[d][1],data[d][4]
+            if i>=start:
+                for n,lane in lanes.items():
+                    action=asset if n=="Buy and hold" and i==start else pending[n]
+                    pending[n]=None
+                    if action is not None:
+                        was=lane.held
+                        lane.set_target(action,{asset:o})
+                        if was is None and lane.held is not None:entered[n]=d
+                        if was is not None and lane.held is None:
+                            hold_days[n].append((d-entered[n]).days);entered[n]=None
+                    lane.mark({asset:c})
+            if i<start-1:continue
+            # At inception weekly rules may use the last already completed week;
+            # later re-evaluate only after a known full exchange/UTC week ends.
+            for name,frame,rule in STREAM164_RULES:
+                if frame=="Weekly" and not (week_done or i==start-1):continue
+                history=daily if frame=="Daily" else weekly
+                if len(history)<31:raise PaperReadError("Cross-asset signal warmup insufficient")
+                lane=lanes[name];lane.reviews+=1
+                action=stream147_decision(history,rule,lane.held is not None)
+                if action:pending[name]=asset if action=="SHADOW_ENTRY" else "Cash"
+        def cagr(net):
+            return ((1+float(net)/100)**(365.2425/(hi-lo).days)-1)*100
+        reports=[]
+        for name,lane in lanes.items():
+            r=lane.report({asset:data[days[-1]][4]},len(market),pending[name])
+            if len(hold_days[name])!=r["Closed trades"]:raise PaperReadError("Holding time accounting differs")
+            reports.append({"Strategy":name,"Net return %":r["Net return %"],"CAGR %":cagr(r["Net return %"]),
+                "Drawdown %":r["Portfolio max drawdown %"],"Gross return %":r["Gross reference P&L USD"]/10,
+                "Cost drag pp":r["Modeled costs USD"]/10,"Model buys":r["Model buys"],"Closed trades":r["Closed trades"],
+                "Wins":r["Wins"],"Win rate %":r["Win rate %"],"Mean closed hold days":sum(hold_days[name])/len(hold_days[name]) if hold_days[name] else None,
+                "Open model position":bool(lane.held),"Open hold days":(days[-1]-entered[name]).days if entered[name] is not None else None,
+                "Invested session marks %":Decimal(lane.hours[asset])*100/len(market),"Unfilled final signals":r["Signals unfilled at end"],
+                "Ledger reconciled":True})
+        reports.append({"Strategy":"Cash","Net return %":Decimal(0),"CAGR %":0.0,"Drawdown %":Decimal(0),"Gross return %":Decimal(0),
+            "Cost drag pp":Decimal(0),"Model buys":0,"Closed trades":0,"Wins":0,"Win rate %":None,"Mean closed hold days":None,
+            "Open model position":False,"Open hold days":None,"Invested session marks %":Decimal(0),"Unfilled final signals":0,"Ledger reconciled":True})
+        return reports
+
+
+def stream164_run(credentials,*,confirmed=False,fetch_calendar=None,fetch_page=None,progress=None):
+    started=datetime.now(timezone.utc);t0=time.monotonic();binding=account_binding(credentials)
+    requests=0;coverage=[];trials=[];reason=None
+    def guard():
+        if not journal_access(credentials) or account_binding(credentials)!=binding or not fill_audit_flags_off():
+            raise PaperReadError("Desk access, binding or execution flags changed")
+        if time.monotonic()-t0>=STREAM164_TOTAL_SEC:raise PaperReadError("Research time budget reached")
+    def reserve():
+        nonlocal requests
+        if requests>=STREAM164_MAX_REQUESTS:raise PaperReadError("Research request budget reached")
+        requests+=1
+    if not confirmed:raise PaperReadError("Explicit research start required")
+    fetch=fetch_page or (lambda a,t:stream164_fetch(a,t,credentials))
+    calendar=fetch_calendar or (lambda:stream154_fetch_calendar(credentials,begin=STREAM164_BEGIN,end=STREAM164_END))
+    eq_days=None;calendar_issue=None
+    try:
+        guard();reserve()
+        eq_days=stream154_calendar(calendar(),begin=STREAM164_BEGIN,periods=STREAM164_PERIODS)
+    except (PaperReadError,Stream102Blocked,Stream103Blocked) as e:calendar_issue=str(e)
+    try:
+        for group,assets in STREAM164_GROUPS.items():
+            days=stream164_crypto_days() if group=="Crypto" else eq_days
+            for asset in assets:
+                guard()
+                if requests>=STREAM164_MAX_REQUESTS:raise PaperReadError("Research request budget reached")
+                row={"Market":group,"Asset":asset};data=None
+                try:
+                    if days is None:raise PaperReadError(calendar_issue or "Exchange calendar unavailable")
+                    data,details=stream164_read_asset(asset,days,fetch,guard,reserve)
+                    row.update(details)
+                except (PaperReadError,Stream102Blocked,Stream103Blocked) as e:row["Issue"]=str(e)
+                for period,lo,hi in STREAM164_PERIODS:
+                    status={"Market":group,"Asset":asset,"Period":period,"Complete":False}
+                    if data is not None:
+                        sample,start=stream164_sample(days,lo,hi)
+                        missing=sum(d not in data for d in sample)
+                        status.update({"Evaluation sessions":len(sample)-start,"Missing warmup / evaluation bars":missing})
+                        if not missing and start>=31 and len(sample)>start:
+                            base=stream164_evaluate(asset,data,sample,start,STREAM164_COSTS[group][0],guard,lo=lo,hi=hi)
+                            stress=stream164_evaluate(asset,data,sample,start,STREAM164_COSTS[group][1],guard,lo=lo,hi=hi)
+                            trials.append({"market":group,"asset":asset,"period":period,"base":base,"stress":stress})
+                            status["Complete"]=True
+                        else:status["Issue"]="Incomplete fixed warmup or evaluation; no imputation"
+                    else:status["Issue"]=row.get("Issue","Historical data unavailable")
+                    coverage.append({**row,**status})
+                if progress is not None:progress(len(coverage)/(len(STREAM164_ASSETS)*len(STREAM164_PERIODS)),f"{asset}: historical trials checked")
+        guard()
+    except (PaperReadError,Stream102Blocked,Stream103Blocked) as e:reason=str(e)
+    except Exception:reason="Cross-asset research interrupted or ledger unavailable"
+    if not journal_access(credentials) or account_binding(credentials)!=binding or not fill_audit_flags_off():
+        reason="Desk access, binding or execution flags changed";trials=[];coverage=[]
+    n=len(STREAM164_ASSETS)*len(STREAM164_PERIODS)
+    return {"version":STREAM164_VERSION,"binding":binding,"status":"COMPLETE" if len(trials)==n and not reason else "PARTIAL" if trials else "WITHHELD",
+            "reason":reason,"trials":trials,"coverage":coverage,"requests":requests,"planned":n,
+            "started":started,"finished":datetime.now(timezone.utc),"authority":"DISABLED"}
+
+
+def stream164_rank(trials):
+    """Only identical fixed periods in both friction cases enter the screen."""
+    by={(r["asset"],r["period"]):r for r in trials};out=[]
+    for market,assets in STREAM164_GROUPS.items():
+        for asset in assets:
+            periods=[by.get((asset,p)) for p,_,_ in STREAM164_PERIODS]
+            if not all(periods):continue
+            for name,_,_ in STREAM164_RULES:
+                base=[next(x for x in p["base"] if x["Strategy"]==name) for p in periods]
+                stress=[next(x for x in p["stress"] if x["Strategy"]==name) for p in periods]
+                hold=[next(x for x in p["base"] if x["Strategy"]=="Buy and hold") for p in periods]
+                closed=sum(x["Closed trades"] for x in base)
+                positive=sum(x["Net return %"]>0 and x["Model buys"]>0 for x in base+stress)
+                out.append({"Market":market,"Asset":asset,"Strategy":name,"Earlier base CAGR %":base[0]["CAGR %"],
+                            "Recent base CAGR %":base[1]["CAGR %"],"Earlier stress CAGR %":stress[0]["CAGR %"],
+                            "Recent stress CAGR %":stress[1]["CAGR %"],"Worst stress CAGR %":min(x["CAGR %"] for x in stress),
+                            "Worst base drawdown %":max(x["Drawdown %"] for x in base),
+                            "Worst stress drawdown %":max(x["Drawdown %"] for x in stress),
+                            "Mean base CAGR %":sum(x["CAGR %"] for x in base)/2,
+                            "Mean buy & hold CAGR %":sum(x["CAGR %"] for x in hold)/2,
+                            "Base beats buy & hold":sum(x["CAGR %"]>h["CAGR %"] for x,h in zip(base,hold)),
+                            "Positive tests / 4":positive,"Closed trades":closed,
+                            "Mean closed hold days":sum((x["Mean closed hold days"] or 0)*x["Closed trades"] for x in base)/closed if closed else None,
+                            "Research screen":"REVIEW" if positive==4 and closed>=5 else "NO PASS"})
+    return sorted(out,key=lambda x:(x["Research screen"]=="REVIEW",x["Worst stress CAGR %"],x["Mean base CAGR %"]),reverse=True)
+
+
+def show_stream164(credentials):
+    st.subheader("Step 164 · Cross-asset strategy research")
+    st.caption("READ ONLY · NO ORDERS · Crypto, ETFs and stocks · Fixed daily and weekly trend, breakout and pullback rules · Independent $1,000 fictional trials per asset and strategy")
+    if not journal_access(credentials):
+        st.session_state.pop(STREAM164_STATE,None);return
+    binding=account_binding(credentials);saved=st.session_state.get(STREAM164_STATE)
+    if not isinstance(saved,dict) or saved.get("version")!=STREAM164_VERSION or saved.get("binding")!=binding:
+        st.session_state.pop(STREAM164_STATE,None);saved=None
+    if saved and not risk_snapshot_fresh(saved.get("finished"),saved.get("finished"),datetime.now(timezone.utc)):
+        st.session_state.pop(STREAM164_STATE,None);saved=None
+    flags=fill_audit_flags_off()
+    if not flags:st.session_state.pop(STREAM164_STATE,None);saved=None;st.warning("Both legacy execution flags must remain OFF.")
+    if st.button("Run cross-asset historical research",key="stream164_run",use_container_width=True,disabled=not flags) and flags:
+        progress=None
+        try:
+            progress=st.progress(0.0,text="Loading fixed historical daily bars…")
+            saved=stream164_run(credentials,confirmed=True,progress=lambda f,msg:progress.progress(f,text=msg))
+            st.session_state[STREAM164_STATE]=saved
+        except Exception:
+            st.session_state.pop(STREAM164_STATE,None);saved=None;st.error("Cross-asset research unavailable. No orders sent.")
+        finally:
+            if progress is not None:progress.empty()
+    with st.expander("Research universe, rules and assumptions",expanded=not bool(saved)):
+        for group,assets in STREAM164_GROUPS.items():st.markdown(f"**{group}:** "+", ".join(assets))
+        st.caption("Fixed periods Jan 1 2023–Jan 1 2025 and Jan 1 2025–Dec 26 2026 (end exclusive). Each resets fictional capital, uses 32 prior full calendar weeks of warmup and continuous equity through the evaluation period. Crypto uses UTC days, equities exchange ET sessions and adjusted SIP bars. Weeklies aggregate completed calendar weeks; next daily open is the modeled fill after a completed signal.")
+        analytics_table([{"Rule":"Trend","Entry":"12-bar SMA > 30-bar SMA","Exit":"12-bar SMA ≤ 30-bar SMA"},
+                         {"Rule":"Breakout","Entry":"Close > previous 20-bar high","Exit":"Close < previous 10-bar low"},
+                         {"Rule":"Pullback","Entry":"Uptrend; close recrosses above 12-bar SMA","Exit":"Trend ends or close below 30-bar SMA"}])
+        st.caption("Daily and weekly use the same fixed bar-count rules. Crypto costs: 25 bps fee + 10 bps extra slippage + 2.5 bps half-spread per side; stress 25 + 30 + 5 bps. Equities: 5/10 bps all-in per side. Assumptions, not observed costs. Long/cash only; no leverage, shorting, taxes or interest. Buy and hold is bought at the first evaluation open, marked net of exit costs.")
+    if not saved:return
+    ranked=stream164_rank(saved["trials"])
+    passed=[r for r in ranked if r["Research screen"]=="REVIEW"]
+    assets=len({r["Asset"] for r in ranked});best=passed[0] if passed else None
+    cols=st.columns(4)
+    card(cols[0],"Assets with both periods",f"{assets}/{len(STREAM164_ASSETS)}",GREEN if assets==len(STREAM164_ASSETS) else BLUE,
+         f"{len(saved['trials'])}/{saved['planned']} complete asset periods")
+    card(cols[1],"Consistent research candidates",f"{len(passed)}/{len(ranked)}",GREEN if passed else BLUE,"Positive in all four cost/period tests; ≥5 closed trades")
+    card(cols[2],"Top screened worst stress CAGR",f"{best['Worst stress CAGR %']:+.2f}%" if best else "—",GREEN if best else BLUE,
+         f"{best['Asset']} · {best['Strategy']}" if best else "No candidate cleared the screen")
+    card(cols[3],"Actual strategy execution","DISABLED",RED,"No orders or database writes")
+    msg=f"{saved['status']} · {saved['requests']} historical GET requests · {len(saved['trials'])} complete asset periods."
+    if saved["status"]=="COMPLETE":st.success(msg)
+    else:st.warning(msg+" "+str(saved["reason"] or "Incomplete asset-periods excluded; other usable assets retained."))
+    st.caption(f"Run {history27_display_time(saved['started'],True)} – {history27_display_time(saved['finished'],True)} · Five-minute display expiry.")
+    st.info("Historical research only. REVIEW means positive in both fixed periods under both cost cases and at least five closed trades across base periods. It does not require beating buy-and-hold and is not independent validation or trading authorization. No-entry models do not pass.")
+    market=st.radio("Market",("Crypto","ETFs","Stocks","All"),horizontal=True,key="stream164_market")
+    selected=[r for r in ranked if market=="All" or r["Market"]==market]
+    if selected:
+        top=selected[:12]
+        st.markdown("**Top matched candidates · earlier and recent stress CAGR**")
+        fig=go.Figure()
+        labels=[f"{r['Asset']} · {r['Strategy']}" for r in top]
+        fig.add_trace(go.Bar(name="2023–2024 stress",x=labels,y=[r["Earlier stress CAGR %"] for r in top],marker_color="#2563eb"))
+        fig.add_trace(go.Bar(name="2025–2026 YTD stress",x=labels,y=[r["Recent stress CAGR %"] for r in top],marker_color="#0f9d79"))
+        fig.update_layout(barmode="group",height=420,margin=dict(l=20,r=20,t=10,b=100),yaxis_title="Modeled CAGR (%)",legend=dict(orientation="h"),xaxis_tickangle=-35)
+        st.plotly_chart(fig,use_container_width=True)
+        st.markdown("**Strategy comparison · both fixed periods**")
+        analytics_table([{k:round(float(v),4) if isinstance(v,(Decimal,float)) else v for k,v in r.items()} for r in selected])
+        st.caption("Ranked by screen result, then lower of the two stress CAGRs. Each asset is a separate trial, not a portfolio or a recommendation. Drawdown uses daily liquidation marks and misses intraday extremes. Mean holding time is calendar days of closed modeled trades only; weekly signal duration is not a fixed holding period.")
+    else:st.info("No asset in this market has both complete fixed periods. Inspect coverage below.")
+    with st.expander("Individual periods, modeled costs, benchmarks and holding times",expanded=False):
+        allrows=[]
+        for p in saved["trials"]:
+            if market!="All" and p["market"]!=market:continue
+            for case in ("base","stress"):
+                for x in p[case]:
+                    allrows.append({"Market":p["market"],"Asset":p["asset"],"Period":p["period"],"Cost case":case,**x})
+        analytics_table([{k:round(float(v),4) if isinstance(v,(Decimal,float)) else v for k,v in r.items()} for r in allrows])
+    with st.expander("Data coverage and exclusions",expanded=False):
+        analytics_table(saved["coverage"])
+        st.caption("One missing or conflicting bar in a fixed sample excludes that asset-period from every model. No substitute feed or invented bars. The current hand-picked universe can have survivorship/selection bias; these historical periods are exploratory, not untouched holdouts. Historical data coverage does not establish current broker tradability.")
+    st.caption("No new scheduled job. The existing ETF forward shadow experiment, SPY paper trial, and their separate ledgers remain unchanged.")
 
 
 # Phase 11 Step 41 — deterministic, synthetic-only position lifecycle.
@@ -50809,6 +51128,9 @@ def show_snapshot(snapshot, credentials=None):
             show_stream162(credentials)
             show_stream163(credentials)
             return
+        if view==STREAM164_VIEW:
+            show_stream164(credentials)
+            return
         show_executive_overview(credentials)
         show_ownership_baseline61(credentials)
         show_ownership_bridge62(credentials)
@@ -51159,6 +51481,7 @@ def main():
         st.session_state.pop(STREAM161_STATE, None)
         st.session_state.pop(STREAM162_STATE, None)
         st.session_state.pop(STREAM163_STATE, None)
+        st.session_state.pop(STREAM164_STATE, None)
         st.session_state.pop(STREAM162_CONFIRM, None)
         st.session_state.pop(COMPAT67_STATE, None)
         st.session_state.pop(LIFE41_STATE, None)
