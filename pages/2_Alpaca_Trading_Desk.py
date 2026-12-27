@@ -455,6 +455,7 @@ def clear_desk():
     st.session_state.pop(STREAM170_STATE, None)
     st.session_state.pop(STREAM171_STATE, None)
     st.session_state.pop(STREAM173_STATE, None)
+    st.session_state.pop(STREAM174_STATE, None)
     st.session_state.pop(STREAM162_CONFIRM, None)
     st.session_state.pop(COMPAT67_STATE, None)
     st.session_state.pop(LIFE41_STATE, None)
@@ -47470,7 +47471,7 @@ def show_stream159(credentials):
 
 
 # Phase 11 Step 160 — compact read-only operational view of the frozen ETF model.
-STREAM160_VIEWS=("ETF operations","Full trading desk / diagnostics","Cross-asset strategy research","Crypto volatility research","Multi-asset portfolio research","Market opportunity scanner","Opportunity dashboard","Multi-timeframe crypto scanner")
+STREAM160_VIEWS=("ETF operations","Full trading desk / diagnostics","Cross-asset strategy research","Crypto volatility research","Multi-asset portfolio research","Market opportunity scanner","Opportunity dashboard","Multi-timeframe crypto scanner","Multi-timeframe crypto backtesting")
 
 
 def stream160_capture_status(saved,*,now):
@@ -50416,6 +50417,401 @@ def show_stream173(credentials):
         st.caption("Manual scan only. No new hypothesis fitting, expected returns, portfolio sizing or holding-period recommendations. Daily prospective research from Steps 169–172 is not treated as evidence for any intraday timeframe. This view is separate from the ETF paper trial.")
 
 
+# Phase 11 Step 174 — fixed-sample, cost-aware scanner rule research.
+STREAM174_VIEW="Multi-timeframe crypto backtesting"
+STREAM174_STATE="_alpaca_stream174_crypto_backtest"
+STREAM174_VERSION="STEP174_CRYPTO_MULTIFRAME_BACKTEST_V1"
+STREAM174_CONFIG={"15m":(5,"1H"),"1H":(14,"4H"),"4H":(42,"Daily"),"Daily":(182,None)}
+STREAM174_YEARS=(2024,2026)
+STREAM174_INTRADAY_ASSETS=("BTC/USD","ETH/USD","SOL/USD")
+STREAM174_LOOKBACK=45
+STREAM174_BASE_WARMUP=46
+STREAM174_MAX_HOLD=20
+STREAM174_MIN_CLOSED=5
+STREAM174_PAGE_LIMIT=18
+STREAM174_REQUEST_LIMIT=144
+STREAM174_TIME_LIMIT=120
+STREAM174_CACHE_SECONDS=1800
+STREAM174_RAW="Scanner watches"
+STREAM174_ALIGNED="Broader bullish filter"
+STREAM174_PASSIVE="Buy and hold"
+STREAM174_CASH="Cash"
+
+
+def stream174_step(frame):
+    return STREAM173_FRAMES[frame][1]*STREAM173_NS
+
+
+def stream174_assets(frame):
+    return STREAM173_ASSETS if frame=="Daily" else STREAM174_INTRADAY_ASSETS
+
+
+def stream174_windows(frame):
+    days,parent=STREAM174_CONFIG[frame];step=stream174_step(frame)
+    lag=STREAM173_FRAMES[frame][2]*STREAM173_NS
+    windows=[]
+    for year in STREAM174_YEARS:
+        end=stream166_stamp(date(year,12,26))
+        start=end-days*86400*STREAM173_NS
+        # At the first evaluation open the latest eligible source bar closes
+        # one entire base interval earlier. Its inclusive 45-bar history needs
+        # 46 preceding bars. Both periods reset the fictional capital.
+        base=(start-STREAM174_BASE_WARMUP*step,end)
+        broader=None
+        if parent:
+            parent_step=stream174_step(parent);parent_lag=STREAM173_FRAMES[parent][2]*STREAM173_NS
+            first_decision=start-step+lag;last_decision=end-2*step+lag
+            first_cut=(first_decision-parent_lag)//parent_step*parent_step
+            last_cut=(last_decision-parent_lag)//parent_step*parent_step
+            broader=(first_cut-STREAM174_LOOKBACK*parent_step,last_cut)
+        windows.append({"year":year,"start":start,"end":end,"base":base,"parent":broader})
+    return windows
+
+
+def stream174_fetch(scope,frame,asset,lo,hi,token,credentials):
+    if scope not in STREAM174_CONFIG or asset not in stream174_assets(scope) or frame not in STREAM173_FRAMES:
+        raise PaperReadError("Invalid fixed multi-timeframe research scope")
+    allowed=set()
+    parent=STREAM174_CONFIG[scope][1]
+    for w in stream174_windows(scope):
+        allowed.add((scope,*w["base"]))
+        if parent:allowed.add((parent,*w["parent"]))
+    latest=stream173_window(frame,datetime.now(timezone.utc))[1]
+    if ((frame,lo,hi) not in allowed or not 0<lo<hi<=latest or
+        (token is not None and (not isinstance(token,str) or not 0<len(token)<=2048))):
+        raise PaperReadError("History outside fixed completed research windows")
+    params={"symbols":asset,"timeframe":STREAM173_FRAMES[frame][0],"start":stream109_stamp(lo),
+            "end":stream109_stamp(hi-1),"limit":STREAM154_PAGE_SIZE,"sort":"asc"}
+    if token is not None:params["page_token"]=token
+    return stream154_get(MARKET_DATA_ORIGIN+"/v1beta3/crypto/us/bars?"+urlencode(params),credentials,
+                         "Fixed crypto multi-timeframe historical bars")
+
+
+def stream174_read(scope,frame,asset,lo,hi,fetch,guard,reserve):
+    step=stream174_step(frame);expected=(hi-lo)//step
+    if not 0<lo<hi or lo%step or hi%step or not STREAM174_LOOKBACK<=expected<=1000:
+        raise PaperReadError("Invalid fixed crypto history grid")
+    data={};bad=set();seen=set();last=None;token=None;pages=raw=dupes=invalid=0
+    for _ in range(STREAM174_PAGE_LIMIT):
+        guard();reserve()
+        page=fetch(scope,frame,asset,lo,hi,token);pages+=1
+        if not isinstance(page,dict) or "bars" not in page or "next_page_token" not in page:
+            raise PaperReadError("Multi-timeframe research page shape differs")
+        payload=page["bars"] if page["bars"] is not None else {}
+        if not isinstance(payload,dict) or set(payload)-{asset}:
+            raise PaperReadError("History symbol scope differs")
+        rows=payload.get(asset,[])
+        if not isinstance(rows,list) or len(rows)>STREAM154_PAGE_SIZE:
+            raise PaperReadError("History page row bound")
+        for r in rows:
+            raw+=1
+            if raw>expected+STREAM154_PAGE_SIZE or not isinstance(r,dict):
+                raise PaperReadError("History row bound or shape differs")
+            t=stream102_timestamp_ns(r.get("t"))
+            if not lo<=t<hi or t%step or (last is not None and t<last):
+                raise PaperReadError("Bar outside ordered completed UTC grid")
+            last=t
+            try:
+                o,h,l,c=(stream147_price(r.get(k)) for k in ("o","h","l","c"));v=r.get("v")
+                if isinstance(v,bool) or not isinstance(v,(int,str,Decimal)):raise PaperReadError("Invalid volume")
+                v=Decimal(v)
+                if not v.is_finite() or not 0<=v<=Decimal("1e18") or not 0<l<=min(o,c)<=max(o,c)<=h:
+                    raise PaperReadError("Invalid OHLCV")
+                value=(t,o,h,l,c,v)
+            except (PaperReadError,DecimalException,ValueError,TypeError):
+                invalid+=1;bad.add(t);data.pop(t,None);continue
+            if t in bad:continue
+            if t in data:
+                if data[t]==value:dupes+=1
+                else:bad.add(t);data.pop(t,None)
+            else:data[t]=value
+        token=page["next_page_token"]
+        if token is None:break
+        if not isinstance(token,str) or not 0<len(token)<=2048 or token in seen:
+            raise PaperReadError("History pagination invalid or repeated")
+        seen.add(token)
+    guard()
+    complete=token is None and len(data)==expected
+    return (data if complete else None),{"Complete":complete,"Pages":pages,"Expected bars":expected,
+            "Valid bars":len(data),"Missing / invalid bars":expected-len(data),
+            "Zero-volume bars":sum(b[5]==0 for b in data.values()),"Duplicate rows":dupes,
+            "Invalid rows":invalid,"Conflicted / invalid timestamps":len(bad),
+            "Issue":None if complete else "Unfinished pagination" if token is not None else "Incomplete exact UTC grid"}
+
+
+def stream174_decisions(frame,base,broader,w,guard):
+    step=stream174_step(frame);lag=STREAM173_FRAMES[frame][2]*STREAM173_NS
+    parent=STREAM174_CONFIG[frame][1];lo,hi=w["base"]
+    if len(base)!=(hi-lo)//step or any(t not in base for t in range(lo,hi,step)):
+        raise PaperReadError("Incomplete base history")
+    parent_features={}
+    if parent:
+        plo,phi=w["parent"];ps=stream174_step(parent);plag=STREAM173_FRAMES[parent][2]*STREAM173_NS
+        if not isinstance(broader,dict) or len(broader)!=(phi-plo)//ps or any(t not in broader for t in range(plo,phi,ps)):
+            raise PaperReadError("Incomplete broader history")
+    decisions=[]
+    for j,t in enumerate(range(w["start"],w["end"],step)):
+        if j%128==0:guard()
+        # The immediately preceding bar is not eligible at t. The one before
+        # it is published at t-step+lag, strictly before t.
+        source_close=t-step;decision=source_close+lag
+        if not source_close<decision<t:raise PaperReadError("Decision/open causality differs")
+        h=[base[u] for u in range(source_close-STREAM174_LOOKBACK*step,source_close,step)]
+        feat=stream173_features(h)
+        pc=None;regime=None
+        if parent:
+            pc=(decision-plag)//ps*ps
+            if not pc+plag<=decision<pc+ps+plag:raise PaperReadError("Broader cutoff causality differs")
+            if pc not in parent_features:
+                ph=[broader[u] for u in range(pc-STREAM174_LOOKBACK*ps,pc,ps)]
+                parent_features[pc]=stream173_features(ph)["Regime"]
+            regime=parent_features[pc]
+        decisions.append({"open":t,"source_close":source_close,"decision":decision,"watch":feat["Watch"],
+                          "parent_close":pc,"parent_regime":regime})
+    return decisions
+
+
+def stream174_evaluate(frame,asset,base,w,decisions,cost,guard):
+    fee,slip,half=cost;step=stream174_step(frame);parent=STREAM174_CONFIG[frame][1]
+    names=(STREAM174_RAW,STREAM174_ALIGNED,STREAM174_PASSIVE,STREAM174_CASH) if parent else (STREAM174_RAW,STREAM174_PASSIVE,STREAM174_CASH)
+    lanes={n:Stream153Ledger(n,assets=(asset,),capital=STREAM142_CAPITAL,fee=fee,slip=slip,half_spread=half) for n in names}
+    entered={n:None for n in names};duration={n:[] for n in names}
+    quote_actions={n:0 for n in names};blocked={n:0 for n in names}
+    expected=(w["end"]-w["start"])//step
+    if len(decisions)!=expected:raise PaperReadError("Decision grid differs")
+    with localcontext() as ctx:
+        ctx.prec=80
+        for i,(t,d) in enumerate(zip(range(w["start"],w["end"],step),decisions)):
+            if i%128==0:guard()
+            if d["open"]!=t or not d["source_close"]<d["decision"]<t:
+                raise PaperReadError("Decision timing differs")
+            b=base[t];o,c=b[1],b[4]
+            for name,lane in lanes.items():
+                was=lane.held;target=was or STREAM148_CASH
+                if name==STREAM174_PASSIVE and i==0:target=asset
+                elif name in (STREAM174_RAW,STREAM174_ALIGNED):
+                    lane.reviews+=1
+                    if was:
+                        if t-entered[name]>=STREAM174_MAX_HOLD*step or d["watch"]=="DOWNSIDE WATCH":
+                            target=STREAM148_CASH
+                    elif d["watch"]=="UPSIDE WATCH":
+                        if name==STREAM174_ALIGNED and d["parent_regime"]!="Bullish":blocked[name]+=1
+                        else:target=asset
+                if target!=(was or STREAM148_CASH):
+                    lane.set_target(target,{asset:o})
+                    if lane.held!=was:
+                        if b[5]==0:quote_actions[name]+=1
+                        if was:
+                            duration[name].append(Decimal(t-entered[name])/Decimal(3600*STREAM173_NS))
+                            entered[name]=None
+                        elif lane.held:entered[name]=t
+                lane.mark({asset:c})
+        out=[]
+        for name,lane in lanes.items():
+            r=lane.report({asset:base[w["end"]-step][4]},expected,None)
+            if len(duration[name])!=r["Closed trades"]:raise PaperReadError("Holding duration reconciliation differs")
+            r2={"Strategy":name,"Net return %":r["Net return %"],"Gross return %":r["Gross reference P&L USD"]/10,
+                "Cost drag pp":r["Modeled costs USD"]/10,"Drawdown %":r["Portfolio max drawdown %"],
+                "Buys":r["Model buys"],"Closed trades":r["Closed trades"],"Wins":r["Wins"],"Win rate %":r["Win rate %"],
+                "Mean closed hold hours":sum(duration[name])/len(duration[name]) if duration[name] else None,
+                "Open at end":bool(lane.held),"Invested bars %":Decimal(lane.hours[asset])*100/expected,
+                "Zero-volume action bars":quote_actions[name],"Final mark zero volume":bool(lane.held and base[w["end"]-step][5]==0),
+                "Filtered flat watches":blocked[name],"End equity USD":r["End equity USD"],"Ledger reconciled":True}
+            out.append(r2)
+        passive=next(r for r in out if r["Strategy"]==STREAM174_PASSIVE)
+        for r in out:r["vs buy and hold pp"]=r["Net return %"]-passive["Net return %"]
+        return out
+
+
+def stream174_run(credentials,*,frame,confirmed=False,fetch_page=None,progress=None):
+    if not confirmed or frame not in STREAM174_CONFIG:raise PaperReadError("Explicit fixed research scope required")
+    started=datetime.now(timezone.utc);t0=time.monotonic();binding=account_binding(credentials)
+    requests=0;coverage=[];trials=[];issues=[]
+    assets=stream174_assets(frame);windows=stream174_windows(frame);parent=STREAM174_CONFIG[frame][1]
+    planned=len(assets)*len(windows)
+    def access_ok():
+        return journal_access(credentials) and fill_audit_flags_off() and account_binding(credentials)==binding
+    def guard():
+        if not access_ok():raise PaperReadError("Desk access, binding or execution flags changed")
+        if time.monotonic()-t0>=STREAM174_TIME_LIMIT:raise PaperReadError("Research time budget reached")
+    def reserve():
+        nonlocal requests
+        if requests>=STREAM174_REQUEST_LIMIT:raise PaperReadError("Research request budget reached")
+        requests+=1
+    def load(asset,w,role,f,bounds):
+        lo,hi=bounds;before=requests
+        c={"Asset":asset,"Window":str(w["year"]),"Role":role,"Timeframe":f,
+           "Start UTC":stream109_stamp(lo),"End UTC exclusive":stream109_stamp(hi),"Complete":False}
+        data=None
+        try:
+            guard();data,info=stream174_read(frame,f,asset,lo,hi,fetch,guard,reserve);c.update(info)
+        except (PaperReadError,Stream102Blocked,Stream103Blocked,DecimalException) as exc:c["Issue"]=str(exc)
+        except Exception:c["Issue"]="History unavailable or malformed"
+        c["GET requests"]=requests-before;coverage.append(c)
+        return data
+    if not access_ok():raise PaperReadError("Desk access or execution flags block research")
+    fetch=fetch_page or (lambda s,f,a,l,h,t:stream174_fetch(s,f,a,l,h,t,credentials))
+    done=0
+    for asset in assets:
+        for w in windows:
+            data=load(asset,w,"Signal bars",frame,w["base"])
+            wider=load(asset,w,"Broader bars",parent,w["parent"]) if parent and data is not None else None
+            if parent and data is None:
+                coverage.append({"Asset":asset,"Window":str(w["year"]),"Role":"Broader bars","Timeframe":parent,
+                                 "Complete":False,"GET requests":0,"Issue":"Not requested because signal history incomplete"})
+            if data is not None and (not parent or wider is not None):
+                try:
+                    d=stream174_decisions(frame,data,wider,w,guard)
+                    base=stream174_evaluate(frame,asset,data,w,d,STREAM164_COSTS["Crypto"][0],guard)
+                    stress=stream174_evaluate(frame,asset,data,w,d,STREAM164_COSTS["Crypto"][1],guard)
+                    trials.append({"asset":asset,"year":w["year"],"base":base,"stress":stress})
+                except (PaperReadError,Stream102Blocked,Stream103Blocked,DecimalException) as exc:
+                    issues.append(f"{asset} {w['year']}: {str(exc)}")
+                except Exception:issues.append(f"{asset} {w['year']}: Research ledger unavailable or invalid")
+            done+=1
+            if progress:progress(done/planned,f"{asset} · {w['year']} fixed sample")
+    if not access_ok():
+        trials=[];coverage=[];issues=["Desk access, binding or execution flags changed"]
+    return {"version":STREAM174_VERSION,"binding":binding,"authority":"DISABLED","frame":frame,
+            "started":started,"finished":datetime.now(timezone.utc),"requests":requests,"planned":planned,
+            "trials":trials,"coverage":coverage,"issues":issues,
+            "status":"COMPLETE" if len(trials)==planned else "PARTIAL" if trials else "WITHHELD"}
+
+
+def stream174_summarize(saved):
+    frame=saved["frame"];parent=STREAM174_CONFIG[frame][1]
+    names=(STREAM174_RAW,STREAM174_ALIGNED) if parent else (STREAM174_RAW,)
+    indexed={(t["asset"],t["year"]):t for t in saved["trials"]}
+    paired=[a for a in stream174_assets(frame) if all((a,y) in indexed for y in STREAM174_YEARS)]
+    results=[];alignment=[]
+    for asset in paired:
+        tr=[indexed[(asset,y)] for y in STREAM174_YEARS]
+        benchmark_verified=not any(r["Zero-volume action bars"] or r["Final mark zero volume"]
+                                   for t in tr for case in ("base","stress") for r in t[case]
+                                   if r["Strategy"]==STREAM174_PASSIVE)
+        for name in names:
+            v=[next(r for r in t[case] if r["Strategy"]==name) for t in tr for case in ("base","stress")]
+            closed=v[0]["Closed trades"]+v[2]["Closed trades"];wins=v[0]["Wins"]+v[2]["Wins"]
+            positive=sum(r["Net return %"]>0 and r["Buys"]>0 for r in v)
+            beats=sum(r["Net return %"]>0 and r["vs buy and hold pp"]>0 for r in v)
+            zero=sum(r["Zero-volume action bars"] for r in (v[0],v[2]))
+            consistent=positive==4 and closed>=STREAM174_MIN_CLOSED and not any(r["Zero-volume action bars"] or r["Final mark zero volume"] for r in v)
+            results.append({"Asset":asset,"Strategy":name,"Positive net tests / 4":positive,"Beat cash & full passive / 4":beats,
+                            "Earlier stress net %":v[1]["Net return %"],"Recent stress net %":v[3]["Net return %"],
+                            "Worst stress net %":min(v[1]["Net return %"],v[3]["Net return %"]),
+                            "Worst stress drawdown %":max(v[1]["Drawdown %"],v[3]["Drawdown %"]),
+                            "Earlier stress vs passive pp":v[1]["vs buy and hold pp"],"Recent stress vs passive pp":v[3]["vs buy and hold pp"],
+                            "Closed base trades":closed,"Base win rate %":Decimal(wins)*100/closed if closed else None,
+                            "Mean closed hold hours":sum((r["Mean closed hold hours"] or 0)*r["Closed trades"] for r in (v[0],v[2]))/closed if closed else None,
+                            "Mean base cost drag pp":(v[0]["Cost drag pp"]+v[2]["Cost drag pp"])/2,
+                            "Base zero-volume action bars":zero,"Consistency":"REVIEW" if consistent else "NO PASS",
+                            "Passive quote-proxy check":"CLEAR" if benchmark_verified else "ZERO VOLUME",
+                            "Passive & cash screen":"REVIEW" if consistent and beats==4 and benchmark_verified else "NO PASS"})
+        if parent:
+            gaps=[]
+            for t in tr:
+                for case in ("base","stress"):
+                    by={r["Strategy"]:r for r in t[case]}
+                    gaps.append(by[STREAM174_ALIGNED]["Net return %"]-by[STREAM174_RAW]["Net return %"])
+            alignment.append({"Asset":asset,"Earlier base gap pp":gaps[0],"Earlier stress gap pp":gaps[1],
+                              "Recent base gap pp":gaps[2],"Recent stress gap pp":gaps[3],
+                              "Filter improved tests / 4":sum(g>0 for g in gaps)})
+    return paired,results,alignment
+
+
+def stream174_cached(saved,binding,now,frame):
+    return (isinstance(saved,dict) and saved.get("version")==STREAM174_VERSION and saved.get("binding")==binding
+            and saved.get("frame")==frame and saved.get("authority")=="DISABLED"
+            and isinstance(saved.get("finished"),datetime) and saved["finished"].tzinfo is not None
+            and 0<=(now-saved["finished"]).total_seconds()<=STREAM174_CACHE_SECONDS)
+
+
+def show_stream174(credentials):
+    st.subheader("Step 174 · Multi-timeframe crypto backtesting")
+    st.caption("READ ONLY · NO ORDERS · Two fixed historical windows · Separate $1,000 fictional long/cash trials · Base and stressed friction")
+    if not journal_access(credentials) or not fill_audit_flags_off():
+        st.session_state.pop(STREAM174_STATE,None)
+        st.warning("Desk access and both legacy execution flags must permit read-only research.")
+        return
+    binding=account_binding(credentials)
+    frame=st.radio("Backtest scope",tuple(STREAM174_CONFIG),horizontal=True,key="stream174_frame")
+    days,parent=STREAM174_CONFIG[frame]
+    st.caption(f"{len(stream174_assets(frame))} assets · {days}-day windows ending Dec 26 UTC in 2024 and 2026 · "
+               +(f"Compare scanner watches with {parent} bullish entry filter" if parent else "Daily is the broadest frame; no higher-frame filter")
+               +f" · ≤{STREAM174_REQUEST_LIMIT} historical GETs per explicit scope.")
+    stored=st.session_state.get(STREAM174_STATE,{})
+    if not isinstance(stored,dict):stored={}
+    now=datetime.now(timezone.utc)
+    stored={f:r for f,r in stored.items() if f in STREAM174_CONFIG and stream174_cached(r,binding,now,f)}
+    if st.button(f"Run {frame} crypto scanner backtest",key="stream174_run",use_container_width=True):
+        stored.pop(frame,None);progress=None
+        try:
+            progress=st.progress(0.0,text="Reading fixed historical samples and modeling hypothetical outcomes…")
+            stored[frame]=stream174_run(credentials,frame=frame,confirmed=True,progress=lambda f,msg:progress.progress(f,text=msg))
+        except Exception:st.warning("Fixed-sample backtest unavailable. No results inferred.")
+        finally:
+            if progress is not None:progress.empty()
+    if not journal_access(credentials) or not fill_audit_flags_off() or account_binding(credentials)!=binding:
+        st.session_state.pop(STREAM174_STATE,None);st.warning("Desk access, binding or execution flags changed. Results withheld.");return
+    st.session_state[STREAM174_STATE]=stored
+    saved=stored.get(frame)
+    if saved is None:
+        st.info("Run each scope separately. Results remain in this session for 30 minutes; the selectors do not trigger market-data requests.")
+        return
+    paired,results,aligned=stream174_summarize(saved)
+    total=len(results);consistent=sum(r["Consistency"]=="REVIEW" for r in results);passed=sum(r["Passive & cash screen"]=="REVIEW" for r in results)
+    cols=st.columns(4)
+    card(cols[0],"Assets with both windows",f"{len(paired)}/{len(stream174_assets(frame))}",GREEN if len(paired)==len(stream174_assets(frame)) else AMBER,
+         f"{len(saved['trials'])}/{saved['planned']} complete asset windows")
+    card(cols[1],"Consistent after-cost candidates",f"{consistent}/{total}",GREEN if consistent else BLUE,"Positive in all four tests · ≥5 closes · no zero-vol proxy")
+    card(cols[2],"Beat full passive and cash",str(passed),GREEN if passed else BLUE,"Fixed exploratory comparison only")
+    card(cols[3],"Actual strategy execution","DISABLED",RED,"No orders, jobs or database writes")
+    status=f"{saved['status']} · {saved['requests']} historical GETs · {len(saved['trials'])}/{saved['planned']} complete fixed asset windows."
+    if saved["status"]=="COMPLETE":st.success(status)
+    else:st.warning(status+" Incomplete histories excluded; only paired assets enter the screen.")
+    st.caption(f"Run {history27_display_time(saved['started'],True)} – {history27_display_time(saved['finished'],True)} · 30-minute session display expiry.")
+    if not results:st.info("No complete paired asset windows. Inspect coverage; no result is inferred.")
+    elif not passed:st.info("No active candidate cleared both fixed historical screens. No promotion; cash remains a zero-return control.")
+    else:st.info("One or more candidates met the exploratory historical screens. This is not prospective validation or trading authorization.")
+    if paired:
+        st.markdown("**Stress net return · matched assets and fixed windows**")
+        fig=go.Figure()
+        names=(STREAM174_RAW,STREAM174_ALIGNED,STREAM174_PASSIVE,STREAM174_CASH) if parent else (STREAM174_RAW,STREAM174_PASSIVE,STREAM174_CASH)
+        colors={STREAM174_RAW:"#2563eb",STREAM174_ALIGNED:"#0f9d79",STREAM174_PASSIVE:"#64748b",STREAM174_CASH:"#8b8b66"}
+        for name in names:
+            means=[]
+            for year in STREAM174_YEARS:
+                v=[r["Net return %"] for t in saved["trials"] if t["asset"] in paired and t["year"]==year
+                   for r in t["stress"] if r["Strategy"]==name]
+                means.append(float(sum(v)/len(v)))
+            fig.add_trace(go.Bar(name=name,x=[str(y) for y in STREAM174_YEARS],y=means,marker_color=colors[name]))
+        fig.update_layout(height=335,barmode="group",margin=dict(l=20,r=15,t=10,b=15),
+                          yaxis_title=f"Mean independent {days}-day net return (%)",legend=dict(orientation="h"))
+        st.plotly_chart(fig,use_container_width=True)
+        st.markdown("**Paired candidate results · after costs**")
+        analytics_table(results)
+        if parent:
+            st.markdown(f"**Effect of adding the {parent} bullish entry filter**")
+            analytics_table(aligned)
+            st.caption("Positive gaps mean the filtered model had higher net return than the unfiltered model on the identical asset/window/cost case. Fewer trades or remaining in cash can improve a return without demonstrating an edge.")
+    with st.expander("Per-window performance and benchmark details",expanded=False):
+        analytics_table([{"Asset":t["asset"],"Window":str(t["year"]),"Cost case":case,**r}
+                         for t in saved["trials"] for case in ("base","stress") for r in t[case]])
+    with st.expander("Historical data coverage and reconciliation",expanded=False):
+        analytics_table(saved["coverage"])
+        for msg in saved["issues"]:st.warning(msg)
+    with st.expander("Frozen research rules and assumptions",expanded=False):
+        st.caption("Same Step 173/168 45-bar feature rules. Flat: any positive-volume UPSIDE WATCH permits a modeled long; filtered variation additionally requires the adjacent broader regime to be Bullish at the decision clock. While long: downside watch or predetermined 20-bar holding cap exits; no same-open re-entry. Each signal uses a completed close plus the 2-minute intraday / 16-minute daily buffer; fill at the earliest strictly future base-bar open after that decision. The fixed holding cap can exit at its preplanned open without a new observation. The first entry can use warmup observations preceding the fixed evaluation window.")
+        st.caption("Each individual asset/window/model starts at $1,000; fractional quantities, long/cash only, no leverage, interest, taxes or portfolio aggregation. Base fee 25 bp, slippage 10 bp, half-spread 2.5 bp per side; stress 25/30/5 bp per side. Costs follow the prior crypto research assumptions, not measured venue fills. Buy-and-hold buys at the evaluation start; cash has zero return. Open trades are marked at final close including modeled liquidation costs but are not counted as completed trades. Drawdown uses net liquidation equity at completed bar closes, omitting intrabar drawdowns.")
+        st.caption("All base and broader histories must pass the exact UTC grid; no fallback feed or synthetic fills of missing bars. OHLCV may include quotes; zero-volume action bars and zero-volume final position marks are flagged and disqualify the active consistency screen; a flagged passive benchmark also prevents a passive-screen review. Even positive volume does not verify an executable historical price. These two fixed exploratory windows are short (especially intraday), correlated and not untouched validation. No fitting, significance claim, strategy promotion or trading readiness.")
+    if len(stored)>1:
+        st.markdown("**Other completed scope reads in this session**")
+        analytics_table([{"Timeframe":f,"Window days":STREAM174_CONFIG[f][0],"Paired assets":len(stream174_summarize(r)[0]),
+                          "Complete asset windows":f"{len(r['trials'])}/{r['planned']}","Status":r["status"]}
+                         for f,r in stored.items()])
+        st.caption("Different bar durations and fixed-window lengths are not directly comparable returns.")
+
+
 # Phase 11 Step 41 — deterministic, synthetic-only position lifecycle.
 LIFE41_STATE="_alpaca_lifecycle_rehearsal"
 LIFE41_VERSION="STEP41_SYNTHETIC_LIFECYCLE_V1"
@@ -53062,6 +53458,9 @@ def show_snapshot(snapshot, credentials=None):
         if view==STREAM167_VIEW:
             show_stream167(credentials)
             return
+        if view==STREAM174_VIEW:
+            show_stream174(credentials)
+            return
         if view==STREAM173_VIEW:
             show_stream173(credentials)
             return
@@ -53432,6 +53831,7 @@ def main():
         st.session_state.pop(STREAM170_STATE, None)
         st.session_state.pop(STREAM171_STATE, None)
         st.session_state.pop(STREAM173_STATE, None)
+        st.session_state.pop(STREAM174_STATE, None)
         st.session_state.pop(STREAM162_CONFIRM, None)
         st.session_state.pop(COMPAT67_STATE, None)
         st.session_state.pop(LIFE41_STATE, None)
