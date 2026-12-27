@@ -48665,64 +48665,59 @@ def show_stream165(credentials):
     st.caption("Each candidate remains a separate $1,000 fictional historical trial. This is not a portfolio, an independent validation period, a current signal or a recommended trade.")
 
 
-# Phase 11 Step 166 — fixed crypto volatility research, no execution authority.
+# Phase 11 Step 166 — fixed crypto volatility research; bounded independent scopes.
 STREAM166_STATE="_alpaca_stream166_crypto_volatility"
-STREAM166_VERSION="STEP166_CRYPTO_VOLATILITY_V1"
+STREAM166_VERSION="STEP166_CRYPTO_VOLATILITY_V2_BOUNDED_SCOPES"
 STREAM166_VIEW="Crypto volatility research"
-STREAM166_ASSETS=STREAM164_GROUPS["Crypto"]
-STREAM166_PERIODS=(("2024 H2 sample",date(2024,6,27),date(2024,12,26)),
-                   ("2026 H2 sample",date(2026,6,27),date(2026,12,26)))
-STREAM166_WARMUP=45
-STREAM166_BAR_NS=4*STREAM147_HOUR
 STREAM166_RULES=("Compression expansion","Volume breakout","Oversold rebound")
-STREAM166_MODELS=tuple((f"{frame} · {rule}",frame,rule) for frame in ("4H","Daily") for rule in STREAM166_RULES)
-STREAM166_ACTIVE=tuple(n for n,_,_ in STREAM166_MODELS)
-STREAM166_NAMES=STREAM166_ACTIVE+("Buy and hold","Cash")
-STREAM166_MAX_REQUESTS=240
-STREAM166_PAGE_LIMIT=18
-STREAM166_TOTAL_SEC=180
+STREAM166_CONFIG={
+    "Daily":{"assets":STREAM164_GROUPS["Crypto"],"warmup":45,"hours":24,"timeframe":"1Day","pages":4,"max_requests":72,"seconds":90,
+             "periods":(("2024 daily sample",date(2024,6,27),date(2024,12,26)),("2026 daily sample",date(2026,6,27),date(2026,12,26)))},
+    "4H":{"assets":("BTC/USD","ETH/USD","SOL/USD"),"warmup":8,"hours":4,"timeframe":"4Hour","pages":18,"max_requests":108,"seconds":120,
+          "periods":(("2024 4H sample",date(2024,11,14),date(2024,12,26)),("2026 4H sample",date(2026,11,14),date(2026,12,26)))},
+}
 
 
 def stream166_stamp(day):
     return stream102_timestamp_ns(datetime.combine(day,datetime.min.time(),tzinfo=timezone.utc).isoformat())
 
 
-def stream166_fetch(asset,lo,hi,token,credentials):
-    if asset not in STREAM166_ASSETS or not 0<lo<hi or (token is not None and (not isinstance(token,str) or not 0<len(token)<=2048)):
+def stream166_fetch(frame,asset,lo,hi,token,credentials):
+    cfg=STREAM166_CONFIG.get(frame)
+    if not cfg or asset not in cfg["assets"] or not 0<lo<hi or (token is not None and (not isinstance(token,str) or not 0<len(token)<=2048)):
         raise PaperReadError("Invalid fixed crypto volatility request")
-    if (lo,hi) not in [(stream166_stamp(a-timedelta(days=STREAM166_WARMUP)),stream166_stamp(b)) for _,a,b in STREAM166_PERIODS]:
+    if (lo,hi) not in [(stream166_stamp(a-timedelta(days=cfg["warmup"])),stream166_stamp(b)) for _,a,b in cfg["periods"]]:
         raise PaperReadError("Crypto volatility request outside fixed windows")
-    params={"symbols":asset,"timeframe":"4Hour","start":stream109_stamp(lo),"end":stream109_stamp(hi-1),
+    params={"symbols":asset,"timeframe":cfg["timeframe"],"start":stream109_stamp(lo),"end":stream109_stamp(hi-1),
             "limit":STREAM147_PAGE_SIZE,"sort":"asc"}
     if token is not None:params["page_token"]=token
-    return stream154_get(MARKET_DATA_ORIGIN+"/v1beta3/crypto/us/bars?"+urlencode(params),credentials,"Historical crypto 4-hour bars")
+    return stream154_get(MARKET_DATA_ORIGIN+"/v1beta3/crypto/us/bars?"+urlencode(params),credentials,"Historical crypto volatility bars")
 
 
-def stream166_read(asset,lo,hi,fetch,guard,reserve):
+def stream166_read(frame,asset,lo,hi,fetch,guard,reserve):
+    cfg=STREAM166_CONFIG[frame];step=cfg["hours"]*STREAM147_HOUR
     result={};bad=set();seen=set();last=None;token=None;pages=raw=dupes=invalid=0
-    expected=(hi-lo)//STREAM166_BAR_NS
+    expected=(hi-lo)//step;exhausted=False
     while True:
         guard()
-        if pages>=STREAM166_PAGE_LIMIT:raise PaperReadError("Per-window history page budget reached")
-        reserve();p=fetch(asset,lo,hi,token);pages+=1
-        if not isinstance(p,dict) or "bars" not in p or "next_page_token" not in p:raise PaperReadError("Crypto 4H page shape differs")
+        if pages>=cfg["pages"]:exhausted=True;break
+        reserve();p=fetch(frame,asset,lo,hi,token);pages+=1
+        if not isinstance(p,dict) or "bars" not in p or "next_page_token" not in p:raise PaperReadError("Crypto history page shape differs")
         payload=p["bars"] if p["bars"] is not None else {}
-        if not isinstance(payload,dict) or set(payload)-{asset}:raise PaperReadError("Crypto 4H symbol scope differs")
+        if not isinstance(payload,dict) or set(payload)-{asset}:raise PaperReadError("Crypto history symbol scope differs")
         rows=payload.get(asset,[])
-        if not isinstance(rows,list) or len(rows)>STREAM147_PAGE_SIZE:raise PaperReadError("Crypto 4H page row bound")
+        if not isinstance(rows,list) or len(rows)>STREAM147_PAGE_SIZE:raise PaperReadError("Crypto history page row bound")
         for r in rows:
             raw+=1
-            if raw>expected+STREAM147_PAGE_SIZE or not isinstance(r,dict):raise PaperReadError("Crypto 4H row bound or shape differs")
+            if raw>expected+STREAM147_PAGE_SIZE or not isinstance(r,dict):raise PaperReadError("Crypto history row bound or shape differs")
             t=stream102_timestamp_ns(r.get("t"))
-            if not lo<=t<hi or t%STREAM166_BAR_NS or (last is not None and t<last):raise PaperReadError("Crypto 4H timestamp outside ordered UTC grid")
+            if not lo<=t<hi or t%step or (last is not None and t<last):raise PaperReadError("Crypto history timestamp outside ordered UTC grid")
             last=t
             try:
-                o,h,l,c=(stream147_price(r.get(k)) for k in ("o","h","l","c"))
-                v=r.get("v")
+                o,h,l,c=(stream147_price(r.get(k)) for k in ("o","h","l","c"));v=r.get("v")
                 if isinstance(v,bool) or not isinstance(v,(int,str,Decimal)):raise PaperReadError("Invalid volume")
                 v=Decimal(v)
-                if not v.is_finite() or not 0<=v<=Decimal("1e18") or not 0<l<=min(o,c)<=max(o,c)<=h:
-                    raise PaperReadError("Invalid OHLCV")
+                if not v.is_finite() or not 0<=v<=Decimal("1e18") or not 0<l<=min(o,c)<=max(o,c)<=h:raise PaperReadError("Invalid OHLCV")
                 value=(t,o,h,l,c,v)
             except (PaperReadError,DecimalException,ValueError,TypeError):
                 invalid+=1;bad.add(t);result.pop(t,None);continue
@@ -48733,12 +48728,15 @@ def stream166_read(asset,lo,hi,fetch,guard,reserve):
             else:result[t]=value
         token=p["next_page_token"]
         if token is None:break
-        if not isinstance(token,str) or not 0<len(token)<=2048 or token in seen:raise PaperReadError("Crypto 4H pagination invalid or repeated")
+        if not isinstance(token,str) or not 0<len(token)<=2048 or token in seen:raise PaperReadError("Crypto history pagination invalid or repeated")
         seen.add(token)
     guard()
-    return result,{"Pages":pages,"Expected 4H bars":expected,"Valid 4H bars":len(result),
-                   "Missing / invalid 4H bars":expected-len(result),"Zero-volume valid bars":sum(b[5]==0 for b in result.values()),
-                   "Duplicate rows":dupes,"Invalid rows":invalid,"Conflicted / invalid timestamps":len(bad)}
+    # Retain counts even when a continuation token remains at the page limit.
+    # An unfinished page chain never establishes complete historical coverage.
+    return result,{"Pages":pages,"Expected bars":expected,"Valid bars observed":len(result),
+                   "Missing / not yet observed bars":expected-len(result),"Zero-volume valid bars":sum(b[5]==0 for b in result.values()),
+                   "Duplicate rows":dupes,"Invalid rows":invalid,"Conflicted / invalid timestamps":len(bad),
+                   "Pagination complete":not exhausted}
 
 
 def stream166_atr(history):
@@ -48764,48 +48762,42 @@ def stream166_features(h):
             "entries":{"Compression expansion":compress,"Volume breakout":volume,"Oversold rebound":oversold}}
 
 
-def stream166_eval(asset,data,lo,start,hi,cost,guard,*,daylo,dayhi):
-    expected=(hi-start)//STREAM166_BAR_NS
-    if expected<=0 or len(data)!=(hi-lo)//STREAM166_BAR_NS or not lo<start<hi:
-        raise PaperReadError("Incomplete fixed crypto volatility sample")
+
+def stream166_eval(frame,asset,data,lo,start,hi,cost,guard,*,daylo,dayhi):
+    cfg=STREAM166_CONFIG[frame];step=cfg["hours"]*STREAM147_HOUR
+    expected=(hi-start)//step
+    if expected<=0 or len(data)!=(hi-lo)//step or not lo<start<hi:raise PaperReadError("Incomplete fixed crypto volatility sample")
     fee,slip,half=cost
-    lanes={n:Stream153Ledger(n,assets=(asset,),capital=STREAM142_CAPITAL,fee=fee,slip=slip,half_spread=half) for n in STREAM166_NAMES[:-1]}
+    active=tuple(f"{frame} · {r}" for r in STREAM166_RULES)
+    lanes={n:Stream153Ledger(n,assets=(asset,),capital=STREAM142_CAPITAL,fee=fee,slip=slip,half_spread=half) for n in active+("Buy and hold",)}
     pending={n:None for n in lanes}
     entered={n:None for n in lanes};entry_atr={n:None for n in lanes};entry_open={n:None for n in lanes}
     highest={n:None for n in lanes};held_bars={n:0 for n in lanes};durations={n:[] for n in lanes}
-    h4=[];daily=[];group=[];passive_path=[]
+    history=[];passive_path=[]
     with localcontext() as ctx:
         ctx.prec=80
-        for i,t in enumerate(range(lo,hi,STREAM166_BAR_NS)):
+        for i,t in enumerate(range(lo,hi,step)):
             if i%128==0:guard()
             b=data[t];o,c=b[1],b[4]
             if t>=start:
                 for name,lane in lanes.items():
-                    next_intent=pending[name];pending[name]=None
-                    if name=="Buy and hold" and t==start:next_intent=(asset,None)
-                    if next_intent is not None:
-                        action,atr=next_intent;was=lane.held
+                    intent=pending[name];pending[name]=None
+                    if name=="Buy and hold" and t==start:intent=(asset,None)
+                    if intent is not None:
+                        action,atr=intent;was=lane.held
                         lane.set_target(action,{asset:o})
                         if was is None and lane.held:
                             entered[name]=t;entry_atr[name]=atr;entry_open[name]=o;highest[name]=o;held_bars[name]=0
                         elif was and not lane.held:
-                            durations[name].append((t-entered[name])//STREAM166_BAR_NS*4)
+                            durations[name].append((t-entered[name])//step*cfg["hours"])
                             entered[name]=entry_atr[name]=entry_open[name]=highest[name]=None;held_bars[name]=0
                     lane.mark({asset:c})
                 passive_path.append(lanes["Buy and hold"].equity)
-            h4.append(b);h4=h4[-41:]
-            group.append(b)
-            day_done=(t+STREAM166_BAR_NS)%STREAM147_DAY==0
-            if day_done:
-                if len(group)!=6:raise PaperReadError("Daily aggregation requires six exact 4H bars")
-                daily.append((group[0][0],group[0][1],max(x[2] for x in group),min(x[3] for x in group),group[-1][4],sum(x[5] for x in group)))
-                daily=daily[-41:];group=[]
-            if t+STREAM166_BAR_NS<start:continue
-            f4=stream166_features(h4);fd=stream166_features(daily) if day_done else None
-            for name,frame,rule in STREAM166_MODELS:
-                if frame=="Daily" and not day_done:continue
-                f=f4 if frame=="4H" else fd
-                if f is None:raise PaperReadError("Volatility feature warmup incomplete")
+            history.append(b);history=history[-41:]
+            if t+step<start:continue
+            f=stream166_features(history)
+            if f is None:raise PaperReadError("Volatility feature warmup incomplete")
+            for name,rule in zip(active,STREAM166_RULES):
                 lane=lanes[name];lane.reviews+=1
                 if lane.held:
                     highest[name]=max(highest[name],f["close"]);held_bars[name]+=1
@@ -48814,57 +48806,56 @@ def stream166_eval(asset,data,lo,start,hi,cost,guard,*,daylo,dayhi):
                     else:
                         exit_=f["close"]<f["prior10low"] or f["close"]<highest[name]-3*f["atr"]
                     if exit_:pending[name]=("Cash",None)
-                elif f["entries"][rule]:
-                    pending[name]=(asset,f["atr"])
-        if group:raise PaperReadError("Final day aggregation incomplete")
+                elif f["entries"][rule]:pending[name]=(asset,f["atr"])
         reports=[];passive={}
         for name,lane in lanes.items():
-            r=lane.report({asset:data[hi-STREAM166_BAR_NS][4]},expected,pending[name])
+            r=lane.report({asset:data[hi-step][4]},expected,pending[name])
             if len(durations[name])!=r["Closed trades"]:raise PaperReadError("Volatility holding duration mismatch")
             row={"Strategy":name,"Net return %":r["Net return %"],"Drawdown %":r["Portfolio max drawdown %"],
                  "Gross return %":r["Gross reference P&L USD"]/10,"Cost drag pp":r["Modeled costs USD"]/10,
                  "Model buys":r["Model buys"],"Closed trades":r["Closed trades"],"Wins":r["Wins"],"Win rate %":r["Win rate %"],
                  "Mean closed hold hours":sum(durations[name])/len(durations[name]) if durations[name] else None,
-                 "Open model position":bool(lane.held),"Invested 4H marks %":Decimal(lane.hours[asset])*100/expected,
+                 "Open model position":bool(lane.held),"Invested marks %":Decimal(lane.hours[asset])*100/expected,
                  "Unfilled final signal":pending[name] is not None,"Ledger reconciled":True}
             reports.append(row)
-            if name in STREAM166_ACTIVE:passive[name]=stream165_passive_match(passive_path,row["Drawdown %"],daylo,dayhi)
+            if name in active:passive[name]=stream165_passive_match(passive_path,row["Drawdown %"],daylo,dayhi)
         reports.append({"Strategy":"Cash","Net return %":Decimal(0),"Drawdown %":Decimal(0),"Gross return %":Decimal(0),
                         "Cost drag pp":Decimal(0),"Model buys":0,"Closed trades":0,"Wins":0,"Win rate %":None,
-                        "Mean closed hold hours":None,"Open model position":False,"Invested 4H marks %":Decimal(0),
+                        "Mean closed hold hours":None,"Open model position":False,"Invested marks %":Decimal(0),
                         "Unfilled final signal":False,"Ledger reconciled":True})
         return reports,passive
 
 
-def stream166_run(credentials,*,confirmed=False,fetch_page=None,progress=None):
-    if not confirmed:raise PaperReadError("Explicit crypto volatility research start required")
+def stream166_run(credentials,*,frame="Daily",confirmed=False,fetch_page=None,progress=None):
+    if not confirmed or frame not in STREAM166_CONFIG:raise PaperReadError("Explicit valid crypto volatility scope required")
+    cfg=STREAM166_CONFIG[frame];step=cfg["hours"]*STREAM147_HOUR
     started=datetime.now(timezone.utc);t0=time.monotonic();binding=account_binding(credentials)
     requests=0;coverage=[];trials=[];reason=None
     def guard():
         if not journal_access(credentials) or account_binding(credentials)!=binding or not fill_audit_flags_off():
             raise PaperReadError("Desk access, binding or execution flags changed")
-        if time.monotonic()-t0>=STREAM166_TOTAL_SEC:raise PaperReadError("Crypto volatility research time budget reached")
+        if time.monotonic()-t0>=cfg["seconds"]:raise PaperReadError("Research time budget reached")
     def reserve():
         nonlocal requests
-        if requests>=STREAM166_MAX_REQUESTS:raise PaperReadError("Crypto volatility history request budget reached")
+        if requests>=cfg["max_requests"]:raise PaperReadError("Research request budget reached")
         requests+=1
-    fetch=fetch_page or (lambda a,l,h,t:stream166_fetch(a,l,h,t,credentials))
-    planned=len(STREAM166_ASSETS)*len(STREAM166_PERIODS)
+    fetch=fetch_page or (lambda f,a,l,h,t:stream166_fetch(f,a,l,h,t,credentials))
+    planned=len(cfg["assets"])*len(cfg["periods"])
     try:
-        for asset in STREAM166_ASSETS:
-            for period,daylo,dayhi in STREAM166_PERIODS:
+        for asset in cfg["assets"]:
+            for period,daylo,dayhi in cfg["periods"]:
                 guard()
-                if requests>=STREAM166_MAX_REQUESTS:raise PaperReadError("Crypto volatility history request budget reached")
-                lo,start,hi=stream166_stamp(daylo-timedelta(days=STREAM166_WARMUP)),stream166_stamp(daylo),stream166_stamp(dayhi)
+                if requests>=cfg["max_requests"]:raise PaperReadError("Research request budget reached")
+                lo,start,hi=stream166_stamp(daylo-timedelta(days=cfg["warmup"])),stream166_stamp(daylo),stream166_stamp(dayhi)
                 row={"Asset":asset,"Period":period,"Complete":False};before=requests
                 try:
-                    data,meta=stream166_read(asset,lo,hi,fetch,guard,reserve);row.update(meta)
-                    if len(data)!=(hi-lo)//STREAM166_BAR_NS:
-                        row["Issue"]="Incomplete fixed window; no filled-in bars"
+                    data,meta=stream166_read(frame,asset,lo,hi,fetch,guard,reserve);row.update(meta)
+                    if not meta["Pagination complete"]:row["Issue"]="Per-window page limit; remaining history not verified"
+                    elif len(data)!=(hi-lo)//step:row["Issue"]="Incomplete fixed window; no filled-in bars"
                     else:
-                        base,bp=stream166_eval(asset,data,lo,start,hi,STREAM164_COSTS["Crypto"][0],guard,daylo=daylo,dayhi=dayhi)
-                        stress,sp=stream166_eval(asset,data,lo,start,hi,STREAM164_COSTS["Crypto"][1],guard,daylo=daylo,dayhi=dayhi)
-                        trials.append({"asset":asset,"period":period,"base":base,"stress":stress,"base_passive":bp,"stress_passive":sp})
+                        base,bp=stream166_eval(frame,asset,data,lo,start,hi,STREAM164_COSTS["Crypto"][0],guard,daylo=daylo,dayhi=dayhi)
+                        stress,sp=stream166_eval(frame,asset,data,lo,start,hi,STREAM164_COSTS["Crypto"][1],guard,daylo=daylo,dayhi=dayhi)
+                        trials.append({"asset":asset,"period":period,"frame":frame,"base":base,"stress":stress,"base_passive":bp,"stress_passive":sp})
                         row["Complete"]=True
                 except (PaperReadError,Stream102Blocked,Stream103Blocked,DecimalException) as exc:row["Issue"]=str(exc)
                 row["GET requests"]=requests-before;coverage.append(row)
@@ -48874,38 +48865,31 @@ def stream166_run(credentials,*,confirmed=False,fetch_page=None,progress=None):
     except Exception:reason="Volatility research interrupted or ledger unavailable"
     if not journal_access(credentials) or account_binding(credentials)!=binding or not fill_audit_flags_off():
         reason="Desk access, binding or execution flags changed";trials=[];coverage=[]
-    return {"version":STREAM166_VERSION,"binding":binding,"status":"COMPLETE" if len(trials)==planned and not reason else "PARTIAL" if trials else "WITHHELD",
+    return {"version":STREAM166_VERSION,"binding":binding,"frame":frame,"status":"COMPLETE" if len(trials)==planned and not reason else "PARTIAL" if trials else "WITHHELD",
             "requests":requests,"planned":planned,"reason":reason,"trials":trials,"coverage":coverage,
             "started":started,"finished":datetime.now(timezone.utc),"authority":"DISABLED"}
 
 
-def stream166_rank(trials):
-    by={(p["asset"],p["period"]):p for p in trials};ranked=[];detail=[]
-    for asset in STREAM166_ASSETS:
-        periods=[by.get((asset,p)) for p,_,_ in STREAM166_PERIODS]
+def stream166_rank(trials,frame):
+    cfg=STREAM166_CONFIG[frame];by={(p["asset"],p["period"]):p for p in trials if p.get("frame")==frame};ranked=[]
+    for asset in cfg["assets"]:
+        periods=[by.get((asset,p)) for p,_,_ in cfg["periods"]]
         if not all(periods):continue
-        for name,frame,rule in STREAM166_MODELS:
-            rows=[]
+        for rule in STREAM166_RULES:
+            name=f"{frame} · {rule}";rows=[]
             for p in periods:
                 for case in ("base","stress"):
                     a=next(x for x in p[case] if x["Strategy"]==name)
-                    hold=next(x for x in p[case] if x["Strategy"]=="Buy and hold")
                     passive=p[case+"_passive"][name]
                     if passive["Passive drawdown %"]>a["Drawdown %"]:raise PaperReadError("Crypto volatility passive risk bound differs")
-                    rows.append({"Asset":asset,"Strategy":name,"Period":p["period"],"Cost case":case,**a,
-                        "Passive exposure %":passive["Passive exposure %"],"Passive net return %":passive["Passive net return %"],
-                        "Passive drawdown %":passive["Passive drawdown %"],
-                        "Advantage pp":a["Net return %"]-passive["Passive net return %"],"Full buy & hold return %":hold["Net return %"],
-                        "Full buy & hold drawdown %":hold["Drawdown %"]})
+                    rows.append({**a,"Advantage pp":a["Net return %"]-passive["Passive net return %"]})
             b0,s0,b1,s1=rows
             positive=sum(x["Net return %"]>0 and x["Model buys"]>0 for x in rows)
             advantage=sum(x["Advantage pp"]>0 for x in rows)
             closed=b0["Closed trades"]+b1["Closed trades"];wins=b0["Wins"]+b1["Wins"]
-            consistent=positive==4 and closed>=5
-            passed=consistent and advantage==4
-            ranked.append({"Asset":asset,"Strategy":name,"Frame":frame,
-                "Risk screen":"REVIEW" if passed else "NO PASS","Consistency screen":"REVIEW" if consistent else "NO PASS",
-                "Positive net tests / 4":positive,"Positive advantage tests / 4":advantage,
+            consistent=positive==4 and closed>=5;passed=consistent and advantage==4
+            ranked.append({"Asset":asset,"Strategy":name,"Risk screen":"REVIEW" if passed else "NO PASS",
+                "Consistency screen":"REVIEW" if consistent else "NO PASS","Positive net tests / 4":positive,"Positive advantage tests / 4":advantage,
                 "Earlier stress net %":s0["Net return %"],"Recent stress net %":s1["Net return %"],
                 "Worst stress net %":min(s0["Net return %"],s1["Net return %"]),
                 "Earlier stress advantage pp":s0["Advantage pp"],"Recent stress advantage pp":s1["Advantage pp"],
@@ -48914,92 +48898,93 @@ def stream166_rank(trials):
                 "Closed trades":closed,"Base win rate %":100*wins/closed if closed else None,
                 "Mean closed hold hours":sum((x["Mean closed hold hours"] or 0)*x["Closed trades"] for x in (b0,b1))/closed if closed else None,
                 "Mean base cost drag pp":(b0["Cost drag pp"]+b1["Cost drag pp"])/2})
-            detail.extend(rows)
-    return sorted(ranked,key=lambda r:(r["Risk screen"]=="REVIEW",r["Consistency screen"]=="REVIEW",r["Worst stress advantage pp"],r["Worst stress net %"]),reverse=True),detail
+    return sorted(ranked,key=lambda r:(r["Risk screen"]=="REVIEW",r["Consistency screen"]=="REVIEW",r["Worst stress advantage pp"],r["Worst stress net %"]),reverse=True)
 
 
 def show_stream166(credentials):
     st.subheader("Step 166 · Crypto volatility strategy research")
-    st.caption("READ ONLY · NO ORDERS · 4-hour and daily completed-bar rules · Nine crypto pairs · Independent $1,000 fictional trials")
+    st.caption("READ ONLY · NO ORDERS · Independent daily and focused 4H research scopes · $1,000 fictional trials")
     if not journal_access(credentials):st.session_state.pop(STREAM166_STATE,None);return
-    binding=account_binding(credentials);saved=st.session_state.get(STREAM166_STATE)
-    if not isinstance(saved,dict) or saved.get("version")!=STREAM166_VERSION or saved.get("binding")!=binding:
-        st.session_state.pop(STREAM166_STATE,None);saved=None
+    frame=st.radio("Research scope",("Daily","4H"),horizontal=True,key="stream166_scope")
+    cfg=STREAM166_CONFIG[frame];days=(cfg["periods"][0][2]-cfg["periods"][0][1]).days
+    binding=account_binding(credentials);stored=st.session_state.get(STREAM166_STATE)
+    if (not isinstance(stored,dict) or stored.get("version")!=STREAM166_VERSION or stored.get("binding")!=binding
+        or not isinstance(stored.get("results"),dict)):
+        stored={"version":STREAM166_VERSION,"binding":binding,"results":{}}
+        st.session_state.pop(STREAM166_STATE,None)
+    results=stored["results"];saved=results.get(frame)
     if saved and not risk_snapshot_fresh(saved.get("finished"),saved.get("finished"),datetime.now(timezone.utc)):
-        st.session_state.pop(STREAM166_STATE,None);saved=None
+        results.pop(frame,None);saved=None
     flags=fill_audit_flags_off()
-    if not flags:st.session_state.pop(STREAM166_STATE,None);saved=None;st.warning("Both legacy execution flags must remain OFF.")
-    if st.button("Run crypto volatility historical research",key="stream166_run",use_container_width=True,disabled=not flags) and flags:
+    if not flags:
+        st.session_state.pop(STREAM166_STATE,None);saved=None;st.warning("Both legacy execution flags must remain OFF.")
+    st.caption(f"{len(cfg['assets'])} crypto assets · {days}-day fixed evaluation windows in 2024 and 2026 · {cfg['warmup']}-day warmup · {cfg['max_requests']} GET request ceiling · No automatic run")
+    if st.button(f"Run {frame} crypto volatility historical research",key="stream166_run_"+frame,use_container_width=True,disabled=not flags) and flags:
         progress=None
         try:
-            progress=st.progress(0.0,text="Loading fixed UTC 4-hour historical bars…")
-            saved=stream166_run(credentials,confirmed=True,progress=lambda f,msg:progress.progress(f,text=msg))
-            st.session_state[STREAM166_STATE]=saved
+            progress=st.progress(0.0,text=f"Loading fixed UTC {frame} historical bars…")
+            saved=stream166_run(credentials,frame=frame,confirmed=True,progress=lambda f,msg:progress.progress(f,text=msg))
+            results[frame]=saved;st.session_state[STREAM166_STATE]=stored
         except Exception:
-            st.session_state.pop(STREAM166_STATE,None);saved=None;st.error("Crypto volatility research unavailable. No orders sent.")
+            results.pop(frame,None);saved=None;st.error("Crypto volatility research unavailable. No orders sent.")
         finally:
             if progress is not None:progress.empty()
     with st.expander("Fixed research universe, rules and assumptions",expanded=not bool(saved)):
-        st.markdown("**Assets:** "+", ".join(STREAM166_ASSETS))
-        st.caption("Fixed 182-day windows Jun 27–Dec 26 UTC (end exclusive) in 2024 and 2026. 45 prior warmup days each. Daily bars are formed from six complete ordered UTC 4H bars; every strategy and passive benchmark is marked at every 4H close, with next 4H open as the simulated fill after a completed signal. No reconstructed missing bars.")
+        st.markdown("**Assets:** "+", ".join(cfg["assets"]))
+        st.caption("Fixed UTC windows (end exclusive): "+ "; ".join(f"{a.isoformat()} to {b.isoformat()}" for _,a,b in cfg["periods"])+
+                   f". {cfg['warmup']} warmup days each. Native Alpaca {cfg['timeframe']} bars; signals at completed closes, next bar open as modeled fill, all models marked at each {frame} close. Separate windows and asset sets are not directly comparable across scopes.")
         analytics_table([
             {"Rule":"Compression expansion","Entry":"Prior 10-bar relative range ≤75% median of previous three disjoint 10-bar ranges; close above prior 10 high and 30 SMA","Exit":"Close below prior 10 low or highest completed close since entry (starting at entry reference open) minus 3 × ATR14"},
             {"Rule":"Volume breakout","Entry":"Close above prior 20 high and 30 SMA; positive volume ≥1.5 × prior 20 mean volume","Exit":"Same 10-bar / 3 ATR trailing close exit"},
             {"Rule":"Oversold rebound","Entry":"Prior close ≤ prior 12 SMA minus 2 prior ATR14; close above prior high but below current 12 SMA; 30 SMA rising versus 6 bars ago","Exit":"Close ≥ 12 SMA, below entry open minus 2 signal ATR, or ten completed holding bars"}])
-        st.caption("ATR14 = simple mean true range including previous closes. Crypto costs per side: 25 bps fee + 10 bps slippage + 2.5 bps half-spread; stress 25 + 30 + 5 bps. Assumptions, not actual costs. Quote-derived OHLC may appear even without trades; reported zero volume never triggers the volume entry. All exits are evaluated only at signal-bar closes, not executable stop orders. Long/cash, no leverage, shorts, interest or taxes.")
+        st.caption("ATR14 = simple mean true range. Crypto cost per side: 25 bps fee + 10 bps slippage + 2.5 bps half-spread; stress 25 + 30 + 5 bps. Quote-derived OHLC can appear without trades; zero volume never triggers the volume entry. Exits are close-based signals, not actual stop orders. Long/cash only.")
     if not saved:return
-    ranked,detail=stream166_rank(saved["trials"])
-    consistent=[r for r in ranked if r["Consistency screen"]=="REVIEW"]
-    passed=[r for r in ranked if r["Risk screen"]=="REVIEW"]
-    rows_with_trades=[r for r in ranked if r["Closed trades"]>0]
-    best=max(rows_with_trades,key=lambda r:r["Worst stress net %"]) if rows_with_trades else None
+    ranked=stream166_rank(saved["trials"],frame)
+    consistent=[r for r in ranked if r["Consistency screen"]=="REVIEW"];passed=[r for r in ranked if r["Risk screen"]=="REVIEW"]
+    active=[r for r in ranked if r["Closed trades"]>0]
+    best=max(active,key=lambda r:r["Worst stress net %"]) if active else None
     cols=st.columns(4)
-    card(cols[0],"Assets with both windows",f"{len({r['Asset'] for r in ranked})}/{len(STREAM166_ASSETS)}",BLUE,
+    card(cols[0],"Assets with both windows",f"{len({r['Asset'] for r in ranked})}/{len(cfg['assets'])}",BLUE,
          f"{len(saved['trials'])}/{saved['planned']} complete asset windows")
     card(cols[1],"Consistent after-cost candidates",f"{len(consistent)}/{len(ranked)}",GREEN if consistent else BLUE,"Positive entries/net in all four tests; ≥5 closed base trades")
     card(cols[2],"Risk-screened candidates",str(len(passed)),GREEN if passed else BLUE,"Also beat matched passive in all four tests")
     card(cols[3],"Actual strategy execution","DISABLED",RED,"No orders, schedules or database writes")
     msg=f"{saved['status']} · {saved['requests']} historical GET requests · {len(saved['trials'])}/{saved['planned']} complete asset windows."
     if saved["status"]=="COMPLETE":st.success(msg)
-    else:st.warning(msg+" "+str(saved["reason"] or "Incomplete fixed windows excluded from matched ranking."))
-    st.caption(f"Run {history27_display_time(saved['started'],True)} – {history27_display_time(saved['finished'],True)} · Five-minute display expiry.")
+    else:st.warning(msg+" "+str(saved["reason"] or "Incomplete or unfinished windows excluded from matched ranking."))
+    st.caption(f"Run {history27_display_time(saved['started'],True)} – {history27_display_time(saved['finished'],True)} · Five-minute display expiry for this scope.")
     if passed:st.success(f"{len(passed)} candidate(s) cleared both historical screens. Research review only.")
-    elif ranked:st.info("No candidate cleared both historical screens. No promotion; no-entry models are cash controls, not evidence of profitability.")
-    if best:st.caption(f"Highest lower-of-two stress net returns among candidates with closed base trades: {best['Asset']} · {best['Strategy']} · {best['Worst stress net %']:+.2f}% (182-day window return, not annualized).")
-    frame=st.radio("Signal timeframe",("All","4H","Daily"),horizontal=True,key="stream166_frame")
-    selected=[r for r in ranked if frame=="All" or r["Frame"]==frame]
-    if selected:
-        st.markdown("**Matched stress returns · top research candidates with closed trades**")
-        top=[r for r in selected if r["Closed trades"]>0][:12]
-        if top:
-            labels=[f"{r['Asset']} · {r['Strategy']}" for r in top]
-            fig=go.Figure()
-            fig.add_trace(go.Bar(name="2024 stress",x=labels,y=[float(r["Earlier stress net %"]) for r in top],marker_color="#2563eb"))
-            fig.add_trace(go.Bar(name="2026 stress",x=labels,y=[float(r["Recent stress net %"]) for r in top],marker_color="#0f9d79"))
-            fig.update_layout(barmode="group",height=425,margin=dict(l=20,r=20,t=10,b=130),yaxis_title="Net 182-day model return (%)",legend=dict(orientation="h"),xaxis_tickangle=-35)
-            st.plotly_chart(fig,use_container_width=True)
-        else:st.info("No closed-trade candidates in this matched timeframe.")
-        analytics_table([{k:round(float(v),4) if isinstance(v,(Decimal,float)) else v for k,v in r.items()} for r in selected])
+    elif ranked:st.info("No candidate cleared both historical screens. No promotion; no-entry results are cash controls.")
     else:st.info("No complete matched asset windows for ranking; inspect coverage.")
-    st.caption("REVIEW (consistency) requires positive after-cost net and model buys in both windows and both cost cases, plus ≥5 total closed base trades; risk REVIEW also requires strictly greater net return than hindsight drawdown-matched same-asset passive in each case. Ranked by risk screen, consistency, worst stress passive advantage, then worst stress net. No promotion, fitting or portfolio allocation. 4H marks omit intervening drawdown.")
+    if best:st.caption(f"Highest lower-of-two stress net among closed-trade candidates: {best['Asset']} · {best['Strategy']} · {best['Worst stress net %']:+.2f}% ({days}-day return, not annualized).")
+    if active:
+        st.markdown("**Matched stress returns · top research candidates with closed trades**")
+        top=active[:12];labels=[f"{r['Asset']} · {r['Strategy']}" for r in top]
+        fig=go.Figure()
+        fig.add_trace(go.Bar(name="2024 stress",x=labels,y=[float(r["Earlier stress net %"]) for r in top],marker_color="#2563eb"))
+        fig.add_trace(go.Bar(name="2026 stress",x=labels,y=[float(r["Recent stress net %"]) for r in top],marker_color="#0f9d79"))
+        fig.update_layout(barmode="group",height=410,margin=dict(l=20,r=20,t=10,b=115),yaxis_title=f"Net {days}-day model return (%)",legend=dict(orientation="h"),xaxis_tickangle=-35)
+        st.plotly_chart(fig,use_container_width=True)
+    if ranked:analytics_table([{k:round(float(v),4) if isinstance(v,(Decimal,float)) else v for k,v in r.items()} for r in ranked])
+    st.caption("Consistency REVIEW = positive net and entries in both windows under both cost cases, ≥5 closed base trades. Risk REVIEW also requires strictly greater net return than hindsight same-asset drawdown-matched passive in all four tests. No promotion; shorter 4H samples provide less evidence. Drawdown uses the selected timeframe's close marks, not intrabar extremes.")
     with st.expander("Period-by-period results, matched passive and cost attribution",expanded=False):
-        allrows=[]
+        rows=[]
         for p in saved["trials"]:
             for case in ("base","stress"):
                 for r in p[case]:
-                    if frame!="All" and r["Strategy"] in STREAM166_ACTIVE and not r["Strategy"].startswith(frame+" ·"):continue
                     passive=p[case+"_passive"].get(r["Strategy"],{})
                     hold=next(x for x in p[case] if x["Strategy"]=="Buy and hold")
-                    allrows.append({"Asset":p["asset"],"Period":p["period"],"Cost case":case,**r,
-                                    "Passive exposure %":passive.get("Passive exposure %"),"Passive net return %":passive.get("Passive net return %"),
-                                    "Passive drawdown %":passive.get("Passive drawdown %"),
-                                    "Advantage pp":r["Net return %"]-passive["Passive net return %"] if passive else None,
-                                    "Buy and hold net %":hold["Net return %"]})
-        analytics_table([{k:round(float(v),4) if isinstance(v,(Decimal,float)) else v for k,v in r.items()} for r in allrows])
+                    rows.append({"Asset":p["asset"],"Period":p["period"],"Cost case":case,**r,
+                                 "Passive exposure %":passive.get("Passive exposure %"),"Passive net return %":passive.get("Passive net return %"),
+                                 "Passive drawdown %":passive.get("Passive drawdown %"),
+                                 "Advantage pp":r["Net return %"]-passive["Passive net return %"] if passive else None,
+                                 "Buy and hold net %":hold["Net return %"]})
+        analytics_table([{k:round(float(v),4) if isinstance(v,(Decimal,float)) else v for k,v in r.items()} for r in rows])
     with st.expander("Historical OHLCV coverage",expanded=False):
         analytics_table(saved["coverage"])
-        st.caption("Exact 4H UTC grid including warmup; missing or invalid volume/price/timestamp bars exclude a window. Valid zero-volume bars are retained; provider OHLC may use quotes. Incomplete assets cannot enter paired screen. Two exploratory windows from a hand-picked universe are not untouched validation, and data coverage is not actual tradability.")
-    st.caption("The scheduled ETF shadow experiment, one-time SPY paper trial and all prior research views are independent and unchanged.")
+        st.caption("Missing valid bars after a completed page chain are data gaps; missing/not-yet-observed bars in a stopped page chain are unverified coverage, not proven gaps. No fabricated bars or silent substitutions. Only assets with both complete windows enter matched rankings.")
+    st.caption("ETF forward shadow and paper trial are independent and unchanged. Run the other scope only if you want its separate exploratory results.")
+
 
 
 # Phase 11 Step 41 — deterministic, synthetic-only position lifecycle.
