@@ -425,6 +425,7 @@ def clear_desk():
     st.session_state.pop(STREAM153_STATE, None)
     st.session_state.pop(STREAM154_STATE, None)
     st.session_state.pop(STREAM155_STATE, None)
+    st.session_state.pop(STREAM156_STATE, None)
     st.session_state.pop(COMPAT67_STATE, None)
     st.session_state.pop(LIFE41_STATE, None)
     st.session_state.pop(REPLAY42_STATE, None)
@@ -46412,7 +46413,7 @@ def stream154_evaluate(data,days,start_index,cost,guard,*,period_end=None):
 
 
 def stream154_run(credentials,*,confirmed=False,fetch_calendar=None,fetch_page=None,progress=None,
-                  _begin=STREAM154_BEGIN,_periods=STREAM154_PERIODS,_max_requests=STREAM154_MAX_REQUESTS,_continuous=False):
+                  _begin=STREAM154_BEGIN,_periods=STREAM154_PERIODS,_max_requests=STREAM154_MAX_REQUESTS,_continuous=False,_evaluate=stream154_evaluate):
     started=datetime.now(timezone.utc);binding=account_binding(credentials);t0=time.perf_counter_ns()
     periods=[];coverage=[];requests=0;reason=None;continuous=None;end=_periods[-1][2]
     def guard():
@@ -46441,8 +46442,8 @@ def stream154_run(credentials,*,confirmed=False,fetch_calendar=None,fetch_page=N
             p={"label":label,"start":lo.isoformat(),"end":hi.isoformat(),"sessions":len(evaluation),"missing":missing,
                "complete":False,"summary":[],"stress":[],"curve":[]}
             if len(before)==STREAM154_WARMUP and not any(missing.values()):
-                base,curve=stream154_evaluate(data,sample,len(before),STREAM154_COST,guard,period_end=hi)
-                stress,_=stream154_evaluate(data,sample,len(before),STREAM154_STRESS,guard,period_end=hi)
+                base,curve= _evaluate(data,sample,len(before),STREAM154_COST,guard,period_end=hi)
+                stress,_= _evaluate(data,sample,len(before),STREAM154_STRESS,guard,period_end=hi)
                 p.update({"complete":True,"summary":base,"stress":stress,"curve":curve})
             periods.append(p)
             if progress is not None:progress(.6+(.25 if _continuous else .4)*(idx+1)/len(_periods),f"{label} paired trials evaluated")
@@ -46450,8 +46451,8 @@ def stream154_run(credentials,*,confirmed=False,fetch_calendar=None,fetch_page=N
             guard()
             lo=_periods[0][1];before=[d for d in days if d<lo][-STREAM154_WARMUP:]
             evaluation=[d for d in days if lo<=d<end];sample=before+evaluation
-            base,curve=stream154_evaluate(data,sample,len(before),STREAM154_COST,guard,period_end=end)
-            stress,_=stream154_evaluate(data,sample,len(before),STREAM154_STRESS,guard,period_end=end)
+            base,curve= _evaluate(data,sample,len(before),STREAM154_COST,guard,period_end=end)
+            stress,_= _evaluate(data,sample,len(before),STREAM154_STRESS,guard,period_end=end)
             continuous={"summary":base,"stress":stress,"curve":curve,"sessions":len(evaluation)}
         if _continuous and progress is not None:progress(1.0,"Matched historical trials evaluated")
         guard()
@@ -46712,6 +46713,211 @@ def show_stream155(credentials):
             analytics_table([{"Year":p["label"],"Start ET":p["start"],"End ET (exclusive)":p["end"],"Evaluation sessions":p["sessions"],
                 **{f"{a} missing incl. warmup":p["missing"][a] for a in STREAM154_ASSETS},"Complete":p["complete"]} for p in periods])
         st.caption("Same adjusted SIP daily OHLC, next-session reference opens, fictional capital, long/cash rules, no interest or taxes and modeled costs as Step 154. Calendar-year evaluation dates are disjoint from Step 154; its warmup may overlap late 2024. Older historical evidence and a lower drawdown do not establish future profitability or permission to trade. No automatic selection, orders or database writes.")
+
+
+# Phase 11 Step 156 — frozen active rules vs fixed passive market exposure.
+STREAM156_STATE="_alpaca_stream156_passive_comparison"
+STREAM156_VERSION="STEP156_PASSIVE_BENCHMARK_V1"
+STREAM156_BEGIN=STREAM155_BEGIN
+STREAM156_PERIODS=(("2018–2024",date(2018,1,1),date(2025,1,1)),
+                   ("2025–2026 YTD",date(2025,1,1),date(2026,12,26)))
+STREAM156_ALLOCATIONS=(("75% ETF / 25% cash",Decimal(".75")),("50% ETF / 50% cash",Decimal(".50")),
+                       ("25% ETF / 75% cash",Decimal(".25")))
+STREAM156_PASSIVE=("Buy and hold",)+tuple(n for n,_ in STREAM156_ALLOCATIONS)+("Cash",)
+STREAM156_NAMES=STREAM154_ACTIVE+STREAM156_PASSIVE
+STREAM156_COLORS=("#2563eb","#0f9d79","#d97706","#475569","#64748b","#94a3b8","#b3bdca","#526c3c")
+
+
+def stream156_evaluate(data,days,start_index,cost,guard,*,period_end=None):
+    # Frozen operational model for the three active strategies, 100% ETF
+    # buy-and-hold, and cash. Add only predeclared passive initial allocations.
+    summary,curve=stream154_evaluate(data,days,start_index,cost,guard,period_end=period_end)
+    with localcontext() as ctx:
+        ctx.prec=80
+        groups={n:[Stream153Ledger(n,assets=(a,),capital=STREAM142_CAPITAL*f,fee=Decimal(0),
+                slip=cost,half_spread=Decimal(0)) for a in STREAM154_ASSETS] for n,f in STREAM156_ALLOCATIONS}
+        reserve={n:STREAM154_CAPITAL*(1-f) for n,f in STREAM156_ALLOCATIONS}
+        peaks={n:STREAM154_CAPITAL for n in groups};drawdowns={n:Decimal(0) for n in groups}
+        for n in groups:curve[0][n]=float(STREAM154_CAPITAL)
+        for i,d in enumerate(days[start_index:]):
+            if i%31==0:guard()
+            opens={a:data[a][d][1] for a in STREAM154_ASSETS}
+            closes={a:data[a][d][4] for a in STREAM154_ASSETS}
+            if curve[i+1]["Date"]!=d.isoformat():raise PaperReadError("Passive equity calendar differs")
+            for n,group in groups.items():
+                for l in group:
+                    if i==0:l.set_target(l.assets[0],opens)
+                    l.mark(closes)
+                total=reserve[n]+sum(l.equity for l in group)
+                peaks[n]=max(peaks[n],total);drawdowns[n]=max(drawdowns[n],(peaks[n]-total)/peaks[n]*100)
+                curve[i+1][n]=float(total)
+        expected=len(days)-start_index
+        for n,f in STREAM156_ALLOCATIONS:
+            group=groups[n];per=[l.report(closes,expected,None) for l in group]
+            gross=sum(x["Gross reference P&L USD"] for x in per);costs=sum(x["Modeled costs USD"] for x in per)
+            net=sum(x["Net P&L USD"] for x in per);equity=reserve[n]+sum(x["End equity USD"] for x in per)
+            buys=sum(x["Model buys"] for x in per)
+            if net!=gross-costs or net!=equity-STREAM154_CAPITAL or buys!=len(STREAM154_ASSETS) or any(x["Closed trades"] for x in per):
+                raise PaperReadError("Fixed ETF/cash passive accounting differs")
+            summary.append({"Strategy":n,"Net return %":net/STREAM154_CAPITAL*100,"Gross return %":gross/STREAM154_CAPITAL*100,
+                "Cost drag pp":costs/STREAM154_CAPITAL*100,"Net P&L USD":net,"Modeled costs USD":costs,"End equity USD":equity,
+                "Portfolio drawdown %":drawdowns[n],"Model buys":buys,"Closed trades":0,"Win rate %":None,
+                "Initial ETF allocation %":f*100,"Reserved cash USD":reserve[n],"Unfilled final signals":0,"Ledger reconciled":True})
+    return [next(x for x in summary if x["Strategy"]==n) for n in STREAM156_NAMES],curve
+
+
+def stream156_run(credentials,*,confirmed=False,fetch_calendar=None,fetch_page=None,progress=None):
+    # Two disjoint evaluation periods, one continuous portfolio per period;
+    # the second is reinitialized, never spliced onto the first.
+    result=stream154_run(credentials,confirmed=confirmed,fetch_calendar=fetch_calendar,fetch_page=fetch_page,
+        progress=progress,_begin=STREAM156_BEGIN,_periods=STREAM156_PERIODS,_max_requests=64,_evaluate=stream156_evaluate)
+    return {**result,"version":STREAM156_VERSION}
+
+
+def stream156_years(start,end):
+    # Both fixed windows start January 1. Count complete calendar years plus
+    # the actual fraction of the final calendar year (end exclusive).
+    lo=date.fromisoformat(start);hi=date.fromisoformat(end)
+    if lo.month!=1 or lo.day!=1 or not lo<hi:raise PaperReadError("Passive comparison span differs")
+    return Decimal(hi.year-lo.year)+Decimal((hi-date(hi.year,1,1)).days)/Decimal((date(hi.year+1,1,1)-date(hi.year,1,1)).days)
+
+
+def stream156_metrics(period,*,stress=False):
+    with localcontext() as ctx:
+        ctx.prec=80
+        years=stream156_years(period["start"],period["end"])
+        rows=[]
+        for row in period["stress" if stress else "summary"]:
+            dd=row["Portfolio drawdown %"]
+            cagr=((row["End equity USD"]/STREAM154_CAPITAL)**(Decimal(1)/years)-1)*100
+            rows.append({**row,"Period":period["label"],"Costs":"10 bps" if stress else "5 bps",
+                "CAGR %":cagr,"CAGR / max drawdown":cagr/dd if dd>0 else None})
+        return rows
+
+
+def stream156_compare(periods):
+    # A fixed passive comparator is eligible only if its observed drawdown
+    # was no greater than the active model's, on the same dates and costs.
+    # This grid is not a fitted allocation or an exact risk match.
+    matches=[]
+    with localcontext() as ctx:
+        ctx.prec=80
+        for p in periods:
+            if not p["complete"]:continue
+            for stress in (False,True):
+                metrics=stream156_metrics(p,stress=stress)
+                for n in STREAM154_ACTIVE:
+                    a=next(r for r in metrics if r["Strategy"]==n);risk=a["Portfolio drawdown %"]
+                    passive=[r for r in metrics if r["Strategy"] in STREAM156_PASSIVE and r["Portfolio drawdown %"]<=risk]
+                    b=max(passive,key=lambda r:(r["CAGR %"],-r["Portfolio drawdown %"])) # cash always qualifies
+                    excess=a["CAGR %"]-b["CAGR %"]
+                    clear=a["Model buys"]>0 and a["CAGR %"]>0 and excess>0
+                    matches.append({"Period":p["label"],"Costs":a["Costs"],"Strategy":n,
+                        "Active CAGR %":a["CAGR %"],"Active max drawdown %":risk,"Best passive at or below active drawdown":b["Strategy"],
+                        "Passive CAGR %":b["CAGR %"],"Passive max drawdown %":b["Portfolio drawdown %"],
+                        "Active CAGR advantage pp":excess,"Active closed trades":a["Closed trades"],"Cleared fixed grid":clear})
+    return matches
+
+
+def stream156_screen(matches):
+    # A practical research screen, not a confidence interval or execution gate.
+    return [{"Strategy":n,"Comparisons completed":len(group),
+             "Positive advantage comparisons":sum(r["Cleared fixed grid"] for r in group),
+             "Research screen":"PASS" if len(group)==4 and all(r["Cleared fixed grid"] for r in group)
+                               else "NO PASS" if len(group)==4 else "INCOMPLETE"}
+            for n in STREAM154_ACTIVE for group in [[r for r in matches if r["Strategy"]==n]]]
+
+
+def show_stream156(credentials):
+    with st.expander("Step 156 · Risk-adjusted passive benchmark comparison (READ ONLY · NO ORDERS)",expanded=True):
+        st.caption("Frozen Step 154 daily trend, daily breakout and weekly rotation versus five passive alternatives: 100%, 75%, 50%, 25% and 0% initially invested equally across SPY, QQQ, IWM. Remaining capital stays in cash, with no rebalancing or interest. Compare separate continuous periods 2018–2024 and 2025–2026 YTD, each with the same 31-session warmup and $3,000 starting capital. Identical 5/10 bps per-side modeled friction.")
+        if not journal_access(credentials):
+            st.session_state.pop(STREAM156_STATE,None);return
+        binding=account_binding(credentials);saved=st.session_state.get(STREAM156_STATE)
+        if not isinstance(saved,dict) or saved.get("version")!=STREAM156_VERSION or saved.get("binding")!=binding:
+            st.session_state.pop(STREAM156_STATE,None);saved=None
+        if saved and not risk_snapshot_fresh(saved.get("finished"),saved.get("finished"),datetime.now(timezone.utc)):
+            st.session_state.pop(STREAM156_STATE,None);saved=None
+        flags=fill_audit_flags_off()
+        if not flags:st.warning("Both execution flags must remain explicitly OFF.")
+        if st.button("Run risk-adjusted passive benchmark comparison",key="stream156_run",use_container_width=True,disabled=not flags) and flags:
+            progress=None
+            try:
+                progress=st.progress(0.0,text="Requesting matched ETF market history…")
+                result=stream156_run(credentials,confirmed=True,progress=lambda f,msg:progress.progress(f,text=msg))
+                if journal_access(credentials) and account_binding(credentials)==binding:
+                    saved=result;st.session_state[STREAM156_STATE]=saved
+            except Exception:
+                st.error("Passive benchmark comparison unavailable; no fallback feed or order.");return
+            finally:
+                if progress is not None:progress.empty()
+        if not saved:
+            st.info("Manual historical research. Initial passive allocations are fixed before testing; holdings and cash are not rebalanced. No parameter tuning, database changes or execution.")
+            return
+        status=saved["status"] if flags else "WITHHELD"
+        periods=saved["periods"] if flags else []
+        matches=stream156_compare(periods);screen=stream156_screen(matches)
+        passes=sum(r["Research screen"]=="PASS" for r in screen)
+        # Show historical highest-return active model and its closest useful
+        # fixed comparator (highest return at no larger observed drawdown).
+        earlier=[r for r in matches if r["Period"]==STREAM156_PERIODS[0][0] and r["Costs"]=="5 bps"]
+        leader=max(earlier,key=lambda r:r["Active CAGR %"]) if earlier else None
+        gap=leader["Active CAGR advantage pp"] if leader else None
+        cols=st.columns(4)
+        def tint(v):return GREEN if v>0 else RED if v<0 else BLUE
+        card(cols[0],"Earlier best active CAGR",f"{leader['Active CAGR %']:+.2f}%" if leader else "—",
+             tint(leader["Active CAGR %"]) if leader else BLUE,
+             f"{leader['Strategy']} · {leader['Active max drawdown %']:.2f}% DD" if leader else "Earlier period incomplete")
+        card(cols[1],"Passive at or below active drawdown",f"{leader['Passive CAGR %']:+.2f}%" if leader else "—",
+             tint(leader["Passive CAGR %"]) if leader else BLUE,
+             f"{leader['Best passive at or below active drawdown']} · {leader['Passive max drawdown %']:.2f}% DD" if leader else "No matched result")
+        card(cols[2],"Cleared both periods + stress",f"{passes}/3" if status=="COMPLETE" else "—",
+             GREEN if passes else BLUE,"Positive advantage on fixed passive grid")
+        card(cols[3],"Actual strategy execution","DISABLED",RED,"No dispatch, retry or order")
+        msg=f"{status} · {saved['completed']}/2 paired continuous periods · {saved['requests']} historical GET requests."
+        if status=="COMPLETE":st.success(msg+" All eight portfolios reconciled under both cost scenarios.")
+        else:st.warning(msg+" "+str(saved["reason"] or "Incomplete fixed periods withheld across the entire comparison."))
+        st.caption(f"Run {history27_display_time(saved['started'],True)} – {history27_display_time(saved['finished'],True)} · {saved['elapsed_sec']:.2f}s · Five-minute display expiry.")
+        if matches:
+            if status=="COMPLETE":
+                st.info("One or more active candidates beat the best fixed passive model at or below their drawdown in all four comparisons. This is a limited historical research screen; not trading readiness." if passes else "No active candidate cleared the fixed passive comparison in both periods and both cost scenarios.")
+            st.markdown("**Fixed passive grid · research screen**")
+            analytics_table(screen)
+            st.caption("PASS requires a positive active CAGR, at least one model buy and strictly higher CAGR than every fixed passive alternative with equal or lower observed maximum drawdown, in each of the two periods under both cost assumptions. Cash always qualifies as a comparator. No exact risk match or statistical validation is claimed.")
+            st.markdown("**Active versus best lower-or-equal-drawdown passive benchmark**")
+            analytics_table(stream142_display_rows(matches,("Period","Costs","Strategy","Active CAGR %","Active max drawdown %",
+                "Best passive at or below active drawdown","Passive CAGR %","Passive max drawdown %","Active CAGR advantage pp",
+                "Active closed trades","Cleared fixed grid")))
+            for p in periods:
+                if not p["complete"]:continue
+                base=stream156_metrics(p);stress=stream156_metrics(p,stress=True)
+                st.markdown(f"**{p['label']} · return versus maximum drawdown**")
+                fig=go.Figure()
+                for row,col in zip(base,STREAM156_COLORS):
+                    n=row["Strategy"]
+                    fig.add_trace(go.Scatter(name=n,x=[float(row["Portfolio drawdown %"])],y=[float(row["CAGR %"])],
+                        text=[n],mode="markers",marker=dict(color=col,size=12 if n in STREAM154_ACTIVE else 10,
+                            symbol="diamond" if n in STREAM154_ACTIVE else "circle"),
+                        hovertemplate="%{text}<br>Max drawdown: %{x:.2f}%<br>CAGR: %{y:.2f}%<extra></extra>"))
+                fig.update_layout(height=370,margin=dict(l=20,r=20,t=10,b=20),xaxis_title="Maximum drawdown (%) · lower is less observed risk",
+                    yaxis_title="Annualized net return (%)",legend=dict(orientation="h"))
+                st.plotly_chart(fig,use_container_width=True)
+                with st.expander(f"{p['label']} · portfolio equity and cost stress",expanded=False):
+                    fig=go.Figure()
+                    for n,col in zip(STREAM156_NAMES,STREAM156_COLORS):
+                        fig.add_trace(go.Scatter(name=n,x=[r["Date"] for r in p["curve"]],y=[r[n] for r in p["curve"]],mode="lines",
+                            line=dict(color=col,width=2,dash="dash" if n in STREAM156_PASSIVE else "solid")))
+                    fig.update_layout(height=365,margin=dict(l=20,r=20,t=10,b=20),yaxis_title="Net model equity (USD)",legend=dict(orientation="h"))
+                    st.plotly_chart(fig,use_container_width=True)
+                    rows=[{**r,"Stress CAGR %":next(s["CAGR %"] for s in stress if s["Strategy"]==r["Strategy"]),
+                        "Stress max drawdown %":next(s["Portfolio drawdown %"] for s in stress if s["Strategy"]==r["Strategy"])} for r in base]
+                    analytics_table(stream142_display_rows(rows,("Strategy","CAGR %","Stress CAGR %","Net return %","Portfolio drawdown %",
+                        "Stress max drawdown %","CAGR / max drawdown","End equity USD","Modeled costs USD","Model buys","Closed trades","Ledger reconciled")))
+        with st.expander("Exchange calendar and data coverage",expanded=False):
+            analytics_table(saved["coverage"] if flags else [])
+            analytics_table([{"Period":p["label"],"Start ET":p["start"],"End ET (exclusive)":p["end"],"Evaluation sessions":p["sessions"],
+                **{f"{a} missing incl. warmup":p["missing"][a] for a in STREAM154_ASSETS},"Complete":p["complete"]} for p in periods])
+        st.caption("Passive alternatives buy the three ETFs equally at the first reference open, hold continuously and retain their initial cash reserve; weights drift with prices. The 100% and cash models are unchanged Step 154 benchmarks. Both periods start separately with $3,000; CAGR uses elapsed calendar years including the partial 2026 year. Drawdown uses daily close net liquidation value, not intraday prices. Adjusted SIP OHLC references and modeled friction are not actual fills; no dividends counted separately, interest, taxes, parameters fitted to returns, orders or database writes.")
 
 
 # Phase 11 Step 41 — deterministic, synthetic-only position lifecycle.
@@ -49438,6 +49644,7 @@ def show_snapshot(snapshot, credentials=None):
         show_stream153(credentials)
         show_stream154(credentials)
         show_stream155(credentials)
+        show_stream156(credentials)
         show_strategy_scanner(credentials)
         show_strategy_backtest(credentials)
         show_adaptive_research(credentials)
@@ -49682,6 +49889,7 @@ def main():
         st.session_state.pop(STREAM153_STATE, None)
         st.session_state.pop(STREAM154_STATE, None)
         st.session_state.pop(STREAM155_STATE, None)
+        st.session_state.pop(STREAM156_STATE, None)
         st.session_state.pop(COMPAT67_STATE, None)
         st.session_state.pop(LIFE41_STATE, None)
         st.session_state.pop(REPLAY42_STATE, None)
