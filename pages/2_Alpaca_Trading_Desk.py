@@ -412,6 +412,7 @@ def clear_desk():
     st.session_state.pop(STREAM140_STATE, None)
     st.session_state.pop(STREAM141_STATE, None)
     st.session_state.pop(STREAM142_STATE, None)
+    st.session_state.pop(STREAM143_STATE, None)
     st.session_state.pop(COMPAT67_STATE, None)
     st.session_state.pop(LIFE41_STATE, None)
     st.session_state.pop(REPLAY42_STATE, None)
@@ -29104,7 +29105,7 @@ for _ in range(601):
 class Stream114Child(Stream107Child):
     async def start(self):
         import asyncio,sys
-        self.process=await asyncio.create_subprocess_exec(sys.executable,"-I","-S","-u","-c",STREAM114_WORKER_SOURCE,
+        self.process=await asyncio.create_subprocess_exec(sys.executable,"-I","-S","-u","-c",getattr(self,"worker_source",STREAM114_WORKER_SOURCE),
             self.session,self.asset,stdin=asyncio.subprocess.PIPE,stdout=asyncio.subprocess.PIPE,
             stderr=asyncio.subprocess.DEVNULL,env={},limit=2049)
         try:
@@ -29659,7 +29660,7 @@ class Stream116Gate:
         if self.closed or self.deadline is None or receipt>=self.deadline or a not in self.sessions:
             raise Stream103Blocked("Publication admission outside exact session")
         if (type(row) is not list or len(row)!=4 or any(type(v) is not int for v in row)
-                or type(receipt) is not int or not 0<=row[0]<STREAM102_MAX_QUOTES
+                or type(receipt) is not int or not 0<=row[0]<getattr(self,"quote_limit",STREAM102_MAX_QUOTES)
                 or not 0<row[1]<2**63 or not 0<row[2]<=row[3]<=STREAM114_PRICE_BOUND):
             raise Stream103Blocked("Publication admission shape differs")
         prev=self.latest.get(a)
@@ -30650,7 +30651,7 @@ class Stream118EvaluationChild(Stream107Child):
         super().__init__(asset);self.feature_session=feature_session
     async def start(self):
         import asyncio,sys
-        self.process=await asyncio.create_subprocess_exec(sys.executable,"-I","-S","-u","-c",STREAM118_WORKER_SOURCE,
+        self.process=await asyncio.create_subprocess_exec(sys.executable,"-I","-S","-u","-c",getattr(self,"worker_source",STREAM118_WORKER_SOURCE),
             self.session,self.asset,self.feature_session,stdin=asyncio.subprocess.PIPE,stdout=asyncio.subprocess.PIPE,
             stderr=asyncio.subprocess.DEVNULL,env={},limit=2049)
         try:
@@ -30702,7 +30703,7 @@ class Stream118Pipeline:
         result=self.view.review(a,session,seq,window,receipt,want,mono,wall)
         if result!="PUBLISHED_DIAGNOSTIC_ONLY":return False
         rec=self.view.slots[a];identity=Stream117Comparison._identity(rec)
-        if seq in self.published[a] or a in self.notices or sum(map(len,self.published.values()))>=STREAM102_MAX_QUOTES:
+        if seq in self.published[a] or a in self.notices or sum(map(len,self.published.values()))>=getattr(self,"quote_limit",STREAM102_MAX_QUOTES):
             raise Stream103Blocked("Evaluation publication or notice bound differs")
         self.published[a][seq]=(identity,mono,receipt)
         self.notices[a]=identity;self.stats[a]["peak_notice"]=1
@@ -42787,11 +42788,15 @@ class Stream140Engine:
         self.credentials=credentials;self.guard=guard;self.connector=connector;self.identity=identity
         self.supervisor=supervisor;self.budget=budget;self.fence=Stream129Fence()
         self.stop_requested=stop_requested if stop_requested is not None else lambda:False
+        self.observe_sec=STREAM140_OBSERVE_SEC;self.max_messages=STREAM102_MAX_MESSAGES;self.max_quotes=STREAM102_MAX_QUOTES
+        self.health_sec=STREAM140_HEALTH_SEC
         self.deadline=None;self.epochs=[];self.events=[];self.milestones={};self.reason=None;self.complete=False
     def make_lane(self,asset,routes,guard,clock,supervisor):
         return Stream138Lane(asset,routes,guard,clock,supervisor)
     def extra_report(self):
         return {}
+    def on_health(self,now):
+        pass
     def note(self,epoch,event,action,detail):
         if len(self.events)>=16:raise Stream103Blocked("Engine event bound reached")
         self.events.append({"Epoch":epoch,"Event":event,"Disposition":action,"Detail":detail})
@@ -42882,6 +42887,7 @@ class Stream140Engine:
                     "Admission age ms":round((now-last_actual[a])/1e6,3) if a in last_actual else None,
                     "Latest current review age ms":round((now-x.current_times[-1])/1e6,3) if x.current_times else None,
                     "Ordered pending":len(x.queue)})
+            self.on_health(now)
         def freeze(why):
             nonlocal stop_ns,revoked,baseline,stop
             guard();stop_ns=time.perf_counter_ns();wall=time.time_ns();fence.clock(stop_ns,wall);stop=why;snap(stop_ns)
@@ -42909,7 +42915,7 @@ class Stream140Engine:
             if now>=self.deadline:
                 freeze("OBSERVATION_WINDOW");return True
             if now>=next_health:
-                snap(now);next_health=now+int(STREAM140_HEALTH_SEC*1e9)
+                snap(now);next_health=now+int(self.health_sec*1e9)
             return False
         async def control(want):
             guard();raw=await asyncio.wait_for(ws.recv(),STREAM102_CONTROL_SEC);guard();stream102_control(stream102_decode(raw),want)
@@ -42937,7 +42943,7 @@ class Stream140Engine:
                 mono=time.perf_counter_ns();wall=time.time_ns();guard();fence.clock(mono,wall)
                 if detect(mono):boundary_frames+=1;return
                 values=stream102_decode(raw)
-                if raw_count+len(values)>STREAM102_MAX_QUOTES:
+                if raw_count+len(values)>self.max_quotes:
                     boundary_frames+=1;freeze("CAPACITY_BOUND");return
                 normalized=[stream102_normalize(v) for v in values]
                 messages+=1;raw_count+=len(normalized)
@@ -42957,7 +42963,7 @@ class Stream140Engine:
                         raise Stream103Blocked("Distinct quote outside diagnostic source window")
                     prior[a]=(source,prices);lanes[a].admit(source,bid,ask,mono);last_actual[a]=mono
                     peak=max(peak,sum(len(x.queue) for x in lanes.values()))
-                if messages>=STREAM102_MAX_MESSAGES or raw_count>=STREAM102_MAX_QUOTES:
+                if messages>=self.max_messages or raw_count>=self.max_quotes:
                     freeze("CAPACITY_BOUND");return
         try:
             for a in assets:
@@ -42968,7 +42974,7 @@ class Stream140Engine:
             await control("connected");await send({"action":"auth","key":self.credentials[0],"secret":self.credentials[1]});await control("authenticated")
             await send({"action":"subscribe","quotes":list(assets)});await control("subscription")
             exact=True;ack=time.perf_counter_ns();aw=time.time_ns();fence.clock(ack,aw)
-            if self.deadline is None:self.deadline=ack+int(STREAM140_OBSERVE_SEC*1e9)
+            if self.deadline is None:self.deadline=ack+int(self.observe_sec*1e9)
             if ack>=self.deadline:raise Stream103Blocked("Finite engine deadline elapsed during startup")
             tokens=fence.activate(epoch,{a:x.worker for a,x in lanes.items()},{a:x.evaluator for a,x in lanes.items()},ack,aw)
             cutoffs={a:fence.cutoff(epoch,a) for a in assets}
@@ -42977,7 +42983,7 @@ class Stream140Engine:
                 if tokens[a]!=(epoch,a,*x.token[2:]) or not routes.permits(x.token):
                     raise Stream103Blocked("Engine route identity binding differs")
             tokens.clear();sup.transition("SUBSCRIBED","One exact read-only quote subscription and independent lanes")
-            next_health=ack+int(STREAM140_HEALTH_SEC*1e9);snap(ack)
+            next_health=ack+int(self.health_sec*1e9);snap(ack)
             intake=launch(receive())
             await asyncio.wait((intake,failure),return_when=asyncio.FIRST_COMPLETED)
             if failure.done():raise Stream103Blocked(failure.result())
@@ -43055,14 +43061,15 @@ class Stream140Engine:
             counts=counts_rows,seed_rows=seed_rows,coverage=coverage,outcomes=outcomes,health=health,watchdogs=watchdog_rows,**remaining)
 
 
-def stream140_run(credentials,*,confirmed=False,open_once=None,stop_requested=None,_engine_class=Stream140Engine):
+def stream140_run(credentials,*,confirmed=False,open_once=None,stop_requested=None,_engine_class=Stream140Engine,_total_sec=None):
     import asyncio
     started=datetime.now(timezone.utc);t0=time.perf_counter_ns();binding=account_binding(credentials)
+    total_sec=STREAM140_TOTAL_SEC if _total_sec is None else _total_sec
     supervisor=Stream140Supervisor(binding);budget=Stream134Budget();engine=None;reason=None;ok=False
     def guard():
         if not journal_access(credentials) or account_binding(credentials)!=binding:raise Stream103Blocked("Desk access or account binding changed")
         if not fill_audit_flags_off():raise Stream103Blocked("Both execution flags must remain explicitly OFF")
-        if (time.perf_counter_ns()-t0)/1e9>=STREAM140_TOTAL_SEC:raise Stream103Blocked("Finite live engine session expired")
+        if (time.perf_counter_ns()-t0)/1e9>=total_sec:raise Stream103Blocked("Finite live engine session expired")
     def identity():
         guard();ref=read_paper("journal_identity",*credentials);guard()
         if type(ref) is not str or not JOURNAL_REF.fullmatch(ref):raise Stream103Blocked("Paper account identity unavailable")
@@ -43079,7 +43086,9 @@ def stream140_run(credentials,*,confirmed=False,open_once=None,stop_requested=No
     except (Stream103Blocked,Stream102Blocked) as exc:reason=str(exc);ok=False
     except Exception:reason="Required access, identity or live engine runtime unavailable";ok=False
     finished=datetime.now(timezone.utc)
-    if not journal_access(credentials) or account_binding(credentials)!=binding or not fill_audit_flags_off() or not risk_snapshot_fresh(started,finished,finished):
+    evidence_fresh=(risk_snapshot_fresh(started,finished,finished) if _total_sec is None else
+                    0<=(finished-started).total_seconds()<=total_sec)
+    if not journal_access(credentials) or account_binding(credentials)!=binding or not fill_audit_flags_off() or not evidence_fresh:
         ok=False;reason="Desk access, flags, binding or evidence freshness changed"
     if not ok:
         budget.terminal=True;supervisor.withhold()
@@ -43201,7 +43210,7 @@ class Stream141Shadow:
         self.last_source=source;self.last_ordinal=ordinal
         self.history.append((source,mid2))
         # Existing quote capacity limits all history and event counts.
-        if len(self.history)>STREAM102_MAX_QUOTES or self.observed>STREAM102_MAX_QUOTES:
+        if len(self.history)>getattr(self,"quote_limit",STREAM102_MAX_QUOTES) or self.observed>getattr(self,"quote_limit",STREAM102_MAX_QUOTES):
             raise Stream103Blocked("Shadow observation capacity exceeded")
         evidence={"Epoch":self.epoch,"Asset":self.asset,"Source UTC":stream109_stamp(source),
             "Decision":decision,"Momentum bps":round(float(momentum),3) if momentum is not None else None,
@@ -43546,6 +43555,229 @@ def show_stream142(credentials):
                 "Sockets remaining":a["sockets_remaining"],"Exact intent accounting":saved.get("shadow_exact",False),
                 "Exact performance accounting":saved.get("performance_exact",False)}])
         st.info("This is an illustrative quote-based simulation, not fills or account holdings. Same-source model execution does not verify depth, latency, partial fills or actual fees. No forced close at stop, no connection across separate epochs, no database write, scheduler, paper/live trade, or execution authority.")
+
+
+# Phase 11 Step 143 — extended continuous shadow session with performance metrics.
+STREAM143_STATE="_alpaca_stream143_extended_shadow"
+STREAM143_VERSION="STEP143_EXTENDED_SHADOW_V1"
+STREAM143_OBSERVE_SEC=15*60
+STREAM143_TOTAL_SEC=16*60
+STREAM143_MAX_MESSAGES=12000
+STREAM143_MAX_QUOTES=24000
+STREAM143_HEALTH_SEC=30
+
+
+def stream143_worker_sources(limit):
+    # Same exact verified workers with only the ordinal/sequence ceilings
+    # extended for this run. Previous worker sources and limits stay intact.
+    f=STREAM114_WORKER_SOURCE;e=STREAM118_WORKER_SOURCE
+    for old,new in (("range(601)",f"range({limit+1})"),("0<=n<600",f"0<=n<{limit}"),('x["seq"]>600',f'x["seq"]>{limit}')):
+        if f.count(old)!=1:raise Stream103Blocked("Extended feature source bound differs")
+        f=f.replace(old,new)
+    for old,new in (("range(601)",f"range({limit+1})"),('x["seq"]<=600',f'x["seq"]<={limit}'),('x["feature_seq"]<=597',f'x["feature_seq"]<={limit-3}')):
+        if e.count(old)!=1:raise Stream103Blocked("Extended evaluator source bound differs")
+        e=e.replace(old,new)
+    return f,e
+
+
+class Stream143Ledger(Stream142Ledger):
+    """Online performance metrics on exact verified current marks only."""
+    def __init__(self,epoch,asset):
+        super().__init__(epoch,asset)
+        self.peak_equity=STREAM142_CAPITAL
+        self.max_drawdown=Decimal(0);self.max_drawdown_pct=Decimal(0)
+        self.wins=0;self.losses=0;self.even=0;self.first_source=None
+        self.curve=[];self.last_point=None
+    def observe(self,row,decision):
+        with localcontext() as ctx:
+            ctx.prec=80
+            previous=self.realized
+            super().observe(row,decision)
+            source,bid,ask,mid=self.mark
+            if self.first_source is None:self.first_source=source
+            if decision=="SHADOW_EXIT":
+                delta=self.realized-previous
+                self.wins+=int(delta>0);self.losses+=int(delta<0);self.even+=int(delta==0)
+            # Exact net liquidation value using the same Step 142 model,
+            # including estimated exit fee, if a model position is open.
+            equity=self.cash
+            if self.qty>0:
+                notional=self.qty*bid*(1-STREAM142_SLIP)
+                equity+=notional-notional*STREAM142_FEE
+            self.peak_equity=max(self.peak_equity,equity)
+            drawdown=self.peak_equity-equity
+            self.max_drawdown=max(self.max_drawdown,drawdown)
+            self.max_drawdown_pct=max(self.max_drawdown_pct,drawdown/self.peak_equity*100)
+            self.last_point=(source,equity)
+            # Small display sample, NOT the basis of drawdown computation.
+            # Use a first observation, then at least 15s of actual source time
+            # between samples, plus the final mark. No invented data.
+            if not self.curve or source-self.curve[-1][0]>=15_000_000_000:
+                self.curve.append(self.last_point)
+    def report(self):
+        r=super().report()
+        r.update({"Winning round trips":self.wins,"Losing round trips":self.losses,
+            "Breakeven round trips":self.even,
+            "Win rate %":Decimal(self.wins)*100/self.exits if self.exits else None,
+            "Max drawdown USD":self.max_drawdown,"Max drawdown %":self.max_drawdown_pct,
+            "Verified review span sec":round((self.mark[0]-self.first_source)/1e9,3) if self.mark and self.first_source is not None else 0,
+            "Ledger reconciled":bool(r["Ledger reconciled"] and self.wins+self.losses+self.even==self.exits
+                and (self.last_point is None or self.last_point[1]==r["Model equity USD"]))})
+        return r
+    def curve_report(self):
+        points=list(self.curve)
+        if self.last_point is not None and (not points or points[-1]!=self.last_point):points.append(self.last_point)
+        return [{"Epoch":self.epoch,"Asset":self.asset,"Source UTC":stream109_stamp(t),"Model equity USD":float(v)}
+                for t,v in points]
+
+
+class Stream143Shadow(Stream142Shadow):
+    def __init__(self,epoch,asset,limit):
+        super().__init__(epoch,asset);self.ledger=Stream143Ledger(epoch,asset);self.quote_limit=limit
+
+
+class Stream143Engine(Stream142Engine):
+    def __init__(self,*args,progress=None,**kwargs):
+        super().__init__(*args,**kwargs)
+        self.observe_sec=STREAM143_OBSERVE_SEC;self.max_messages=STREAM143_MAX_MESSAGES;self.max_quotes=STREAM143_MAX_QUOTES
+        self.health_sec=STREAM143_HEALTH_SEC;self.progress=progress
+        self.feature_source,self.evaluation_source=stream143_worker_sources(self.max_quotes)
+        self.curves={};self.curve_rows=[]
+    def make_lane(self,asset,routes,guard,clock,supervisor):
+        key=(routes.epoch,asset)
+        model=Stream143Shadow(*key,self.max_quotes);self.models[key]=model;self.ledgers[key]=model.ledger
+        self.curves[key]=model.ledger
+        lane=Stream141Lane(asset,routes,guard,clock,supervisor,model)
+        lane.gate.quote_limit=self.max_quotes;lane.gate.view.quote_limit=self.max_quotes
+        lane.worker.worker_source=self.feature_source;lane.evaluator.worker_source=self.evaluation_source
+        return lane
+    def on_health(self,now):
+        if self.progress is not None and self.deadline is not None:
+            elapsed=max(0,min(self.observe_sec,self.observe_sec-(self.deadline-now)/1e9))
+            self.progress(elapsed,self.observe_sec)
+    async def run(self):
+        ok=await super().run()
+        for ledger in self.curves.values():self.curve_rows.extend(ledger.curve_report())
+        self.curves.clear();self.progress=None
+        return ok
+    def extra_report(self):
+        return {**super().extra_report(),"equity_curve":self.curve_rows,
+                "observation_target_sec":self.observe_sec,"quote_cap":self.max_quotes,"message_cap":self.max_messages}
+
+
+def stream143_run(credentials,*,confirmed=False,open_once=None,stop_requested=None,progress=None):
+    from functools import partial
+    result=stream140_run(credentials,confirmed=confirmed,open_once=open_once,stop_requested=stop_requested,
+        _engine_class=partial(Stream143Engine,progress=progress),_total_sec=STREAM143_TOTAL_SEC)
+    result["version"]=STREAM143_VERSION
+    return result
+
+
+def show_stream143(credentials):
+    with st.expander("Step 143 · Extended live shadow session (READ ONLY · NO ORDERS)",expanded=True):
+        st.caption("15-minute continuous live BTC/USD and ETH/USD shadow research. Same momentum rule, $1,000 fictional capital per asset, 0.25% assumed fee and 0.10% assumed extra slippage per side, observed spread. No broker order or actual holdings. Finite quote/message capacity and existing early-stop guards remain.")
+        if not journal_access(credentials):st.session_state.pop(STREAM143_STATE,None);return
+        binding=account_binding(credentials);saved=st.session_state.get(STREAM143_STATE)
+        if not isinstance(saved,dict) or saved.get("version")!=STREAM143_VERSION or saved.get("binding")!=binding:
+            st.session_state.pop(STREAM143_STATE,None);saved=None
+        def retained(r):
+            a=r.get("resources",{}) if isinstance(r,dict) else {}
+            return bool(a.get("children_remaining") or a.get("sockets_remaining"))
+        if saved and not risk_snapshot_fresh(saved.get("finished"),saved.get("finished"),datetime.now(timezone.utc)):
+            if retained(saved):
+                for k in ("epochs","events","policy_rows","shadow_rows","shadow_events","shadow_latest","performance_rows","performance_fills","equity_curve"):saved[k]=[]
+                st.warning("Evidence expired; unverified resource retirement still blocks starts.")
+            else:st.session_state.pop(STREAM143_STATE,None);saved=None
+        blocked=retained(saved) or any(retained(st.session_state.get(key)) for key in (STREAM140_STATE,STREAM141_STATE,STREAM142_STATE))
+        flags=fill_audit_flags_off()
+        auth=st.session_state.get(AUTH_STATE)
+        issued=auth.get("issued") if isinstance(auth,dict) else None
+        remaining=AUTH_SECONDS-(time.monotonic()-issued) if isinstance(issued,(float,int)) else 0
+        enough=remaining>=STREAM143_TOTAL_SEC+5
+        if not flags:st.warning("Both execution flags must remain explicitly OFF.")
+        if blocked:st.warning("Prior engine resource retirement is not certified; no new run.")
+        if not enough:st.warning("Unlock session has less than 16 minutes remaining. Lock and unlock the desk before starting a new extended run.")
+        if st.button("Start 15-minute shadow session",key="stream143_run",use_container_width=True,disabled=not flags or blocked or not enough) and flags and not blocked and enough:
+            progress=None
+            try:
+                progress=st.progress(0.0,text="Starting read-only quote engine…")
+                def update(elapsed,total):
+                    progress.progress(min(1.0,elapsed/total),text=f"Observed session time: {int(elapsed)//60:02d}:{int(elapsed)%60:02d} / 15:00")
+                result=stream143_run(credentials,confirmed=True,progress=update)
+                if journal_access(credentials) and account_binding(credentials)==binding:
+                    saved=result;st.session_state[STREAM143_STATE]=saved
+            except Exception:st.error("Extended engine unavailable; no automatic retry or order.");return
+            finally:
+                if progress is not None:progress.empty()
+        if not saved:st.info("Keep the dashboard tab open during the finite run. Progress updates approximately every 30 seconds. No background scheduling.");return
+        status=saved.get("status") if flags else "WITHHELD"
+        rows=saved.get("performance_rows",[]);fills=saved.get("performance_fills",[])
+        complete=status=="COMPLETE" and saved.get("performance_exact",False)
+        final_epoch=saved["epochs"][-1]["epoch"] if saved["epochs"] else None
+        current=[r for r in rows if r["Epoch"]==final_epoch]
+        with localcontext() as ctx:
+            ctx.prec=80
+            net=sum((r["Net P&L USD"] for r in current),Decimal(0))
+            capital=sum((r["Initial model capital USD"] for r in current),Decimal(0))
+            pct=net/capital*100 if capital else None
+        buys=sum(r["Model buys"] for r in current);sells=sum(r["Model sells"] for r in current);wins=sum(r["Winning round trips"] for r in current)
+        observed=sum((e.get("intake_ms") or 0)/1000 for e in saved["epochs"])
+        final_seconds=(saved["epochs"][-1].get("intake_ms") or 0)/1000 if saved["epochs"] else 0
+        x,y,z,w=st.columns(4)
+        card(x,"Extended shadow session",status,GREEN if complete else AMBER,f"{observed/60:.2f} min actual intake (all epochs)")
+        card(y,"Final epoch net P&L",money(net,signed=True) if complete and current else "—",
+             GREEN if complete and current and net>0 else RED if complete and current and net<0 else BLUE,
+             f"{pct:+.4f}% after model costs" if complete and pct is not None else "No verified total")
+        card(z,"Closed model trades",str(sells) if complete else "—",BLUE,
+             f"{wins}/{sells} profitable after costs" if complete and sells else "No completed round trip")
+        card(w,"Actual strategy execution","DISABLED",RED,"No dispatch, retry or order")
+        if complete:
+            st.success("Verified shadow decisions, cash/P&L and drawdown accounting reconciled. All engine resources retired.")
+            if saved["epochs"][-1]["stop"]!="OBSERVATION_WINDOW":
+                st.info("The finite engine stopped before the time window at its existing capacity or operator boundary; the result covers a shorter sample.")
+            if not buys:st.info("No qualifying entries in the final epoch. Zero P&L is not profitability evidence.")
+            elif not sells:st.info("No completed round trip; open inventory is marked at the last verified bid less estimated exit costs.")
+            if len(saved["epochs"])>1:st.info("Independent recovery epochs are separate model trials. Final epoch totals exclude earlier epochs and no positions cross a recovery.")
+        else:st.warning("Extended sample withheld: "+str(saved.get("reason") or "Execution flags or ledger evidence unavailable")+". Any rows shown are incomplete historical research.")
+        st.caption(f"Run {history27_display_time(saved['started'],True)} – {history27_display_time(saved['finished'],True)} · {saved['elapsed_sec']:.2f}s total · Five-minute display expiry.")
+        st.markdown("**Session coverage**")
+        analytics_table([{"Epoch":e["epoch"],"Actual intake min":round((e.get("intake_ms") or 0)/60000,3),
+            "Data batches":e["messages"],"Quote rows":e["raw_count"],"Stop":e["stop"],"Socket exit":e["closed"],
+            "Full retirement":e["clean"]} for e in saved["epochs"]])
+        st.markdown("**Trade frequency, profitability and drawdown**")
+        duration={e["epoch"]:(e.get("intake_ms") or 0)/60000 for e in saved["epochs"]}
+        metrics=[]
+        for r in rows:
+            minutes=duration.get(r["Epoch"],0)
+            metrics.append({**r,"Closed trades/min":round(r["Model sells"]/minutes,3) if minutes>0 else None})
+        analytics_table(stream142_display_rows(metrics,("Epoch","Asset","Reviews","Verified review span sec","Model buys","Model sells",
+            "Closed trades/min","Winning round trips","Losing round trips","Breakeven round trips","Win rate %",
+            "Realized net P&L USD","Unrealized net P&L USD","Net P&L USD","Net return %","Max drawdown USD","Max drawdown %","Ledger reconciled")))
+        st.caption("Drawdown is measured on every verified current mark, from initial cash or the running peak in that asset and epoch. It includes assumed open liquidation costs; intervening market movements may be unobserved. Win rate uses closed round trips only.")
+        curve=[r for r in saved.get("equity_curve",[]) if r["Epoch"]==final_epoch]
+        if curve:
+            st.markdown("**Final epoch model equity · observed samples**")
+            fig=go.Figure()
+            for a in STREAM102_ASSETS:
+                points=[r for r in curve if r["Asset"]==a]
+                if points:fig.add_trace(go.Scatter(x=[r["Source UTC"] for r in points],y=[r["Model equity USD"] for r in points],
+                    name=a,mode="lines+markers",connectgaps=False))
+            fig.update_layout(height=340,margin=dict(l=20,r=20,t=20,b=20),yaxis_title="Model equity (USD)",xaxis_title="Source time (UTC)",xaxis_type="date")
+            st.plotly_chart(fig,use_container_width=True)
+        st.markdown("**Cost attribution and ending inventory**")
+        analytics_table(stream142_display_rows(rows,("Epoch","Asset","Gross midpoint P&L USD","Spread incl. mark USD","Slippage incl. mark USD",
+            "Total fees incl. mark USD","Net P&L USD","Model equity USD","Open model quantity","Last verified mark UTC"),quantity_keys=("Open model quantity",)))
+        with st.expander("Simulated trades and strategy details",expanded=False):
+            if fills:
+                analytics_table(stream142_display_rows(fills,("Epoch","Asset","Source UTC","Side","Observed bid USD","Observed ask USD","Model fill USD",
+                    "Model quantity","Model notional USD","Fee USD","Spread USD","Extra slippage USD","Closed-trade net P&L USD"),
+                    quantity_keys=("Model quantity",),price_keys=("Observed bid USD","Observed ask USD","Model fill USD")))
+            else:st.caption("No simulated trades recorded.")
+            analytics_table(saved.get("shadow_rows",[]));analytics_table(saved.get("shadow_latest",[]))
+            a=saved["resources"];b=saved["budget"]
+            analytics_table([{"Recovery used":f"{b['used']}/1","Children remaining":a["children_remaining"],"Sockets remaining":a["sockets_remaining"],
+                "Exact shadow accounting":saved.get("shadow_exact",False),"Exact performance accounting":saved.get("performance_exact",False)}])
+        st.info("One finite research session, not a statistically validated strategy. No actual fees, capital or fills. Data depth and executable prices are not established. No forced close, no database write, scheduler, persistent worker or execution authority.")
 
 
 # Phase 11 Step 41 — deterministic, synthetic-only position lifecycle.
@@ -46259,6 +46491,7 @@ def show_snapshot(snapshot, credentials=None):
         show_stream140(credentials)
         show_stream141(credentials)
         show_stream142(credentials)
+        show_stream143(credentials)
         show_strategy_scanner(credentials)
         show_strategy_backtest(credentials)
         show_adaptive_research(credentials)
@@ -46490,6 +46723,7 @@ def main():
         st.session_state.pop(STREAM140_STATE, None)
         st.session_state.pop(STREAM141_STATE, None)
         st.session_state.pop(STREAM142_STATE, None)
+        st.session_state.pop(STREAM143_STATE, None)
         st.session_state.pop(COMPAT67_STATE, None)
         st.session_state.pop(LIFE41_STATE, None)
         st.session_state.pop(REPLAY42_STATE, None)
