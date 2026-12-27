@@ -423,6 +423,7 @@ def clear_desk():
     st.session_state.pop(STREAM151_STATE, None)
     st.session_state.pop(STREAM152_STATE, None)
     st.session_state.pop(STREAM153_STATE, None)
+    st.session_state.pop(STREAM154_STATE, None)
     st.session_state.pop(COMPAT67_STATE, None)
     st.session_state.pop(LIFE41_STATE, None)
     st.session_state.pop(REPLAY42_STATE, None)
@@ -45988,22 +45989,23 @@ def stream153_target(history,held):
 
 class Stream153Ledger:
     """One actual modeled holding at a time, one cash balance, no leverage."""
-    def __init__(self,name):
-        self.name=name;self.cash=STREAM153_CAPITAL;self.held=None;self.qty=Decimal(0)
+    def __init__(self,name,*,assets=STREAM102_ASSETS,capital=STREAM153_CAPITAL,fee=STREAM142_FEE,slip=STREAM142_SLIP,half_spread=STREAM147_HALF_SPREAD):
+        self.assets=assets;self.capital=capital;self.fee=fee;self.slip=slip;self.half_spread=half_spread
+        self.name=name;self.cash=capital;self.held=None;self.qty=Decimal(0)
         self.entry_mid=self.entry_basis=self.entry_cost=Decimal(0)
         self.realized=self.closed_gross=self.closed_cost=Decimal(0)
         self.buys=self.sells=self.wins=self.losses=self.even=self.switches=self.reviews=0
-        self.hours={a:0 for a in (*STREAM102_ASSETS,STREAM148_CASH)}
-        self.equity=self.peak=STREAM153_CAPITAL;self.drawdown=Decimal(0)
+        self.hours={a:0 for a in (*self.assets,STREAM148_CASH)}
+        self.equity=self.peak=capital;self.drawdown=Decimal(0)
 
     def liquidation(self,mid):
-        bid=mid*(1-STREAM147_HALF_SPREAD);price=bid*(1-STREAM142_SLIP)
-        notional=self.qty*price;fee=notional*STREAM142_FEE
+        bid=mid*(1-self.half_spread);price=bid*(1-self.slip)
+        notional=self.qty*price;fee=notional*self.fee
         return notional-fee,self.qty*(mid-price)+fee
 
     def set_target(self,target,opens):
         desired=None if target==STREAM148_CASH else target
-        if desired not in (None,*STREAM102_ASSETS):raise PaperReadError("Unknown rotation target")
+        if desired not in (None,*self.assets):raise PaperReadError("Unknown rotation target")
         if desired==self.held:return
         was=self.held
         if was is not None:
@@ -46015,10 +46017,10 @@ class Stream153Ledger:
             self.wins+=int(pnl>0);self.losses+=int(pnl<0);self.even+=int(pnl==0)
             self.held=None;self.qty=self.entry_mid=self.entry_basis=self.entry_cost=Decimal(0)
         if desired is not None:
-            mid=opens[desired];ask=mid*(1+STREAM147_HALF_SPREAD);price=ask*(1+STREAM142_SLIP)
-            qty=(self.cash/(price*(1+STREAM142_FEE))).quantize(STREAM142_QTY_UNIT,rounding=ROUND_FLOOR)
+            mid=opens[desired];ask=mid*(1+self.half_spread);price=ask*(1+self.slip)
+            qty=(self.cash/(price*(1+self.fee))).quantize(STREAM142_QTY_UNIT,rounding=ROUND_FLOOR)
             if qty<=0:return
-            notional=qty*price;fee=notional*STREAM142_FEE;basis=notional+fee
+            notional=qty*price;fee=notional*self.fee;basis=notional+fee
             if basis>self.cash:raise PaperReadError("Rotation cash bound exceeded")
             self.cash-=basis;self.held=desired;self.qty=qty;self.entry_mid=mid;self.entry_basis=basis
             self.entry_cost=qty*(price-mid)+fee;self.buys+=1
@@ -46037,18 +46039,17 @@ class Stream153Ledger:
             unrealized=proceeds-self.entry_basis;open_gross=self.qty*(mid-self.entry_mid)
             open_cost=self.entry_cost+cost
         net=self.realized+unrealized;gross=self.closed_gross+open_gross;costs=self.closed_cost+open_cost
-        if (net!=gross-costs or net!=self.equity-STREAM153_CAPITAL or self.realized!=self.closed_gross-self.closed_cost
+        if (net!=gross-costs or net!=self.equity-self.capital or self.realized!=self.closed_gross-self.closed_cost
             or self.buys-self.sells!=int(self.held is not None) or self.wins+self.losses+self.even!=self.sells
             or sum(self.hours.values())!=expected or self.cash<0):
             raise PaperReadError("Rotation pooled ledger failed reconciliation")
         return {"Strategy":self.name,"Model buys":self.buys,"Closed trades":self.sells,"Wins":self.wins,"Losses":self.losses,
             "Win rate %":Decimal(self.wins)*100/self.sells if self.sells else None,
             "Gross reference P&L USD":gross,"Modeled costs USD":costs,"Realized net P&L USD":self.realized,
-            "Unrealized net P&L USD":unrealized,"Net P&L USD":net,"Net return %":net/STREAM153_CAPITAL*100,
+            "Unrealized net P&L USD":unrealized,"Net P&L USD":net,"Net return %":net/self.capital*100,
             "End equity USD":self.equity,"Portfolio max drawdown %":self.drawdown,"Open model positions":int(self.held is not None),
             "Signals unfilled at end":int(pending is not None),"Evaluation hours":expected,"Ledger reconciled":True,
-            "BTC holding hours %":Decimal(self.hours[STREAM102_ASSETS[0]])*100/expected,
-            "ETH holding hours %":Decimal(self.hours[STREAM102_ASSETS[1]])*100/expected,
+            **{f"{a.split('/')[0]} holding hours %":Decimal(self.hours[a])*100/expected for a in self.assets},
             "Cash-only hours %":Decimal(self.hours[STREAM148_CASH])*100/expected,
             "Model asset switches":self.switches,"Allocation reviews":self.reviews}
 
@@ -46215,6 +46216,343 @@ def show_stream153(credentials):
             analytics_table(saved["coverage"] if flags else [])
             st.caption("Rotation uses one shared cash balance; all available modeled cash is invested in the qualifying asset after costs. A switch sells the old holding and uses net cash to buy the new one at the next aligned hourly opens, an idealized two-leg simulation. BTC-only and ETH-only invest $2,000 at first evaluation open; equal-weight buy-and-hold starts with $1,000 each, without rebalancing. Final open holdings are marked at modeled liquidation value, not sold; decisions at the final close remain unfilled.")
         st.caption("Same assumed fee 0.25% and extra slippage 0.10% per side, 0.05% full spread, zero interest on cash. No executable fills, leverage, fitting, retrospective regime selection, automatic promotion or orders. Incomplete fixed blocks excluded from every comparator.")
+
+
+# Phase 11 Step 154 — ETF daily-bar historical research, no orders.
+STREAM154_STATE="_alpaca_stream154_equity_research"
+STREAM154_VERSION="STEP154_ETF_RESEARCH_V1"
+STREAM154_ASSETS=("SPY","QQQ","IWM")
+STREAM154_PERIODS=(("2025",date(2025,1,1),date(2026,1,1)),("2026 YTD",date(2026,1,1),date(2026,12,26)))
+STREAM154_BEGIN=date(2024,10,1)
+STREAM154_END=STREAM154_PERIODS[-1][2]
+STREAM154_ACTIVE=("Daily trend","Daily breakout","Weekly rotation")
+STREAM154_NAMES=STREAM154_ACTIVE+("Buy and hold","Cash")
+STREAM154_COLORS=("#2563eb","#0f9d79","#d97706","#64748b","#526c3c")
+STREAM154_COST=Decimal("0.0005")
+STREAM154_STRESS=Decimal("0.0010")
+STREAM154_CAPITAL=STREAM142_CAPITAL*len(STREAM154_ASSETS)
+STREAM154_WARMUP=31
+STREAM154_PAGE_SIZE=2000
+STREAM154_MAX_REQUESTS=32
+STREAM154_TOTAL_SEC=90
+
+
+def stream154_get(url,credentials,label):
+    # Private helper: called only by the two fixed read-only endpoints below.
+    try:
+        req=Request(url,headers={"APCA-API-KEY-ID":credentials[0],"APCA-API-SECRET-KEY":credentials[1],
+                                "Accept":"application/json"},method="GET")
+        with build_opener(NoRedirect()).open(req,timeout=TIMEOUT_SEC) as response:
+            if response.geturl()!=url:raise PaperReadError("Unexpected historical data redirect")
+            raw=response.read(MAX_RESPONSE_BYTES+1)
+        if len(raw)>MAX_RESPONSE_BYTES:raise PaperReadError("Historical data size bound reached")
+        return json.loads(raw,parse_float=Decimal)
+    except PaperReadError:raise
+    except HTTPError as exc:raise PaperReadError(f"{label} GET failed (HTTP {exc.code}); no fallback feed") from None
+    except Exception:raise PaperReadError(f"{label} response unavailable or invalid") from None
+
+
+def stream154_fetch_calendar(credentials):
+    url=PAPER_ORIGIN+"/v2/calendar?"+urlencode({"start":STREAM154_BEGIN.isoformat(),
+          "end":(STREAM154_END-timedelta(days=1)).isoformat(),"date_type":"TRADING"})
+    return stream154_get(url,credentials,"Historical trading calendar")
+
+
+def stream154_midnight(day):
+    return datetime.combine(day,datetime.min.time(),tzinfo=STRATEGY_ET)
+
+
+def stream154_fetch_page(asset,token,credentials):
+    if asset not in STREAM154_ASSETS or (token is not None and (not isinstance(token,str) or not 0<len(token)<=2048)):
+        raise PaperReadError("Invalid ETF history request")
+    # Historical consolidated feed is explicit. End is always well outside the
+    # latest-15-minute subscription restriction; do not silently substitute IEX.
+    end=stream154_midnight(STREAM154_END)-timedelta(seconds=1)
+    if end.astimezone(timezone.utc)>datetime.now(timezone.utc)-timedelta(minutes=15):
+        raise PaperReadError("Fixed historical end not yet eligible for delayed SIP history")
+    params={"symbols":asset,"timeframe":"1Day","start":stream154_midnight(STREAM154_BEGIN).isoformat(),
+            "end":end.isoformat(),"limit":STREAM154_PAGE_SIZE,"sort":"asc","feed":"sip","adjustment":"all"}
+    if token is not None:params["page_token"]=token
+    return stream154_get(MARKET_DATA_ORIGIN+"/v2/stocks/bars?"+urlencode(params),credentials,"Historical SIP ETF bars")
+
+
+def stream154_calendar(payload):
+    if not isinstance(payload,list) or not 0<len(payload)<=700:raise PaperReadError("Historical trading calendar shape differs")
+    days=[];previous=None
+    for row in payload:
+        try:
+            raw=row["date"];day=date.fromisoformat(raw)
+            opened=datetime.strptime(row["open"],"%H:%M").time()
+            closed=datetime.strptime(row["close"],"%H:%M").time()
+            if raw!=day.isoformat() or not STREAM154_BEGIN<=day<STREAM154_END or day.weekday()>4 or opened>=closed or (previous and day<=previous):
+                raise ValueError("Invalid date")
+        except (KeyError,TypeError,ValueError):
+            raise PaperReadError("Invalid or unordered historical trading calendar") from None
+        days.append(day);previous=day
+    if any(sum(lo<=d<hi for d in days)<200 for _,lo,hi in STREAM154_PERIODS) or sum(d<STREAM154_PERIODS[0][1] for d in days)<STREAM154_WARMUP:
+        raise PaperReadError("Historical trading calendar coverage insufficient")
+    return days
+
+
+def stream154_read_asset(asset,days,fetch,guard,reserve):
+    timestamps={stream102_timestamp_ns(stream154_midnight(day).isoformat()):day for day in days}
+    data={};conflicts=set();seen=set();token=None;last=None;pages=raw=dupes=invalid=0
+    while True:
+        guard();reserve();p=fetch(asset,token);pages+=1
+        if not isinstance(p,dict) or "bars" not in p or "next_page_token" not in p:
+            raise PaperReadError("ETF bar page shape differs")
+        payload=p["bars"] if p["bars"] is not None else {}
+        if not isinstance(payload,dict) or set(payload)-{asset}:raise PaperReadError("ETF bar symbol scope differs")
+        rows=payload.get(asset,[])
+        if not isinstance(rows,list) or len(rows)>STREAM154_PAGE_SIZE:raise PaperReadError("ETF bar page row bound")
+        for row in rows:
+            raw+=1
+            if raw>len(days)+STREAM154_PAGE_SIZE:raise PaperReadError("ETF bar capacity reached")
+            if not isinstance(row,dict):raise PaperReadError("ETF bar row shape differs")
+            t=stream102_timestamp_ns(row.get("t"))
+            if t not in timestamps or (last is not None and t<last):raise PaperReadError("ETF bar not on ordered exchange trading calendar")
+            last=t;d=timestamps[t]
+            try:
+                o,h,l,c=(stream147_price(row.get(k)) for k in ("o","h","l","c"))
+                if not 0<l<=min(o,c)<=max(o,c)<=h:raise PaperReadError("Invalid ETF OHLC")
+                v=(t,o,h,l,c)
+            except (PaperReadError,DecimalException,ValueError,TypeError):
+                invalid+=1;conflicts.add(d);data.pop(d,None);continue
+            if d in conflicts:continue
+            if d in data:
+                if data[d]==v:dupes+=1
+                else:conflicts.add(d);data.pop(d,None)
+            else:data[d]=v
+        token=p["next_page_token"]
+        if token is None:break
+        if not isinstance(token,str) or not 0<len(token)<=2048 or token in seen:raise PaperReadError("ETF continuation token invalid or repeated")
+        seen.add(token)
+    guard()
+    return data,{"Asset":asset,"Pages":pages,"Expected calendar sessions":len(days),"Valid sessions":len(data),
+        "Missing / invalid sessions":len(days)-len(data),"Duplicate rows":dupes,"Invalid rows":invalid,"Conflicted / invalid dates":len(conflicts)}
+
+
+def stream154_target(history,held):
+    # Same fixed 10-session momentum and SMA concept as Step 153; no fitted weights.
+    eligible={}
+    for a in STREAM154_ASSETS:
+        closes=[r[4] for r in history[a]]
+        if len(closes)<11:raise PaperReadError("ETF rotation warmup missing")
+        if closes[-1]>closes[-11] and closes[-1]*10>sum(closes[-10:]):
+            eligible[a]=closes[-1]/closes[-11]-1
+    if not eligible:return "Cash"
+    top=max(eligible.values());tied=[a for a,v in eligible.items() if v==top]
+    return tied[0] if len(tied)==1 else held if held in tied else "Cash"
+
+
+def stream154_evaluate(data,days,start_index,cost,guard,*,period_end=None):
+    """Fixed daily decisions, next exchange-session open; identical dates/costs."""
+    # Separate $1,000 sleeves for the trend, breakout and equal-weight benchmark.
+    # Rotation holds at most one asset with the entire $3,000 model capital.
+    models={n:[Stream153Ledger(n,assets=(a,),capital=STREAM142_CAPITAL,fee=Decimal(0),slip=cost,half_spread=Decimal(0))
+                for a in STREAM154_ASSETS] for n in ("Daily trend","Daily breakout","Buy and hold")}
+    rot=Stream153Ledger("Weekly rotation",assets=STREAM154_ASSETS,capital=STREAM154_CAPITAL,
+                       fee=Decimal(0),slip=cost,half_spread=Decimal(0))
+    models["Weekly rotation"]=[rot]
+    pending={l:None for group in models.values() for l in group};history={a:[] for a in STREAM154_ASSETS}
+    peaks={n:STREAM154_CAPITAL for n in models};drawdown={n:Decimal(0) for n in models}
+    curve=[{"Date":days[start_index].isoformat(),"Point":"Start",**{n:float(STREAM154_CAPITAL) for n in STREAM154_NAMES}}]
+    with localcontext() as ctx:
+        ctx.prec=80
+        for i,d in enumerate(days):
+            if i%31==0:guard()
+            bars={a:data[a][d] for a in STREAM154_ASSETS}
+            opens={a:b[1] for a,b in bars.items()};closes={a:b[4] for a,b in bars.items()}
+            if i>=start_index:
+                for n,group in models.items():
+                    for l in group:
+                        if n=="Buy and hold" and i==start_index:l.set_target(l.assets[0],opens)
+                        if pending[l] is not None:l.set_target(pending[l],opens);pending[l]=None
+                        l.mark(closes)
+                    value=sum(l.equity for l in group);peaks[n]=max(peaks[n],value)
+                    drawdown[n]=max(drawdown[n],(peaks[n]-value)/peaks[n]*100)
+                curve.append({"Date":d.isoformat(),"Point":"Close",**{n:float(sum(l.equity for l in g)) for n,g in models.items()},"Cash":float(STREAM154_CAPITAL)})
+            for a in bars:
+                history[a].append(bars[a]);history[a]=history[a][-STREAM154_WARMUP:]
+            if i<start_index-1:continue
+            for n,rule in (("Daily trend","Trend"),("Daily breakout","Breakout")):
+                for l in models[n]:
+                    a=l.assets[0];l.reviews+=1
+                    signal=stream147_decision(history[a],rule,l.held is not None)
+                    if signal=="SHADOW_ENTRY":pending[l]=a
+                    elif signal=="SHADOW_EXIT":pending[l]="Cash"
+            # Initial decision at prior session close; subsequently review on
+            # last trading session of each week (holiday-aware via calendar).
+            week_end=(i+1<len(days) and d.isocalendar()[:2]!=days[i+1].isocalendar()[:2]) or (
+                i==len(days)-1 and period_end is not None and period_end>d+timedelta(days=4-d.weekday()))
+            if i==start_index-1 or week_end:
+                rot.reviews+=1;target=stream154_target(history,rot.held)
+                if target!=(rot.held or "Cash"):pending[rot]=target
+        expected=len(days)-start_index;summary=[]
+        for n,group in models.items():
+            per=[l.report(closes,expected,pending[l]) for l in group]
+            net=sum(x["Net P&L USD"] for x in per);gross=sum(x["Gross reference P&L USD"] for x in per)
+            costs=sum(x["Modeled costs USD"] for x in per);equity=sum(x["End equity USD"] for x in per)
+            if net!=gross-costs or net!=equity-STREAM154_CAPITAL:raise PaperReadError("ETF portfolio ledger differs")
+            closed=sum(x["Closed trades"] for x in per);wins=sum(x["Wins"] for x in per)
+            # For multi-sleeve models, this is the proportion of sleeve-session
+            # marks invested, not value-weighted exposure. Rotation has one sleeve.
+            invested=sum(Decimal(expected-l.hours["Cash"])*100/expected for l in group)/len(group)
+            summary.append({"Strategy":n,"Net return %":net/STREAM154_CAPITAL*100,"Gross return %":gross/STREAM154_CAPITAL*100,
+                "Cost drag pp":costs/STREAM154_CAPITAL*100,"Net P&L USD":net,"Modeled costs USD":costs,"End equity USD":equity,
+                "Portfolio drawdown %":drawdown[n],"Model buys":sum(x["Model buys"] for x in per),"Closed trades":closed,
+                "Win rate %":Decimal(wins)*100/closed if closed else None,"Invested sleeve sessions %":invested,
+                "Unfilled final signals":sum(x["Signals unfilled at end"] for x in per),"Ledger reconciled":True})
+        summary.append({"Strategy":"Cash","Net return %":Decimal(0),"Gross return %":Decimal(0),"Cost drag pp":Decimal(0),
+            "Net P&L USD":Decimal(0),"Modeled costs USD":Decimal(0),"End equity USD":STREAM154_CAPITAL,"Portfolio drawdown %":Decimal(0),
+            "Model buys":0,"Closed trades":0,"Win rate %":None,"Invested sleeve sessions %":Decimal(0),"Unfilled final signals":0,"Ledger reconciled":True})
+        return [next(x for x in summary if x["Strategy"]==n) for n in STREAM154_NAMES],curve
+
+
+def stream154_run(credentials,*,confirmed=False,fetch_calendar=None,fetch_page=None,progress=None):
+    started=datetime.now(timezone.utc);binding=account_binding(credentials);t0=time.perf_counter_ns()
+    periods=[];coverage=[];requests=0;reason=None
+    def guard():
+        if not journal_access(credentials) or account_binding(credentials)!=binding or not fill_audit_flags_off():
+            raise PaperReadError("Desk access, binding or execution flags changed")
+        if (time.perf_counter_ns()-t0)/1e9>=STREAM154_TOTAL_SEC:raise PaperReadError("ETF research time budget reached")
+    def reserve():
+        nonlocal requests
+        if requests>=STREAM154_MAX_REQUESTS:raise PaperReadError("ETF historical request budget reached")
+        requests+=1
+    calendar=fetch_calendar if fetch_calendar is not None else lambda:stream154_fetch_calendar(credentials)
+    fetch=fetch_page if fetch_page is not None else lambda a,t:stream154_fetch_page(a,t,credentials)
+    try:
+        if not confirmed:raise PaperReadError("Explicit ETF research start required")
+        guard();reserve();days=stream154_calendar(calendar())
+        data={}
+        for i,a in enumerate(STREAM154_ASSETS):
+            data[a],row=stream154_read_asset(a,days,fetch,guard,reserve);coverage.append(row)
+            if progress is not None:progress((i+1)*.2,f"{a} historical daily bars loaded")
+        for idx,(label,lo,hi) in enumerate(STREAM154_PERIODS):
+            guard()
+            before=[d for d in days if d<lo][-STREAM154_WARMUP:]
+            evaluation=[d for d in days if lo<=d<hi]
+            sample=before+evaluation
+            missing={a:sum(d not in data[a] for d in sample) for a in STREAM154_ASSETS}
+            p={"label":label,"start":lo.isoformat(),"end":hi.isoformat(),"sessions":len(evaluation),"missing":missing,
+               "complete":False,"summary":[],"stress":[],"curve":[]}
+            if len(before)==STREAM154_WARMUP and not any(missing.values()):
+                base,curve=stream154_evaluate(data,sample,len(before),STREAM154_COST,guard,period_end=hi)
+                stress,_=stream154_evaluate(data,sample,len(before),STREAM154_STRESS,guard,period_end=hi)
+                p.update({"complete":True,"summary":base,"stress":stress,"curve":curve})
+            periods.append(p)
+            if progress is not None:progress(.6+.2*(idx+1),f"{label} paired trials evaluated")
+        guard()
+    except (PaperReadError,Stream102Blocked,Stream103Blocked) as exc:reason=str(exc)
+    except Exception:reason="ETF historical research unavailable or invalid"
+    if not journal_access(credentials) or account_binding(credentials)!=binding or not fill_audit_flags_off():
+        reason="Desk access, binding or execution flags changed";periods=[];coverage=[]
+    completed=sum(p["complete"] for p in periods)
+    status="COMPLETE" if completed==len(STREAM154_PERIODS) and not reason else "PARTIAL" if completed else "WITHHELD"
+    return {"version":STREAM154_VERSION,"binding":binding,"status":status,"reason":reason,"periods":periods,"coverage":coverage,
+        "completed":completed,"requests":requests,"started":started,"finished":datetime.now(timezone.utc),
+        "elapsed_sec":round((time.perf_counter_ns()-t0)/1e9,3),"authority":"DISABLED"}
+
+
+def stream154_compare(periods):
+    good=[p for p in periods if p["complete"]];out=[]
+    if not good:return out
+    with localcontext() as ctx:
+        ctx.prec=80
+        for n in STREAM154_NAMES:
+            rows=[next(r for r in p["summary"] if r["Strategy"]==n) for p in good]
+            stress=[next(r for r in p["stress"] if r["Strategy"]==n) for p in good]
+            bench=[next(r for r in p["summary"] if r["Strategy"]=="Buy and hold") for p in good]
+            out.append({"Strategy":n,"Completed periods":len(good),"Periods with entries":sum(r["Model buys"]>0 for r in rows),
+                "Positive base periods":sum(r["Net return %"]>0 for r in rows),"Positive stress periods":sum(r["Net return %"]>0 for r in stress),
+                "Mean net return %":sum(r["Net return %"] for r in rows)/len(rows),
+                "Mean stress return %":sum(r["Net return %"] for r in stress)/len(stress),
+                "Beat buy & hold periods":sum(r["Net return %"]>b["Net return %"] for r,b in zip(rows,bench)),
+                "Closed trades":sum(r["Closed trades"] for r in rows),"Worst drawdown %":max(r["Portfolio drawdown %"] for r in rows)})
+    return out
+
+
+def show_stream154(credentials):
+    with st.expander("Step 154 · US ETF strategy research (READ ONLY · NO ORDERS)",expanded=True):
+        st.caption("SPY, QQQ and IWM daily US consolidated (SIP) historical bars, adjusted for corporate actions. Fixed 2025 and 2026 YTD evaluation periods with 31 prior trading-session warmup bars each. Daily 12/30 SMA trend, 20/10 breakout and weekly 10-session relative strength rotation, versus equal-weight buy-and-hold and cash.")
+        if not journal_access(credentials):
+            st.session_state.pop(STREAM154_STATE,None);return
+        binding=account_binding(credentials);saved=st.session_state.get(STREAM154_STATE)
+        if not isinstance(saved,dict) or saved.get("version")!=STREAM154_VERSION or saved.get("binding")!=binding:
+            st.session_state.pop(STREAM154_STATE,None);saved=None
+        if saved and not risk_snapshot_fresh(saved.get("finished"),saved.get("finished"),datetime.now(timezone.utc)):
+            st.session_state.pop(STREAM154_STATE,None);saved=None
+        flags=fill_audit_flags_off()
+        if not flags:st.warning("Both execution flags must remain explicitly OFF.")
+        if st.button("Run US ETF strategy backtest",key="stream154_run",use_container_width=True,disabled=not flags) and flags:
+            progress=None
+            try:
+                progress=st.progress(0.0,text="Requesting exchange calendar and historical ETF bars…")
+                result=stream154_run(credentials,confirmed=True,progress=lambda f,msg:progress.progress(f,text=msg))
+                if journal_access(credentials) and account_binding(credentials)==binding:
+                    saved=result;st.session_state[STREAM154_STATE]=saved
+            except Exception:
+                st.error("ETF historical research unavailable; no fallback feed or order.");return
+            finally:
+                if progress is not None:progress.empty()
+        if not saved:
+            st.info("Manual research only. $3,000 fictional starting capital per model and period; two modeled cost scenarios on identical dates. No paid feed subscription requested, database writes or other trading actions.")
+            return
+        status=saved["status"] if flags else "WITHHELD"
+        periods=saved["periods"] if flags else [];grouped=stream154_compare(periods)
+        active=[r for r in grouped if r["Strategy"] in STREAM154_ACTIVE and r["Periods with entries"]>0]
+        best=max(active,key=lambda r:r["Mean net return %"]) if active else None
+        bench=next((r for r in grouped if r["Strategy"]=="Buy and hold"),None)
+        consistent=sum(r["Positive base periods"]==2 and r["Positive stress periods"]==2 for r in active)
+        cols=st.columns(4)
+        def tint(v):return GREEN if v>0 else RED if v<0 else BLUE
+        card(cols[0],"Best active · mean period",f"{best['Mean net return %']:+.2f}%" if best else "—",
+             tint(best["Mean net return %"]) if best else BLUE,f"{best['Strategy']} · {best['Closed trades']} closed trades" if best else "No active results")
+        card(cols[1],"Buy and hold · mean period",f"{bench['Mean net return %']:+.2f}%" if bench else "—",
+             tint(bench["Mean net return %"]) if bench else BLUE,"Equal-weight initial allocation")
+        card(cols[2],"Positive both periods + stress",f"{consistent}/3" if saved["completed"]==2 and flags else "—",
+             GREEN if consistent else BLUE,"Exploratory consistency; no promotion")
+        card(cols[3],"Actual strategy execution","DISABLED",RED,"No dispatch, retry or order")
+        msg=f"{status} · {saved['completed']}/2 paired periods · {saved['requests']} historical GET requests."
+        if status=="COMPLETE":st.success(msg+" All five models reconciled in both cost scenarios and both periods.")
+        else:st.warning(msg+" "+str(saved["reason"] or "Incomplete fixed periods withheld across all models."))
+        st.caption(f"Run {history27_display_time(saved['started'],True)} – {history27_display_time(saved['finished'],True)} · {saved['elapsed_sec']:.2f}s · Five-minute display expiry.")
+        if grouped:
+            if saved["completed"]==2:
+                st.info("At least one candidate remained positive in both periods under both modeled cost assumptions. This is exploratory evidence, not independent validation or trading readiness." if consistent else "No active candidate was positive in both periods under both cost assumptions.")
+            st.markdown("**After-cost portfolio returns · fixed periods**")
+            fig=go.Figure()
+            for n,col in zip(STREAM154_NAMES,STREAM154_COLORS):
+                good=[p for p in periods if p["complete"]]
+                fig.add_trace(go.Bar(name=n,x=[p["label"] for p in good],y=[float(next(r["Net return %"] for r in p["summary"] if r["Strategy"]==n)) for p in good],marker_color=col))
+            fig.update_layout(barmode="group",height=350,margin=dict(l=20,r=20,t=10,b=20),yaxis_title="Net model return (%)",legend=dict(orientation="h"))
+            st.plotly_chart(fig,use_container_width=True)
+            st.markdown("**Mean period return · base versus doubled costs**")
+            fig=go.Figure()
+            for title,k,c in (("5 bps per side","Mean net return %","#2563eb"),("10 bps per side","Mean stress return %","#d97706")):
+                fig.add_trace(go.Bar(name=title,x=[r["Strategy"] for r in grouped],y=[float(r[k]) for r in grouped],marker_color=c))
+            fig.update_layout(barmode="group",height=330,yaxis_title="Mean independent period return (%)",margin=dict(l=20,r=20,t=10,b=20),legend=dict(orientation="h"))
+            st.plotly_chart(fig,use_container_width=True)
+            analytics_table(stream142_display_rows(grouped,("Strategy","Completed periods","Periods with entries","Positive base periods","Positive stress periods",
+                "Mean net return %","Mean stress return %","Beat buy & hold periods","Closed trades","Worst drawdown %")))
+            for p in periods:
+                if not p["complete"]:continue
+                with st.expander(f"{p['label']} · portfolio equity and performance",expanded=False):
+                    fig=go.Figure()
+                    for n,col in zip(STREAM154_NAMES,STREAM154_COLORS):
+                        fig.add_trace(go.Scatter(name=n,x=[r["Date"] for r in p["curve"]],y=[r[n] for r in p["curve"]],mode="lines",line=dict(color=col,width=2)))
+                    fig.update_layout(height=350,yaxis_title="Net liquidation equity (USD)",legend=dict(orientation="h"),margin=dict(l=20,r=20,t=10,b=20))
+                    st.plotly_chart(fig,use_container_width=True)
+                    rows=[{**r,"Stress return %":next(s["Net return %"] for s in p["stress"] if s["Strategy"]==r["Strategy"])} for r in p["summary"]]
+                    analytics_table(stream142_display_rows(rows,("Strategy","Net return %","Stress return %","Gross return %","Cost drag pp","Net P&L USD","Closed trades",
+                        "Win rate %","Portfolio drawdown %","Invested sleeve sessions %","Unfilled final signals","Ledger reconciled")))
+        with st.expander("Session coverage and fixed research rules",expanded=False):
+            analytics_table(saved["coverage"] if flags else [])
+            analytics_table([{"Period":p["label"],"Start ET":p["start"],"End ET (exclusive)":p["end"],"Evaluation sessions":p["sessions"],
+                **{f"{a} missing incl. warmup":p["missing"][a] for a in STREAM154_ASSETS},"Complete":p["complete"]} for p in periods])
+            st.caption("Trend enters when the 12-session SMA exceeds 30-session SMA and exits otherwise. Breakout enters above prior 20-session high and exits below prior 10-session low. Weekly rotation reviews at prior session close before each period, then last calendar trading day of each week; chooses strongest positive 10-session return with close above its 10-session SMA, else cash. Exact ties keep a tied incumbent, else cash.")
+        st.caption("Trend, breakout and equal-weight buy-and-hold have individual $1,000 sleeves with no rebalancing; weekly rotation uses a single $3,000 cash balance, full allocation to one qualifying ETF. Decisions use completed daily bars and model fills at next session's reference open. Baseline 5 bps per side bundled friction, stress 10 bps, not broker fee quotes. Corporate-action-adjusted OHLC is a model reference, not executable prices; dividends not counted separately, no taxes or interest. Periods reset independently; average returns are not a compounded two-year result. No fitting, order or database storage.")
 
 
 # Phase 11 Step 41 — deterministic, synthetic-only position lifecycle.
@@ -48939,6 +49277,7 @@ def show_snapshot(snapshot, credentials=None):
         show_stream151(credentials)
         show_stream152(credentials)
         show_stream153(credentials)
+        show_stream154(credentials)
         show_strategy_scanner(credentials)
         show_strategy_backtest(credentials)
         show_adaptive_research(credentials)
@@ -49181,6 +49520,7 @@ def main():
         st.session_state.pop(STREAM151_STATE, None)
         st.session_state.pop(STREAM152_STATE, None)
         st.session_state.pop(STREAM153_STATE, None)
+        st.session_state.pop(STREAM154_STATE, None)
         st.session_state.pop(COMPAT67_STATE, None)
         st.session_state.pop(LIFE41_STATE, None)
         st.session_state.pop(REPLAY42_STATE, None)
