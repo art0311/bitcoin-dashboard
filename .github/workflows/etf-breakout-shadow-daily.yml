@@ -1,0 +1,47 @@
+name: ETF Breakout Shadow - Step 158
+on:
+  workflow_dispatch:
+    inputs:
+      mode:
+        description: 'Dry run reads only; save appends one timely shadow snapshot'
+        type: choice
+        options: [dry_run, save]
+        default: dry_run
+        required: true
+  schedule:
+    # 12:15 UTC: before the US regular open in both ET DST regimes.
+    - cron: '15 12 * * *'
+permissions:
+  contents: read
+concurrency:
+  group: etf-breakout-shadow-step158
+  cancel-in-progress: false
+jobs:
+  capture:
+    if: github.ref == 'refs/heads/main' && (github.event_name == 'workflow_dispatch' || vars.ETF_BREAKOUT_SHADOW_CAPTURE == '1')
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - name: Capture read-only ETF breakout observations
+        env:
+          SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
+          SUPABASE_KEY: ${{ secrets.SUPABASE_KEY }}
+          STRATEGY_SHADOW_SUPABASE_KEY: ${{ secrets.STRATEGY_SHADOW_SUPABASE_KEY }}
+          ALPACA_PAPER_API_KEY: ${{ secrets.ALPACA_PAPER_API_KEY }}
+          ALPACA_PAPER_SECRET_KEY: ${{ secrets.ALPACA_PAPER_SECRET_KEY }}
+          ALPACA_PAPER_MANUAL_EXECUTION: 'OFF'
+          ALPACA_PAPER_SUPERVISED_EXECUTION: 'OFF'
+          MODE: ${{ inputs.mode }}
+          EVENT: ${{ github.event_name }}
+        run: |
+          if [ "$EVENT" = schedule ] || [ "$MODE" = save ]; then
+            python etf_breakout_shadow_job.py --save
+          else
+            python etf_breakout_shadow_job.py --dry-run
+          fi
