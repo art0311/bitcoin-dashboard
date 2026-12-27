@@ -47469,7 +47469,7 @@ def show_stream159(credentials):
 
 
 # Phase 11 Step 160 — compact read-only operational view of the frozen ETF model.
-STREAM160_VIEWS=("ETF operations","Full trading desk / diagnostics","Cross-asset strategy research","Crypto volatility research","Multi-asset portfolio research","Market opportunity scanner")
+STREAM160_VIEWS=("ETF operations","Full trading desk / diagnostics","Cross-asset strategy research","Crypto volatility research","Multi-asset portfolio research","Market opportunity scanner","Opportunity dashboard")
 
 
 def stream160_capture_status(saved,*,now):
@@ -49962,6 +49962,174 @@ def show_stream171(credentials):
             st.caption("After evidence is sufficient, both chronological halves of matched date cohorts must show positive stress signal mean and positive base/stress control differences, and a strict majority of matched dates must have positive stress signal return and positive stress difference. Chronological halves are not untouched holdouts. No return-based parameter selection. These are fixed pragmatic criteria, not statistical significance, causal evidence or estimated future profit.")
             st.caption("The 120-day window cannot support eight nonoverlapping 20-session dates. Select 365 days for the longer-horizon screen once history accumulates. Controls may overlap other signal/control windows, cross-asset returns are correlated, and the 90 conditions/markets/horizons overlap and are repeatedly examined. No p-values, strategy promotion or execution authorization.")
         st.caption("Step 171 analyzes verified prospective Step 170 data only. Fixed costs are inherited from Step 164. No database writes, new worker, data provider or order construction.")
+
+
+# Phase 11 Step 172 — adaptive opportunity dashboard (read-only research).
+STREAM172_VIEW="Opportunity dashboard"
+
+
+def stream172_scan_fresh(saved,binding,now):
+    try:
+        return (isinstance(saved,dict) and saved.get("version")==STREAM168_VERSION
+                and saved.get("authority")=="DISABLED" and saved.get("binding")==binding
+                and risk_snapshot_fresh(saved["finished"],saved["finished"],now)
+                and stream168_cutoffs(saved["started"])==stream168_cutoffs(now)
+                and all(datetime.fromisoformat(r["Future reference open UTC"])>now for r in saved["rows"]))
+    except (KeyError,ValueError,TypeError,PaperReadError):
+        return False
+
+
+def stream172_evidence_fresh(saved,binding,now,days,*,raw=False):
+    try:
+        return (isinstance(saved,dict) and saved.get("version")== (STREAM170_VERSION if raw else STREAM171_VERSION)
+                and saved.get("authority")=="DISABLED" and saved.get("binding")==binding
+                and saved.get("source_days",120)==days
+                and risk_snapshot_fresh(saved["finished" if raw else "source_finished"],saved["finished" if raw else "source_finished"],now)
+                and stream168_cutoffs(saved["asof"])==stream168_cutoffs(now))
+    except (KeyError,ValueError,TypeError,PaperReadError):
+        return False
+
+
+def show_stream172(credentials):
+    st.subheader("Step 172 · Adaptive opportunity dashboard")
+    st.caption("READ ONLY · NO ORDERS · Current completed-bar watches × verified prospective setup evidence · Crypto / ETFs / stocks")
+    if not journal_access(credentials) or not fill_audit_flags_off():
+        st.warning("Desk access and both legacy execution flags must permit read-only research.")
+        return
+    from market_opportunity_ranking import build, MIN_ASSET_DATES
+    binding=account_binding(credentials)
+    days=st.radio("Evidence window (source dates)",(365,120),horizontal=True,key="stream172_days",
+                  format_func=lambda n:f"{n} days")
+    market=st.radio("Market",("Crypto","All","ETFs","Stocks"),horizontal=True,key="stream172_market")
+    h=st.radio("Holding-period research (completed sessions)",("All",1,3,5,10,20),horizontal=True,key="stream172_horizon")
+    now=datetime.now(timezone.utc)
+    scan=st.session_state.get(STREAM168_STATE)
+    evidence=st.session_state.get(STREAM171_STATE)
+    if not stream172_scan_fresh(scan,binding,now):scan=None
+    if not stream172_evidence_fresh(evidence,binding,now,days):evidence=None
+    if st.button("Refresh opportunity dashboard",key="stream172_refresh",use_container_width=True):
+        progress=None
+        try:
+            if scan is None or scan["status"]=="WITHHELD":
+                progress=st.progress(0.0,text="Reading current completed-bar market observations…")
+                scan=stream168_run(credentials,confirmed=True,progress=lambda f,msg:progress.progress(f,text=msg))
+                st.session_state[STREAM168_STATE]=scan
+        except Exception:
+            scan=None;st.session_state.pop(STREAM168_STATE,None)
+            st.warning("Current scan unavailable. No current watches inferred.")
+        finally:
+            if progress is not None:progress.empty()
+        progress=None
+        try:
+            if not stream172_evidence_fresh(evidence,binding,datetime.now(timezone.utc),days):
+                snapshot=st.session_state.get(STREAM170_STATE) if days==120 else None
+                if not stream172_evidence_fresh(snapshot,binding,datetime.now(timezone.utc),days,raw=True):
+                    progress=st.progress(0.0,text="Reading prospective outcomes for fixed research screens…")
+                    snapshot=stream170_run(credentials,source_days=days,progress=lambda f,msg:progress.progress(f,text=msg))
+                    if days==120:st.session_state[STREAM170_STATE]=snapshot
+                evidence=stream171_build(credentials,snapshot)
+                st.session_state[STREAM171_STATE]=evidence
+        except Exception:
+            evidence=None;st.session_state.pop(STREAM171_STATE,None)
+            st.warning("Prospective evidence unavailable. Current observations may be shown unranked.")
+        finally:
+            if progress is not None:progress.empty()
+    now=datetime.now(timezone.utc)
+    if not journal_access(credentials) or not fill_audit_flags_off() or account_binding(credentials)!=binding:
+        st.warning("Desk access, binding or execution flags changed. Results withheld.")
+        return
+    if not stream172_scan_fresh(scan,binding,now):
+        st.info("Refresh to read current completed markets and prospective research. Fresh Step 168/171 snapshots are reused; filters require no new data requests.")
+        return
+    if not stream172_evidence_fresh(evidence,binding,now,days):evidence=None
+    try:
+        result=build(scan,evidence,horizon=None if h=="All" else h)
+    except (TypeError,ValueError,KeyError,ArithmeticError):
+        st.warning("Observation/research schema or evidence could not be verified. Results withheld.")
+        return
+    rows=[r for r in result["rows"] if market=="All" or r["market"]==market]
+    best=[r for r in result["shortlist"] if market=="All" or r["market"]==market]
+    total=len(STREAM164_ASSETS) if market=="All" else len(STREAM164_GROUPS[market])
+    ups=sum(r["row"]["Watch"]=="UPSIDE WATCH" for r in rows)
+    downs=sum(r["row"]["Watch"]=="DOWNSIDE WATCH" for r in rows)
+    cols=st.columns(4)
+    card(cols[0],"Current coverage",f"{len(rows)}/{total}",GREEN if len(rows)==total else AMBER,f"{len(result['rows'])}/26 overall")
+    card(cols[1],"Current setup watches",f"{ups} upside / {downs} downside",BLUE,"Completed-bar observations")
+    card(cols[2],"Evidence-supported assets",str(len(best)) if evidence else "—",GREEN if best else BLUE,"Research only · selected market / horizon")
+    card(cols[3],"Strategy execution","DISABLED",RED,"No orders or database writes")
+    if scan["status"]!="COMPLETE":
+        st.warning(f"{scan['status']} current scan · {len(scan['rows'])}/26 verified observations. Missing assets remain unobserved.")
+    st.caption(f"Current observations {history27_display_time(scan['finished'],True)} · {scan['requests']} historical GETs on that scan. Five-minute display expiry.")
+    if evidence:
+        st.caption(f"Prospective research as of {history27_display_time(evidence['asof'],True)} · {days}-day window · {evidence['unique_receipts']} unique receipts across all markets · {evidence['db_pages']} receipt GETs and {evidence['historical_gets']} historical GETs on that read. No new data request for ranking.")
+    if not rows:
+        st.info("No verified current observations in the selected market.")
+    elif evidence is None:
+        st.info("Research unavailable or expired. Current watches are descriptive and remain unranked.")
+    elif not best:
+        st.info("NO EVIDENCE-SUPPORTED UPSIDE WATCHES · Current watch conditions do not yet have matching positive prospective evidence under the fixed screen. No forced ranking; cash is the zero-return research control.")
+    else:
+        st.success(f"{len(best)} asset(s) have current upside watches supported by the selected prospective research screen. This is a historical evidence ranking, not a buy signal or predicted return.")
+    def f(v):return None if v is None else round(float(v),4)
+    def ranked(r,i):
+        b=r["best"]
+        return {"Rank":i,"Asset":r["asset"],"Market":r["market"],"Regime":r["row"]["Regime"],
+                "Matching condition":b["condition"],"Sessions":b["horizon"],"Weaker-half market gap pp":f(b["weaker_gap"]),
+                "Asset/regime stress mean %":f(b["asset_net"]),"Asset/regime gap pp":f(b["asset_gap"]),
+                "Asset/regime matched dates":b["asset_dates"],"Market matched dates":b["matched_dates"],
+                "Matching alternatives":r["alternatives"]}
+    if best:
+        st.markdown("**Evidence-supported watch ranking**")
+        analytics_table([ranked(r,i) for i,r in enumerate(best,1)])
+        fig=go.Figure()
+        fig.add_trace(go.Bar(name="Weaker market half stress gap",x=[r["asset"] for r in best],
+                            y=[f(r["best"]["weaker_gap"]) for r in best],marker_color="#2563eb"))
+        fig.add_trace(go.Bar(name="Same asset/regime stress gap",x=[r["asset"] for r in best],
+                            y=[f(r["best"]["asset_gap"]) for r in best],marker_color="#0f9d79"))
+        fig.update_layout(height=300,barmode="group",margin=dict(l=20,r=15,t=10,b=15),
+                          yaxis_title="Historical matched difference (pp)",legend=dict(orientation="h"))
+        st.plotly_chart(fig,use_container_width=True)
+    st.markdown("**Market overview · observed conditions**")
+    def summary(g):
+        v=[r for r in rows if r["market"]==g]
+        return {"Market":g,"Coverage":f"{len(v)}/{len(STREAM164_GROUPS[g])}",
+                "Bullish":sum(r["row"]["Regime"]=="Bullish" for r in v),
+                "Upside watches":sum(r["row"]["Watch"]=="UPSIDE WATCH" for r in v),
+                "Downside watches":sum(r["row"]["Watch"]=="DOWNSIDE WATCH" for r in v),
+                "Evidence-supported":sum(bool(r["best"]) for r in v) if evidence else None}
+    analytics_table([summary(g) for g in STREAM164_GROUPS if market=="All" or g==market])
+    if rows:
+        st.markdown("**Momentum and volatility · descriptive, not predicted return**")
+        order=sorted(rows,key=lambda r:(-r["row"]["20-session %"],r["asset"]))
+        fig=go.Figure()
+        for k,c in (("5-session %","#2563eb"),("20-session %","#0f9d79")):
+            fig.add_trace(go.Bar(name=k,x=[r["asset"] for r in order],y=[f(r["row"][k]) for r in order],marker_color=c))
+        fig.update_layout(height=340,barmode="group",margin=dict(l=20,r=15,t=10,b=15),
+                          yaxis_title="Observed close-to-close change (%)",legend=dict(orientation="h"))
+        st.plotly_chart(fig,use_container_width=True)
+    st.markdown("**Current observations and matching research status**")
+    analytics_table([{"Asset":r["asset"],"Market":r["market"],"Source date":r["row"]["Source date"],
+                      "Reference session":r["row"]["Reference session"],"Regime":r["row"]["Regime"],
+                      "Watch":r["row"]["Watch"],"Setups":r["row"]["Setups"],
+                      "Source close USD":r["row"]["Close USD"],"5-session %":f(r["row"]["5-session %"]),
+                      "20-session %":f(r["row"]["20-session %"]),"ATR14 %":f(r["row"]["ATR14 %"]),
+                      "Volatility":r["row"]["Volatility"],"Research status":r["status"]} for r in rows])
+    with st.expander("All evidence-supported setup / horizon alternatives",expanded=False):
+        rr=[b for b in result["alternatives"] if market=="All" or b["market"]==market]
+        if rr:
+            analytics_table([{"Asset":b["asset"],"Regime":b["regime"],"Condition":b["condition"],"Sessions":b["horizon"],
+                              "Weaker-half market gap pp":f(b["weaker_gap"]),"Weaker-half market stress net %":f(b["weaker_net"]),
+                              "Asset/regime matched dates":b["asset_dates"],"Asset/regime stress mean %":f(b["asset_net"]),
+                              "Asset/regime gap pp":f(b["asset_gap"]),"Market matched dates":b["matched_dates"],
+                              "Market matched assets":b["matched_assets"]} for b in rr])
+        else:st.info("No currently supported setup/holding-period alternatives.")
+    with st.expander("Ranking rules and coverage",expanded=False):
+        st.caption(f"Only UPSIDE WATCH observations can be ranked. Exact market and observed setup (or aggregate UPSIDE WATCH), fixed horizon, Step 171 RESEARCH REVIEW, and ≥{MIN_ASSET_DATES} distinct matched signal dates for the same asset and current regime with positive mean stress net and matched stress gap. Local pairs must have matured by the source date. No market-level evidence is transferred to an unrepresented asset or regime.")
+        st.caption("Rank by greater weaker chronological half of the Step 171 matched stress-control gap, then weaker half stress signal mean, local asset/regime stress gap, matched dates and deterministic tie breakers. One best matching candidate per asset; all alternatives retained. The All-horizons view compares unannualized holding-period gaps of different durations; select a single horizon for like-duration comparisons. This is not optimized expected return, statistical significance or independent validation. No short, position size, entry order or automatic exit is generated.")
+        if evidence is not None:
+            st.caption(f"Step 171 grid: {sum(c['status']=='RESEARCH REVIEW' for c in evidence['candidates'])}/90 market-condition-horizon research reviews, all markets/horizons. See Step 171 for the full matched-control audit.")
+        analytics_table(scan["coverage"])
+    st.caption("Uses existing Step 168, 170 and 171 reads only. No additional provider, scheduled job, database table or broker order. Existing ETF operations and manual SPY paper trial remain separate.")
 
 
 # Phase 11 Step 41 — deterministic, synthetic-only position lifecycle.
@@ -52609,6 +52777,9 @@ def show_snapshot(snapshot, credentials=None):
             return
         if view==STREAM167_VIEW:
             show_stream167(credentials)
+            return
+        if view==STREAM172_VIEW:
+            show_stream172(credentials)
             return
         if view==STREAM168_VIEW:
             show_stream168(credentials)
