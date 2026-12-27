@@ -195,8 +195,14 @@ def sanitize_response(name, payload):
 
 def read_paper(name: str, key: str, secret: str, *, symbol: str | None = None,
                client_id: str | None = None, history_range: str | None = None,
-               page_token: str | None = None):
-    if name in ("journal_identity", "journal_recent") and all(
+               page_token: str | None = None, order_id: str | None = None):
+    if name=="etf_trial_fills" and stream163_id_ok(order_id) and all(v is None for v in (symbol,client_id,history_range)) and (page_token is None or valid_activity_token(page_token)):
+        params={"activity_types":"FILL","order_id":order_id,"page_size":ACTIVITY_PAGE_SIZE,"direction":"desc"}
+        if page_token is not None:params["page_token"]=page_token
+        path="/v2/account/activities?"+urlencode(params)
+    elif order_id is not None:
+        raise PaperReadError("Request blocked: unsupported paper order filter.")
+    elif name in ("journal_identity", "journal_recent") and all(
             v is None for v in (symbol,client_id,history_range,page_token)):
         path = PATHS["account" if name=="journal_identity" else "recent_orders"]
     elif (name == "backtest_calendar" and symbol is None and client_id is None
@@ -224,7 +230,7 @@ def read_paper(name: str, key: str, secret: str, *, symbol: str | None = None,
         path = "/v2/account/activities?" + urlencode(params)
     elif name == "control_test_lookup" and symbol is None and valid_control_test_id(client_id) and history_range is None and page_token is None:
         path = "/v2/orders:by_client_order_id?" + urlencode({"client_order_id":client_id})
-    elif name == "etf_trial_lookup" and symbol is None and client_id==STREAM162_CLIENT_ID and history_range is None and page_token is None:
+    elif name in ("etf_trial_lookup","etf_trial_reconcile_lookup") and symbol is None and client_id==STREAM162_CLIENT_ID and history_range is None and page_token is None:
         path = "/v2/orders:by_client_order_id?" + urlencode({"client_order_id":client_id})
     elif name == "order_lookup" and symbol is None and valid_client_id(client_id) and history_range is None and page_token is None:
         path = "/v2/orders:by_client_order_id?client_order_id=" + client_id
@@ -258,6 +264,13 @@ def read_paper(name: str, key: str, secret: str, *, symbol: str | None = None,
             return sanitize_strategy_calendar(payload, calendar_start, calendar_end)
         if name == "backtest_calendar":
             return sanitize_backtest_calendar(payload, calendar_start, calendar_end)
+        if name=="etf_trial_fills":
+            return stream163_clean_fills(payload,order_id)
+        if name=="etf_trial_reconcile_lookup":
+            record=sanitize_order_record(payload,client_id)
+            # Internal broker UUID only; never display it.
+            record["id"]=_scalar(payload.get("id"))
+            return record
         if name in ("order_lookup","control_test_lookup","etf_trial_lookup"):
             return sanitize_order_record(payload, client_id)
         if name in ("portfolio_history", "analytics_activities", "compat67_activities"):
@@ -265,7 +278,7 @@ def read_paper(name: str, key: str, secret: str, *, symbol: str | None = None,
         return sanitize_response(name, payload)
     except HTTPError as err:
         code = err.code
-        if name in ("order_lookup","control_test_lookup","etf_trial_lookup") and code == 404:
+        if name in ("order_lookup","control_test_lookup","etf_trial_lookup","etf_trial_reconcile_lookup") and code == 404:
             return None
         if code in (401, 403):
             raise PaperReadError(f"Paper API authentication/permission error (HTTP {code}).") from None
@@ -433,6 +446,7 @@ def clear_desk():
     st.session_state.pop(STREAM159_STATE, None)
     st.session_state.pop(STREAM161_STATE, None)
     st.session_state.pop(STREAM162_STATE, None)
+    st.session_state.pop(STREAM163_STATE, None)
     st.session_state.pop(STREAM162_CONFIRM, None)
     st.session_state.pop(COMPAT67_STATE, None)
     st.session_state.pop(LIFE41_STATE, None)
@@ -47961,6 +47975,204 @@ def show_stream162(credentials):
             st.rerun()
 
 
+# Phase 11 Step 163 — independent order-specific paper-fill reconciliation.
+STREAM163_STATE="_alpaca_stream163_trial_reconciliation"
+STREAM163_VERSION="STEP163_PAPER_TRIAL_RECON_V1"
+STREAM163_FILL_FIELDS=("id","order_id","activity_type","symbol","side","qty","price","transaction_time","type")
+
+
+def stream163_id_ok(value):
+    try:return isinstance(value,str) and journal_uuid(value)==value
+    except (TypeError,ValueError,AttributeError):return False
+
+
+def stream163_clean_fills(payload,order_id):
+    if not isinstance(payload,list) or len(payload)>ACTIVITY_PAGE_SIZE:
+        raise PaperReadError("Invalid trial fill activity page.")
+    rows=[]
+    for row in payload:
+        if (not isinstance(row,dict) or not valid_activity_token(row.get("id")) or row.get("order_id")!=order_id
+            or row.get("activity_type")!="FILL" or row.get("symbol")!=STREAM162_SYMBOL or row.get("side")!="buy"):
+            raise PaperReadError("Fill activity differs from the fixed trial order.")
+        rows.append({k:_scalar(row.get(k)) for k in STREAM163_FILL_FIELDS})
+    return rows
+
+
+def stream163_same_order(a,b):
+    # Order may change while fills and the account position are being read.
+    fields=("id","client_order_id","symbol","side","type","time_in_force","notional","status","filled_qty",
+            "filled_avg_price","submitted_at","filled_at")
+    return isinstance(a,dict) and isinstance(b,dict) and all(a.get(k)==b.get(k) for k in fields)
+
+
+def stream163_read(credentials,*,confirmed=False,reader=None):
+    if not confirmed or not journal_access(credentials):
+        raise PaperReadError("Explicit authorized paper reconciliation refresh required")
+    binding=account_binding(credentials);started=datetime.now(timezone.utc)
+    read=reader if reader is not None else read_paper
+    report={"version":STREAM163_VERSION,"binding":binding,"started":started,"requests":0,
+            "lookup_ok":False,"order":None,"order_after":None,"fills":[],"complete":False,"positions":None,"errors":[]}
+    def get(name,**kwargs):
+        report["requests"]+=1
+        return read(name,*credentials,**kwargs)
+    def attempt(name,**kwargs):
+        try:return get(name,**kwargs)
+        except PaperReadError:
+            report["errors"].append(name);return None
+    try:
+        report["order"]=get("etf_trial_reconcile_lookup",client_id=STREAM162_CLIENT_ID);report["lookup_ok"]=True
+    except PaperReadError:
+        report["errors"].append("order lookup")
+    order=report["order"]
+    if order is not None and stream162_record_matches(order) and stream163_id_ok(order.get("id")):
+        token=None;seen=set()
+        for _ in range(ACTIVITY_MAX_PAGES):
+            page=attempt("etf_trial_fills",order_id=order["id"],page_token=token)
+            if page is None:break
+            try:page=stream163_clean_fills(page,order["id"])
+            except PaperReadError:
+                report["errors"].append("fill identity");break
+            ids={x["id"] for x in page}
+            if len(ids)!=len(page) or seen.intersection(ids):
+                report["errors"].append("duplicate activity IDs");break
+            report["fills"].extend(page);seen.update(ids)
+            if len(page)<ACTIVITY_PAGE_SIZE:
+                report["complete"]=True;break
+            token=page[-1]["id"]
+        if not report["complete"] and not report["errors"]:report["errors"].append("fill page bound reached")
+        report["positions"]=attempt("positions")
+        report["order_after"]=attempt("etf_trial_reconcile_lookup",client_id=STREAM162_CLIENT_ID)
+    finished=datetime.now(timezone.utc)
+    if not journal_access(credentials) or account_binding(credentials)!=binding or not risk_snapshot_fresh(started,finished,finished):
+        raise PaperReadError("Paper desk access changed or reconciliation read expired")
+    report["finished"]=finished
+    return report
+
+
+def stream163_project(report,*,now):
+    order=report.get("order")
+    out={"broker_status":"NOT VERIFIED","fill_status":"NOT EVALUATED","position_status":"NOT EVALUATED",
+         "qty":None,"activity_qty":None,"broker_avg":None,"activity_avg":None,"gross":None,"fill_count":None,
+         "position_qty":None,"position_side":None,"position_value":None,"position_pnl":None,"rows":[]}
+    if not report.get("lookup_ok"):return out
+    if order is None:
+        out["broker_status"]="NO ORDER RECORD";return out
+    out["broker_status"]=str(order.get("status") or "UNKNOWN").upper()
+    if not stream162_record_matches(order) or not stream163_id_ok(order.get("id")):
+        out["fill_status"]="ORDER IDENTITY DIFFERS";return out
+    if not stream163_same_order(order,report.get("order_after")):
+        out["fill_status"]="ORDER CHANGED / RE-READ REQUIRED";return out
+    qty=decimal_number(order.get("filled_qty"));avg=decimal_number(order.get("filled_avg_price"))
+    out.update(qty=qty,broker_avg=avg)
+    if qty is None or qty<0 or (qty>0 and (avg is None or avg<=0)):
+        out["fill_status"]="ORDER FILL FIELDS UNVERIFIED";return out
+    # The position is a net account observation, not ownership evidence.
+    positions=report.get("positions")
+    if isinstance(positions,list):
+        matches=[p for p in positions if p.get("symbol")==STREAM162_SYMBOL]
+        if not matches:
+            out.update(position_qty=Decimal(0),position_side="FLAT",
+                       position_status="NET POSITION MATCH" if qty==0 else "NET POSITION DIFFERS")
+        elif len(matches)==1:
+            p=matches[0];pq=decimal_number(p.get("qty"))
+            out.update(position_qty=pq,position_side=p.get("side"),position_value=decimal_number(p.get("market_value")),
+                       position_pnl=decimal_number(p.get("unrealized_pl")))
+            if pq is not None and pq>=0:
+                out["position_status"]="NET POSITION MATCH" if pq==qty and p.get("side")=="long" and qty>0 else "NET POSITION DIFFERS"
+            else:out["position_status"]="POSITION QUANTITY UNVERIFIED"
+        else:out["position_status"]="POSITION RECORDS AMBIGUOUS"
+    else:out["position_status"]="POSITION READ UNAVAILABLE"
+    if not report.get("complete"):
+        out["fill_status"]="FILL ACTIVITY INCOMPLETE";return out
+    submitted=utc_stamp(order.get("submitted_at"));filled_at=utc_stamp(order.get("filled_at"))
+    if (submitted is None or submitted>now or submitted.astimezone(STRATEGY_ET).date().isoformat()!=STREAM162_TARGET
+        or (order["status"]=="filled" and (qty<=0 or filled_at is None or not submitted<=filled_at<=now
+            or filled_at.astimezone(STRATEGY_ET).date().isoformat()!=STREAM162_TARGET))):
+        out["fill_status"]="ORDER TIME / STATUS DIFFERS";return out
+    # Exact order identity and summed activity quantity. Cross-check the
+    # reported average price in gross USD to a one-cent presentation tolerance.
+    seen=set();rows=[];valid=True
+    with localcontext() as ctx:
+        ctx.prec=80
+        total=Decimal(0);gross=Decimal(0)
+        for event in report["fills"]:
+            when=utc_stamp(event.get("transaction_time"));q=decimal_number(event.get("qty"));price=decimal_number(event.get("price"))
+            if (event.get("id") in seen or not valid_activity_token(event.get("id")) or event.get("order_id")!=order["id"]
+                or event.get("activity_type")!="FILL" or event.get("symbol")!=STREAM162_SYMBOL or event.get("side")!="buy"
+                or event.get("type") not in ("fill","partial_fill") or q is None or q<=0 or price is None or price<=0
+                or when is None or not submitted<=when<=now or when.astimezone(STRATEGY_ET).date().isoformat()!=STREAM162_TARGET):
+                valid=False;break
+            seen.add(event["id"]);total+=q;gross+=q*price
+            rows.append({"Fill time UTC":when.isoformat(),"Type":event["type"],"Quantity":q,"Price USD":price,"Gross USD":q*price})
+        if not valid:
+            out["fill_status"]="FILL EVIDENCE DIFFERS";return out
+        activity_avg=gross/total if total>0 else None
+        out.update(activity_qty=total,activity_avg=activity_avg,gross=gross,fill_count=len(rows),rows=sorted(rows,key=lambda x:x["Fill time UTC"]))
+        if total!=qty or (qty>0 and abs(gross-qty*avg)>Decimal(".01")):
+            out["fill_status"]="FILL ACTIVITY PENDING / DIFFERS";return out
+    if qty==0:out["fill_status"]="NO FILL REPORTED"
+    elif order["status"]=="filled":out["fill_status"]="FILLED · RECONCILED"
+    else:out["fill_status"]="REPORTED FILLS RECONCILED"
+    return out
+
+
+def show_stream163(credentials):
+    with st.expander("Step 163 · SPY paper trial fill reconciliation (READ ONLY · NO ORDERS)",expanded=True):
+        st.caption("Read the original fixed Step 162 paper order, its own fill activities, and the current net SPY paper position. No dependency on the ETF model refresh; no exit, retry, order submission or database write.")
+        if not journal_access(credentials):
+            st.session_state.pop(STREAM163_STATE,None);return
+        now=datetime.now(timezone.utc);binding=account_binding(credentials)
+        saved=st.session_state.get(STREAM163_STATE)
+        if (not isinstance(saved,dict) or saved.get("version")!=STREAM163_VERSION or saved.get("binding")!=binding
+            or not risk_snapshot_fresh(saved.get("finished"),saved.get("finished"),now)):
+            st.session_state.pop(STREAM163_STATE,None);saved=None
+        if st.button("Refresh paper fill reconciliation",key="stream163_refresh",use_container_width=True):
+            try:
+                with st.spinner("Checking fixed trial order and its own paper fills…"):
+                    saved=stream163_read(credentials,confirmed=True)
+                st.session_state[STREAM163_STATE]=saved
+            except Exception:
+                st.session_state.pop(STREAM163_STATE,None);saved=None
+                st.warning("Paper reconciliation unavailable. No order sent.")
+        if not saved:
+            st.info("Refresh independently before or after the trial. A missing order record never implies a fill.")
+            return
+        p=stream163_project(saved,now=datetime.now(timezone.utc));cols=st.columns(4)
+        matched=p["fill_status"] in ("FILLED · RECONCILED","REPORTED FILLS RECONCILED")
+        card(cols[0],"Original paper order",p["broker_status"],GREEN if p["broker_status"]=="FILLED" else BLUE,
+            "Fixed $100 SPY market buy")
+        card(cols[1],"Fill evidence",p["fill_status"],GREEN if matched else AMBER if "DIFFERS" in p["fill_status"] else BLUE,
+             f"{p['fill_count']} order-specific fills" if p["fill_count"] is not None else "No verified fill total")
+        card(cols[2],"Paper net SPY position",p["position_status"],GREEN if p["position_status"]=="NET POSITION MATCH" else AMBER if "DIFFERS" in p["position_status"] else BLUE,
+             f"{dec_text(p['position_qty'])} shares" if p["position_qty"] is not None else "No verified position mark")
+        card(cols[3],"Actual strategy execution","DISABLED",RED,"This panel reads only")
+        if p["broker_status"]=="NO ORDER RECORD":
+            st.info("No broker record returned for this fixed client ID. The paper test has not been observed. No fill or position is inferred.")
+        elif matched and p["position_status"]=="NET POSITION MATCH":
+            st.success("Reported fill quantities and gross activity consideration reconcile with the original paper order. Net SPY position matches at this read; this does not establish exclusive strategy ownership.")
+        elif matched:st.warning("Order-specific fills reconcile, but current net paper inventory is different or unavailable. Do not infer trial ownership.")
+        elif saved.get("order"):st.info("Order-specific evidence is pending, incomplete or differs; inspect the statuses and refresh before interpreting results.")
+        if saved["errors"]:st.warning("Unavailable or incomplete reads: "+", ".join(saved["errors"])+".")
+        if p["qty"] is not None:
+            st.markdown("**Original order and independently observed fills**")
+            analytics_table(stream142_display_rows([{"Requested paper notional USD":STREAM162_NOTIONAL,
+                "Broker filled quantity":p["qty"],"Broker reported avg price USD":p["broker_avg"],"Activity total quantity":p["activity_qty"],
+                "Activity weighted avg price USD":p["activity_avg"],"Activity gross USD":p["gross"],
+                "Requested less observed gross USD":STREAM162_NOTIONAL-p["gross"] if p["gross"] is not None and matched else None}],
+                ("Requested paper notional USD","Broker filled quantity","Broker reported avg price USD","Activity total quantity",
+                 "Activity weighted avg price USD","Activity gross USD","Requested less observed gross USD"),
+                quantity_keys=("Broker filled quantity","Activity total quantity"),price_keys=("Broker reported avg price USD","Activity weighted avg price USD")))
+        if p["rows"]:
+            analytics_table(stream142_display_rows(p["rows"],("Fill time UTC","Type","Quantity","Price USD","Gross USD"),
+                quantity_keys=("Quantity",),price_keys=("Price USD",)))
+        if p["position_qty"] is not None:
+            analytics_table(stream142_display_rows([{"Paper symbol":STREAM162_SYMBOL,"Net paper side":p["position_side"],"Net paper quantity":p["position_qty"],
+                "Broker market value USD":p["position_value"],"Broker unrealized P&L USD":p["position_pnl"]}],
+                ("Paper symbol","Net paper side","Net paper quantity","Broker market value USD","Broker unrealized P&L USD"),quantity_keys=("Net paper quantity",)))
+            st.caption("Account-wide SPY inventory and broker-reported unrealized P&L, not an isolated trial ledger or shadow strategy return.")
+        st.caption(f"Fixed client ID {STREAM162_CLIENT_ID} · {saved['requests']} paper GETs · read {history27_display_time(saved['finished'],True)}. Separate reads; gross quantity reconciled exactly, consideration within one cent. Five-minute display expiry. No inferred order execution or real-money position.")
+
+
 # Phase 11 Step 41 — deterministic, synthetic-only position lifecycle.
 LIFE41_STATE="_alpaca_lifecycle_rehearsal"
 LIFE41_VERSION="STEP41_SYNTHETIC_LIFECYCLE_V1"
@@ -50595,6 +50807,7 @@ def show_snapshot(snapshot, credentials=None):
             show_stream160(credentials)
             show_stream161(credentials)
             show_stream162(credentials)
+            show_stream163(credentials)
             return
         show_executive_overview(credentials)
         show_ownership_baseline61(credentials)
@@ -50945,6 +51158,7 @@ def main():
         st.session_state.pop(STREAM159_STATE, None)
         st.session_state.pop(STREAM161_STATE, None)
         st.session_state.pop(STREAM162_STATE, None)
+        st.session_state.pop(STREAM163_STATE, None)
         st.session_state.pop(STREAM162_CONFIRM, None)
         st.session_state.pop(COMPAT67_STATE, None)
         st.session_state.pop(LIFE41_STATE, None)
