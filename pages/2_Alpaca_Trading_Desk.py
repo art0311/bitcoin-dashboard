@@ -457,6 +457,7 @@ def clear_desk():
     st.session_state.pop(STREAM173_STATE, None)
     st.session_state.pop(STREAM174_STATE, None)
     st.session_state.pop(STREAM175_STATE, None)
+    st.session_state.pop(STREAM176_STATE, None)
     st.session_state.pop(STREAM162_CONFIRM, None)
     st.session_state.pop(COMPAT67_STATE, None)
     st.session_state.pop(LIFE41_STATE, None)
@@ -47472,7 +47473,7 @@ def show_stream159(credentials):
 
 
 # Phase 11 Step 160 — compact read-only operational view of the frozen ETF model.
-STREAM160_VIEWS=("ETF operations","Full trading desk / diagnostics","Cross-asset strategy research","Crypto volatility research","Multi-asset portfolio research","Market opportunity scanner","Opportunity dashboard","Multi-timeframe crypto scanner","Multi-timeframe crypto backtesting","Crypto entry and exit research")
+STREAM160_VIEWS=("ETF operations","Full trading desk / diagnostics","Cross-asset strategy research","Crypto volatility research","Multi-asset portfolio research","Market opportunity scanner","Opportunity dashboard","Multi-timeframe crypto scanner","Multi-timeframe crypto backtesting","Crypto entry and exit research","Crypto trading cost intelligence")
 
 
 def stream160_capture_status(saved,*,now):
@@ -51173,6 +51174,391 @@ def show_stream175(credentials):
         st.caption("Separate $1,000 fictional long/cash ledgers. Base per-side modeled fee 25 bp, slippage 10 bp, half-spread 2.5 bp; stress 25/30/5 bp. Open positions net-marked at last close with liquidation friction, not counted as completed trades. Drawdown at completed closes only. Quote-derived OHLCV is not execution evidence. No leverage, interest, taxes, inferred prices, alternate feed, portfolio sizing, prospective receipts or order construction.")
 
 
+# Phase 11 Step 176 — frozen crypto friction-path sensitivity.
+STREAM176_VIEW="Crypto trading cost intelligence"
+STREAM176_STATE="_alpaca_stream176_cost_research"
+STREAM176_VERSION="STEP176_CRYPTO_COST_INTELLIGENCE_V1"
+STREAM176_GRID=tuple(Decimal(x) for x in ("0","5","10","20","30","37.5","45","60","75","100"))
+STREAM176_BASE_BP=Decimal("37.5")
+STREAM176_STRESS_BP=Decimal(60)
+STREAM176_REQUEST_LIMIT=144
+STREAM176_TIME_LIMIT=150
+STREAM176_CACHE_SECONDS=1800
+
+
+def stream176_cost(bp):
+    """One fixed nominal per-side friction path with both existing anchors.
+    Nominal fee + slippage + half-spread; ledger uses multiplicative factors.
+    """
+    if bp not in STREAM176_GRID:raise PaperReadError("Unrecognized fixed friction point")
+    with localcontext() as ctx:
+        ctx.prec=80
+        base,stress=STREAM164_COSTS["Crypto"]
+        if bp<=STREAM176_BASE_BP:
+            # The anchor mixes contain repeating ratios when scaled; quantize
+            # fee and slippage, then allocate the remainder to half-spread.
+            # Keep a bounded fixed-point denominator for ledger precision.
+            total=bp/10000
+            fee=(base[0]*bp/STREAM176_BASE_BP).quantize(Decimal("0.00000001"))
+            slip=(base[1]*bp/STREAM176_BASE_BP).quantize(Decimal("0.00000001"))
+            return fee,slip,total-fee-slip
+        if bp<=STREAM176_STRESS_BP:
+            alpha=(bp-STREAM176_BASE_BP)/(STREAM176_STRESS_BP-STREAM176_BASE_BP)
+            total=bp/10000
+            fee=base[0]
+            slip=(base[1]+alpha*(stress[1]-base[1])).quantize(Decimal("0.00000001"))
+            return fee,slip,total-fee-slip
+        # Above stress hold the assumed fee fixed; vary execution friction
+        # in the same slip/half-spread proportions as the stress case.
+        total=bp/10000;fee=stress[0]
+        slip=((total-fee)*stress[1]/(stress[1]+stress[2])).quantize(Decimal("0.00000001"))
+        return fee,slip,total-fee-slip
+
+
+def stream176_evaluate(frame,asset,data,w,decisions,cost,guard):
+    fee,slip,half=cost;step=stream174_step(frame)
+    names=tuple(STREAM175_VARIANTS)+(STREAM174_PASSIVE,STREAM174_CASH)
+    lanes={n:Stream153Ledger(n,assets=(asset,),capital=STREAM142_CAPITAL,fee=fee,slip=slip,half_spread=half) for n in names}
+    entered={n:None for n in names};last_exit={n:None for n in names}
+    duration={n:[] for n in names};quote_actions={n:0 for n in names}
+    closed_reference_bps={n:[] for n in names}
+    rejected={n:0 for n in names};by_down={n:0 for n in names};by_cap={n:0 for n in names}
+    expected=(w["end"]-w["start"])//step
+    if len(decisions)!=expected:raise PaperReadError("Entry/exit decision grid differs")
+    with localcontext() as ctx:
+        ctx.prec=80
+        for i,(t,d) in enumerate(zip(range(w["start"],w["end"],step),decisions)):
+            if i%128==0:guard()
+            if d["open"]!=t or d["source_close"]!=t-step or not d["source_close"]<d["decision"]<t:
+                raise PaperReadError("Entry/exit decision timing differs")
+            b=data[t];o,c=b[1],b[4]
+            for name,lane in lanes.items():
+                was=lane.held;target=was or STREAM148_CASH;exit_reason=None
+                if name==STREAM174_PASSIVE and i==0:target=asset
+                elif name in STREAM175_VARIANTS:
+                    cap,downside,cooldown,entry=STREAM175_VARIANTS[name]
+                    lane.reviews+=1
+                    if was:
+                        # Predetermined holding cap takes precedence if both
+                        # conditions occur at the same open.
+                        if t-entered[name]>=cap*step:
+                            target=STREAM148_CASH;exit_reason="cap"
+                        elif downside and d["watch"]=="DOWNSIDE WATCH":
+                            target=STREAM148_CASH;exit_reason="downside"
+                    elif d["watch"]=="UPSIDE WATCH":
+                        # An exit on open T begins five complete cash bars in
+                        # the cooldown variant; earliest re-entry T+5*step.
+                        cooldown_ok=last_exit[name] is None or t-last_exit[name]>=cooldown*step
+                        entry_ok=entry=="Any watch" or d["volume_breakout"]
+                        if cooldown_ok and entry_ok:target=asset
+                        else:rejected[name]+=1
+                if target!=(was or STREAM148_CASH):
+                    entry_mid=lane.entry_mid if was else None
+                    lane.set_target(target,{asset:o})
+                    if lane.held!=was:
+                        if b[5]==0:quote_actions[name]+=1
+                        if was:
+                            closed_reference_bps[name].append((o-entry_mid)/entry_mid*10000)
+                            duration[name].append(Decimal(t-entered[name])/Decimal(3600*STREAM173_NS))
+                            entered[name]=None;last_exit[name]=t
+                            if exit_reason=="cap":by_cap[name]+=1
+                            elif exit_reason=="downside":by_down[name]+=1
+                        elif lane.held:entered[name]=t
+                lane.mark({asset:c})
+        reports=[]
+        for name,lane in lanes.items():
+            final=data[w["end"]-step]
+            r=lane.report({asset:final[4]},expected,None)
+            if len(duration[name])!=r["Closed trades"] or len(closed_reference_bps[name])!=r["Closed trades"] or (
+                name in STREAM175_VARIANTS and by_down[name]+by_cap[name]!=r["Closed trades"]
+            ):raise PaperReadError("Entry/exit trade reconciliation differs")
+            gross=r["Gross reference P&L USD"]/10;cost_drag=r["Modeled costs USD"]/10
+            if r["Net return %"]!=gross-cost_drag:raise PaperReadError("Entry/exit cost attribution differs")
+            reports.append({"Strategy":name,"Net return %":r["Net return %"],"Gross return %":gross,
+                "Cost drag pp":cost_drag,"Drawdown %":r["Portfolio max drawdown %"],
+                "Buys":r["Model buys"],"Closed trades":r["Closed trades"],"Wins":r["Wins"],
+                "Win rate %":r["Win rate %"],"Mean closed hold hours":sum(duration[name])/len(duration[name]) if duration[name] else None,
+                "Open at end":bool(lane.held),"Invested bars %":Decimal(lane.hours[asset])*100/expected,
+                "Actions":r["Model buys"]+r["Closed trades"],
+                "Actions / 100 bars":Decimal(r["Model buys"]+r["Closed trades"])*100/expected,
+                "Cap exits":by_cap[name],"Downside exits":by_down[name],"Excluded flat watches":rejected[name],
+                "Zero-volume action bars":quote_actions[name],"Final mark zero volume":bool(lane.held and final[5]==0),
+                "Closed reference gross USD":lane.closed_gross,
+                "Closed reference bps sum":sum(closed_reference_bps[name],Decimal(0)),
+                "End equity USD":r["End equity USD"],"Ledger reconciled":True})
+        baseline=next(r for r in reports if r["Strategy"]==STREAM175_BASE)
+        passive=next(r for r in reports if r["Strategy"]==STREAM174_PASSIVE)
+        for r in reports:
+            r["vs baseline pp"]=r["Net return %"]-baseline["Net return %"]
+            r["vs buy and hold pp"]=r["Net return %"]-passive["Net return %"]
+        return reports
+
+
+def stream176_run(credentials,*,frame,stage,confirmed=False,fetch_page=None,progress=None):
+    if not confirmed or frame not in STREAM174_CONFIG or stage not in STREAM175_STAGES:
+        raise PaperReadError("Explicit fixed trading-cost research scope required")
+    started=datetime.now(timezone.utc);t0=time.monotonic();binding=account_binding(credentials)
+    requests=0;coverage=[];trials=[];issues=[]
+    assets=stream174_assets(frame);windows=stream175_windows(frame,stage);planned=len(assets)*len(windows)
+    costs={bp:stream176_cost(bp) for bp in STREAM176_GRID}
+    def access_ok():
+        return journal_access(credentials) and fill_audit_flags_off() and account_binding(credentials)==binding
+    def guard():
+        if not access_ok():raise PaperReadError("Desk access, binding or execution flags changed")
+        if time.monotonic()-t0>=STREAM176_TIME_LIMIT:raise PaperReadError("Cost research time budget reached")
+    def reserve():
+        nonlocal requests
+        if requests>=STREAM176_REQUEST_LIMIT:raise PaperReadError("Cost research request budget reached")
+        requests+=1
+    if not access_ok():raise PaperReadError("Desk access or execution flags block cost research")
+    # One exact history read per asset/window, reused for every cost profile.
+    fetch=fetch_page or (lambda s,f,a,l,h,t:stream175_fetch(stage,s,f,a,l,h,t,credentials))
+    done=0
+    for asset in assets:
+        for w in windows:
+            lo,hi=w["base"];before=requests
+            c={"Asset":asset,"Window":str(w["year"]),"Timeframe":frame,"Complete":False,
+               "Start UTC":stream109_stamp(lo),"End UTC exclusive":stream109_stamp(hi)}
+            try:
+                guard()
+                data,info=stream174_read(frame,frame,asset,lo,hi,fetch,guard,reserve);c.update(info)
+                if data is not None:
+                    ds=stream175_decisions(frame,data,w,guard)
+                    by_cost={}
+                    for bp in STREAM176_GRID:
+                        guard()
+                        by_cost[bp]=stream176_evaluate(frame,asset,data,w,ds,costs[bp],guard)
+                    # Never report truncated cost curves as complete.
+                    if set(by_cost)!=set(STREAM176_GRID):raise PaperReadError("Incomplete friction curve")
+                    trials.append({"asset":asset,"year":w["year"],"scenarios":by_cost})
+            except (PaperReadError,Stream102Blocked,Stream103Blocked,DecimalException) as exc:
+                c.update(Complete=False,Issue=str(exc));issues.append(f"{asset} {w['year']}: {str(exc)}")
+            except Exception:
+                c.update(Complete=False,Issue="History or cost replay unavailable or invalid")
+                issues.append(f"{asset} {w['year']}: History or cost replay unavailable or invalid")
+            c["GET requests"]=requests-before;coverage.append(c);done+=1
+            if progress:progress(done/planned,f"{asset} · {w['year']} · fixed friction grid")
+    if not access_ok():
+        trials=[];coverage=[];issues=["Desk access, binding or execution flags changed"]
+    return {"version":STREAM176_VERSION,"binding":binding,"authority":"DISABLED","frame":frame,"stage":stage,
+            "started":started,"finished":datetime.now(timezone.utc),"requests":requests,"planned":planned,
+            "trials":trials,"coverage":coverage,"issues":issues,
+            "status":"COMPLETE" if len(trials)==planned else "PARTIAL" if trials else "WITHHELD"}
+
+
+def stream176_matched(saved):
+    years=STREAM175_STAGES[saved["stage"]];frame=saved["frame"]
+    indexed={(t["asset"],t["year"]):t for t in saved["trials"] if set(t["scenarios"])==set(STREAM176_GRID)}
+    paired=[a for a in stream174_assets(frame) if all((a,y) in indexed for y in years)]
+    return {a:[indexed[(a,y)] for y in years] for a in paired}
+
+
+def stream176_lanes(trials,name,bp):
+    return [next(r for r in t["scenarios"][bp] if r["Strategy"]==name) for t in trials]
+
+
+def stream176_bracket(states):
+    """Sampled boundary of strict positivity with actual modeled entries.
+    No interpolation, root solving or extrapolating beyond the tested grid.
+    """
+    if len(states)!=len(STREAM176_GRID):raise PaperReadError("Incomplete friction grid")
+    if not states[0]:
+        if any(states[1:]):return "Non-monotone sampled positivity"
+        return "Not positive at zero"
+    if all(states):return "Positive through 100 bp; beyond untested"
+    first=states.index(False)
+    if any(states[first+1:]):return "Non-monotone sampled positivity"
+    return f"({STREAM176_GRID[first-1]:g}, {STREAM176_GRID[first]:g}] bp"
+
+
+def stream176_variant(trials,asset,name):
+    curves={bp:stream176_lanes(trials,name,bp) for bp in STREAM176_GRID}
+    # Strictly positive after friction AND at least one model entry in each window.
+    states=[all(r["Buys"]>0 and r["Net return %"]>0 for r in curves[bp]) for bp in STREAM176_GRID]
+    zero=curves[Decimal(0)];base=curves[STREAM176_BASE_BP];stress=curves[STREAM176_STRESS_BP]
+    closed=sum(r["Closed trades"] for r in zero)
+    zero_actions=sum(r["Actions"] for r in zero)
+    quote=any(r["Zero-volume action bars"] or r["Final mark zero volume"] for rr in curves.values() for r in rr)
+    bracket=stream176_bracket(states)
+    if not all(r["Buys"]>0 for r in zero):diagnostic="No entry in at least one window"
+    elif not states[0]:diagnostic="Zero friction not positive in every window"
+    elif not states[STREAM176_GRID.index(STREAM176_BASE_BP)]:diagnostic="Base-cost sensitive"
+    elif not states[STREAM176_GRID.index(STREAM176_STRESS_BP)]:diagnostic="Stress-cost sensitive"
+    else:diagnostic="Positive at stress in every window"
+    if bracket=="Non-monotone sampled positivity":diagnostic="Non-monotone sampled positivity"
+    return {"Asset":asset,"Variant":name,"Windows":len(trials),
+            "Positive at zero":states[0],"Positive at base":states[STREAM176_GRID.index(STREAM176_BASE_BP)],
+            "Positive at stress":states[STREAM176_GRID.index(STREAM176_STRESS_BP)],
+            "Worst zero net %":min(r["Net return %"] for r in zero),
+            "Worst base net %":min(r["Net return %"] for r in base),
+            "Worst stress net %":min(r["Net return %"] for r in stress),
+            "Mean base cost drag pp":sum(r["Cost drag pp"] for r in base)/len(base),
+            "Mean stress cost drag pp":sum(r["Cost drag pp"] for r in stress)/len(stress),
+            "Zero-cost closed trades":closed,"Zero-cost actions":zero_actions,
+            "Mean gross USD / closed trade":sum(r["Closed reference gross USD"] for r in zero)/closed if closed else None,
+            "Mean gross reference bp / closed trade":sum(r["Closed reference bps sum"] for r in zero)/closed if closed else None,
+            "Mean base actions / 100 bars":sum(r["Actions / 100 bars"] for r in base)/len(base),
+            "Strict positive cost boundary / side":bracket,
+            "Any quote-volume proxy":quote,"Cost diagnosis":diagnostic}
+
+
+def stream176_summary(saved):
+    paired=stream176_matched(saved)
+    return paired,[stream176_variant(ts,a,n) for a,ts in paired.items() for n in STREAM175_VARIANTS]
+
+
+def stream176_joint(explore,reserved):
+    e=stream176_matched(explore);r=stream176_matched(reserved)
+    matched={a:e[a]+r[a] for a in e if a in r}
+    return matched,[stream176_variant(ts,a,n) for a,ts in matched.items() for n in STREAM175_VARIANTS]
+
+
+def stream176_cached(saved,binding,now,frame,stage):
+    return (isinstance(saved,dict) and saved.get("version")==STREAM176_VERSION and saved.get("binding")==binding
+            and saved.get("frame")==frame and saved.get("stage")==stage and saved.get("authority")=="DISABLED"
+            and isinstance(saved.get("finished"),datetime) and saved["finished"].tzinfo is not None
+            and 0<=(now-saved["finished"]).total_seconds()<=STREAM176_CACHE_SECONDS)
+
+
+def show_stream176(credentials):
+    st.subheader("Step 176 · Crypto trading cost & break-even intelligence")
+    st.caption("READ ONLY · NO ORDERS · Six frozen Step 175 variants · Full ledger replay at ten hypothetical friction points · No trading authorization")
+    if not journal_access(credentials) or not fill_audit_flags_off():
+        st.session_state.pop(STREAM176_STATE,None)
+        st.warning("Desk access and both legacy execution flags must permit read-only research.");return
+    binding=account_binding(credentials)
+    frame=st.radio("Research timeframe",tuple(STREAM174_CONFIG),horizontal=True,key="stream176_frame")
+    stage=st.radio("Historical comparison",tuple(STREAM175_STAGES),horizontal=True,key="stream176_stage")
+    years=STREAM175_STAGES[stage];days=STREAM174_CONFIG[frame][0]
+    st.caption(f"{len(stream174_assets(frame))} assets · {days}-day windows ending Dec 26 UTC in {years[0]} and {years[1]} · "
+               f"0–100 nominal bp per side · ≤{STREAM176_REQUEST_LIMIT} historical GETs per explicit stage · one history per asset/window.")
+    stored=st.session_state.get(STREAM176_STATE,{})
+    if not isinstance(stored,dict):stored={}
+    now=datetime.now(timezone.utc)
+    stored={k:v for k,v in stored.items() if isinstance(k,tuple) and len(k)==2 and k[0] in STREAM174_CONFIG
+            and k[1] in STREAM175_STAGES and stream176_cached(v,binding,now,*k)}
+    key=(frame,stage);ek=(frame,STREAM175_EXPLORE);rk=(frame,STREAM175_RESERVED)
+    ready=stage==STREAM175_EXPLORE or ek in stored
+    if not ready:st.info("Run the exploratory stage for this timeframe first. The reserved comparison replays the identical curves.")
+    if st.button(f"Run {frame} cost sensitivity · {stage}",key="stream176_run",use_container_width=True,disabled=not ready) and ready:
+        stored.pop(key,None)
+        if stage==STREAM175_EXPLORE:stored.pop(rk,None)
+        progress=None
+        try:
+            progress=st.progress(0.0,text="Reading fixed histories and replaying ten cost scenarios…")
+            stored[key]=stream176_run(credentials,frame=frame,stage=stage,confirmed=True,
+                                     progress=lambda f,msg:progress.progress(f,text=msg))
+        except Exception:st.warning("Cost sensitivity unavailable. No return or break-even cost inferred.")
+        finally:
+            if progress is not None:progress.empty()
+    if not journal_access(credentials) or not fill_audit_flags_off() or account_binding(credentials)!=binding:
+        st.session_state.pop(STREAM176_STATE,None);st.warning("Desk access, binding or execution flags changed. Results withheld.");return
+    now=datetime.now(timezone.utc)
+    stored={k:v for k,v in stored.items() if stream176_cached(v,binding,now,*k)}
+    st.session_state[STREAM176_STATE]=stored
+    saved=stored.get(key)
+    if saved is None:
+        st.info("Run each stage explicitly. Results stay in this session up to 30 minutes; switching filters does not request history.")
+        return
+    paired,summary=stream176_summary(saved)
+    n=len(summary);zero=sum(r["Positive at zero"] for r in summary);base=sum(r["Positive at base"] for r in summary)
+    cols=st.columns(4)
+    card(cols[0],"Assets with both windows",f"{len(paired)}/{len(stream174_assets(frame))}",
+         GREEN if len(paired)==len(stream174_assets(frame)) else AMBER,f"{len(saved['trials'])}/{saved['planned']} complete asset windows")
+    card(cols[1],"Positive at zero friction",f"{zero}/{n}",GREEN if zero else BLUE,"Both windows · at least one model buy each")
+    card(cols[2],"Positive at base friction",f"{base}/{n}",GREEN if base else BLUE,"37.5 nominal bp per side · both windows")
+    card(cols[3],"Actual strategy execution","DISABLED",RED,"No orders, jobs or database writes")
+    msg=f"{saved['status']} · {saved['requests']} historical GETs · {len(saved['trials'])}/{saved['planned']} complete windows · ten reconciled scenarios per window."
+    if saved["status"]=="COMPLETE":st.success(msg)
+    else:st.warning(msg+" Incomplete asset pairs excluded.")
+    st.caption(f"Run {history27_display_time(saved['started'],True)} – {history27_display_time(saved['finished'],True)} · 30-minute session expiry.")
+    if not summary:st.info("No complete paired asset windows. No cost boundary inferred.")
+    elif not zero:st.info("No variant with model buys was positive in both sampled windows even at zero modeled friction. Lower costs alone did not resolve those historical outcomes.")
+    elif any(r["Positive at zero"] and not r["Positive at base"] for r in summary):
+        lost=sum(r["Positive at zero"] and not r["Positive at base"] for r in summary)
+        st.info(f"{lost} variant(s) were positive in both sampled windows at zero friction but not at base friction. The individual curves distinguish cost sensitivity from weak historical results.")
+    else:st.info("Inspect individual cost curves and zero-friction outcomes. Positive historical cost tolerance is not verified execution economics or independent validation.")
+    if summary:
+        st.caption(f"Modeled positivity includes quote-derived prices; {sum(r['Any quote-volume proxy'] for r in summary)} of {n} variants have a zero-volume modeled action or final held mark at one or more tested costs. Neither a positive count nor a cost boundary establishes execution viability.")
+    if paired:
+        st.markdown("**Cost sensitivity map · mean modeled net return (%)**")
+        names=list(STREAM175_VARIANTS)+[STREAM174_PASSIVE,STREAM174_CASH]
+        all_trials=[t for ts in paired.values() for t in ts]
+        z=[[float(sum(r["Net return %"] for r in stream176_lanes(all_trials,n,bp))/len(all_trials))
+            for bp in STREAM176_GRID] for n in names]
+        labels=[[f"{v:+.2f}%" for v in row] for row in z]
+        # Symmetric colors preserve a meaningful zero midpoint even in
+        # one-directional samples; the true numeric values remain visible.
+        span=max(1.0,max(abs(v) for row in z for v in row))
+        fig=go.Figure(go.Heatmap(x=[f"{bp:g}" for bp in STREAM176_GRID],y=names,z=z,zmin=-span,zmax=span,
+            colorscale=[[0,"#be2448"],[.5,"#526780"],[1,"#087f62"]],
+            text=labels,texttemplate="%{text}",textfont=dict(size=11,color="white"),
+            hovertemplate="%{y}<br>%{x} nominal bp / side<br>%{text}<extra></extra>",
+            colorbar=dict(title="Net %"),xgap=2,ygap=2))
+        fig.update_layout(height=480,margin=dict(l=15,r=15,t=10,b=20),xaxis=dict(title="Nominal friction (bp per side)",side="top"),yaxis=dict(autorange="reversed"))
+        st.plotly_chart(fig,use_container_width=True)
+        st.caption("Equal-weight arithmetic means of independent matched asset/window trials, not a portfolio return or worst-case screen. Zero friction is a counterfactual replay, not a venue quote.")
+        selected_asset=st.selectbox("Cost curve asset",["All paired assets"]+list(paired),key="stream176_asset")
+        selected_variant=st.selectbox("Cost curve variant",list(STREAM175_VARIANTS),key="stream176_variant")
+        selected=all_trials if selected_asset=="All paired assets" else paired[selected_asset]
+        st.markdown("**Net return versus hypothetical friction · matching trial set**")
+        fig=go.Figure()
+        series=[(selected_variant,"#2563eb"),(STREAM174_PASSIVE,"#64748b"),(STREAM174_CASH,"#8b8b66")]
+        if selected_variant!=STREAM175_BASE:series.insert(1,(STREAM175_BASE,"#0f9d79"))
+        for n,color in series:
+            y=[float(sum(r["Net return %"] for r in stream176_lanes(selected,n,bp))/len(selected)) for bp in STREAM176_GRID]
+            fig.add_trace(go.Scatter(name=n,x=[float(bp) for bp in STREAM176_GRID],y=y,mode="lines+markers",line=dict(color=color)))
+        # Dotted reference markers at unchanged Step 175 anchors.
+        for bp in (STREAM176_BASE_BP,STREAM176_STRESS_BP):
+            fig.add_vline(x=float(bp),line_dash="dot",line_color="#94a3b8")
+        fig.update_layout(height=345,margin=dict(l=20,r=15,t=15,b=15),
+                          xaxis_title="Nominal friction (bp per side)",yaxis_title=f"Mean independent {days}-day net return (%)",
+                          legend=dict(orientation="h"))
+        st.plotly_chart(fig,use_container_width=True)
+        st.caption("Dotted lines: prior base (37.5 bp) and stress (60 bp). Interconnecting tested points is visual only; no exact root or extrapolated break-even is claimed.")
+        st.markdown("**Asset / variant cost tolerance · strict positivity in every selected window**")
+        def present(row):
+            return {k:(round(float(v),4) if isinstance(v,Decimal) else v) for k,v in row.items()}
+        rows=[r for r in summary if selected_asset=="All paired assets" or r["Asset"]==selected_asset]
+        analytics_table([present(r) for r in rows])
+        st.caption("Boundary (a, b] identifies the last tested strictly positive cost a and the next failing cost b, not a precise break-even. A quoted price or zero-volume action/held mark is not verified execution. Gross per closed trade excludes any open end-of-window position.")
+    if ek in stored and rk in stored:
+        matched,joint=stream176_joint(stored[ek],stored[rk])
+        st.markdown("**Four-window cost tolerance · exploratory and reserved together**")
+        if joint:
+            analytics_table([{k:(round(float(v),4) if isinstance(v,Decimal) else v) for k,v in r.items()} for r in joint])
+            st.caption(f"{len(matched)} identical assets across all four windows. This is a stronger descriptive consistency check, not a statistically independent or forward test.")
+        else:st.info("No identical asset has both periods in both stage reads.")
+    with st.expander("Frozen friction path · fee, slippage and half-spread",expanded=False):
+        analytics_table([{"Nominal bp / side":float(bp),"Fee bp":float(stream176_cost(bp)[0]*10000),
+                          "Slippage bp":float(stream176_cost(bp)[1]*10000),"Half-spread bp":float(stream176_cost(bp)[2]*10000),
+                          "Nominal round-trip bp":float(bp*2),"Reference":"BASE" if bp==STREAM176_BASE_BP else
+                          "STRESS" if bp==STREAM176_STRESS_BP else "Hypothetical sensitivity"} for bp in STREAM176_GRID])
+        st.caption("Zero to base: scale the base component mix. Base to stress: hold fee fixed and interpolate execution friction. Above stress: hold fee fixed and scale the stress slippage/half-spread mix. Small fixed-point rounding of components preserves the nominal sum. The ledger still applies multiplicative price, fee, and slippage factors, so realized cost drag is not exactly nominal bp times turnover. These are hypothetical scenarios, not current broker or exchange fee quotes.")
+    with st.expander("Per-window cost replay and trade attribution",expanded=False):
+        if paired:
+            inspect_asset=st.selectbox("Inspect asset",list(paired),key="stream176_detail_asset")
+            inspect_variant=st.selectbox("Inspect variant",list(STREAM175_VARIANTS)+[STREAM174_PASSIVE,STREAM174_CASH],key="stream176_detail_variant")
+            detail=[]
+            for t in paired[inspect_asset]:
+                for bp in STREAM176_GRID:
+                    r=stream176_lanes([t],inspect_variant,bp)[0];closed=r["Closed trades"]
+                    detail.append({"Year":t["year"],"Nominal bp / side":float(bp),"Net %":r["Net return %"],
+                                   "Gross reference %":r["Gross return %"],"Cost drag pp":r["Cost drag pp"],
+                                   "Drawdown %":r["Drawdown %"],"Model buys":r["Buys"],"Closed trades":closed,
+                                   "Actions":r["Actions"],"Closed gross USD / trade":r["Closed reference gross USD"]/closed if closed else None,
+                                   "Mean closed reference bp":r["Closed reference bps sum"]/closed if closed else None,
+                                   "Zero-volume action bars":r["Zero-volume action bars"],"Open at end":r["Open at end"],
+                                   "Final mark zero volume":r["Final mark zero volume"],"Ledger reconciled":r["Ledger reconciled"]})
+            analytics_table([{k:(round(float(v),4) if isinstance(v,Decimal) else v) for k,v in r.items()} for r in detail])
+        else:st.info("No complete paired asset history to inspect.")
+    with st.expander("Historical coverage and limitations",expanded=False):
+        analytics_table(saved["coverage"])
+        for issue in saved["issues"]:st.warning(issue)
+        st.caption("All rules, UTC grids, delayed signal timing, hold caps, cooldowns, fictional $1,000 starting capital, long/cash holdings and independent historical windows are unchanged from Step 175. Only modeled costs vary. A quote-volume proxy is flagged, not treated as reliable execution data. Whole window net includes hypothetical final liquidation cost; closed trade averages omit open positions. Return and action frequency use modeled fills, not broker receipts.")
+        st.caption("The 2023/2025 comparison is reserved from this specific 2024/2026 study, not necessarily untouched by prior studies or chronologically forward. No parameter optimization, actual fee recommendation, execution model verification, prospective validation, or trading authorization.")
+
+
 # Phase 11 Step 41 — deterministic, synthetic-only position lifecycle.
 LIFE41_STATE="_alpaca_lifecycle_rehearsal"
 LIFE41_VERSION="STEP41_SYNTHETIC_LIFECYCLE_V1"
@@ -53819,6 +54205,9 @@ def show_snapshot(snapshot, credentials=None):
         if view==STREAM167_VIEW:
             show_stream167(credentials)
             return
+        if view==STREAM176_VIEW:
+            show_stream176(credentials)
+            return
         if view==STREAM175_VIEW:
             show_stream175(credentials)
             return
@@ -54197,6 +54586,7 @@ def main():
         st.session_state.pop(STREAM173_STATE, None)
         st.session_state.pop(STREAM174_STATE, None)
         st.session_state.pop(STREAM175_STATE, None)
+        st.session_state.pop(STREAM176_STATE, None)
         st.session_state.pop(STREAM162_CONFIRM, None)
         st.session_state.pop(COMPAT67_STATE, None)
         st.session_state.pop(LIFE41_STATE, None)
