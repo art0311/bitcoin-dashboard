@@ -449,6 +449,7 @@ def clear_desk():
     st.session_state.pop(STREAM163_STATE, None)
     st.session_state.pop(STREAM164_STATE, None)
     st.session_state.pop(STREAM166_STATE, None)
+    st.session_state.pop(STREAM167_STATE, None)
     st.session_state.pop(STREAM162_CONFIRM, None)
     st.session_state.pop(COMPAT67_STATE, None)
     st.session_state.pop(LIFE41_STATE, None)
@@ -47464,7 +47465,7 @@ def show_stream159(credentials):
 
 
 # Phase 11 Step 160 — compact read-only operational view of the frozen ETF model.
-STREAM160_VIEWS=("ETF operations","Full trading desk / diagnostics","Cross-asset strategy research","Crypto volatility research")
+STREAM160_VIEWS=("ETF operations","Full trading desk / diagnostics","Cross-asset strategy research","Crypto volatility research","Multi-asset portfolio research")
 
 
 def stream160_capture_status(saved,*,now):
@@ -48985,6 +48986,300 @@ def show_stream166(credentials):
         st.caption("Missing valid bars after a completed page chain are data gaps; missing/not-yet-observed bars in a stopped page chain are unverified coverage, not proven gaps. No fabricated bars or silent substitutions. Only assets with both complete windows enter matched rankings.")
     st.caption("ETF forward shadow and paper trial are independent and unchanged. Run the other scope only if you want its separate exploratory results.")
 
+
+
+# Phase 11 Step 167 — diversified monthly portfolio research; no orders.
+STREAM167_STATE="_alpaca_stream167_monthly_portfolio"
+STREAM167_VERSION="STEP167_MONTHLY_PORTFOLIO_V1"
+STREAM167_VIEW="Multi-asset portfolio research"
+STREAM167_GROUPS={
+    "Crypto":(("BTC/USD","ETH/USD"),Decimal("4000")),
+    "Equity ETFs":(("SPY","QQQ","IWM"),Decimal("4500")),
+    "Gold / Treasuries":(("GLD","TLT"),Decimal("1500")),
+}
+STREAM167_ASSETS=tuple(a for assets,_ in STREAM167_GROUPS.values() for a in assets)
+STREAM167_CAPITAL=sum(cap for _,cap in STREAM167_GROUPS.values())
+STREAM167_ACTIVE=("Monthly trend sleeves","Monthly relative strength")
+STREAM167_HOLD="Diversified buy and hold"
+STREAM167_MIXES=(("75% diversified / 25% cash",Decimal(".75")),("50% diversified / 50% cash",Decimal(".5")),
+                 ("25% diversified / 75% cash",Decimal(".25")),("Cash",Decimal(0)))
+STREAM167_NAMES=STREAM167_ACTIVE+(STREAM167_HOLD,)+tuple(n for n,_ in STREAM167_MIXES)
+STREAM167_MAX_REQUESTS=32
+STREAM167_TOTAL_SEC=90
+
+
+def stream167_month(day):return day.year,day.month
+
+
+def stream167_targets(history,assets):
+    # Previous completed month-end and exactly six months earlier. No future
+    # close, no optimization and no allocation decision on a partial month.
+    if len(history)<7:raise PaperReadError("Monthly momentum warmup insufficient")
+    momentum={a:history[-1][a]/history[-7][a]-1 for a in assets}
+    individual={a:a if momentum[a]>0 else "Cash" for a in assets}
+    eligible=[a for a in assets if momentum[a]>0]
+    # Deterministic symbol tie-break fixed in advance.
+    leader=sorted(eligible,key=lambda a:(-momentum[a],a))[0] if eligible else "Cash"
+    return individual,leader
+
+
+def stream167_stats(path,lo,hi,capital=STREAM167_CAPITAL):
+    if not path or (hi-lo).days<=0:raise PaperReadError("Portfolio mark coverage insufficient")
+    peak=capital;dd=Decimal(0)
+    for v in path:
+        if v<=0:raise PaperReadError("Invalid modeled portfolio mark")
+        peak=max(peak,v);dd=max(dd,(peak-v)/peak*100)
+    net=(path[-1]-capital)/capital*100
+    cagr=((1+float(net)/100)**(365.2425/(hi-lo).days)-1)*100
+    return net,cagr,dd
+
+
+def stream167_eval(data,crypto_days,equity_days,lo,hi,case,guard):
+    """Independent fixed initial sleeves; common UTC-date end marks. The
+    crypto group and exchange groups use their own actual trading calendars.
+    """
+    if case not in (0,1):raise PaperReadError("Unknown portfolio friction case")
+    warm=date(lo.year-1,6,1)
+    calendars={g:set(d for d in (crypto_days if g=="Crypto" else equity_days) if warm<=d<hi) for g in STREAM167_GROUPS}
+    with localcontext() as ctx:
+        ctx.prec=80
+        models={name:{} for name in STREAM167_ACTIVE+(STREAM167_HOLD,)}
+        for group,(assets,cap) in STREAM167_GROUPS.items():
+            fee,slip,half=STREAM164_COSTS["Crypto" if group=="Crypto" else "ETFs"][case]
+            for name in models:
+                if name=="Monthly relative strength":
+                    models[name][group]=[Stream153Ledger(name,assets=assets,capital=cap,fee=fee,slip=slip,half_spread=half)]
+                else:
+                    models[name][group]=[Stream153Ledger(name,assets=(a,),capital=cap/len(assets),fee=fee,slip=slip,half_spread=half) for a in assets]
+        histories={g:[] for g in STREAM167_GROUPS};last={};prior_month={};counts={g:0 for g in STREAM167_GROUPS}
+        choices=[];paths={n:[] for n in models};invested={n:Decimal(0) for n in models}
+        entered_groups=set();dates=[]
+        for i in range((hi-warm).days):
+            if i%64==0:guard()
+            d=warm+timedelta(days=i)
+            for group,(assets,_) in STREAM167_GROUPS.items():
+                if d not in calendars[group]:continue
+                opens={a:data[a][d][1] for a in assets};closes={a:data[a][d][4] for a in assets}
+                month=stream167_month(d);changed=group in prior_month and prior_month[group]!=month
+                if changed:
+                    histories[group].append(last[group]);histories[group]=histories[group][-7:]
+                if d>=lo:
+                    if changed:
+                        individual,leader=stream167_targets(histories[group],assets)
+                        for lane in models["Monthly trend sleeves"][group]:
+                            lane.reviews+=1;lane.set_target(individual[lane.assets[0]],opens)
+                        rot=models["Monthly relative strength"][group][0]
+                        rot.reviews+=1;rot.set_target(leader,opens)
+                        choices.append({"Month":f"{month[0]:04d}-{month[1]:02d}","Group":group,"Modeled open date":d.isoformat(),
+                                        "Trend-held sleeves":", ".join(a for a in assets if individual[a]==a) or "Cash",
+                                        "Relative strength target":leader})
+                    if group not in entered_groups:
+                        # Periods begin Jan 1; require an eligible first
+                        # session with the preceding completed December mark.
+                        if not changed:raise PaperReadError("Initial month boundary unavailable")
+                        for lane in models[STREAM167_HOLD][group]:lane.set_target(lane.assets[0],opens)
+                        entered_groups.add(group)
+                    counts[group]+=1
+                    for name in models:
+                        for lane in models[name][group]:lane.mark(closes)
+                last[group]=closes;prior_month[group]=month
+            if d<lo:continue
+            dates.append(d.isoformat())
+            for name,groups in models.items():
+                lanes=[l for ls in groups.values() for l in ls]
+                value=sum(l.equity for l in lanes)
+                paths[name].append(value)
+                invested[name]+=sum(l.equity-l.cash for l in lanes)/value*100
+        if entered_groups!=set(STREAM167_GROUPS):raise PaperReadError("Portfolio market group initialization differs")
+        summaries=[];group_rows=[]
+        for name,groups in models.items():
+            allrows=[]
+            for group,lanes in groups.items():
+                rows=[l.report(last[group],counts[group],None) for l in lanes];allrows.extend(rows)
+                cap=STREAM167_GROUPS[group][1]
+                group_rows.append({"Strategy":name,"Group":group,"Initial capital USD":cap,"End equity USD":sum(x["End equity USD"] for x in rows),
+                    "Net P&L USD":sum(x["Net P&L USD"] for x in rows),"Model buys":sum(x["Model buys"] for x in rows),
+                    "Closed trades":sum(x["Closed trades"] for x in rows),"Modeled costs USD":sum(x["Modeled costs USD"] for x in rows),
+                    "End model holdings":", ".join(l.held for l in lanes if l.held) or "Cash","Ledger reconciled":True})
+            end=sum(x["End equity USD"] for x in allrows);net=end-STREAM167_CAPITAL;gross=sum(x["Gross reference P&L USD"] for x in allrows)
+            costs=sum(x["Modeled costs USD"] for x in allrows)
+            if end!=paths[name][-1] or net!=gross-costs or net!=sum(x["Net P&L USD"] for x in allrows):
+                raise PaperReadError("Diversified portfolio ledger differs")
+            ret,cagr,dd=stream167_stats(paths[name],lo,hi)
+            closed=sum(x["Closed trades"] for x in allrows);wins=sum(x["Wins"] for x in allrows)
+            summaries.append({"Strategy":name,"Net return %":ret,"CAGR %":cagr,"Maximum drawdown %":dd,"End equity USD":end,
+                "Net P&L USD":net,"Gross return %":gross/STREAM167_CAPITAL*100,"Cost drag pp":costs/STREAM167_CAPITAL*100,
+                "Model buys":sum(x["Model buys"] for x in allrows),"Closed trades":closed,"Wins":wins,
+                "Win rate %":Decimal(wins)*100/closed if closed else None,"Mean invested equity %":invested[name]/len(dates),
+                "Ledger reconciled":True})
+        # Tradable-in-principle fixed passive initial allocations, no rebalancing
+        # or interest. Scale the same net-liquidation path, including friction.
+        hold=next(x for x in summaries if x["Strategy"]==STREAM167_HOLD);full=paths[STREAM167_HOLD]
+        for name,w in STREAM167_MIXES:
+            path=[STREAM167_CAPITAL+(v-STREAM167_CAPITAL)*w for v in full];paths[name]=path
+            ret,cagr,dd=stream167_stats(path,lo,hi)
+            summaries.append({"Strategy":name,"Net return %":ret,"CAGR %":cagr,"Maximum drawdown %":dd,"End equity USD":path[-1],
+                "Net P&L USD":path[-1]-STREAM167_CAPITAL,"Gross return %":hold["Gross return %"]*w,
+                "Cost drag pp":hold["Cost drag pp"]*w,"Model buys":hold["Model buys"] if w else 0,"Closed trades":0,
+                "Wins":0,"Win rate %":None,"Mean invested equity %":None,"Ledger reconciled":True})
+        # Step 165 matcher expects $1,000 initial capital; normalize this
+        # $10,000 portfolio path by exactly 10. Risk and returns are unchanged.
+        passive={}
+        for r in summaries:
+            if r["Strategy"] in STREAM167_ACTIVE:
+                passive[r["Strategy"]]=stream165_passive_match([v/10 for v in full],r["Maximum drawdown %"],lo,hi)
+        curve=[{"Date":dates[0],"Point":"Start",**{n:float(STREAM167_CAPITAL) for n in STREAM167_NAMES}}]
+        curve.extend({"Date":d,"Point":"Mark",**{n:float(paths[n][i]) for n in STREAM167_NAMES}} for i,d in enumerate(dates))
+        return summaries,passive,curve,group_rows,choices
+
+
+def stream167_run(credentials,*,confirmed=False,fetch_calendar=None,fetch_page=None,progress=None):
+    if not confirmed:raise PaperReadError("Explicit monthly portfolio research start required")
+    started=datetime.now(timezone.utc);t0=time.monotonic();binding=account_binding(credentials)
+    requests=0;coverage=[];periods=[];reason=None
+    def guard():
+        if not journal_access(credentials) or account_binding(credentials)!=binding or not fill_audit_flags_off():
+            raise PaperReadError("Desk access, binding or execution flags changed")
+        if time.monotonic()-t0>=STREAM167_TOTAL_SEC:raise PaperReadError("Monthly portfolio research time budget reached")
+    def reserve():
+        nonlocal requests
+        if requests>=STREAM167_MAX_REQUESTS:raise PaperReadError("Monthly portfolio request budget reached")
+        requests+=1
+    calendar=fetch_calendar or (lambda:stream154_fetch_calendar(credentials,begin=STREAM164_BEGIN,end=STREAM164_END))
+    fetch=fetch_page or (lambda a,t:stream164_fetch(a,t,credentials))
+    try:
+        guard();reserve()
+        eq_days=stream154_calendar(calendar(),begin=STREAM164_BEGIN,periods=STREAM164_PERIODS)
+        crypto_days=stream164_crypto_days();data={}
+        for i,a in enumerate(STREAM167_ASSETS):
+            days=crypto_days if a in STREAM167_GROUPS["Crypto"][0] else eq_days
+            try:
+                data[a],row=stream164_read_asset(a,days,fetch,guard,reserve);coverage.append(row)
+            except (PaperReadError,Stream102Blocked,Stream103Blocked) as exc:
+                data[a]={};coverage.append({"Asset":a,"Issue":str(exc)})
+            if progress is not None:progress((i+1)*.65/len(STREAM167_ASSETS),f"{a} daily history checked")
+        for i,(label,lo,hi) in enumerate(STREAM164_PERIODS):
+            guard();warm=date(lo.year-1,6,1)
+            missing={a:sum(d not in data[a] for d in (crypto_days if a in STREAM167_GROUPS["Crypto"][0] else eq_days) if warm<=d<hi) for a in STREAM167_ASSETS}
+            p={"label":label,"start":lo.isoformat(),"end":hi.isoformat(),"missing":missing,"complete":False,
+               "base":[],"stress":[],"base_passive":{},"stress_passive":{},"base_curve":[],"stress_curve":[],"groups":[],"choices":[]}
+            if not any(missing.values()):
+                b,bp,bc,bg,bch=stream167_eval(data,crypto_days,eq_days,lo,hi,0,guard)
+                s,sp,sc,sg,sch=stream167_eval(data,crypto_days,eq_days,lo,hi,1,guard)
+                if bch!=sch:raise PaperReadError("Monthly signal schedule differed under modeled friction")
+                p.update({"complete":True,"base":b,"stress":s,"base_passive":bp,"stress_passive":sp,
+                          "base_curve":bc,"stress_curve":sc,"groups":[{"Cost case":"base",**x} for x in bg]+[{"Cost case":"stress",**x} for x in sg],"choices":bch})
+            periods.append(p)
+            if progress is not None:progress(.65+.35*(i+1)/len(STREAM164_PERIODS),f"{label} portfolio research checked")
+        guard()
+    except (PaperReadError,Stream102Blocked,Stream103Blocked,DecimalException) as exc:reason=str(exc)
+    except Exception:reason="Monthly portfolio research unavailable or ledger interrupted"
+    if not journal_access(credentials) or account_binding(credentials)!=binding or not fill_audit_flags_off():
+        reason="Desk access, binding or execution flags changed";coverage=[];periods=[]
+    completed=sum(p["complete"] for p in periods)
+    return {"version":STREAM167_VERSION,"binding":binding,"status":"COMPLETE" if completed==2 and not reason else "PARTIAL" if completed else "WITHHELD",
+            "requests":requests,"coverage":coverage,"periods":periods,"completed":completed,"reason":reason,
+            "started":started,"finished":datetime.now(timezone.utc),"authority":"DISABLED"}
+
+
+def stream167_rank(periods):
+    complete=[p for p in periods if p["complete"]];details=[];ranking=[]
+    for name in STREAM167_ACTIVE:
+        matches=[]
+        for p in complete:
+            for case in ("base","stress"):
+                a=next(r for r in p[case] if r["Strategy"]==name)
+                h=next(r for r in p[case] if r["Strategy"]==STREAM167_HOLD)
+                passive=p[case+"_passive"][name]
+                if passive["Passive drawdown %"]>a["Maximum drawdown %"]:raise PaperReadError("Portfolio passive risk bound differs")
+                matches.append({"Period":p["label"],"Cost case":case,"Strategy":name,"Active CAGR %":a["CAGR %"],
+                    "Active drawdown %":a["Maximum drawdown %"],"Active net return %":a["Net return %"],
+                    "Full diversified CAGR %":h["CAGR %"],"Full diversified drawdown %":h["Maximum drawdown %"],
+                    "Matched passive exposure %":passive["Passive exposure %"],"Matched passive CAGR %":passive["Passive CAGR %"],
+                    "Matched passive drawdown %":passive["Passive drawdown %"],"Advantage pp":a["CAGR %"]-passive["Passive CAGR %"],
+                    "Model buys":a["Model buys"],"Closed trades":a["Closed trades"]})
+        details.extend(matches)
+        if len(matches)!=4:continue
+        base=[x for x in matches if x["Cost case"]=="base"];stress=[x for x in matches if x["Cost case"]=="stress"]
+        closed=sum(x["Closed trades"] for x in base)
+        positive=sum(x["Active net return %"]>0 and x["Model buys"]>0 for x in matches)
+        better=sum(x["Advantage pp"]>0 for x in matches)
+        consistent=positive==4 and closed>=5
+        ranking.append({"Strategy":name,"Positive tests / 4":positive,"Positive risk advantages / 4":better,"Closed base trades":closed,
+            "Worst stress CAGR %":min(x["Active CAGR %"] for x in stress),"Worst stress drawdown %":max(x["Active drawdown %"] for x in stress),
+            "Worst stress advantage pp":min(x["Advantage pp"] for x in stress),"Consistency screen":"REVIEW" if consistent else "NO PASS",
+            "Risk screen":"REVIEW" if consistent and better==4 else "NO PASS"})
+    return sorted(ranking,key=lambda x:(x["Risk screen"]=="REVIEW",x["Worst stress advantage pp"],x["Worst stress CAGR %"]),reverse=True),details
+
+
+def show_stream167(credentials):
+    st.subheader("Step 167 · Multi-asset monthly portfolio research")
+    st.caption("READ ONLY · NO ORDERS · $10,000 independent fictional portfolio models · Monthly cash / exposure decisions")
+    if not journal_access(credentials):st.session_state.pop(STREAM167_STATE,None);return
+    binding=account_binding(credentials);saved=st.session_state.get(STREAM167_STATE)
+    if not isinstance(saved,dict) or saved.get("version")!=STREAM167_VERSION or saved.get("binding")!=binding:
+        st.session_state.pop(STREAM167_STATE,None);saved=None
+    if saved and not risk_snapshot_fresh(saved.get("finished"),saved.get("finished"),datetime.now(timezone.utc)):
+        st.session_state.pop(STREAM167_STATE,None);saved=None
+    flags=fill_audit_flags_off()
+    if not flags:st.session_state.pop(STREAM167_STATE,None);saved=None;st.warning("Both legacy execution flags must remain OFF.")
+    if st.button("Run multi-asset monthly portfolio research",key="stream167_run",use_container_width=True,disabled=not flags) and flags:
+        progress=None
+        try:
+            progress=st.progress(0.0,text="Loading matched daily histories and exchange calendar…")
+            saved=stream167_run(credentials,confirmed=True,progress=lambda f,msg:progress.progress(f,text=msg))
+            st.session_state[STREAM167_STATE]=saved
+        except Exception:
+            st.session_state.pop(STREAM167_STATE,None);saved=None;st.error("Monthly portfolio research unavailable. No orders sent.")
+        finally:
+            if progress is not None:progress.empty()
+    with st.expander("Fixed portfolio design and rules",expanded=not bool(saved)):
+        analytics_table([{"Group":g,"Assets":", ".join(aa),"Initial weight %":cap/STREAM167_CAPITAL*100,"Fictional sleeve USD":cap} for g,(aa,cap) in STREAM167_GROUPS.items()])
+        st.caption("Same fixed Step 164 periods (Jan 1 2023–Jan 1 2025 and Jan 1 2025–Dec 26 2026; end exclusive), warmup from June 1 of the prior year. Reset each period; initial 40% crypto / 45% equity ETF / 15% gold-Treasury split is a predefined research choice, not a recommended allocation. No funds move across groups.")
+        analytics_table([{"Model":STREAM167_ACTIVE[0],"Rule":"Each equal initial asset sleeve independently buys/holds only if previous completed month-end close exceeds the close six month-ends earlier; otherwise cash."},
+                         {"Model":STREAM167_ACTIVE[1],"Rule":"Each fixed group holds at most its highest positive six-month momentum asset or cash. First eligible market open of each month; alphabetic ties."},
+                         {"Model":STREAM167_HOLD,"Rule":"Equal starting allocations within each group; buy once at first eligible open and hold; no rebalancing."},
+                         {"Model":"Static diversified / cash controls","Rule":"75%, 50%, 25% or 0% initial exposure to the same diversified path; idle uninvested cash, no rebalancing."}])
+        st.caption("Crypto UTC daily bars; adjusted SIP exchange sessions for ETFs. Crypto acts at first UTC day open of the month; equities at their first actual exchange session open using their own completed previous month-end. Common UTC-date end equity uses the last known actual ETF mark on weekends/holidays; not a synthetic tradable bar. Crypto friction 37.5/60 bps per side with stated fee/spread/slippage assumptions; ETFs 5/10 bps all-in. Long/cash, no leverage, taxes, interest, cash transfers or parameter fitting.")
+    if not saved:return
+    ranking,details=stream167_rank(saved["periods"]);consistent=[r for r in ranking if r["Consistency screen"]=="REVIEW"];passed=[r for r in ranking if r["Risk screen"]=="REVIEW"]
+    best=passed[0] if passed else None
+    cols=st.columns(4)
+    card(cols[0],"Matched portfolio periods",f"{saved['completed']}/2",GREEN if saved["completed"]==2 else BLUE,"Seven required assets")
+    card(cols[1],"Consistent active portfolios",f"{len(consistent)}/{len(ranking)}",GREEN if consistent else BLUE,"Positive after costs in all four tests")
+    card(cols[2],"Risk-screened portfolios",str(len(passed)),GREEN if passed else BLUE,
+         f"{best['Worst stress advantage pp']:+.2f} pp worst stress advantage" if best else "No promotion")
+    card(cols[3],"Actual strategy execution","DISABLED",RED,"No orders, jobs or database writes")
+    msg=f"{saved['status']} · {saved['requests']} historical GET requests · {saved['completed']}/2 complete diversified periods."
+    if saved["status"]=="COMPLETE":st.success(msg)
+    else:st.warning(msg+" "+str(saved["reason"] or "A missing required asset/session excludes the entire matched portfolio period."))
+    st.caption(f"Run {history27_display_time(saved['started'],True)} – {history27_display_time(saved['finished'],True)} · Five-minute display expiry.")
+    if ranking and not passed:st.info("No active portfolio cleared both historical screens. Less frequent trading and diversification alone do not establish a positive edge.")
+    elif passed:st.success("At least one monthly model cleared the historical screen. Research only, not independent validation or a current allocation.")
+    if ranking:analytics_table([{k:round(float(v),4) if isinstance(v,(float,Decimal)) else v for k,v in r.items()} for r in ranking])
+    complete=[p for p in saved["periods"] if p["complete"]]
+    if complete:
+        labels=[p["label"] for p in complete];period=st.radio("Matched portfolio period",labels,horizontal=True,key="stream167_period")
+        case=st.radio("Modeled friction",("stress","base"),horizontal=True,key="stream167_case")
+        selected=next(p for p in complete if p["label"]==period);curve=selected[case+"_curve"]
+        st.markdown("**Portfolio net liquidation equity · $10,000 initial model capital**")
+        fig=go.Figure()
+        for n,col in ((STREAM167_ACTIVE[0],"#2563eb"),(STREAM167_ACTIVE[1],"#0f9d79"),(STREAM167_HOLD,"#64748b"),("50% diversified / 50% cash","#d97706"),("Cash","#526c3c")):
+            fig.add_trace(go.Scatter(name=n,x=[x["Date"] for x in curve],y=[x[n] for x in curve],mode="lines",line=dict(color=col,width=2,dash="dash" if n==STREAM167_HOLD or n=="Cash" else "solid")))
+        fig.update_layout(height=400,margin=dict(l=20,r=20,t=10,b=20),legend=dict(orientation="h"),yaxis_title="Modeled equity (USD)")
+        st.plotly_chart(fig,use_container_width=True)
+        st.markdown("**Return, drawdown and trading cost · selected period**")
+        analytics_table([{k:round(float(v),4) if isinstance(v,(float,Decimal)) else v for k,v in r.items()} for r in selected[case]])
+        with st.expander("Sleeve performance and historical monthly decisions",expanded=False):
+            analytics_table([{k:round(float(v),4) if isinstance(v,(float,Decimal)) else v for k,v in r.items()} for r in selected["groups"] if r["Cost case"]==case])
+            analytics_table(selected["choices"])
+    with st.expander("Matched passive risk comparison · each period and friction case",expanded=False):
+        analytics_table([{k:round(float(v),4) if isinstance(v,(float,Decimal)) else v for k,v in r.items()} for r in details])
+    with st.expander("Historical coverage and excluded periods",expanded=False):
+        analytics_table(saved["coverage"])
+        analytics_table([{"Period":p["label"],"Complete":p["complete"],**p["missing"]} for p in saved["periods"]])
+    st.caption("Consistency REVIEW: positive returns with modeled buys in both fixed periods and both cost cases; ≥5 combined base closed trades. Risk REVIEW also requires strictly greater CAGR than the same diversified passive path scaled to at/below observed portfolio drawdown in all four cases. Hindsight diagnostic, not an ex-ante allocation. Daily marks omit intraday drawdowns; selected assets and research windows are not untouched validation. No automated promotion.")
+    st.caption("Prior research, ETF shadow monitoring and the separate SPY paper trial are unchanged.")
 
 
 # Phase 11 Step 41 — deterministic, synthetic-only position lifecycle.
@@ -51630,6 +51925,9 @@ def show_snapshot(snapshot, credentials=None):
         if view==STREAM166_VIEW:
             show_stream166(credentials)
             return
+        if view==STREAM167_VIEW:
+            show_stream167(credentials)
+            return
         show_executive_overview(credentials)
         show_ownership_baseline61(credentials)
         show_ownership_bridge62(credentials)
@@ -51982,6 +52280,7 @@ def main():
         st.session_state.pop(STREAM163_STATE, None)
         st.session_state.pop(STREAM164_STATE, None)
         st.session_state.pop(STREAM166_STATE, None)
+        st.session_state.pop(STREAM167_STATE, None)
         st.session_state.pop(STREAM162_CONFIRM, None)
         st.session_state.pop(COMPAT67_STATE, None)
         st.session_state.pop(LIFE41_STATE, None)
