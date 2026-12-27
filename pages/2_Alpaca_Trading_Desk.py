@@ -414,6 +414,7 @@ def clear_desk():
     st.session_state.pop(STREAM142_STATE, None)
     st.session_state.pop(STREAM143_STATE, None)
     st.session_state.pop(STREAM144_STATE, None)
+    st.session_state.pop(STREAM145_STATE, None)
     st.session_state.pop(COMPAT67_STATE, None)
     st.session_state.pop(LIFE41_STATE, None)
     st.session_state.pop(REPLAY42_STATE, None)
@@ -44036,6 +44037,334 @@ def show_stream144(credentials):
         st.info("Short experimental sample, not evidence of a profitable strategy or a broker fill. Sampled equity charts use observed marks; drawdown uses every verified current review. No actual account capital, database write, scheduler or order.")
 
 
+# Phase 11 Step 145 — fixed, paired historical crypto quote research.
+STREAM145_STATE="_alpaca_stream145_historical_quote_replay"
+STREAM145_VERSION="STEP145_HISTORICAL_QUOTE_REPLAY_V1"
+STREAM145_DAYS=7
+STREAM145_WINDOW_HOURS=2
+STREAM145_PAGE_SIZE=10000
+STREAM145_WINDOW_ROWS=60000  # each asset/window; no silent truncation
+STREAM145_MAX_PAGES=100
+STREAM145_TOTAL_SEC=240
+STREAM145_FILL_MAX_NS=10_000_000_000
+
+
+def stream145_windows(now):
+    """Predeclared 2h slices, rotating across UTC day parts. All days completed
+    at the time of selection; no picking windows based on price behavior."""
+    day=now.astimezone(timezone.utc).date()
+    windows=[]
+    for offset in range(STREAM145_DAYS,0,-1):
+        d=day-timedelta(days=offset);hour=(d.toordinal()%6)*4
+        start=datetime(d.year,d.month,d.day,hour,tzinfo=timezone.utc)
+        end=start+timedelta(hours=STREAM145_WINDOW_HOURS)
+        windows.append((start,end))
+    return windows
+
+
+def stream145_fetch_page(asset,lo,hi,token,credentials):
+    # Documented Alpaca historical US crypto quote GET. Inclusive end is one
+    # nanosecond before our exclusive window end. No fallback or write route.
+    if asset not in STREAM102_ASSETS or not 0<lo<hi or (token is not None and (not isinstance(token,str) or not 0<len(token)<=2048)):
+        raise PaperReadError("Invalid historical quote request")
+    params={"symbols":asset,"start":stream109_stamp(lo),"end":stream109_stamp(hi-1),"limit":STREAM145_PAGE_SIZE,"sort":"asc"}
+    if token is not None:params["page_token"]=token
+    url=MARKET_DATA_ORIGIN+"/v1beta3/crypto/us/quotes?"+urlencode(params)
+    try:
+        req=Request(url,headers={"APCA-API-KEY-ID":credentials[0],"APCA-API-SECRET-KEY":credentials[1],"Accept":"application/json"},method="GET")
+        with build_opener(NoRedirect()).open(req,timeout=TIMEOUT_SEC) as response:
+            if response.geturl()!=url:raise PaperReadError("Unexpected historical quote response destination")
+            raw=response.read(MAX_RESPONSE_BYTES+1)
+        if len(raw)>MAX_RESPONSE_BYTES:raise PaperReadError("Historical quote response exceeds size limit")
+        data=json.loads(raw,parse_float=Decimal)
+        return data
+    except PaperReadError:raise
+    except HTTPError as exc:raise PaperReadError(f"Historical quote GET failed (HTTP {exc.code}); no fallback feed") from None
+    except Exception:raise PaperReadError("Historical quote response unavailable or invalid") from None
+
+
+class Stream145Replay(Stream144Variant):
+    """Historical signal on observed quote; model execution on the next
+    strictly later valid distinct quote. Never search for a favorable fill.
+    Old signal expires if there is no valid next quote within 10 seconds."""
+    def __init__(self,window,asset,variant):
+        super().__init__(window,asset,STREAM145_WINDOW_ROWS,variant)
+        self.pending=None;self.expired={"SHADOW_ENTRY":0,"SHADOW_EXIT":0}
+    def select_decision(self,row,momentum,spread,threshold):
+        if self.variant=="Baseline":
+            return Stream141Shadow.select_decision(self,row,momentum,spread,threshold)
+        return super().select_decision(row,momentum,spread,threshold)
+    def observe(self,row,ordinal,source):
+        decision="WAIT";signal=None
+        if self.pending is not None:
+            action,signal=self.pending;self.pending=None
+            if not 0<source-signal<=STREAM145_FILL_MAX_NS:
+                self.expired[action]+=1
+                self.long=self.ledger.qty>0;self.confirm_first=None;signal=None
+            else:decision=action
+        # Mark and (if pending) fill using the next quote, with the exact
+        # existing simulated fee/slippage/spread accounting.
+        self.ledger.observe(row,decision)
+        if signal is not None:
+            self.ledger.fills[-1]["Signal UTC"]=stream109_stamp(signal)
+            self.ledger.fills[-1]["Signal-to-fill ms"]=(source-signal)/1e6
+        if self.long!=(self.ledger.qty>0):raise Stream103Blocked("Historical replay intent/inventory differs before review")
+        # Evaluate only after the current quote is observed. Reuse historical
+        # rule arithmetic without the live same-quote ledger side effect.
+        Stream141Shadow.observe(self,row,ordinal,source)
+        if self.last["Decision"] in self.expired:self.pending=(self.last["Decision"],source)
+    def final_report(self):
+        r=self.ledger.report();s=Stream141Shadow.report(self)
+        pe=int(self.pending is not None and self.pending[0]=="SHADOW_ENTRY")
+        px=int(self.pending is not None and self.pending[0]=="SHADOW_EXIT")
+        ok=(r["Ledger reconciled"] and r["Reviews"]==self.observed==sum(self.counts.values())
+            and r["Model buys"]+self.expired["SHADOW_ENTRY"]+pe==s["Hypothetical entries"]
+            and r["Model sells"]+self.expired["SHADOW_EXIT"]+px==s["Hypothetical exits"]
+            and all(0<f["Signal-to-fill ms"]<=STREAM145_FILL_MAX_NS/1e6 for f in self.ledger.fills))
+        return {"Strategy":self.variant,**r,"Eligible reviews":s["Eligible reviews"],
+            "Entry signals":s["Hypothetical entries"],"Exit signals":s["Hypothetical exits"],
+            "Expired signals":sum(self.expired.values()),"Unfilled at window end":pe+px,
+            "Qualifying entries deferred":self.withheld_entries,"Ledger reconciled":ok}
+
+
+class Stream145QuoteReplay:
+    """Consume provider-sorted pages without retaining raw quote history.
+    Resolve identical source timestamps conservatively across page boundaries:
+    exact repeat is ignored; conflicting valid quote group is discarded."""
+    def __init__(self,window,asset,lo,hi):
+        self.asset=asset;self.lo=lo;self.hi=hi
+        self.models=[Stream145Replay(window,asset,v) for v in STREAM144_VARIANTS]
+        self.source=None;self.values=None;self.conflict=False
+        self.raw=0;self.invalid=0;self.duplicates=0;self.conflict_times=0
+        self.conflict_rows=0;self.valid_in_group=0
+        self.used=0;self.first=None;self.last=None;self.max_gap_ns=0;self.pages=0
+    def flush(self):
+        if self.conflict:
+            self.conflict_times+=1
+            self.conflict_rows+=self.valid_in_group
+        elif self.values is not None:
+            source=self.source;bid,ask=self.values[:2]
+            row=(self.used,source,stream114_units(bid),stream114_units(ask))
+            if self.first is None:self.first=source
+            if self.last is not None:self.max_gap_ns=max(self.max_gap_ns,source-self.last)
+            for model in self.models:model.observe(row,self.used,source)
+            self.used+=1;self.last=source
+        self.values=None;self.conflict=False;self.valid_in_group=0
+    def add(self,raw):
+        self.raw+=1
+        if self.raw>STREAM145_WINDOW_ROWS:raise PaperReadError("Historical asset/window quote capacity reached; window withheld")
+        if not isinstance(raw,dict):raise PaperReadError("Historical quote row shape differs")
+        # Invalid time or order makes the entire chronology uncertified.
+        source=stream102_timestamp_ns(raw.get("t"))
+        if not self.lo<=source<self.hi or (self.source is not None and source<self.source):
+            raise PaperReadError("Historical quote timestamp outside ascending request window")
+        if self.source is not None and source!=self.source:self.flush()
+        self.source=source
+        try:
+            _,_,values,_=stream102_normalize({**raw,"T":"q","S":self.asset})
+            stream114_units(values[0]);stream114_units(values[1])
+        except (Stream102Blocked,Stream103Blocked,DecimalException,ValueError):
+            self.invalid+=1;return
+        if self.values is None:self.values=values;self.valid_in_group=1
+        elif values==self.values:self.duplicates+=1
+        else:self.conflict=True;self.valid_in_group+=1
+    def finish(self):
+        self.flush()
+        rows=[model.final_report() for model in self.models]
+        # A completed paginated response is not proof of exchange completeness.
+        # Need genuine usable quote observations in the requested interval and
+        # at least one eligible review on each variant, no favorable imputation.
+        exact=(self.used>=4 and self.first is not None and self.last-self.first>=(self.hi-self.lo)*9//10
+            and all(r["Ledger reconciled"] and r["Reviews"]==self.used and r["Eligible reviews"]>0 for r in rows)
+            and len({r["Eligible reviews"] for r in rows})==1
+            and self.raw==self.used+self.duplicates+self.invalid+self.conflict_rows)
+        return rows,exact
+    def coverage(self,window,reason=None):
+        return {"Epoch":window,"Asset":self.asset,"Pages":self.pages,"Raw quote rows":self.raw,"Replayed distinct quotes":self.used,
+            "Duplicate rows":self.duplicates,"Invalid price/size rows":self.invalid,"Conflicting timestamps":self.conflict_times,
+            "Conflicting rows withheld":self.conflict_rows,
+            "First replay UTC":stream109_stamp(self.first) if self.first is not None else None,
+            "Last replay UTC":stream109_stamp(self.last) if self.last is not None else None,
+            "Observed span min":round((self.last-self.first)/60e9,3) if self.first is not None and self.last is not None else 0,
+            "Max internal gap sec":round(self.max_gap_ns/1e9,3),"Issue":reason}
+
+
+def stream145_replay_asset(window,asset,lo,hi,fetch,guard,reserve_page):
+    replay=Stream145QuoteReplay(window,asset,lo,hi)
+    token=None;seen=set();reason=None
+    try:
+        while True:
+            guard();reserve_page()
+            payload=fetch(asset,lo,hi,token);replay.pages+=1;guard()
+            if not isinstance(payload,dict) or "quotes" not in payload or "next_page_token" not in payload:
+                raise PaperReadError("Historical quote page shape differs")
+            quotes=payload["quotes"]
+            # Allow legitimate empty responses; never substitute another feed/symbol.
+            if quotes is None:quotes={}
+            if not isinstance(quotes,dict) or set(quotes)-{asset}:
+                raise PaperReadError("Historical quote symbol scope differs")
+            raw=quotes.get(asset,[])
+            if not isinstance(raw,list) or len(raw)>STREAM145_PAGE_SIZE:
+                raise PaperReadError("Historical quote page exceeds row bound")
+            for i,row in enumerate(raw):
+                if i%256==0:guard()
+                replay.add(row)
+            token=payload["next_page_token"]
+            if token is None:break
+            if not isinstance(token,str) or not 0<len(token)<=2048 or token in seen:
+                raise PaperReadError("Historical continuation token invalid or repeated")
+            seen.add(token)
+        guard()
+        rows,exact=replay.finish()
+        if not exact:raise PaperReadError("Insufficient usable quotes, observed span below 90%, or ledger reconciliation")
+        return rows,replay.coverage(window)
+    except (PaperReadError,Stream102Blocked,Stream103Blocked) as exc:reason=str(exc)
+    except Exception:reason="Historical replay unavailable or invalid"
+    return [],replay.coverage(window,reason)
+
+
+def stream145_run(credentials,*,confirmed=False,now=None,fetch_page=None,progress=None):
+    started=datetime.now(timezone.utc);binding=account_binding(credentials);t0=time.perf_counter_ns()
+    def guard():
+        if not journal_access(credentials) or account_binding(credentials)!=binding or not fill_audit_flags_off():
+            raise PaperReadError("Desk access, binding or execution flags changed")
+        if (time.perf_counter_ns()-t0)/1e9>=STREAM145_TOTAL_SEC:raise PaperReadError("Historical replay time budget reached")
+    windows=stream145_windows(now if now is not None else started)
+    rows=[];coverage=[];trials=[];pages=0;reason=None
+    def reserve_page():
+        nonlocal pages
+        if pages>=STREAM145_MAX_PAGES:raise PaperReadError("Historical request budget reached")
+        pages+=1
+    fetch=fetch_page if fetch_page is not None else lambda asset,lo,hi,token:stream145_fetch_page(asset,lo,hi,token,credentials)
+    try:
+        if not confirmed:raise PaperReadError("Explicit historical research start required")
+        guard()
+        for window,(start,end) in enumerate(windows,1):
+            guard()
+            lo=stream102_timestamp_ns(start.isoformat());hi=stream102_timestamp_ns(end.isoformat())
+            paired=[];checks=[]
+            for asset in STREAM102_ASSETS:
+                result,info=stream145_replay_asset(window,asset,lo,hi,fetch,guard,reserve_page)
+                paired.extend(result);checks.append(info)
+                if progress is not None:progress(window,asset,len(windows))
+                issue=info.get("Issue") or ""
+                if any(f"HTTP {code}" in issue for code in (401,403,429)):
+                    reason=issue;break
+            coverage.extend(checks)
+            ok=len(paired)==len(STREAM102_ASSETS)*len(STREAM144_VARIANTS) and all(c["Issue"] is None for c in checks)
+            trials.append({"Epoch":window,"Window start UTC":start.isoformat(),"Window end UTC":end.isoformat(),
+                "Paired complete":ok,"Replayed distinct quotes":sum(c["Replayed distinct quotes"] for c in checks),
+                "Pages":sum(c["Pages"] for c in checks),"Issue":None if ok else "; ".join(c["Asset"]+": "+str(c["Issue"]) for c in checks if c["Issue"])})
+            if ok:rows.extend(paired)
+            # Stop at global run limit, not retrying failed provider requests.
+            if reason is not None:break
+            if pages>=STREAM145_MAX_PAGES:reason="Historical request budget reached";break
+            guard()
+    except (PaperReadError,Stream102Blocked,Stream103Blocked) as exc:reason=str(exc)
+    except Exception:reason="Historical research interrupted"
+    finished=datetime.now(timezone.utc)
+    access=journal_access(credentials) and account_binding(credentials)==binding and fill_audit_flags_off()
+    done=sum(t["Paired complete"] for t in trials)
+    if not access:
+        rows=[];coverage=[];trials=[];done=0;reason="Desk access, binding or execution flags changed"
+    status="COMPLETE" if done==len(windows) and not reason else "PARTIAL" if done else "WITHHELD"
+    return {"version":STREAM145_VERSION,"binding":binding,"started":started,"finished":finished,
+            "status":status,"reason":reason,"rows":rows,"coverage":coverage,"trials":trials,
+            "planned_windows":len(windows),"complete_windows":done,"requests":pages,
+            "elapsed_sec":round((time.perf_counter_ns()-t0)/1e9,3),"authority":"DISABLED"}
+
+
+def stream145_summary(rows):
+    # Independent window/asset trials have equal starting capital. Report
+    # pooled P&L relative to total fictional initial allocations across trials,
+    # NOT a compounded multi-day return or connected portfolio.
+    result=[]
+    with localcontext() as ctx:
+        ctx.prec=80
+        for name in STREAM144_VARIANTS:
+            group=[r for r in rows if r["Strategy"]==name]
+            if not group:continue
+            capital=sum(r["Initial model capital USD"] for r in group)
+            net=sum(r["Net P&L USD"] for r in group)
+            closed=sum(r["Model sells"] for r in group);wins=sum(r["Winning round trips"] for r in group)
+            result.append({"Strategy":name,"Paired windows":len({r["Epoch"] for r in group}),"Asset trials":len(group),
+                "Model buys":sum(r["Model buys"] for r in group),"Closed trades":closed,"Wins":wins,
+                "Losses":sum(r["Losing round trips"] for r in group),"Win rate %":Decimal(wins)*100/closed if closed else None,
+                "Gross midpoint P&L USD":sum(r["Gross midpoint P&L USD"] for r in group),
+                "Modeled costs USD":sum(r["Spread incl. mark USD"]+r["Slippage incl. mark USD"]+r["Total fees incl. mark USD"] for r in group),
+                "Realized net P&L USD":sum(r["Realized net P&L USD"] for r in group),
+                "Unrealized net P&L USD":sum(r["Unrealized net P&L USD"] for r in group),
+                "Net P&L USD":net,"Average trial return %":net/capital*100,
+                "Worst asset/window drawdown %":max(r["Max drawdown %"] for r in group),
+                "Expired signals":sum(r["Expired signals"] for r in group),"End-window unfilled signals":sum(r["Unfilled at window end"] for r in group),
+                "Open model positions":sum(r["Open model quantity"]>0 for r in group)})
+    return result
+
+
+def show_stream145(credentials):
+    with st.expander("Step 145 · Historical quote strategy evaluation (READ ONLY · NO ORDERS)",expanded=True):
+        st.caption("Actual historical Alpaca US crypto bid/ask quotes: seven fixed two-hour windows across the last seven completed UTC days, at rotating day parts. The three Step 144 strategies share each ordered quote sample. Historical replay tests every valid distinct quote (not the live worker's current-review subset); execution is simulated at the next valid distinct quote within 10 seconds after the signal. No trade on the signal-generating quote.")
+        if not journal_access(credentials):st.session_state.pop(STREAM145_STATE,None);return
+        binding=account_binding(credentials);saved=st.session_state.get(STREAM145_STATE)
+        if not isinstance(saved,dict) or saved.get("version")!=STREAM145_VERSION or saved.get("binding")!=binding:
+            st.session_state.pop(STREAM145_STATE,None);saved=None
+        if saved and not risk_snapshot_fresh(saved.get("finished"),saved.get("finished"),datetime.now(timezone.utc)):
+            st.session_state.pop(STREAM145_STATE,None);saved=None
+        flags=fill_audit_flags_off()
+        if not flags:st.warning("Both execution flags must remain explicitly OFF.")
+        if st.button("Run historical strategy evaluation",key="stream145_run",use_container_width=True,disabled=not flags) and flags:
+            progress=None
+            try:
+                progress=st.progress(0.0,text="Requesting fixed historical quote windows…")
+                def update(window,asset,total):
+                    fraction=((window-1)*2+STREAM102_ASSETS.index(asset)+1)/(total*2)
+                    progress.progress(fraction,text=f"Historical window {window}/{total} · {asset} processed")
+                result=stream145_run(credentials,confirmed=True,progress=update)
+                if journal_access(credentials) and account_binding(credentials)==binding:
+                    saved=result;st.session_state[STREAM145_STATE]=saved
+            except Exception:st.error("Historical research unavailable; no alternate feed or order.");return
+            finally:
+                if progress is not None:progress.empty()
+        if not saved:st.info("Start manually. Requests are paginated and bounded; prior live diagnostics are not rerun. No raw quotes are saved to a database.");return
+        status=saved["status"] if flags else "WITHHELD"
+        rows=saved["rows"] if flags else []
+        summary=stream145_summary(rows)
+        marks={r["Strategy"]:r for r in summary}
+        cols=st.columns(4)
+        for col,name in zip(cols[:3],STREAM144_VARIANTS):
+            r=marks.get(name);net=r["Net P&L USD"] if r else Decimal(0)
+            card(col,name+" net P&L",money(net,signed=True) if r else "—",GREEN if r and net>0 else RED if r and net<0 else BLUE,
+                f'{r["Closed trades"]} closed trades · {r["Average trial return %"]:+.4f}% avg/trial' if r else "No paired result")
+        card(cols[3],"Actual strategy execution","DISABLED",RED,"No dispatch, retry or order")
+        done=saved["complete_windows"];planned=saved["planned_windows"]
+        msg=f"{status} · {done}/{planned} paired windows · {done*STREAM145_WINDOW_HOURS} hours of requested window coverage · {saved['requests']} historical GET requests."
+        if status=="COMPLETE":st.success(msg+" All completed paired samples reconciled.")
+        else:st.warning(msg+" "+str(saved.get("reason") or "One or more windows unavailable; see coverage."))
+        st.caption(f"Run {history27_display_time(saved['started'],True)} – {history27_display_time(saved['finished'],True)} · {saved['elapsed_sec']:.2f}s · Five-minute display expiry.")
+        st.markdown("**Historical strategy performance · completed paired windows only**")
+        analytics_table(stream142_display_rows(summary,("Strategy","Paired windows","Model buys","Closed trades","Wins","Losses","Win rate %",
+            "Gross midpoint P&L USD","Modeled costs USD","Realized net P&L USD","Unrealized net P&L USD","Net P&L USD","Average trial return %",
+            "Worst asset/window drawdown %","Open model positions","Expired signals","End-window unfilled signals")))
+        st.caption("Each asset/window starts with $1,000 independent fictional cash. P&L sums independent trials; average return divides by their combined starting capital, not a compounded weekly return. Open inventory is marked at last valid quote less modeled exit costs. Fee 0.25% and additional slippage 0.10% per side.")
+        if summary:
+            st.markdown("**Net P&L by paired historical window**")
+            combined=stream144_combine(rows,{tr["Epoch"]:STREAM145_WINDOW_HOURS*60 for tr in saved["trials"] if tr["Paired complete"]})
+            dates={t["Epoch"]:t["Window start UTC"][:10]+" "+t["Window start UTC"][11:16]+" UTC" for t in saved["trials"]}
+            fig=go.Figure()
+            for name in STREAM144_VARIANTS:
+                group=[r for r in combined if r["Strategy"]==name]
+                if group:fig.add_trace(go.Bar(name=name,x=[dates[r["Epoch"]] for r in group],y=[float(r["Net P&L USD"]) for r in group]))
+            fig.update_layout(barmode="group",height=340,margin=dict(l=20,r=20,t=20,b=20),yaxis_title="Net model P&L (USD)")
+            st.plotly_chart(fig,use_container_width=True)
+        st.markdown("**Paired window coverage**")
+        analytics_table(saved["trials"])
+        with st.expander("Per-asset results and historical data quality",expanded=False):
+            analytics_table(stream142_display_rows(rows,("Epoch","Strategy","Asset","Reviews","Eligible reviews","Entry signals","Exit signals",
+                "Model buys","Model sells","Expired signals","Unfilled at window end","Net P&L USD","Net return %","Max drawdown %","Ledger reconciled")))
+            analytics_table(saved["coverage"])
+        st.info("Only fully paginated, paired windows with at least 90% observed source span on each asset and reconciled usable observations enter the comparison. This does not certify continuous provider coverage. Valid quotes are replayed in source order; duplicates, conflicting timestamps and invalid price/size rows are handled explicitly. Gaps and missing provider records are not reconstructed. No trade on same-timestamp quotes, no forced liquidation at window end, no actual holdings or orders. Historical fills are estimates, not execution-quality evidence.")
+
+
 # Phase 11 Step 41 — deterministic, synthetic-only position lifecycle.
 LIFE41_STATE="_alpaca_lifecycle_rehearsal"
 LIFE41_VERSION="STEP41_SYNTHETIC_LIFECYCLE_V1"
@@ -46749,6 +47078,7 @@ def show_snapshot(snapshot, credentials=None):
         show_stream142(credentials)
         show_stream143(credentials)
         show_stream144(credentials)
+        show_stream145(credentials)
         show_strategy_scanner(credentials)
         show_strategy_backtest(credentials)
         show_adaptive_research(credentials)
@@ -46982,6 +47312,7 @@ def main():
         st.session_state.pop(STREAM142_STATE, None)
         st.session_state.pop(STREAM143_STATE, None)
         st.session_state.pop(STREAM144_STATE, None)
+        st.session_state.pop(STREAM145_STATE, None)
         st.session_state.pop(COMPAT67_STATE, None)
         st.session_state.pop(LIFE41_STATE, None)
         st.session_state.pop(REPLAY42_STATE, None)
