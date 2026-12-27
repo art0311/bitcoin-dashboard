@@ -453,6 +453,7 @@ def clear_desk():
     st.session_state.pop(STREAM168_STATE, None)
     st.session_state.pop(STREAM169_STATE, None)
     st.session_state.pop(STREAM170_STATE, None)
+    st.session_state.pop(STREAM171_STATE, None)
     st.session_state.pop(STREAM162_CONFIRM, None)
     st.session_state.pop(COMPAT67_STATE, None)
     st.session_state.pop(LIFE41_STATE, None)
@@ -49688,7 +49689,7 @@ STREAM170_STATE="_alpaca_stream170_forward_opportunities"
 STREAM170_VERSION="STEP170_FORWARD_OPPORTUNITY_V1"
 
 
-def stream170_run(credentials,*,store=None,asof=None,fetch_calendar=None,fetch_page=None,progress=None):
+def stream170_run(credentials,*,store=None,asof=None,fetch_calendar=None,fetch_page=None,progress=None,source_days=120):
     if not journal_access(credentials) or not fill_audit_flags_off():
         raise PaperReadError("Desk access or execution flags block forward opportunity read")
     binding=account_binding(credentials)
@@ -49700,7 +49701,7 @@ def stream170_run(credentials,*,store=None,asof=None,fetch_calendar=None,fetch_p
         if not journal_access(credentials) or not fill_audit_flags_off() or account_binding(credentials)!=binding:
             raise PaperReadError("Desk access, binding or execution flags changed")
     guard()
-    result=evaluate(credentials,store=store,asof=asof,guard=guard,fetch_calendar=fetch_calendar,fetch_page=fetch_page,progress=progress)
+    result=evaluate(credentials,store=store,asof=asof,guard=guard,fetch_calendar=fetch_calendar,fetch_page=fetch_page,progress=progress,source_days=source_days)
     guard()
     return dict(result,binding=binding)
 
@@ -49806,6 +49807,161 @@ def show_stream170(credentials):
                              {"Market":"ETFs / Stocks","Base fee / slip / half-spread per side":"0 / 5 / 0 bps","Stress":"0 / 10 / 0 bps"}])
             st.caption("Same fixed Step 164 assumptions, applied to the two reference prices. Net long return = modeled exit proceeds / modeled entry cost − 1. No broker fill, taxes, leverage, interest, intraday stop or actual trade. Adjusted equity prices may be revised; outcomes are recomputed on refresh, not immutable outcome receipts. A downside watch is descriptive, not a sale or short return.")
         st.caption(f"Read-only reconstruction from original prospective Step 169 receipts; at most {SOURCE_DAYS+1} source dates, no stored outcome records or historical signal backfill. Step 169 scheduling and all prior research and paper-trial paths remain unchanged.")
+
+
+
+# Phase 11 Step 171 — prospective opportunity intelligence, no trading decisions.
+STREAM171_STATE="_alpaca_stream171_opportunity_intelligence"
+STREAM171_VERSION="STEP171_INTELLIGENCE_V1"
+
+
+def stream171_build(credentials,snapshot):
+    if not journal_access(credentials) or not fill_audit_flags_off() or snapshot.get("binding")!=account_binding(credentials):
+        raise PaperReadError("Desk access or forward outcome binding changed")
+    from market_opportunity_intelligence import build
+    binding=account_binding(credentials);result=build(snapshot)
+    if not journal_access(credentials) or not fill_audit_flags_off() or account_binding(credentials)!=binding:
+        raise PaperReadError("Desk access, binding or execution flags changed")
+    return dict(result,binding=binding)
+
+
+def show_stream171(credentials):
+    with st.expander("Step 171 · Strategy intelligence & signal validation (READ ONLY · NO ORDERS)",expanded=True):
+        st.caption("Fixed prospective research grid: existing Step 168 conditions × 1/3/5/10/20 sessions × crypto, ETFs and stocks. Uses only Step 170 verified reference outcomes, not retrospective reconstructed signals.")
+        if not journal_access(credentials):st.session_state.pop(STREAM171_STATE,None);return
+        binding=account_binding(credentials)
+        flags=fill_audit_flags_off()
+        if not flags:
+            st.session_state.pop(STREAM171_STATE,None);st.warning("Both legacy execution flags must remain OFF.");return
+        from market_opportunity_intelligence import (MARKETS,CANDIDATES,HORIZONS,REVIEW,NO_PASS,INSUFFICIENT,AWAITING,NO_OBSERVATIONS,
+            MIN_SIGNAL_DATES,MIN_MATCHED_DATES,MIN_MATCHED_ASSETS,MIN_MATCH_PCT,MIN_MATCH_SPAN_DAYS,MAX_CONTROL_LOOKBACK_DAYS)
+        source_days=st.radio("Research window (source dates)",(120,365),horizontal=True,key="stream171_window",
+                             format_func=lambda n:"120 days · reuse Step 170" if n==120 else "365 days · extended research")
+        saved=st.session_state.get(STREAM171_STATE)
+        if (not isinstance(saved,dict) or saved.get("version")!=STREAM171_VERSION or saved.get("binding")!=binding or
+            saved.get("source_days")!=source_days or not risk_snapshot_fresh(saved.get("source_finished"),saved.get("source_finished"),datetime.now(timezone.utc))):
+            st.session_state.pop(STREAM171_STATE,None);saved=None
+        snapshot=st.session_state.get(STREAM170_STATE) if source_days==120 else None
+        if (not isinstance(snapshot,dict) or snapshot.get("version")!=STREAM170_VERSION or snapshot.get("binding")!=binding or
+            snapshot.get("source_days",120)!=120 or not risk_snapshot_fresh(snapshot.get("finished"),snapshot.get("finished"),datetime.now(timezone.utc))):
+            snapshot=None
+        clicked=st.button("Refresh strategy intelligence",key="stream171_refresh",use_container_width=True)
+        progress=None
+        try:
+            if clicked and snapshot is None:
+                progress=st.progress(0.0,text="Reading original receipts and verified forward outcomes…")
+                snapshot=stream170_run(credentials,source_days=source_days,progress=lambda f,msg:progress.progress(f,text=msg))
+                if source_days==120:st.session_state[STREAM170_STATE]=snapshot
+            if snapshot is not None and (clicked or not saved or saved["source_finished"]!=snapshot["finished"]):
+                saved=stream171_build(credentials,snapshot)
+                st.session_state[STREAM171_STATE]=saved
+        except Exception:
+            st.session_state.pop(STREAM171_STATE,None);saved=None
+            st.warning("Strategy intelligence unavailable. Verify Step 170 outcomes and the Step 171 module. No research claim inferred.")
+        finally:
+            if progress is not None:progress.empty()
+        if not saved:
+            st.info("Refresh to analyze the original prospective receipts. The 120-day view reuses a fresh Step 170 result; 365 days is an explicit extended read for longer-horizon research.")
+            return
+        market=st.radio("Research intelligence market",("Crypto","All","ETFs","Stocks"),horizontal=True,key="stream171_market")
+        horizon=st.radio("Research holding period (completed sessions)",HORIZONS,horizontal=True,key="stream171_horizon")
+        scope=MARKETS if market=="All" else (market,)
+        grid=[r for r in saved["candidates"] if r["market"] in scope]
+        selected=[r for r in grid if r["horizon"]==horizon]
+        reviews=[r for r in grid if r["status"]==REVIEW];enough=[r for r in grid if r["enough"]]
+        cov=[r for r in saved["coverage"] if r["market"] in scope and r["horizon"]==horizon]
+        unique=sum(r["receipts"] for r in cov);complete=sum(r["complete"] for r in cov)
+        cols=st.columns(4)
+        card(cols[0],"Unique reference observations",str(unique),BLUE,f"{complete} verified {horizon}-session outcomes")
+        card(cols[1],"Sufficient research evidence",f"{len(enough)}/{len(grid)}",GREEN if enough else BLUE,"All five holding periods · selected markets")
+        card(cols[2],"Research review candidates",f"{len(reviews)}/{len(grid)}",GREEN if reviews else BLUE,"Fixed screen · no strategy promotion")
+        card(cols[3],"Actual strategy execution","DISABLED",RED,"No orders, scheduling or database writes")
+        st.caption(f"Source dates since {saved['since']} · as of {history27_display_time(saved['asof'],True)} · {saved['raw_receipts']} original receipts, {saved['repeated_references']} repeated asset/reference dates collapsed (all markets). Reuses the frozen outcome read; {saved['db_pages']} receipt GETs and {saved['historical_gets']} historical GETs on that read. Five-minute display expiry.")
+        if not complete:
+            st.info("No verified outcomes for this market and holding period yet. Pending observations cannot become profitable results or cleared research candidates.")
+        elif not enough:
+            st.info("Forward evidence is accumulating. No candidate in this market has sufficient matched, non-overlapping observation dates yet.")
+        elif not reviews:
+            st.info("Some candidates have enough observations for the fixed practical screen, but none met all its consistency criteria.")
+        else:
+            st.success(f"{len(reviews)} candidate(s) meet the fixed practical research criteria. Review is not independent validation, a trade signal or authorization.")
+        def f(v):return None if v is None else round(float(v),4)
+        st.markdown("**Forward evidence by holding period**")
+        analytics_table([{"Sessions":h,"Unique receipts":sum(r["receipts"] for r in saved["coverage"] if r["market"] in scope and r["horizon"]==h),
+                          "Complete":sum(r["complete"] for r in saved["coverage"] if r["market"] in scope and r["horizon"]==h),
+                          "Pending":sum(r["pending"] for r in saved["coverage"] if r["market"] in scope and r["horizon"]==h),
+                          "Withheld":sum(r["withheld"] for r in saved["coverage"] if r["market"] in scope and r["horizon"]==h),
+                          "Enough evidence":sum(r["enough"] for r in grid if r["horizon"]==h),
+                          "Research review":sum(r["status"]==REVIEW for r in grid if r["horizon"]==h)}
+                         for h in HORIZONS])
+        st.markdown(f"**Fixed setup validation grid · {horizon} sessions**")
+        def display(r):
+            return {"Market":r["market"],"Condition":r["condition"],"Sessions":r["horizon"],"Evidence":r["status"],
+                    "Receipts":r["receipts"],"Complete":r["complete"],"Pending":r["pending"],"Withheld":r["withheld"],
+                    "Nonoverlap signal dates":r["signal_dates"],"Matched dates":r["matched_dates"],"Matched trials":r["matched_trials"],
+                    "Matched assets":r["matched_assets"],"Matched %":f(r["matched_pct"]),"Matched span days":r["span_days"],
+                    "Stress signal mean %":f(r["signal_stress"]),"Matched stress signal %":f(r["matched_signal_stress"]),
+                    "Matched stress control %":f(r["matched_control_stress"]),"Matched stress gap pp":f(r["matched_gap_stress"]),
+                    "Earlier gap pp":f(r["earlier_gap_stress"]),"Later gap pp":f(r["later_gap_stress"]),"Reason":r["reason"]}
+        # Prioritize measurement maturity, not high returns on small samples.
+        order={REVIEW:0,NO_PASS:1,INSUFFICIENT:2,AWAITING:3,NO_OBSERVATIONS:4}
+        def rank(r):
+            return order[r["status"]],-r["matched_dates"],-r["signal_dates"],r["market"],r["condition"],r["horizon"]
+        analytics_table([display(r) for r in sorted(selected,key=rank)])
+        st.caption("Candidate means weight assets equally within each reference date and weight retained date cohorts equally. Each asset/reference date uses the earliest issued receipt, even if withheld. Candidate date groups need all their outcomes complete; the earliest available complete date is kept, then only dates strictly after its endpoint. No return is used to select dates or controls.")
+        with st.expander("All five holding periods · fixed grid",expanded=False):
+            analytics_table([display(r) for r in sorted(grid,key=rank)])
+        st.markdown(f"**Market regime intelligence · {horizon} sessions**")
+        def desc(r,label):
+            return {"Market":r["market"],label:r[label.lower()],"Receipts":r["receipts"],"Complete":r["complete"],
+                    "Pending":r["pending"],"Withheld":r["withheld"],"Reference dates":r["dates"],"Assets":r["assets"],
+                    "Gross mean %":f(r["gross"]),"Base mean %":f(r["base"]),"Stress mean %":f(r["stress"]),
+                    "Stress median %":f(r["median_stress"]),"Positive stress %":f(r["positive_pct"]),
+                    "Upside n":r["upside_n"],"Upside stress mean %":f(r["upside_stress"]),
+                    "Control n":r["control_n"],"Control stress mean %":f(r["control_stress"])}
+        analytics_table([desc(r,"Regime") for r in saved["regimes"] if r["market"] in scope and r["horizon"]==horizon])
+        st.caption("Regime and asset profiles are descriptive means of all unique completed reference trials. Unlike the fixed validation grid, their horizons may overlap.")
+        st.markdown("**Holding-period comparison · same fully matured observations**")
+        common=[r for r in saved["common"] if r["market"] in scope]
+        analytics_table([{"Market":r["market"],"Population":r["population"],"Sessions":r["horizon"],
+                          "Nonoverlap dates":r["dates"],"Trials":r["trials"],"Base mean %":f(r["base"]),"Stress mean %":f(r["stress"])}
+                         for r in common])
+        if any(r["dates"] for r in common):
+            fig=go.Figure()
+            for i,g in enumerate(scope):
+                for pop,col in (("UPSIDE WATCH",("#0f9d79","#2563eb","#d97706")[i]),("NO NEW SETUP",("#64748b","#94a3b8","#a78bfa")[i])):
+                    rr=[r for r in common if r["market"]==g and r["population"]==pop]
+                    if any(r["dates"] for r in rr):
+                        fig.add_trace(go.Bar(name=f"{g} · {pop}",x=[str(r["horizon"]) for r in rr],y=[f(r["stress"]) for r in rr],marker_color=col))
+            fig.update_layout(height=330,barmode="group",margin=dict(l=20,r=15,t=10,b=15),xaxis_title="Completed sessions",yaxis_title="Mean modeled stress net return (%)",legend=dict(orientation="h"))
+            st.plotly_chart(fig,use_container_width=True)
+        else:st.info("Common-maturity holding-period comparison awaits at least one fully verified 20-session date cohort.")
+        st.caption("For each market and population, all five horizons use the same receipts, selected by the 20-session nonoverlap rule. Upside and control populations are separate and may have different dates; this is a descriptive horizon comparison, not an optimized exit rule.")
+        with st.expander(f"Individual asset intelligence · {horizon} sessions",expanded=False):
+            analytics_table([desc(r,"Asset") for r in saved["assets"] if r["market"] in scope and r["horizon"]==horizon])
+        with st.expander("Downside watches · risk observation only",expanded=False):
+            rr=[r for r in saved["risk"] if r["market"] in scope and r["horizon"]==horizon]
+            analytics_table([{"Market":r["market"],"Receipts":r["receipts"],"Complete":r["complete"],"Signal dates":r["signal_dates"],
+                              "Matched dates":r["matched_dates"],"Matched stress long %":f(r["matched_signal_stress"]),
+                              "Prior control stress long %":f(r["matched_control_stress"]),"Difference pp":f(r["matched_gap_stress"])} for r in rr])
+            st.caption("Downside conditions are not part of the upside candidate screen. All displayed returns are hypothetical longs; a negative relative difference is not short-sale P&L.")
+        with st.expander("Matched prior-control evidence audit",expanded=False):
+            available=[r for r in selected if r["pairs"]]
+            if available:
+                labels=[f"{r['market']} · {r['condition']}" for r in available]
+                label=st.selectbox("Condition to inspect",labels,key="stream171_pair_audit")
+                r=available[labels.index(label)]
+                analytics_table([{"Asset":p["asset"],"Regime":p["regime"],"Condition reference":p["signal_date"],
+                                  "Condition endpoint":p["signal_end"],"Control reference":p["control_date"],"Control endpoint":p["control_end"],
+                                  "Signal stress %":f(p["signal_stress"]),"Control stress %":f(p["control_stress"]),"Stress gap pp":f(p["gap_stress"])}
+                                 for p in r["pairs"][-200:]])
+                st.caption("Most recent 200 matched trials shown; all matched trials are included in the summary.")
+            else:st.info("No qualifying completed prior controls matched yet.")
+        with st.expander("Fixed practical review criteria and limitations",expanded=False):
+            st.caption(f"For a candidate to reach research review: ≥{MIN_SIGNAL_DATES} nonoverlapping signal dates, ≥{MIN_MATCHED_DATES} dates with matched controls, ≥{MIN_MATCHED_ASSETS} matched assets, ≥{MIN_MATCH_PCT}% of retained signal trials matched, and ≥{MIN_MATCH_SPAN_DAYS} calendar days between first and last matched date. Nearest earlier unused no-setup control on same asset and recorded regime must end strictly before the signal reference date and originate within {MAX_CONTROL_LOOKBACK_DAYS} calendar days.")
+            st.caption("After evidence is sufficient, both chronological halves of matched date cohorts must show positive stress signal mean and positive base/stress control differences, and a strict majority of matched dates must have positive stress signal return and positive stress difference. Chronological halves are not untouched holdouts. No return-based parameter selection. These are fixed pragmatic criteria, not statistical significance, causal evidence or estimated future profit.")
+            st.caption("The 120-day window cannot support eight nonoverlapping 20-session dates. Select 365 days for the longer-horizon screen once history accumulates. Controls may overlap other signal/control windows, cross-asset returns are correlated, and the 90 conditions/markets/horizons overlap and are repeatedly examined. No p-values, strategy promotion or execution authorization.")
+        st.caption("Step 171 analyzes verified prospective Step 170 data only. Fixed costs are inherited from Step 164. No database writes, new worker, data provider or order construction.")
 
 
 # Phase 11 Step 41 — deterministic, synthetic-only position lifecycle.
@@ -52458,6 +52614,7 @@ def show_snapshot(snapshot, credentials=None):
             show_stream168(credentials)
             show_stream169(credentials)
             show_stream170(credentials)
+            show_stream171(credentials)
             return
         show_executive_overview(credentials)
         show_ownership_baseline61(credentials)
@@ -52815,6 +52972,7 @@ def main():
         st.session_state.pop(STREAM168_STATE, None)
         st.session_state.pop(STREAM169_STATE, None)
         st.session_state.pop(STREAM170_STATE, None)
+        st.session_state.pop(STREAM171_STATE, None)
         st.session_state.pop(STREAM162_CONFIRM, None)
         st.session_state.pop(COMPAT67_STATE, None)
         st.session_state.pop(LIFE41_STATE, None)
