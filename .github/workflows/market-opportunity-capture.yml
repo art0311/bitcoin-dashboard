@@ -1,0 +1,57 @@
+name: Market Opportunity Capture - Step 169
+on:
+  workflow_dispatch:
+    inputs:
+      mode:
+        description: 'Dry run (no database writes) or explicit prospective save'
+        type: choice
+        required: true
+        default: dry_run
+        options:
+          - dry_run
+          - save
+  schedule:
+    # 12:25 UTC = 4:25 AM PST / 5:25 AM PDT; before regular US equity open.
+    # Daily even on weekends: crypto trades 24/7; duplicate ETF/stock dates ignored.
+    - cron: '25 12 * * *'
+permissions:
+  contents: read
+concurrency:
+  group: market-opportunity-capture-step169
+  cancel-in-progress: false
+jobs:
+  capture:
+    if: >-
+      github.ref == 'refs/heads/main' &&
+      (github.event_name == 'workflow_dispatch' ||
+      (github.event_name == 'schedule' && vars.MARKET_OPPORTUNITY_CAPTURE == '1'))
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - name: Capture prospective completed-bar observations
+        env:
+          SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
+          SUPABASE_KEY: ${{ secrets.SUPABASE_KEY }}
+          STRATEGY_SHADOW_SUPABASE_KEY: ${{ secrets.STRATEGY_SHADOW_SUPABASE_KEY }}
+          ALPACA_PAPER_API_KEY: ${{ secrets.ALPACA_PAPER_API_KEY }}
+          ALPACA_PAPER_SECRET_KEY: ${{ secrets.ALPACA_PAPER_SECRET_KEY }}
+          ALPACA_PAPER_MANUAL_EXECUTION: 'OFF'
+          ALPACA_PAPER_SUPERVISED_EXECUTION: 'OFF'
+          MARKET_OPPORTUNITY_CAPTURE_JOB: READ_ONLY
+          MODE: ${{ inputs.mode }}
+          EVENT: ${{ github.event_name }}
+        run: |
+          if [ "$EVENT" = schedule ] || [ "$MODE" = save ]; then
+            python market_opportunity_capture.py --mode save
+          elif [ "$MODE" = dry_run ]; then
+            python market_opportunity_capture.py --mode dry_run
+          else
+            echo 'Unsupported capture mode; no writes.'
+            exit 1
+          fi
