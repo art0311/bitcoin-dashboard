@@ -409,6 +409,7 @@ def clear_desk():
     st.session_state.pop(STREAM136_STATE, None)
     st.session_state.pop(STREAM137_STATE, None)
     st.session_state.pop(STREAM138_STATE, None)
+    st.session_state.pop(STREAM140_STATE, None)
     st.session_state.pop(COMPAT67_STATE, None)
     st.session_state.pop(LIFE41_STATE, None)
     st.session_state.pop(REPLAY42_STATE, None)
@@ -42733,6 +42734,419 @@ def show_stream138(credentials):
 
 
 
+# Phase 11 Step 140 — supervised operational read-only engine preview.
+# No rehearsal or synthetic fault is introduced by this runtime.
+STREAM140_STATE="_alpaca_stream140_live_engine"
+STREAM140_VERSION="STEP140_SUPERVISED_LIVE_ENGINE_V1"
+STREAM140_OBSERVE_SEC=60
+STREAM140_TOTAL_SEC=100
+STREAM140_SILENCE_SEC=10
+STREAM140_HEALTH_SEC=5
+STREAM140_MIN_REBUILD_SEC=8
+STREAM140_POLL_SEC=.1
+
+
+class Stream140Supervisor(Stream134Supervisor):
+    """Reuse the existing actual lifecycle/resource and transport policy gate.
+    Normal finite retirement is distinct from a loss or an unsafe stop."""
+    def __init__(self,binding):
+        super().__init__(binding);self.version=STREAM140_VERSION
+    def retire_epoch(self,e):
+        if e["transport_loss_verified"]:return super().retire_epoch(e)
+        self.require(e["exact"] and e["clean"] and e["closed"]=="CLOSED_CLEANLY"
+            and e["revoked_at_cut"] and e["cut_gate_unchanged"]
+            and e["stop"] in ("OBSERVATION_WINDOW","CAPACITY_BOUND","ADMISSION_SILENCE","OPERATOR_STOP")
+            and not any(e[k] for k in ("slots_remaining","notices_remaining","unfinished_evaluations","parent_tasks_remaining")))
+        Stream130Supervisor.retire_epoch(self,e)
+    def finish_window(self,budget):
+        self.require(self.stage=="RETIRED" and self.empty() and not budget.terminal)
+        budget.terminal=True
+        self.transition("TERMINAL_LATCHED","Finite live run retired; no automatic restart")
+        self.transition("COMPLETE","Observed live progress and full normal retirement verified")
+        self.phase="COMPLETE";self.expire_private()
+
+
+class Stream140Routes(Stream125Routes):
+    def __init__(self,fence,epoch):
+        super().__init__();self.fence=fence;self.epoch=epoch
+    def permits(self,token):
+        return super().permits(token) and self.fence.permits((self.epoch,token[0],token[2],token[3]))
+
+
+class Stream140Engine:
+    """Single parent event loop and bounded resource lifetime. Dashboard is
+    merely a manual preview adapter; no order path or background task escapes.
+    Real no-frame transport loss is the only automatically recoverable event
+    in this operational slice. All other faults contain/stop the engine."""
+    def __init__(self,credentials,guard,connector,identity,supervisor,budget,*,stop_requested=None):
+        self.credentials=credentials;self.guard=guard;self.connector=connector;self.identity=identity
+        self.supervisor=supervisor;self.budget=budget;self.fence=Stream129Fence()
+        self.stop_requested=stop_requested if stop_requested is not None else lambda:False
+        self.deadline=None;self.epochs=[];self.events=[];self.milestones={};self.reason=None;self.complete=False
+    def note(self,epoch,event,action,detail):
+        if len(self.events)>=16:raise Stream103Blocked("Engine event bound reached")
+        self.events.append({"Epoch":epoch,"Event":event,"Disposition":action,"Detail":detail})
+    async def run(self):
+        try:
+            while True:
+                self.guard();epoch=self.budget.starts+1
+                if self.stop_requested():raise Stream103Blocked("Operator stop requested before epoch startup")
+                self.supervisor.begin_epoch(self.budget,epoch)
+                e=await self.epoch(epoch);self.epochs.append(e)
+                if e["reason"]:raise Stream103Blocked(e["reason"])
+                if not e["clean"]:raise Stream103Blocked("Exact epoch retirement unavailable")
+                self.supervisor.retire_epoch(e)
+                self.guard()
+                # No implicit new session or new recovery budget.
+                unchanged=await self.identity()
+                self.guard()
+                if e["stop"]=="ABNORMAL_TRANSPORT_LOSS":
+                    if epoch==1 and (self.deadline-time.perf_counter_ns())/1e9<STREAM140_MIN_REBUILD_SEC:
+                        self.note(epoch,"Natural transport loss","TERMINAL_WITHHOLD","Insufficient remaining preview time for fresh seed; no connector entered")
+                        raise Stream103Blocked("Natural transport loss too near finite deadline for recovery")
+                    allowed=self.supervisor.request_recovery(self.budget,self.fence,e,identity_verified=unchanged)
+                    self.note(epoch,"Natural transport loss","RECOVER_ONCE" if allowed else "DENY_EXHAUSTED",
+                        "Actual no-frame abnormal receive and complete old retirement")
+                    if not allowed:raise Stream103Blocked("Actual second transport loss; shared recovery budget exhausted")
+                    # Source floors and retired identities alone survive.
+                    continue
+                if not unchanged:raise Stream103Blocked("Paper account identity changed before final retirement")
+                if e["stop"]=="ADMISSION_SILENCE":
+                    self.note(epoch,"Distinct admission silence","TERMINAL_WITHHOLD","One or both asset watchdogs expired; no generic recovery")
+                    raise Stream103Blocked("Asset admission watchdog expired; safe terminal stop")
+                if not stream134_coverage(e):
+                    self.note(epoch,e["stop"],"TERMINAL_WITHHOLD","No exact seed-plus-advance and current review on both assets")
+                    raise Stream103Blocked("Live sample ended before both assets established exact current progress")
+                expected=epoch*4
+                self.supervisor.require(self.supervisor.empty() and self.supervisor.children_ready
+                    ==self.supervisor.children_retired==self.supervisor.child_start_attempts==expected
+                    and self.supervisor.socket_start_attempts==self.supervisor.sockets_opened
+                    ==self.supervisor.sockets_retired==epoch and len(self.fence.sessions)==expected
+                    and self.fence.fresh_scopes_verified==expected and len(self.fence.all_retired)==epoch
+                    and self.fence.final_rejected()==epoch*2
+                    and (epoch==1 or (self.fence.rejected_old==2 and self.fence.checked_new==2)))
+                self.note(epoch,e["stop"],"TERMINAL_RETIRE","Gates revoked, exact historical drain and full cleanup")
+                self.supervisor.finish_window(self.budget);self.complete=True;break
+        except (Stream103Blocked,Stream102Blocked) as exc:self.reason=str(exc)
+        except Exception:self.reason="Unexpected bounded engine interruption; no generic retry"
+        finally:
+            self.milestones=dict(distinct_worker_scopes=len(self.fence.sessions),
+                retired_routes_rejected=self.fence.final_rejected(),active_epoch_routes=len(self.fence.tokens),
+                old_routes_rejected_at_rebuild=self.fence.rejected_old,new_routes_accepted=self.fence.checked_new,
+                epochs_retired=len(self.fence.cleanup))
+            self.fence.clear()
+            # Terminal on every exit, including unexpected failure. Physical
+            # reservations are retained when clean retirement is not verified.
+            self.budget.terminal=True
+            if not self.complete:self.supervisor.withhold()
+            self.credentials=None;self.connector=None;self.identity=None
+        return self.complete
+
+    async def epoch(self,epoch):
+        import asyncio
+        from websockets.exceptions import ConnectionClosedError
+        assets=STREAM102_ASSETS;fence=self.fence;sup=self.supervisor;guard=self.guard
+        routes=Stream140Routes(fence,epoch);lanes={};tasks=[];prior={};cutoffs={};last_actual={}
+        ws=None;ack=None;stop_ns=None;exact=False;reason=None;stop=None;closed="NOT_OPENED"
+        revoked=False;unchanged=False;abnormal=False;code=None;fault=None;baseline={}
+        raw_count=messages=boundary_frames=peak=0;health=[];next_health=None
+        watchdog_rows=[];disposition={a:dict(raw=0,duplicate=0,pre_fence=0) for a in assets}
+        failure=asyncio.get_running_loop().create_future()
+        def launch(coro,lane=None):
+            task=asyncio.create_task(coro);tasks.append(task)
+            def done(t):
+                if t.cancelled():return
+                exc=t.exception()
+                if exc is not None or (lane is not None and lane.cut is None):
+                    if not failure.done():
+                        failure.set_result(str(exc) if isinstance(exc,(Stream103Blocked,Stream102Blocked))
+                            else "Unexpected isolated worker/transport interruption; no generic recovery")
+            task.add_done_callback(done);return task
+        def counts(lane):
+            a=lane.asset;return (lane.gate.stats[a]["sent"],lane.gate.stats[a]["current"],len(lane.gate.published[a]))
+        def snap(now):
+            # Bounded operational metrics, not stored raw market evidence.
+            if len(health)>=64:return
+            for a,x in lanes.items():
+                health.append({"Epoch":epoch,"Elapsed sec":round((now-ack)/1e9,3),"Asset":a,
+                    "Distinct admissions":x.admitted,"Ordered feature reviews":x.live,"Current evaluations":len(x.current_times),
+                    "Admission age ms":round((now-last_actual[a])/1e6,3) if a in last_actual else None,
+                    "Latest current review age ms":round((now-x.current_times[-1])/1e6,3) if x.current_times else None,
+                    "Ordered pending":len(x.queue)})
+        def freeze(why):
+            nonlocal stop_ns,revoked,baseline,stop
+            guard();stop_ns=time.perf_counter_ns();wall=time.time_ns();fence.clock(stop_ns,wall);stop=why;snap(stop_ns)
+            baseline={a:counts(x) for a,x in lanes.items()}
+            for x in lanes.values():x.cut_now(stop_ns);routes.revoke(x)
+            fence.invalidate(epoch,stop_ns,wall,{a:x.last_source or 0 for a,x in lanes.items()})
+            revoked=bool(not routes.active and fence.active is None and not fence.tokens and all(
+                x.gate.closed and x.gate.view.closed and not x.gate.view.slots and not x.gate.notices for x in lanes.values()))
+            if not revoked:raise Stream103Blocked("Engine cut did not revoke all current gates")
+            sup.transition("CUT","Both exact epoch gates and routes revoked before cleanup")
+        def detect(now):
+            nonlocal next_health,watchdog_rows
+            guard();fence.clock(now,time.time_ns())
+            # A dead idle worker must stop intake too, not wait for another quote.
+            if any(not w.ready or w.process is None or w.process.returncode is not None
+                    for x in lanes.values() for w in (x.worker,x.evaluator)):
+                raise Stream103Blocked("Isolated worker no longer ready; engine withheld")
+            if self.stop_requested():
+                freeze("OPERATOR_STOP");return True
+            expired=[a for a in assets if now-last_actual.get(a,ack)>=int(STREAM140_SILENCE_SEC*1e9)]
+            if expired:
+                watchdog_rows=[{"Asset":a,"Expired":a in expired,"Distinct admissions":lanes[a].admitted,
+                    "Milliseconds since admission or ACK":round((now-last_actual.get(a,ack))/1e6,3)} for a in assets]
+                freeze("ADMISSION_SILENCE");return True
+            if now>=self.deadline:
+                freeze("OBSERVATION_WINDOW");return True
+            if now>=next_health:
+                snap(now);next_health=now+int(STREAM140_HEALTH_SEC*1e9)
+            return False
+        async def control(want):
+            guard();raw=await asyncio.wait_for(ws.recv(),STREAM102_CONTROL_SEC);guard();stream102_control(stream102_decode(raw),want)
+        async def send(data):
+            guard();await asyncio.wait_for(ws.send(json.dumps(data,separators=(",",":"))),STREAM102_CONTROL_SEC);guard()
+        async def receive():
+            nonlocal messages,raw_count,boundary_frames,peak,abnormal,code,fault
+            while True:
+                now=time.perf_counter_ns()
+                if detect(now):return
+                until=min(self.deadline,now+int(STREAM140_POLL_SEC*1e9),next_health,
+                    *(last_actual.get(a,ack)+int(STREAM140_SILENCE_SEC*1e9) for a in assets))
+                if until<=now:continue
+                try:raw=await asyncio.wait_for(ws.recv(),(until-now)/1e9)
+                except TimeoutError:
+                    if time.perf_counter_ns()<until:raise Stream103Blocked("Unexpected early receive timeout") from None
+                    continue
+                except ConnectionClosedError as exc:
+                    freeze("ABNORMAL_TRANSPORT_LOSS");fault="UNPLANNED_ABNORMAL_RECEIVE"
+                    await asyncio.wait_for(ws.wait_closed(),STREAM134_ABORT_WAIT_SEC)
+                    code=ws.close_code
+                    if not exact or exc.rcvd is not None or exc.sent is not None or code!=1006:
+                        raise Stream103Blocked("Transport termination not eligible for bounded recovery")
+                    guard();abnormal=True;code=int(code);return
+                mono=time.perf_counter_ns();wall=time.time_ns();guard();fence.clock(mono,wall)
+                if detect(mono):boundary_frames+=1;return
+                values=stream102_decode(raw)
+                if raw_count+len(values)>STREAM102_MAX_QUOTES:
+                    boundary_frames+=1;freeze("CAPACITY_BOUND");return
+                normalized=[stream102_normalize(v) for v in values]
+                messages+=1;raw_count+=len(normalized)
+                for a,source,prices,_ in normalized:
+                    guard();s=disposition[a];s["raw"]+=1;age=wall-source
+                    bid,ask=stream114_units(prices[0]),stream114_units(prices[1])
+                    if not 0<source<2**63 or bid>ask or age < -int(QUOTE_FUTURE.total_seconds()*1e9):
+                        raise Stream103Blocked("Invalid quote source or price bounds")
+                    if epoch==2 and source<=cutoffs[a]:s["pre_fence"]+=1;continue
+                    previous=prior.get(a)
+                    if previous is not None:
+                        if source<previous[0]:raise Stream103Blocked("Regressing asset source; engine withheld")
+                        if source==previous[0]:
+                            if prices!=previous[1]:raise Stream103Blocked("Conflicting same-source quote")
+                            s["duplicate"]+=1;continue
+                    if not 0<=age<int(QUOTE_TTL.total_seconds()*1e9):
+                        raise Stream103Blocked("Distinct quote outside diagnostic source window")
+                    prior[a]=(source,prices);lanes[a].admit(source,bid,ask,mono);last_actual[a]=mono
+                    peak=max(peak,sum(len(x.queue) for x in lanes.values()))
+                if messages>=STREAM102_MAX_MESSAGES or raw_count>=STREAM102_MAX_QUOTES:
+                    freeze("CAPACITY_BOUND");return
+        try:
+            for a in assets:
+                x=Stream138Lane(a,routes,guard,fence.clock,sup);lanes[a]=x;await x.start()
+            sup.workers_ready()
+            async def open_checked():return await sup.open_socket(epoch,self.budget,self.connector)
+            ws=await asyncio.wait_for(open_checked(),STREAM102_OPEN_SEC+.5);guard()
+            await control("connected");await send({"action":"auth","key":self.credentials[0],"secret":self.credentials[1]});await control("authenticated")
+            await send({"action":"subscribe","quotes":list(assets)});await control("subscription")
+            exact=True;ack=time.perf_counter_ns();aw=time.time_ns();fence.clock(ack,aw)
+            if self.deadline is None:self.deadline=ack+int(STREAM140_OBSERVE_SEC*1e9)
+            if ack>=self.deadline:raise Stream103Blocked("Finite engine deadline elapsed during startup")
+            tokens=fence.activate(epoch,{a:x.worker for a,x in lanes.items()},{a:x.evaluator for a,x in lanes.items()},ack,aw)
+            cutoffs={a:fence.cutoff(epoch,a) for a in assets}
+            for a,x in lanes.items():
+                x.activate(self.deadline,cutoffs[a],launch)
+                if tokens[a]!=(epoch,a,*x.token[2:]) or not routes.permits(x.token):
+                    raise Stream103Blocked("Engine route identity binding differs")
+            tokens.clear();sup.transition("SUBSCRIBED","One exact read-only quote subscription and independent lanes")
+            next_health=ack+int(STREAM140_HEALTH_SEC*1e9);snap(ack)
+            intake=launch(receive())
+            await asyncio.wait((intake,failure),return_when=asyncio.FIRST_COMPLETED)
+            if failure.done():raise Stream103Blocked(failure.result())
+            await intake
+            if stop_ns is None or not revoked:raise Stream103Blocked("Engine intake stopped without exact cut")
+            for x in lanes.values():await x.drain()
+            if failure.done():raise Stream103Blocked(failure.result())
+            unchanged=all(counts(x)==baseline[a] for a,x in lanes.items())
+            if not unchanged:raise Stream103Blocked("Current result or publication advanced after engine cut")
+            if raw_count!=sum(s["raw"] for s in disposition.values()) or any(s["raw"]!=lanes[a].admitted+s["duplicate"]+s["pre_fence"] for a,s in disposition.items()):
+                raise Stream103Blocked("Exact engine quote disposition differs")
+            guard();sup.transition("DRAINED","All ordered observations accounted; historical-only tail")
+        except (Stream103Blocked,Stream102Blocked) as exc:reason=str(exc)
+        except TimeoutError:reason="Connection/control/cleanup deadline exceeded; no generic retry"
+        except Exception:reason="Unexpected live engine interruption; no generic retry"
+        finally:
+            now=time.perf_counter_ns()
+            for x in lanes.values():
+                try:x.cut_now(now,"fault" if reason else "stop");routes.revoke(x)
+                except Exception:
+                    if reason is None:reason="Engine route retirement unverified"
+            if fence.active==epoch:
+                try:fence.invalidate(epoch,now,time.time_ns(),{a:x.last_source or 0 for a,x in lanes.items()})
+                except Exception:
+                    if reason is None:reason="Engine epoch invalidation unverified"
+            for task in tasks:
+                if not task.done():task.cancel()
+            if tasks:await asyncio.gather(*tasks,return_exceptions=True)
+            if ws is not None:
+                try:
+                    if abnormal:
+                        await asyncio.wait_for(ws.wait_closed(),STREAM134_ABORT_WAIT_SEC)
+                        closed="ABNORMAL_1006_CLOSED" if ws.close_code==1006 else "CLOSED_UNCLEAN"
+                    else:
+                        await asyncio.wait_for(ws.close(code=1000),STREAM102_CLOSE_SEC+.5)
+                        await asyncio.wait_for(ws.wait_closed(),STREAM102_CLOSE_SEC+.5)
+                        closed="CLOSED_CLEANLY" if ws.close_code==1000 else "CLOSED_UNCLEAN"
+                except Exception:
+                    # Emergency local teardown is never evidence authorizing recovery.
+                    try:ws.transport.abort();await asyncio.wait_for(ws.wait_closed(),STREAM102_CLOSE_SEC+.5);closed="LOCAL_ABORT_CLOSED"
+                    except Exception:closed="CLOSE_UNCONFIRMED"
+            sup.release_socket(closed)
+            for x in lanes.values():
+                await x.close_children()
+                if x.clean and x.token is not None:
+                    try:routes.confirm(x)
+                    except Stream103Blocked:
+                        if reason is None:reason="Engine lane retirement unverified"
+                x.summarize()
+            prior.clear()
+        reports=[x.report for x in lanes.values()]
+        remaining={k:sum(r[k] for r in reports) for k in ("slots_remaining","notices_remaining","unfinished_evaluations")}
+        parent_tasks_remaining=sum(not t.done() for t in tasks)
+        clean=bool(reason is None and exact and revoked and unchanged and sup.empty() and not parent_tasks_remaining
+            and not any(remaining.values()) and closed==("ABNORMAL_1006_CLOSED" if abnormal else "CLOSED_CLEANLY")
+            and not routes.active and len(routes.cleaned)==2 and fence.active is None and not fence.tokens
+            and all(x.clean and not x.active and not x.queue for x in lanes.values()))
+        if clean:
+            try:fence.confirm_cleanup(epoch,time.perf_counter_ns())
+            except Stream103Blocked as exc:reason=str(exc);clean=False
+        elif reason is None:reason="Clean engine resource retirement not verified"
+        counts_rows=[];seed_rows=[];coverage=[];outcomes=[]
+        for a,x in lanes.items():
+            r=x.report;s=disposition[a]
+            counts_rows.append({**r["counts"],"Child exit":x.closed[0],"Received rows":s["raw"],"Duplicates ignored":s["duplicate"],"Pre-epoch source withheld":s["pre_fence"]})
+            seed_rows.append({**r["seed"],"Verified zero-based four-quote seed":x.seed==1,
+                "Strictly after reconnect source fence":bool(x.seed_first is not None and cutoffs.get(a) is not None and x.seed_first>cutoffs[a]) if epoch==2 else None})
+            coverage.append({"Asset":a,"Verified during intake":x.live,"Current evaluations":len(x.current_times)})
+            outcomes.extend(r["outcomes"])
+        routes.active.clear();routes.retired.clear();routes.cleaned.clear();routes.sessions.clear()
+        return dict(epoch=epoch,reason=reason,exact=exact,clean=clean,stop=stop,closed=closed,raw_count=raw_count,messages=messages,
+            intake_ms=round((stop_ns-ack)/1e6,3) if ack is not None and stop_ns is not None else None,
+            revoked_at_cut=revoked,cut_gate_unchanged=unchanged,transport_loss_verified=abnormal,observed_close_code=code,
+            fault_origin=fault,boundary_frames=boundary_frames,peak_pending=peak,parent_tasks_remaining=parent_tasks_remaining,
+            counts=counts_rows,seed_rows=seed_rows,coverage=coverage,outcomes=outcomes,health=health,watchdogs=watchdog_rows,**remaining)
+
+
+def stream140_run(credentials,*,confirmed=False,open_once=None,stop_requested=None):
+    import asyncio
+    started=datetime.now(timezone.utc);t0=time.perf_counter_ns();binding=account_binding(credentials)
+    supervisor=Stream140Supervisor(binding);budget=Stream134Budget();engine=None;reason=None;ok=False
+    def guard():
+        if not journal_access(credentials) or account_binding(credentials)!=binding:raise Stream103Blocked("Desk access or account binding changed")
+        if not fill_audit_flags_off():raise Stream103Blocked("Both execution flags must remain explicitly OFF")
+        if (time.perf_counter_ns()-t0)/1e9>=STREAM140_TOTAL_SEC:raise Stream103Blocked("Finite live engine session expired")
+    def identity():
+        guard();ref=read_paper("journal_identity",*credentials);guard()
+        if type(ref) is not str or not JOURNAL_REF.fullmatch(ref):raise Stream103Blocked("Paper account identity unavailable")
+        return ref
+    try:
+        guard();budget=supervisor.claim(binding,False,confirmed,None)
+        ref=identity();connector=open_once if open_once is not None else stream102_connector()
+        async def check_identity():
+            guard();observed=await asyncio.to_thread(read_paper,"journal_identity",*credentials);guard()
+            return type(observed) is str and observed==ref
+        engine=Stream140Engine(credentials,guard,connector,check_identity,supervisor,budget,stop_requested=stop_requested)
+        ok=asyncio.run(engine.run());reason=engine.reason
+        guard()
+    except (Stream103Blocked,Stream102Blocked) as exc:reason=str(exc);ok=False
+    except Exception:reason="Required access, identity or live engine runtime unavailable";ok=False
+    finished=datetime.now(timezone.utc)
+    if not journal_access(credentials) or account_binding(credentials)!=binding or not fill_audit_flags_off() or not risk_snapshot_fresh(started,finished,finished):
+        ok=False;reason="Desk access, flags, binding or evidence freshness changed"
+    if not ok:
+        budget.terminal=True;supervisor.withhold()
+    return dict(version=STREAM140_VERSION,binding=binding,started=started,finished=finished,status="COMPLETE" if ok else "WITHHELD",
+        reason=reason,epochs=engine.epochs if engine else [],events=engine.events if engine else [],milestones=engine.milestones if engine else {},
+        budget=dict(used=budget.used,requests=budget.requests,denied=budget.denied,terminal=budget.terminal,epoch_starts=budget.starts,socket_attempts=budget.socket_attempts),
+        resources=supervisor.report(),policy_rows=list(supervisor.policy_rows),elapsed_sec=round((time.perf_counter_ns()-t0)/1e9,3),authority="DISABLED")
+
+
+def show_stream140(credentials):
+    with st.expander("Step 140 · Supervised live engine (READ ONLY · NO ORDERS)",expanded=True):
+        st.caption("Operational preview: ordinary live BTC/USD and ETH/USD quote processing, with no injected fault. One parent event loop, exact independent feature/evaluation lanes and the existing resource supervisor. Up to 60 seconds from first subscription or existing quote/message capacity; one verified natural transport recovery at most. Other unexpected faults and expired admission watchdogs stop safely. No order or persistent background service.")
+        if not journal_access(credentials):st.session_state.pop(STREAM140_STATE,None);return
+        binding=account_binding(credentials);saved=st.session_state.get(STREAM140_STATE)
+        if not isinstance(saved,dict) or saved.get("version")!=STREAM140_VERSION or saved.get("binding")!=binding:
+            st.session_state.pop(STREAM140_STATE,None);saved=None
+        if saved and not risk_snapshot_fresh(saved.get("finished"),saved.get("finished"),datetime.now(timezone.utc)):
+            a=saved["resources"]
+            if a["children_remaining"] or a["sockets_remaining"]:
+                saved["epochs"]=[];saved["policy_rows"]=[];saved["events"]=[]
+                st.warning("Aggregate evidence expired; unverified reservations still block another run.")
+            else:st.session_state.pop(STREAM140_STATE,None);saved=None
+        retained=bool(saved and (saved["resources"]["children_remaining"] or saved["resources"]["sockets_remaining"]))
+        flags=fill_audit_flags_off()
+        if not flags:st.warning("Both execution flags must remain explicitly OFF.")
+        if retained:st.warning("Prior resource retirement not certified. Further starts blocked in this dashboard session.")
+        if st.button("Start / refresh supervised live engine",key="stream140_run",use_container_width=True,disabled=not flags or retained) and flags and not retained:
+            try:
+                with st.spinner("Running the supervised read-only engine on ordinary market quotes…"):
+                    result=stream140_run(credentials,confirmed=True)
+                if journal_access(credentials) and account_binding(credentials)==binding:
+                    saved=result;st.session_state[STREAM140_STATE]=saved
+            except Exception:st.error("Engine unavailable; no automatic retry or order.");return
+        if not saved:st.info("Start manually in DEV. The run stops automatically at the first finite time or capacity boundary.");return
+        status=saved["status"] if flags else "WITHHELD";epochs=saved["epochs"];b=saved["budget"];a=saved["resources"];m=saved["milestones"]
+        final=epochs[-1] if epochs else {};cov=sum(row["Verified during intake"]>=2 and row["Current evaluations"]>=1 for row in final.get("coverage",[]))
+        x,y,z,w=st.columns(4)
+        card(x,"Supervised live engine",status,GREEN if status=="COMPLETE" else AMBER,"Finite read-only run; now stopped")
+        card(y,"Assets with exact current reviews",f"{cov}/2",GREEN if cov==2 and status=="COMPLETE" else AMBER,"Final epoch observed coverage")
+        card(z,"Recovery budget used",f"{b['used']}/1",GREEN if status=="COMPLETE" else AMBER,"Natural transport loss only")
+        card(w,"Actual strategy execution","DISABLED",RED,"No dispatch, retry or order")
+        if status=="COMPLETE":
+            st.success("Ordinary live quote intake, independent exact seed and advance, current diagnostic evaluations, orderly gate revocation and complete resource retirement verified. No artificial fault or actual action.")
+        elif not flags:st.warning("Execution flags changed; earlier evidence is historical only.")
+        else:st.warning("Engine withheld: "+str(saved["reason"] or "Live evidence incomplete")+". No automatic restart.")
+        st.caption(f"Run {history27_display_time(saved['started'],True)} – {history27_display_time(saved['finished'],True)} · {saved['elapsed_sec']:.2f}s total · Five-minute aggregate display expiry.")
+        st.markdown("**Session and resource accounting**")
+        analytics_table([{"Epoch":e["epoch"],"Exact subscription":e["exact"],"Stop":e["stop"],"Socket exit":e["closed"],
+            "Batches":e["messages"],"Quote rows":e["raw_count"],"Intake ms":e["intake_ms"],"Full retirement":e["clean"],
+            "Ordered FIFO peak / limit":f"{e['peak_pending']}/128","Parent tasks remaining":e["parent_tasks_remaining"]} for e in epochs])
+        analytics_table([{"Resource":"Isolated children","Start reservations":a["child_attempts"],"Ready / opened":a["children_ready"],
+            "Confirmed retirements":a["children_retired"],"Peak reservations / limit":f"{a['child_peak']}/4","Remaining":a["children_remaining"]},
+            {"Resource":"Quote socket","Start reservations":a["socket_attempts"],"Ready / opened":a["sockets_opened"],
+            "Confirmed retirements":a["sockets_retired"],"Peak reservations / limit":f"{a['socket_peak']}/1","Remaining":a["sockets_remaining"]}])
+        analytics_table([{"Recovery requests":b["requests"],"Denied":b["denied"],"Terminal latch":b["terminal"],
+            "Distinct child scopes":m.get("distinct_worker_scopes"),"Retired routes rejected":m.get("retired_routes_rejected"),
+            "Active epoch routes":m.get("active_epoch_routes"),"Epochs retired":m.get("epochs_retired")}])
+        st.markdown("**Per-asset progress through the actual run**")
+        analytics_table([{"Epoch":e["epoch"],"Asset":row["Asset"],"Admitted observations":row["Admitted observations"],
+            "Duplicates ignored":row["Duplicates ignored"],"Pre-epoch sources withheld":row["Pre-epoch source withheld"],
+            "Exact seed":row["Exact seeds"],"Ordered advances":row["Exact advances"],"Exact feature windows":row["Exact feature windows"],
+            "Unprocessed":row["Unprocessed observations"]} for e in epochs for row in e["counts"]])
+        analytics_table([{"Epoch":e["epoch"],**row} for e in epochs for row in e["outcomes"]])
+        if saved["events"] or saved["policy_rows"]:
+            st.markdown("**Actual lifecycle events and recovery decisions**")
+            analytics_table(saved["events"]);analytics_table(saved["policy_rows"])
+        for e in epochs:
+            if e["watchdogs"]:analytics_table([{"Epoch":e["epoch"],**row} for row in e["watchdogs"]])
+        if st.checkbox("Show interval progress, seed fences and lifecycle detail",key="stream140_details"):
+            analytics_table([row for e in epochs for row in e["health"]])
+            analytics_table([{"Epoch":e["epoch"],**row} for e in epochs for row in e["seed_rows"]])
+            analytics_table(a["audit"])
+        st.info("This is a finite operational engine preview, not an always-on service or a trading strategy. Current evaluations are diagnostic arithmetic. The time and capacity limits, strict diagnostic freshness windows and one-recovery cap are preview constraints, not validated production trading thresholds. No database changes, scheduler, account mutation or orders.")
+
+
+
 # Phase 11 Step 41 — deterministic, synthetic-only position lifecycle.
 LIFE41_STATE="_alpaca_lifecycle_rehearsal"
 LIFE41_VERSION="STEP41_SYNTHETIC_LIFECYCLE_V1"
@@ -45441,6 +45855,7 @@ def show_snapshot(snapshot, credentials=None):
         show_stream136(credentials)
         show_stream137(credentials)
         show_stream138(credentials)
+        show_stream140(credentials)
         show_strategy_scanner(credentials)
         show_strategy_backtest(credentials)
         show_adaptive_research(credentials)
@@ -45669,6 +46084,7 @@ def main():
         st.session_state.pop(STREAM136_STATE, None)
         st.session_state.pop(STREAM137_STATE, None)
         st.session_state.pop(STREAM138_STATE, None)
+        st.session_state.pop(STREAM140_STATE, None)
         st.session_state.pop(COMPAT67_STATE, None)
         st.session_state.pop(LIFE41_STATE, None)
         st.session_state.pop(REPLAY42_STATE, None)
