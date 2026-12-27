@@ -421,6 +421,7 @@ def clear_desk():
     st.session_state.pop(STREAM149_STATE, None)
     st.session_state.pop(STREAM150_STATE, None)
     st.session_state.pop(STREAM151_STATE, None)
+    st.session_state.pop(STREAM152_STATE, None)
     st.session_state.pop(COMPAT67_STATE, None)
     st.session_state.pop(LIFE41_STATE, None)
     st.session_state.pop(REPLAY42_STATE, None)
@@ -45723,6 +45724,241 @@ def show_stream151(credentials):
             analytics_table(stream142_display_rows(saved["annual_assets"] if annual else [],("Strategy","Asset","Evaluation hours","Invested hours %","Net return %","Ledger reconciled")))
         st.caption("Disjoint historical check, not prospective forward testing. Same Step 150 0.25% breakout buffer, neutral-hold rule, 0.25% modeled fee and 0.10% extra slippage per side, 0.05% assumed full spread, zero-interest cash. Each complete block resets $2,000 model capital; mean block return is not compounded annual return. No orders or database storage.")
 
+# Phase 11 Step 152 — fixed mean-reversion strategy family; research only.
+STREAM152_STATE="_alpaca_stream152_mean_reversion"
+STREAM152_VERSION="STEP152_MEAN_REVERSION_V1"
+# Freeze the same dates used in Step149/150 so comparisons cannot drift.
+STREAM152_DEV_END=datetime(2026,12,27,tzinfo=timezone.utc)
+STREAM152_RSI_PERIOD=14
+STREAM152_RSI_ENTRY=Decimal(30)
+STREAM152_RSI_EXIT=Decimal(50)
+STREAM152_BB_PERIOD=20
+STREAM152_BB_STD=Decimal(2)
+STREAM152_MAX_HOLD_HOURS=48
+STREAM152_MODELS=tuple((f"{hours}H {rule} recovery",hours,rule) for hours in (1,4) for rule in ("RSI","Bollinger"))+(("Buy and hold",1,"Benchmark"),)
+STREAM152_NAMES=tuple(n for n,_,_ in STREAM152_MODELS)+(STREAM148_CASH,)
+STREAM152_ACTIVE=tuple(n for n,_,r in STREAM152_MODELS if r!="Benchmark")
+STREAM152_COLORS=("#2563eb","#0f9d79","#d97706","#7c3aed","#64748b","#526c3c")
+
+
+def stream152_rsi(closes):
+    """Rolling 14-period SMA RSI (Cutler), not Wilder smoothing."""
+    if len(closes)<STREAM152_RSI_PERIOD+1:return None
+    seq=closes[-(STREAM152_RSI_PERIOD+1):]
+    changes=[b-a for a,b in zip(seq,seq[1:])]
+    gain=sum(x for x in changes if x>0);loss=sum(-x for x in changes if x<0)
+    if not gain and not loss:return Decimal(50)
+    with localcontext() as ctx:
+        ctx.prec=60
+        return Decimal(100)*gain/(gain+loss)
+
+
+def stream152_bands(closes):
+    if len(closes)<STREAM152_BB_PERIOD:return None
+    seq=closes[-STREAM152_BB_PERIOD:]
+    with localcontext() as ctx:
+        ctx.prec=60
+        mean=sum(seq)/STREAM152_BB_PERIOD
+        sigma=(sum((x-mean)**2 for x in seq)/STREAM152_BB_PERIOD).sqrt()
+        return mean-STREAM152_BB_STD*sigma,mean,mean+STREAM152_BB_STD*sigma
+
+
+def stream152_decision(history,rule,long,held_hours):
+    """Causal recovered-oversold entry, not an attempt to predict a bottom.
+    Same-timeframe trailing trend state gates entries and forces exits."""
+    state=stream149_regime(history)
+    if rule not in ("RSI","Bollinger"):raise PaperReadError("Unknown mean-reversion rule")
+    if state=="Warming":return None,"WARMING"
+    close=history[-1][4];previous=history[-2][4];closes=[b[4] for b in history]
+    if rule=="RSI":
+        old=stream152_rsi(closes[:-1]);current=stream152_rsi(closes)
+        if old is None or current is None:return None,"WARMING"
+        entry=old<=STREAM152_RSI_ENTRY<current<STREAM152_RSI_EXIT and close>previous
+        target=current>=STREAM152_RSI_EXIT
+    else:
+        old=stream152_bands(closes[:-1]);current=stream152_bands(closes)
+        if old is None or current is None:return None,"WARMING"
+        # A move back inside a recalculated lower band while still below
+        # its center; require a rising close, not just a moving band.
+        entry=previous<old[0] and current[0]<=close<current[1] and close>previous
+        target=close>=current[1]
+    if long:
+        if state=="Risk off":return "SHADOW_EXIT","RISK_OFF"
+        if target:return "SHADOW_EXIT","REVERSION_TARGET"
+        if held_hours>=STREAM152_MAX_HOLD_HOURS:return "SHADOW_EXIT","TIME_LIMIT"
+        return None,"HOLD"
+    if not entry:return None,"WAIT"
+    if state=="Risk off":return None,"RISK_OFF_ENTRY_BLOCK"
+    return "SHADOW_ENTRY","RECOVERY_ENTRY"
+
+
+class Stream152Lane(Stream147Lane):
+    def __init__(self,name,hours,rule,asset):
+        super().__init__(name,hours,rule,asset)
+        self.history_limit=36;self.count_eval=False;self.invested_hours=0
+        self.events={k:0 for k in ("RISK_OFF","REVERSION_TARGET","TIME_LIMIT","RISK_OFF_ENTRY_BLOCK","RECOVERY_ENTRY")}
+    def decide(self):
+        end=self.history[-1][0]+self.hours*STREAM147_HOUR
+        held=(end-self.ledger.entry["source"])//STREAM147_HOUR if self.ledger.entry is not None else 0
+        action,reason=stream152_decision(self.history,self.rule,self.ledger.qty>0,held)
+        if self.count_eval or action:
+            if reason in self.events:self.events[reason]+=1
+        return action
+    def observe(self,bar,eval_start):
+        self.count_eval=bar[0]>=eval_start
+        super().observe(bar,eval_start)
+        if self.count_eval:self.invested_hours+=int(self.ledger.qty>0)
+    def report(self):
+        r=super().report()
+        exact=(r["Ledger reconciled"] and 0<=self.invested_hours<=self.eval_hours)
+        if self.rule!="Benchmark":
+            exact=exact and self.events["RECOVERY_ENTRY"]==self.entry_signals and sum(self.events[k] for k in ("RISK_OFF","REVERSION_TARGET","TIME_LIMIT"))==self.exit_signals
+        with localcontext() as ctx:
+            ctx.prec=80
+            return {**r,"Invested hours":self.invested_hours,
+                    "Invested hours %":Decimal(self.invested_hours)*100/self.eval_hours if self.eval_hours else None,
+                    "Risk-off entries withheld":self.events["RISK_OFF_ENTRY_BLOCK"],
+                    "Reversion exit signals":self.events["REVERSION_TARGET"],
+                    "Risk-off exit signals":self.events["RISK_OFF"],"Time-limit exit signals":self.events["TIME_LIMIT"],
+                    "Ledger reconciled":exact}
+
+
+def stream152_evaluate(data,period,guard):
+    rows,summary,curve,weekly=stream147_evaluate(data,period,guard,_models=STREAM152_MODELS,_lane_class=Stream152Lane)
+    with localcontext() as ctx:
+        ctx.prec=80
+        for r in summary:
+            group=[x for x in rows if x["Strategy"]==r["Strategy"]]
+            hours=sum(x["Evaluation hours"] for x in group)
+            r["Invested hours %"]=Decimal(sum(x["Invested hours"] for x in group))*100/hours
+            for k in ("Risk-off entries withheld","Reversion exit signals","Risk-off exit signals","Time-limit exit signals"):
+                r[k]=sum(x[k] for x in group)
+    return rows,summary,curve,weekly
+
+
+def stream152_run(credentials,*,confirmed=False,fetch_page=None,progress=None):
+    r=stream148_run(credentials,confirmed=confirmed,now=STREAM152_DEV_END,fetch_page=fetch_page,progress=progress,
+                    _evaluate=stream152_evaluate,_names=STREAM152_NAMES)
+    return {**r,"version":STREAM152_VERSION}
+
+
+def stream152_summary(blocks):
+    grouped=stream148_block_summary(blocks,names=STREAM152_NAMES)
+    capital=STREAM142_CAPITAL*len(STREAM102_ASSETS)
+    with localcontext() as ctx:
+        ctx.prec=80
+        for r in grouped:
+            cohort=[b for b in blocks if b["complete"] and (r["Regime"]=="All windows" or b["regime"]==r["Regime"])]
+            model=[next(x for x in b["summary"] if x["Strategy"]==r["Strategy"]) for b in cohort]
+            alloc=capital*len(model)
+            gross=sum(x["Gross reference P&L USD"] for x in model)
+            costs=sum(x["Modeled costs USD"] for x in model)
+            net=sum(x["Net P&L USD"] for x in model)
+            if gross-costs!=net:raise PaperReadError("Mean-reversion cost accounting differs")
+            r.update({"Mean gross reference return %":gross/alloc*100,"Mean cost drag pp":costs/alloc*100,
+                      "Mean invested hours %":sum(x.get("Invested hours %",Decimal(0)) for x in model)/len(model)})
+            for k in ("Risk-off entries withheld","Reversion exit signals","Risk-off exit signals","Time-limit exit signals"):
+                r[k]=sum(x.get(k,0) for x in model)
+    return grouped
+
+
+def show_stream152(credentials):
+    with st.expander("Step 152 · Mean reversion strategy backtest (READ ONLY · NO ORDERS)",expanded=True):
+        st.caption("Four fixed models: 1H and 4H rolling RSI recoveries and Bollinger lower-band recoveries. RSI enters on a rising close with RSI recross above 30 while below 50 and exits at RSI ≥50. Bollinger enters when a rising completed close recrosses the lower 20-bar / 2 population-standard-deviation band while below its center; exits at the 20-bar mean. Same-timeframe trailing 12/30 SMA trend state excludes risk-off entries and exits risk-off inventory. Maximum 48-hour model holding time, evaluated at completed-bar closes. No shorts or leverage; next-bar-open simulated execution.")
+        if not journal_access(credentials):
+            st.session_state.pop(STREAM152_STATE,None);return
+        binding=account_binding(credentials);saved=st.session_state.get(STREAM152_STATE)
+        if not isinstance(saved,dict) or saved.get("version")!=STREAM152_VERSION or saved.get("binding")!=binding:
+            st.session_state.pop(STREAM152_STATE,None);saved=None
+        if saved and not risk_snapshot_fresh(saved.get("finished"),saved.get("finished"),datetime.now(timezone.utc)):
+            st.session_state.pop(STREAM152_STATE,None);saved=None
+        flags=fill_audit_flags_off()
+        if not flags:st.warning("Both execution flags must remain explicitly OFF.")
+        if st.button("Run mean reversion backtest",key="stream152_run",use_container_width=True,disabled=not flags) and flags:
+            progress=None
+            try:
+                progress=st.progress(0.0,text="Requesting matched historical bars…")
+                result=stream152_run(credentials,confirmed=True,progress=lambda f,msg:progress.progress(f,text=msg))
+                if journal_access(credentials) and account_binding(credentials)==binding:
+                    saved=result;st.session_state[STREAM152_STATE]=saved
+            except Exception:
+                st.error("Mean reversion research unavailable; no alternate feed or order.");return
+            finally:
+                if progress is not None:progress.empty()
+        if not saved:
+            st.info("Manual exploratory research. Frozen Step 150 development dates Dec 28 2025 – Dec 27 2026 UTC (exclusive): 13 independent four-week blocks, 14 days of prior warmup and $2,000 fictional capital across BTC/USD and ETH/USD per model. No feature fitting or database changes.")
+            return
+        status=saved["status"] if flags else "WITHHELD"
+        blocks=saved["blocks"] if flags else [];annual=saved["annual"] if flags else []
+        grouped=stream152_summary(blocks)
+        overall={x["Strategy"]:x for x in grouped if x["Regime"]=="All windows"}
+        active=[overall[n] for n in STREAM152_ACTIVE if n in overall and overall[n]["Windows with entries"]>0]
+        best=max(active,key=lambda x:x["Mean block return %"]) if active else None
+        benchmark=overall.get("Buy and hold")
+        positive=sum(x["Mean block return %"]>0 for x in active)
+        cols=st.columns(4)
+        card(cols[0],"Best active mean reversion",f"{best['Mean block return %']:+.2f}%" if best else "—",
+             GREEN if best and best["Mean block return %"]>0 else RED if best and best["Mean block return %"]<0 else BLUE,
+             f"{best['Strategy']} · {best['Closed trades']} closed trades" if best else "No model entries")
+        card(cols[1],"Buy and hold · mean block",f"{benchmark['Mean block return %']:+.2f}%" if benchmark else "—",
+             GREEN if benchmark and benchmark["Mean block return %"]>0 else RED if benchmark and benchmark["Mean block return %"]<0 else BLUE,
+             "Cash benchmark 0%" if benchmark else "No matched result")
+        card(cols[2],"Positive active models",f"{positive}/4" if overall else "—",
+             GREEN if positive else BLUE,"Research only; no selection")
+        card(cols[3],"Actual strategy execution","DISABLED",RED,"No dispatch, retry or order")
+        msg=f"{status} · {stream109_stamp(saved['start'])[:10]} to {stream109_stamp(saved['end'])[:10]} UTC (exclusive) · {saved['completed']}/{saved['planned']} paired blocks · {saved['requests']} historical GET requests."
+        if status=="COMPLETE":st.success(msg+" Continuous and independent block ledgers reconciled.")
+        else:st.warning(msg+" "+str(saved["reason"] or "Incomplete fixed blocks excluded; continuous annual results withheld."))
+        st.caption(f"Run {history27_display_time(saved['started'],True)} – {history27_display_time(saved['finished'],True)} · {saved['elapsed_sec']:.2f}s · Five-minute display expiry.")
+        if overall:
+            if not positive:st.info("No active mean-reversion candidate produced a positive mean modeled net return. No-entry results are cash controls, not evidence of a profitable edge.")
+            else:st.info("Positive mean net return is exploratory. Check consistency, trade counts and disjoint history before any further review.")
+            st.markdown("**After-cost returns · independent four-week blocks**")
+            fig=go.Figure()
+            fig.add_trace(go.Bar(x=list(STREAM152_NAMES),y=[float(overall[n]["Mean block return %"]) for n in STREAM152_NAMES],
+                marker_color=list(STREAM152_COLORS),customdata=[[overall[n]["Positive windows"],overall[n]["Closed trades"]] for n in STREAM152_NAMES],
+                hovertemplate="%{x}<br>Mean net return: %{y:.3f}%<br>Positive windows: %{customdata[0]}<br>Closed trades: %{customdata[1]}<extra></extra>"))
+            fig.update_layout(height=345,margin=dict(l=20,r=20,t=10,b=20),yaxis_title="Mean independent 28-day net return (%)",showlegend=False)
+            st.plotly_chart(fig,use_container_width=True)
+            st.markdown("**Gross market return, cost drag and net return**")
+            fig=go.Figure()
+            for name,key,col,mult in (("Gross reference return","Mean gross reference return %","#2563eb",1),("Modeled cost drag","Mean cost drag pp","#d83a55",-1),("Net return","Mean block return %","#0f9d79",1)):
+                fig.add_trace(go.Bar(name=name,x=list(STREAM152_ACTIVE),y=[mult*float(overall[n][key]) for n in STREAM152_ACTIVE],marker_color=col))
+            fig.update_layout(barmode="group",height=345,margin=dict(l=20,r=20,t=10,b=20),yaxis_title="Mean return contribution (%)",legend=dict(orientation="h"))
+            st.plotly_chart(fig,use_container_width=True)
+            st.markdown("**Performance, consistency and exit reasons**")
+            analytics_table(stream142_display_rows(list(overall.values()),("Strategy","Completed windows","Windows with entries","Positive windows",
+                "Closed trades","Win rate %","Mean gross reference return %","Mean cost drag pp","Mean block return %","Worst block return %",
+                "Worst block drawdown %","Mean invested hours %","Beat buy & hold","Reversion exit signals","Risk-off exit signals",
+                "Time-limit exit signals","Risk-off entries withheld")))
+            st.caption("Independent windows reset capital to $2,000; their mean is not compounded annual performance. Exit-reason counts are generated model signals including any final unfilled signal. Holding time is measured from the simulated entry and checked at completed signal-bar closes; it is not a guaranteed execution deadline or stop price.")
+            with st.expander("Retrospective regime and chronological block detail",expanded=False):
+                analytics_table(stream142_display_rows([x for x in grouped if x["Regime"]!="All windows"],("Regime","Strategy","Completed windows",
+                    "Windows with entries","Positive windows","Mean gross reference return %","Mean cost drag pp","Mean block return %",
+                    "Closed trades","Mean invested hours %","Mean excess vs buy & hold pp")))
+                matrix=[]
+                for b in blocks:
+                    row={"Start UTC":stream109_stamp(b["start"])[:10],"End UTC":stream109_stamp(b["end"])[:10],"Regime":b["regime"]}
+                    if b["complete"]:row.update({r["Strategy"]:round(float(r["Net return %"]),3) for r in b["summary"]})
+                    else:row["Issue"]=b["issue"]
+                    matrix.append(row)
+                analytics_table(matrix)
+        if annual:
+            st.markdown("**Continuous 364-day portfolio equity · no capital resets**")
+            fig=go.Figure()
+            for name,col in zip(STREAM152_NAMES,STREAM152_COLORS):
+                fig.add_trace(go.Scatter(name=name,x=[x["UTC"] for x in saved["curve"]],y=[x[name] for x in saved["curve"]],mode="lines",
+                    line=dict(color=col,width=2,dash="dash" if name in ("Buy and hold",STREAM148_CASH) else "solid")))
+            fig.update_layout(height=380,margin=dict(l=20,r=20,t=10,b=20),yaxis_title="Net modeled equity (USD)",legend=dict(orientation="h"))
+            st.plotly_chart(fig,use_container_width=True)
+            analytics_table(stream142_display_rows(annual,("Strategy","Closed trades","Net P&L USD","Net return %","Portfolio max drawdown %","Invested hours %","Modeled costs USD")))
+        with st.expander("Data coverage, indicator assumptions and annual asset results",expanded=False):
+            st.caption("RSI = simple rolling 14-bar gains divided by gains plus absolute losses (Cutler RSI); flat series = 50. Bollinger = 20-bar mean ± 2 population standard deviations. Calculated only from completed signal-timeframe bars. Risk-off state requires close and 12-bar SMA below 30-bar SMA with 30-bar SMA declining over six signal bars. Otherwise risk-on or neutral may admit recovery entries. All model rules fixed before sampling.")
+            analytics_table(saved["coverage"])
+            analytics_table(stream142_display_rows(saved["annual_assets"] if annual else [],("Strategy","Asset","Evaluation hours","Invested hours %",
+                "Reversion exit signals","Risk-off exit signals","Time-limit exit signals","Risk-off entries withheld","Net return %","Ledger reconciled")))
+        st.caption("Same 0.25% modeled fee and 0.10% extra slippage per side, 0.05% assumed full spread, cash earns no interest. Historical OHLC reference prices are not executable fills. Incomplete fixed windows excluded across every model; no forward-looking market-regime labels enter decisions. No automatic promotion, database storage or order.")
+
 # Phase 11 Step 41 — deterministic, synthetic-only position lifecycle.
 LIFE41_STATE="_alpaca_lifecycle_rehearsal"
 LIFE41_VERSION="STEP41_SYNTHETIC_LIFECYCLE_V1"
@@ -48443,6 +48679,7 @@ def show_snapshot(snapshot, credentials=None):
         show_stream149(credentials)
         show_stream150(credentials)
         show_stream151(credentials)
+        show_stream152(credentials)
         show_strategy_scanner(credentials)
         show_strategy_backtest(credentials)
         show_adaptive_research(credentials)
@@ -48683,6 +48920,7 @@ def main():
         st.session_state.pop(STREAM149_STATE, None)
         st.session_state.pop(STREAM150_STATE, None)
         st.session_state.pop(STREAM151_STATE, None)
+        st.session_state.pop(STREAM152_STATE, None)
         st.session_state.pop(COMPAT67_STATE, None)
         st.session_state.pop(LIFE41_STATE, None)
         st.session_state.pop(REPLAY42_STATE, None)
