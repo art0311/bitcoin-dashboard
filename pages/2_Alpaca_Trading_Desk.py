@@ -422,6 +422,7 @@ def clear_desk():
     st.session_state.pop(STREAM150_STATE, None)
     st.session_state.pop(STREAM151_STATE, None)
     st.session_state.pop(STREAM152_STATE, None)
+    st.session_state.pop(STREAM153_STATE, None)
     st.session_state.pop(COMPAT67_STATE, None)
     st.session_state.pop(LIFE41_STATE, None)
     st.session_state.pop(REPLAY42_STATE, None)
@@ -45959,6 +45960,263 @@ def show_stream152(credentials):
                 "Reversion exit signals","Risk-off exit signals","Time-limit exit signals","Risk-off entries withheld","Net return %","Ledger reconciled")))
         st.caption("Same 0.25% modeled fee and 0.10% extra slippage per side, 0.05% assumed full spread, cash earns no interest. Historical OHLC reference prices are not executable fills. Incomplete fixed windows excluded across every model; no forward-looking market-regime labels enter decisions. No automatic promotion, database storage or order.")
 
+# Phase 11 Step 153 — relative strength rotation; pooled fictional capital.
+STREAM153_STATE="_alpaca_stream153_rotation"
+STREAM153_VERSION="STEP153_RELATIVE_STRENGTH_V1"
+STREAM153_ACTIVE=("Daily rotation","Weekly rotation")
+STREAM153_SINGLE=("BTC buy and hold","ETH buy and hold")
+STREAM153_NAMES=STREAM153_ACTIVE+STREAM153_SINGLE+("Buy and hold",STREAM148_CASH)
+STREAM153_COLORS=("#2563eb","#0f9d79","#d97706","#7c3aed","#64748b","#526c3c")
+STREAM153_CAPITAL=STREAM142_CAPITAL*len(STREAM102_ASSETS)
+STREAM153_LOOKBACK=10
+
+
+def stream153_target(history,held):
+    """Rank only completed daily closes; compare positive 10-day returns."""
+    eligible={}
+    n=STREAM153_LOOKBACK
+    for asset in STREAM102_ASSETS:
+        prices=history[asset]
+        if len(prices)<n+1:raise PaperReadError("Rotation daily warmup incomplete")
+        last=prices[-1];prior=prices[-n-1]
+        if last>prior and last*n>sum(prices[-n:]):
+            eligible[asset]=last/prior-1
+    if not eligible:return STREAM148_CASH
+    best=max(eligible.values());tied=[a for a,v in eligible.items() if v==best]
+    return tied[0] if len(tied)==1 else held if held in tied else STREAM148_CASH
+
+
+class Stream153Ledger:
+    """One actual modeled holding at a time, one cash balance, no leverage."""
+    def __init__(self,name):
+        self.name=name;self.cash=STREAM153_CAPITAL;self.held=None;self.qty=Decimal(0)
+        self.entry_mid=self.entry_basis=self.entry_cost=Decimal(0)
+        self.realized=self.closed_gross=self.closed_cost=Decimal(0)
+        self.buys=self.sells=self.wins=self.losses=self.even=self.switches=self.reviews=0
+        self.hours={a:0 for a in (*STREAM102_ASSETS,STREAM148_CASH)}
+        self.equity=self.peak=STREAM153_CAPITAL;self.drawdown=Decimal(0)
+
+    def liquidation(self,mid):
+        bid=mid*(1-STREAM147_HALF_SPREAD);price=bid*(1-STREAM142_SLIP)
+        notional=self.qty*price;fee=notional*STREAM142_FEE
+        return notional-fee,self.qty*(mid-price)+fee
+
+    def set_target(self,target,opens):
+        desired=None if target==STREAM148_CASH else target
+        if desired not in (None,*STREAM102_ASSETS):raise PaperReadError("Unknown rotation target")
+        if desired==self.held:return
+        was=self.held
+        if was is not None:
+            mid=opens[was];proceeds,cost=self.liquidation(mid)
+            pnl=proceeds-self.entry_basis;gross=self.qty*(mid-self.entry_mid)
+            if pnl!=gross-self.entry_cost-cost:raise PaperReadError("Rotation exit accounting differs")
+            self.realized+=pnl;self.closed_gross+=gross;self.closed_cost+=self.entry_cost+cost
+            self.cash+=proceeds;self.sells+=1
+            self.wins+=int(pnl>0);self.losses+=int(pnl<0);self.even+=int(pnl==0)
+            self.held=None;self.qty=self.entry_mid=self.entry_basis=self.entry_cost=Decimal(0)
+        if desired is not None:
+            mid=opens[desired];ask=mid*(1+STREAM147_HALF_SPREAD);price=ask*(1+STREAM142_SLIP)
+            qty=(self.cash/(price*(1+STREAM142_FEE))).quantize(STREAM142_QTY_UNIT,rounding=ROUND_FLOOR)
+            if qty<=0:return
+            notional=qty*price;fee=notional*STREAM142_FEE;basis=notional+fee
+            if basis>self.cash:raise PaperReadError("Rotation cash bound exceeded")
+            self.cash-=basis;self.held=desired;self.qty=qty;self.entry_mid=mid;self.entry_basis=basis
+            self.entry_cost=qty*(price-mid)+fee;self.buys+=1
+            self.switches+=int(was is not None)
+
+    def mark(self,closes):
+        self.hours[self.held or STREAM148_CASH]+=1
+        self.equity=self.cash+(self.liquidation(closes[self.held])[0] if self.held else Decimal(0))
+        self.peak=max(self.peak,self.equity)
+        self.drawdown=max(self.drawdown,(self.peak-self.equity)/self.peak*100)
+
+    def report(self,closes,expected,pending):
+        unrealized=open_gross=open_cost=Decimal(0)
+        if self.held:
+            mid=closes[self.held];proceeds,cost=self.liquidation(mid)
+            unrealized=proceeds-self.entry_basis;open_gross=self.qty*(mid-self.entry_mid)
+            open_cost=self.entry_cost+cost
+        net=self.realized+unrealized;gross=self.closed_gross+open_gross;costs=self.closed_cost+open_cost
+        if (net!=gross-costs or net!=self.equity-STREAM153_CAPITAL or self.realized!=self.closed_gross-self.closed_cost
+            or self.buys-self.sells!=int(self.held is not None) or self.wins+self.losses+self.even!=self.sells
+            or sum(self.hours.values())!=expected or self.cash<0):
+            raise PaperReadError("Rotation pooled ledger failed reconciliation")
+        return {"Strategy":self.name,"Model buys":self.buys,"Closed trades":self.sells,"Wins":self.wins,"Losses":self.losses,
+            "Win rate %":Decimal(self.wins)*100/self.sells if self.sells else None,
+            "Gross reference P&L USD":gross,"Modeled costs USD":costs,"Realized net P&L USD":self.realized,
+            "Unrealized net P&L USD":unrealized,"Net P&L USD":net,"Net return %":net/STREAM153_CAPITAL*100,
+            "End equity USD":self.equity,"Portfolio max drawdown %":self.drawdown,"Open model positions":int(self.held is not None),
+            "Signals unfilled at end":int(pending is not None),"Evaluation hours":expected,"Ledger reconciled":True,
+            "BTC holding hours %":Decimal(self.hours[STREAM102_ASSETS[0]])*100/expected,
+            "ETH holding hours %":Decimal(self.hours[STREAM102_ASSETS[1]])*100/expected,
+            "Cash-only hours %":Decimal(self.hours[STREAM148_CASH])*100/expected,
+            "Model asset switches":self.switches,"Allocation reviews":self.reviews}
+
+
+def stream153_evaluate(data,period,guard):
+    begin,start,end=period
+    lanes={n:Stream153Ledger(n) for n in STREAM153_ACTIVE+STREAM153_SINGLE}
+    history={a:[] for a in STREAM102_ASSETS}
+    pending={n:None for n in STREAM153_ACTIVE}
+    curve=[{"UTC":stream109_stamp(start),**{n:float(STREAM153_CAPITAL) for n in lanes}}]
+    with localcontext() as ctx:
+        ctx.prec=80
+        for i,t in enumerate(range(begin,end,STREAM147_HOUR)):
+            if i%24==0:guard()
+            opens={a:data[a][t][1] for a in STREAM102_ASSETS}
+            closes={a:data[a][t][4] for a in STREAM102_ASSETS}
+            if t>=start:
+                # Queued decisions from earlier completed closes fill at this open.
+                for n in STREAM153_ACTIVE:
+                    if pending[n] is not None:
+                        lanes[n].set_target(pending[n],opens);pending[n]=None
+                if t==start:
+                    for n,a in zip(STREAM153_SINGLE,STREAM102_ASSETS):lanes[n].set_target(a,opens)
+                for lane in lanes.values():lane.mark(closes)
+            close=t+STREAM147_HOUR
+            if close%STREAM147_DAY:continue
+            for a in history:
+                history[a].append(closes[a]);history[a]=history[a][-STREAM153_LOOKBACK-1:]
+            if close>=start:
+                # 1970-01-01 UTC was Thursday; Monday is day number 4 mod 7.
+                monday=(close//STREAM147_DAY)%7==4
+                for n in STREAM153_ACTIVE:
+                    if close==start or n==STREAM153_ACTIVE[0] or monday:
+                        lane=lanes[n];lane.reviews+=1
+                        target=stream153_target(history,lane.held)
+                        if target!=(lane.held or STREAM148_CASH):pending[n]=target
+            if t>=start:curve.append({"UTC":stream109_stamp(close),**{n:float(l.equity) for n,l in lanes.items()}})
+        expected=(end-start)//STREAM147_HOUR
+        summary=[l.report(closes,expected,pending.get(n)) for n,l in lanes.items()]
+        # Reuse the exact Step 147 equal-weight buy-and-hold model and costs.
+        bh_rows,bh_summary,bh_curve,_=stream147_evaluate(data,period,guard,_models=(("Buy and hold",1,"Benchmark"),))
+        bh=bh_summary[0]
+        bh.update({"BTC holding hours %":Decimal(100),"ETH holding hours %":Decimal(100),"Cash-only hours %":Decimal(0),
+                   "Model asset switches":0,"Allocation reviews":0,"Evaluation hours":expected,"Ledger reconciled":True})
+        if len(curve)!=len(bh_curve) or any(x["UTC"]!=y["UTC"] for x,y in zip(curve,bh_curve)):
+            raise PaperReadError("Rotation equity time alignment differs")
+        for x,y in zip(curve,bh_curve):x["Buy and hold"]=y["Buy and hold"]
+        return [{**r,"Asset":"Pooled portfolio"} for r in summary]+bh_rows,summary+[bh],curve,[]
+
+
+def stream153_run(credentials,*,confirmed=False,fetch_page=None,progress=None):
+    r=stream148_run(credentials,confirmed=confirmed,now=STREAM152_DEV_END,fetch_page=fetch_page,progress=progress,
+                    _evaluate=stream153_evaluate,_names=STREAM153_NAMES)
+    for rows in [r["annual"]]+[b["summary"] for b in r["blocks"] if b["complete"]]:
+        for x in rows:
+            if x["Strategy"]==STREAM148_CASH:x.update({"BTC holding hours %":Decimal(0),"ETH holding hours %":Decimal(0),
+                "Cash-only hours %":Decimal(100),"Model asset switches":0,"Allocation reviews":0})
+    return {**r,"version":STREAM153_VERSION}
+
+
+def stream153_summary(blocks):
+    grouped=stream148_block_summary(blocks,names=STREAM153_NAMES)
+    with localcontext() as ctx:
+        ctx.prec=80
+        for r in grouped:
+            cohort=[b for b in blocks if b["complete"] and (r["Regime"]=="All windows" or b["regime"]==r["Regime"])]
+            model=[next(x for x in b["summary"] if x["Strategy"]==r["Strategy"]) for b in cohort]
+            alloc=STREAM153_CAPITAL*len(model)
+            gross=sum(x["Gross reference P&L USD"] for x in model);costs=sum(x["Modeled costs USD"] for x in model)
+            if gross-costs!=sum(x["Net P&L USD"] for x in model):raise PaperReadError("Rotation aggregate cost accounting differs")
+            r.update({"Mean gross return %":gross/alloc*100,"Mean cost drag pp":costs/alloc*100})
+            for k in ("BTC holding hours %","ETH holding hours %","Cash-only hours %"):
+                r[k]=sum(x[k] for x in model)/len(model)
+            for k in ("Model asset switches","Allocation reviews"):r[k]=sum(x[k] for x in model)
+    return grouped
+
+
+def show_stream153(credentials):
+    with st.expander("Step 153 · Relative strength rotation backtest (READ ONLY · NO ORDERS)",expanded=True):
+        st.caption("Fixed daily and weekly BTC/USD ↔ ETH/USD ↔ cash rotation. Rank 10-day returns from completed UTC daily closes; an asset qualifies only with positive return and close above its 10-day SMA. Hold the stronger qualifying asset, or cash if neither qualifies. Exact ties retain a tied incumbent, otherwise cash. Daily review at midnight UTC; weekly review each Monday, with both models initially reviewed at each trial start. No shorts or leverage.")
+        if not journal_access(credentials):
+            st.session_state.pop(STREAM153_STATE,None);return
+        binding=account_binding(credentials);saved=st.session_state.get(STREAM153_STATE)
+        if not isinstance(saved,dict) or saved.get("version")!=STREAM153_VERSION or saved.get("binding")!=binding:
+            st.session_state.pop(STREAM153_STATE,None);saved=None
+        if saved and not risk_snapshot_fresh(saved.get("finished"),saved.get("finished"),datetime.now(timezone.utc)):
+            st.session_state.pop(STREAM153_STATE,None);saved=None
+        flags=fill_audit_flags_off()
+        if not flags:st.warning("Both execution flags must remain explicitly OFF.")
+        if st.button("Run relative strength rotation backtest",key="stream153_run",use_container_width=True,disabled=not flags) and flags:
+            progress=None
+            try:
+                progress=st.progress(0.0,text="Requesting matched historical bars…")
+                result=stream153_run(credentials,confirmed=True,progress=lambda f,msg:progress.progress(f,text=msg))
+                if journal_access(credentials) and account_binding(credentials)==binding:
+                    saved=result;st.session_state[STREAM153_STATE]=saved
+            except Exception:
+                st.error("Rotation research unavailable; no alternate feed or order.");return
+            finally:
+                if progress is not None:progress.empty()
+        if not saved:
+            st.info("Same frozen development sample as Step 152: Dec 28 2025 – Dec 27 2026 UTC (exclusive), 13 independent 28-day blocks with 14 days of warmup. Six matched $2,000 fictional portfolios, including cash and three buy-and-hold benchmarks. No fitting or database changes.")
+            return
+        status=saved["status"] if flags else "WITHHELD"
+        blocks=saved["blocks"] if flags else [];annual=saved["annual"] if flags else []
+        grouped=stream153_summary(blocks);overall={x["Strategy"]:x for x in grouped if x["Regime"]=="All windows"}
+        active=[overall[n] for n in STREAM153_ACTIVE if n in overall and overall[n]["Windows with entries"]>0]
+        best=max(active,key=lambda x:x["Mean block return %"]) if active else None
+        bench=overall.get("Buy and hold");positive=sum(x["Mean block return %"]>0 for x in active)
+        cols=st.columns(4)
+        card(cols[0],"Best active rotation",f"{best['Mean block return %']:+.2f}%" if best else "—",
+             GREEN if best and best["Mean block return %"]>0 else RED if best and best["Mean block return %"]<0 else BLUE,
+             f"{best['Strategy']} · {best['Closed trades']} closed trades" if best else "No model entries")
+        card(cols[1],"Equal-weight buy and hold",f"{bench['Mean block return %']:+.2f}%" if bench else "—",
+             GREEN if bench and bench["Mean block return %"]>0 else RED if bench and bench["Mean block return %"]<0 else BLUE,
+             "Mean block · cash benchmark 0%")
+        card(cols[2],"Positive active rotations",f"{positive}/2" if overall else "—",GREEN if positive else BLUE,"Exploratory; no selection")
+        card(cols[3],"Actual strategy execution","DISABLED",RED,"No dispatch, retry or order")
+        msg=f"{status} · {stream109_stamp(saved['start'])[:10]} to {stream109_stamp(saved['end'])[:10]} UTC (exclusive) · {saved['completed']}/{saved['planned']} paired blocks · {saved['requests']} historical GET requests."
+        if status=="COMPLETE":st.success(msg+" Continuous and independent block ledgers reconciled.")
+        else:st.warning(msg+" "+str(saved["reason"] or "Incomplete fixed blocks excluded; continuous annual results withheld."))
+        st.caption(f"Run {history27_display_time(saved['started'],True)} – {history27_display_time(saved['finished'],True)} · {saved['elapsed_sec']:.2f}s · Five-minute display expiry.")
+        if overall:
+            st.info("Neither active rotation produced a positive mean modeled net return. Cash is the zero-return control." if not positive else "Positive mean net return is exploratory, not validation. Check consistency, activity and disjoint history before further review.")
+            st.markdown("**Net return after modeled costs · matched four-week blocks**")
+            fig=go.Figure()
+            fig.add_trace(go.Bar(x=list(STREAM153_NAMES),y=[float(overall[n]["Mean block return %"]) for n in STREAM153_NAMES],
+                marker_color=list(STREAM153_COLORS),customdata=[[overall[n]["Positive windows"],overall[n]["Closed trades"]] for n in STREAM153_NAMES],
+                hovertemplate="%{x}<br>Mean net return: %{y:.3f}%<br>Positive blocks: %{customdata[0]}<br>Closed trades: %{customdata[1]}<extra></extra>"))
+            fig.update_layout(height=345,margin=dict(l=20,r=20,t=10,b=20),yaxis_title="Mean independent 28-day net return (%)",showlegend=False)
+            st.plotly_chart(fig,use_container_width=True)
+            st.markdown("**Gross market return, cost drag and net return**")
+            fig=go.Figure()
+            for name,key,col,mult in (("Gross reference return","Mean gross return %","#2563eb",1),("Modeled cost drag","Mean cost drag pp","#d83a55",-1),("Net return","Mean block return %","#0f9d79",1)):
+                fig.add_trace(go.Bar(name=name,x=list(STREAM153_ACTIVE),y=[mult*float(overall[n][key]) for n in STREAM153_ACTIVE],marker_color=col))
+            fig.update_layout(barmode="group",height=325,margin=dict(l=20,r=20,t=10,b=20),yaxis_title="Mean return contribution (%)",legend=dict(orientation="h"))
+            st.plotly_chart(fig,use_container_width=True)
+            st.markdown("**Returns, consistency, activity and allocation**")
+            analytics_table(stream142_display_rows(list(overall.values()),("Strategy","Completed windows","Windows with entries","Positive windows",
+                "Closed trades","Win rate %","Mean gross return %","Mean cost drag pp","Mean block return %","Worst block return %",
+                "Worst block drawdown %","Beat buy & hold","BTC holding hours %","ETH holding hours %","Cash-only hours %",
+                "Model asset switches","Allocation reviews")))
+            st.caption("Holding-hours metrics count hourly closes with that asset held (both count for the equal-weight benchmark), not value weights. Independent blocks reset $2,000; mean return is not compounded annual performance. Switch counts include direct asset-to-asset transitions only.")
+            with st.expander("Retrospective regime and chronological block detail",expanded=False):
+                analytics_table(stream142_display_rows([x for x in grouped if x["Regime"]!="All windows"],("Regime","Strategy","Completed windows","Positive windows","Mean block return %","Mean cost drag pp","Closed trades","Cash-only hours %","Mean excess vs buy & hold pp")))
+                matrix=[]
+                for b in blocks:
+                    row={"Start UTC":stream109_stamp(b["start"])[:10],"End UTC":stream109_stamp(b["end"])[:10],"Regime":b["regime"]}
+                    if b["complete"]:row.update({r["Strategy"]:round(float(r["Net return %"]),3) for r in b["summary"]})
+                    else:row["Issue"]=b["issue"]
+                    matrix.append(row)
+                analytics_table(matrix)
+        if annual:
+            st.markdown("**Continuous 364-day pooled model equity · no capital resets**")
+            fig=go.Figure()
+            for n,col in zip(STREAM153_NAMES,STREAM153_COLORS):
+                fig.add_trace(go.Scatter(name=n,x=[x["UTC"] for x in saved["curve"]],y=[x[n] for x in saved["curve"]],mode="lines",
+                    line=dict(color=col,width=2,dash="dash" if n in ("Buy and hold",STREAM148_CASH) else "solid")))
+            fig.update_layout(height=380,margin=dict(l=20,r=20,t=10,b=20),yaxis_title="Net modeled equity (USD)",legend=dict(orientation="h"))
+            st.plotly_chart(fig,use_container_width=True)
+            analytics_table(stream142_display_rows(annual,("Strategy","Closed trades","Net P&L USD","Net return %","Portfolio max drawdown %","Modeled costs USD",
+                "BTC holding hours %","ETH holding hours %","Cash-only hours %","Model asset switches","Signals unfilled at end")))
+        with st.expander("Historical data coverage and model assumptions",expanded=False):
+            analytics_table(saved["coverage"] if flags else [])
+            st.caption("Rotation uses one shared cash balance; all available modeled cash is invested in the qualifying asset after costs. A switch sells the old holding and uses net cash to buy the new one at the next aligned hourly opens, an idealized two-leg simulation. BTC-only and ETH-only invest $2,000 at first evaluation open; equal-weight buy-and-hold starts with $1,000 each, without rebalancing. Final open holdings are marked at modeled liquidation value, not sold; decisions at the final close remain unfilled.")
+        st.caption("Same assumed fee 0.25% and extra slippage 0.10% per side, 0.05% full spread, zero interest on cash. No executable fills, leverage, fitting, retrospective regime selection, automatic promotion or orders. Incomplete fixed blocks excluded from every comparator.")
+
+
 # Phase 11 Step 41 — deterministic, synthetic-only position lifecycle.
 LIFE41_STATE="_alpaca_lifecycle_rehearsal"
 LIFE41_VERSION="STEP41_SYNTHETIC_LIFECYCLE_V1"
@@ -48680,6 +48938,7 @@ def show_snapshot(snapshot, credentials=None):
         show_stream150(credentials)
         show_stream151(credentials)
         show_stream152(credentials)
+        show_stream153(credentials)
         show_strategy_scanner(credentials)
         show_strategy_backtest(credentials)
         show_adaptive_research(credentials)
@@ -48921,6 +49180,7 @@ def main():
         st.session_state.pop(STREAM150_STATE, None)
         st.session_state.pop(STREAM151_STATE, None)
         st.session_state.pop(STREAM152_STATE, None)
+        st.session_state.pop(STREAM153_STATE, None)
         st.session_state.pop(COMPAT67_STATE, None)
         st.session_state.pop(LIFE41_STATE, None)
         st.session_state.pop(REPLAY42_STATE, None)
