@@ -413,6 +413,7 @@ def clear_desk():
     st.session_state.pop(STREAM141_STATE, None)
     st.session_state.pop(STREAM142_STATE, None)
     st.session_state.pop(STREAM143_STATE, None)
+    st.session_state.pop(STREAM144_STATE, None)
     st.session_state.pop(COMPAT67_STATE, None)
     st.session_state.pop(LIFE41_STATE, None)
     st.session_state.pop(REPLAY42_STATE, None)
@@ -43186,6 +43187,13 @@ class Stream141Shadow:
         self.last_source=None;self.last_ordinal=-1;self.long=False;self.observed=0
         self.counts={k:0 for k in ("WARMING_UP","WIDE_SPREAD","WAIT","HOLD","SHADOW_ENTRY","SHADOW_EXIT")}
         self.events=[];self.last=None
+    def select_decision(self,row,momentum,spread,threshold):
+        if momentum is None:decision="WARMING_UP"
+        elif spread>STREAM141_MAX_SPREAD_BPS:decision="WIDE_SPREAD"
+        elif not self.long and momentum>=threshold:self.long=True;decision="SHADOW_ENTRY"
+        elif self.long and momentum<=-threshold:self.long=False;decision="SHADOW_EXIT"
+        else:decision="HOLD" if self.long else "WAIT"
+        return decision,threshold
     def observe(self,row,ordinal,source):
         if (len(row)!=4 or tuple(row[:2])!=(ordinal,source) or ordinal<=self.last_ordinal
                 or (self.last_source is not None and source<=self.last_source)
@@ -43201,11 +43209,7 @@ class Stream141Shadow:
         if anchor is not None and source-anchor[0]>STREAM141_ANCHOR_MAX_NS:anchor=None
         momentum=None if anchor is None else Decimal(10000)*(mid2-anchor[1])/Decimal(anchor[1])
         before="LONG INTENT" if self.long else "FLAT INTENT"
-        if momentum is None:decision="WARMING_UP"
-        elif spread>STREAM141_MAX_SPREAD_BPS:decision="WIDE_SPREAD"
-        elif not self.long and momentum>=threshold:self.long=True;decision="SHADOW_ENTRY"
-        elif self.long and momentum<=-threshold:self.long=False;decision="SHADOW_EXIT"
-        else:decision="HOLD" if self.long else "WAIT"
+        decision,threshold=self.select_decision(row,momentum,spread,threshold)
         self.observed+=1;self.counts[decision]+=1
         self.last_source=source;self.last_ordinal=ordinal
         self.history.append((source,mid2))
@@ -43778,6 +43782,258 @@ def show_stream143(credentials):
             analytics_table([{"Recovery used":f"{b['used']}/1","Children remaining":a["children_remaining"],"Sockets remaining":a["sockets_remaining"],
                 "Exact shadow accounting":saved.get("shadow_exact",False),"Exact performance accounting":saved.get("performance_exact",False)}])
         st.info("One finite research session, not a statistically validated strategy. No actual fees, capital or fills. Data depth and executable prices are not established. No forced close, no database write, scheduler, persistent worker or execution authority.")
+
+
+# Phase 11 Step 144 — paired, cost-aware live shadow strategy comparison.
+STREAM144_STATE="_alpaca_stream144_strategy_comparison"
+STREAM144_VERSION="STEP144_PAIRED_COST_AWARE_V1"
+STREAM144_VARIANTS=("Baseline","Confirmation","Cost-aware")
+STREAM144_CONFIRM_NS=1_000_000_000
+STREAM144_CONFIRM_MAX_NS=10_000_000_000
+
+
+def stream144_cost_hurdle(row):
+    """Hypothetical break-even bid growth in bps if future spread is the
+    same proportional spread as this quote. This is a historical-entry
+    filter, not a forecast or promise that a future exit will cover costs."""
+    with localcontext() as ctx:
+        ctx.prec=60
+        buy=Decimal(row[3])*(1+STREAM142_SLIP)*(1+STREAM142_FEE)
+        sell=Decimal(row[2])*(1-STREAM142_SLIP)*(1-STREAM142_FEE)
+        return (buy/sell-1)*10000
+
+
+class Stream144Variant(Stream143Shadow):
+    def __init__(self,epoch,asset,limit,variant):
+        super().__init__(epoch,asset,limit)
+        self.variant=variant;self.confirm_first=None;self.withheld_entries=0
+    def select_decision(self,row,momentum,spread,threshold):
+        # Both alternatives preserve the baseline exits, spread gate,
+        # time-based anchor and marking/fill assumptions.
+        if self.long:
+            self.confirm_first=None
+            return super().select_decision(row,momentum,spread,threshold)
+        eligible=momentum is not None and spread<=STREAM141_MAX_SPREAD_BPS
+        if self.variant=="Cost-aware":
+            required=max(threshold,stream144_cost_hurdle(row))
+            if eligible and threshold<=momentum<required:self.withheld_entries+=1
+            return super().select_decision(row,momentum,spread,required)
+        if self.variant!="Confirmation":raise Stream103Blocked("Unexpected shadow variant")
+        if not eligible or momentum<threshold:
+            self.confirm_first=None
+            return super().select_decision(row,momentum,spread,threshold)
+        # Require an uninterrupted sequence of qualifying current reviews
+        # observed at least 1s apart. A failed review or >10s streak resets.
+        source=row[1]
+        if self.confirm_first is None or source-self.confirm_first>STREAM144_CONFIRM_MAX_NS:
+            self.confirm_first=source;self.withheld_entries+=1
+            return "WAIT",threshold
+        if source-self.confirm_first<STREAM144_CONFIRM_NS:
+            self.withheld_entries+=1
+            return "WAIT",threshold
+        self.confirm_first=None
+        return super().select_decision(row,momentum,spread,threshold)
+
+
+class Stream144Fanout:
+    """Synchronous delivery of one immutable, already verified row per lane.
+    Model decisions are independent; no extra broker or evaluator requests."""
+    def __init__(self,baseline,variants):
+        self.models=(baseline,*variants)
+    def observe(self,row,ordinal,source):
+        row=tuple(row)
+        for model in self.models:model.observe(row,ordinal,source)
+
+
+def stream144_strategy_row(name,performance,shadow,withheld,latest):
+    return {"Strategy":name,**performance,
+            "Eligible reviews":shadow.get("Eligible reviews",0),
+            "Qualifying entries deferred":withheld,
+            "Latest decision":latest.get("Decision") if latest else None,
+            "Latest momentum bps":latest.get("Momentum bps") if latest else None,
+            "Latest threshold bps":latest.get("Required move bps") if latest else None}
+
+
+class Stream144Engine(Stream143Engine):
+    def __init__(self,*args,**kwargs):
+        super().__init__(*args,**kwargs)
+        self.alternatives={};self.comparison_rows=[];self.comparison_fills=[];self.comparison_curve=[]
+        self.comparison_exact=False
+    def make_lane(self,asset,routes,guard,clock,supervisor):
+        lane=super().make_lane(asset,routes,guard,clock,supervisor)
+        key=(routes.epoch,asset)
+        variants=[Stream144Variant(*key,self.max_quotes,name) for name in STREAM144_VARIANTS[1:]]
+        self.alternatives[key]=variants
+        lane.model=Stream144Fanout(self.models[key],variants)
+        return lane
+    async def run(self):
+        ok=await super().run()
+        base={(r["Epoch"],r["Asset"]):r for r in self.performance_rows}
+        shadow={(r["Epoch"],r["Asset"]):r for r in self.shadow_rows}
+        latest={(r["Epoch"],r["Asset"]):r for r in self.shadow_latest}
+        self.comparison_exact=bool(self.performance_exact and base and set(base)==set(self.alternatives)==set(shadow))
+        for key,r in base.items():
+            self.comparison_rows.append(stream144_strategy_row("Baseline",r,shadow.get(key,{}),0,latest.get(key)))
+        self.comparison_fills.extend({"Strategy":"Baseline",**r} for r in self.performance_fills)
+        self.comparison_curve.extend({"Strategy":"Baseline",**r} for r in self.curve_rows)
+        for key,variants in self.alternatives.items():
+            for model in variants:
+                r=model.ledger.report();s=model.report();b=base.get(key,{})
+                # Every independent ledger must account for exactly the same
+                # admitted verified review stream as the unchanged baseline.
+                self.comparison_exact=bool(self.comparison_exact and r["Ledger reconciled"]
+                    and r["Reviews"]==model.observed==s["Exact current reviews"]==b.get("Reviews")
+                    and r["Last verified mark UTC"]==b.get("Last verified mark UTC")
+                    and r["Verified review span sec"]==b.get("Verified review span sec")
+                    and s["Eligible reviews"]==shadow.get(key,{}).get("Eligible reviews")
+                    and sum(model.counts.values())==model.observed
+                    and r["Model buys"]==s["Hypothetical entries"] and r["Model sells"]==s["Hypothetical exits"]
+                    and model.long==(r["Open model quantity"]>0))
+                self.comparison_rows.append(stream144_strategy_row(model.variant,r,s,model.withheld_entries,model.last))
+                self.comparison_fills.extend({"Strategy":model.variant,**f} for f in model.ledger.fills)
+                self.comparison_curve.extend({"Strategy":model.variant,**f} for f in model.ledger.curve_report())
+                model.history.clear()
+        order={v:i for i,v in enumerate(STREAM144_VARIANTS)}
+        self.comparison_rows.sort(key=lambda r:(r["Epoch"],order[r["Strategy"]],r["Asset"]))
+        self.comparison_fills.sort(key=lambda r:(r["Epoch"],r["Source UTC"],order[r["Strategy"]],r["Asset"]))
+        self.alternatives.clear()
+        if ok and not self.comparison_exact:
+            self.reason="Paired strategy review or ledger accounting differs";self.complete=False
+            self.supervisor.withhold();return False
+        return ok
+    def extra_report(self):
+        return {**super().extra_report(),"comparison_rows":self.comparison_rows,
+            "comparison_fills":self.comparison_fills,"comparison_curve":self.comparison_curve,"comparison_exact":self.comparison_exact}
+
+
+def stream144_run(credentials,*,confirmed=False,open_once=None,stop_requested=None,progress=None):
+    from functools import partial
+    r=stream140_run(credentials,confirmed=confirmed,open_once=open_once,stop_requested=stop_requested,
+        _engine_class=partial(Stream144Engine,progress=progress),_total_sec=STREAM143_TOTAL_SEC)
+    r["version"]=STREAM144_VERSION
+    return r
+
+
+def stream144_combine(rows,minutes):
+    """Independent model total per epoch. Never add strategies together."""
+    combined=[]
+    with localcontext() as ctx:
+        ctx.prec=80
+        for epoch in sorted({r["Epoch"] for r in rows}):
+            for name in STREAM144_VARIANTS:
+                group=[r for r in rows if r["Epoch"]==epoch and r["Strategy"]==name]
+                if not group:continue
+                capital=sum(r["Initial model capital USD"] for r in group)
+                buys=sum(r["Model buys"] for r in group);sells=sum(r["Model sells"] for r in group)
+                wins=sum(r["Winning round trips"] for r in group);losses=sum(r["Losing round trips"] for r in group)
+                net=sum(r["Net P&L USD"] for r in group)
+                duration=minutes.get(epoch,0)
+                combined.append({"Epoch":epoch,"Strategy":name,"Assets":len(group),"Model buys":buys,"Closed trades":sells,
+                    "Closed trades/min":round(sells/duration,3) if duration>0 else None,"Wins":wins,"Losses":losses,
+                    "Win rate %":Decimal(wins)*100/sells if sells else None,
+                    "Initial model capital USD":capital,"Realized net P&L USD":sum(r["Realized net P&L USD"] for r in group),
+                    "Unrealized net P&L USD":sum(r["Unrealized net P&L USD"] for r in group),"Net P&L USD":net,
+                    "Net return %":net/capital*100,"Worst asset drawdown %":max(r["Max drawdown %"] for r in group),
+                    "Gross midpoint P&L USD":sum(r["Gross midpoint P&L USD"] for r in group),
+                    "Total modeled cost USD":sum(r["Spread incl. mark USD"]+r["Slippage incl. mark USD"]+r["Total fees incl. mark USD"] for r in group),
+                    "Open model positions":sum(r["Open model quantity"]>0 for r in group),
+                    "Qualifying entries deferred":sum(r["Qualifying entries deferred"] for r in group)})
+    return combined
+
+
+def show_stream144(credentials):
+    with st.expander("Step 144 · Cost-aware live strategy comparison (READ ONLY · NO ORDERS)",expanded=True):
+        st.caption("Three independent models consume identical verified BTC/USD and ETH/USD reviews for up to 15 minutes. Each starts with $1,000 hypothetical cash per asset; same 0.25% fee and 0.10% extra slippage assumptions per side, observed spread, exact same baseline exits and freshness gates.")
+        analytics_table([
+            {"Model":"Baseline","Entry filter":"Existing 10–20s momentum ≥ max(3 bps, 2× current spread)"},
+            {"Model":"Confirmation","Entry filter":"Baseline condition persists in consecutive qualifying reviews spanning at least 1s, within 10s"},
+            {"Model":"Cost-aware","Entry filter":"Baseline threshold or modeled round-trip break-even move, whichever is greater"}])
+        st.caption("The cost hurdle uses the current proportional spread and assumed fees/slippage on both sides. Past momentum is not a prediction of the future exit price. Thresholds are fixed before the run, not optimized on the sample.")
+        if not journal_access(credentials):st.session_state.pop(STREAM144_STATE,None);return
+        binding=account_binding(credentials);saved=st.session_state.get(STREAM144_STATE)
+        if not isinstance(saved,dict) or saved.get("version")!=STREAM144_VERSION or saved.get("binding")!=binding:
+            st.session_state.pop(STREAM144_STATE,None);saved=None
+        def retained(r):
+            a=r.get("resources",{}) if isinstance(r,dict) else {}
+            return bool(a.get("children_remaining") or a.get("sockets_remaining"))
+        if saved and not risk_snapshot_fresh(saved.get("finished"),saved.get("finished"),datetime.now(timezone.utc)):
+            if retained(saved):
+                for k in ("epochs","events","policy_rows","shadow_rows","shadow_events","shadow_latest","performance_rows","performance_fills","equity_curve","comparison_rows","comparison_fills","comparison_curve"):saved[k]=[]
+                st.warning("Evidence expired; unverified resource retirement still blocks starts.")
+            else:st.session_state.pop(STREAM144_STATE,None);saved=None
+        blocked=retained(saved) or any(retained(st.session_state.get(key)) for key in (STREAM140_STATE,STREAM141_STATE,STREAM142_STATE,STREAM143_STATE))
+        flags=fill_audit_flags_off()
+        auth=st.session_state.get(AUTH_STATE)
+        issued=auth.get("issued") if isinstance(auth,dict) else None
+        remaining=AUTH_SECONDS-(time.monotonic()-issued) if isinstance(issued,(float,int)) else 0
+        enough=remaining>=STREAM143_TOTAL_SEC+5
+        if not flags:st.warning("Both execution flags must remain explicitly OFF.")
+        if blocked:st.warning("Prior engine resource retirement is not certified; no new run.")
+        if not enough:st.warning("Lock and unlock the desk before a new 15-minute run.")
+        if st.button("Start 15-minute paired strategy comparison",key="stream144_run",use_container_width=True,disabled=not flags or blocked or not enough) and flags and not blocked and enough:
+            progress=None
+            try:
+                progress=st.progress(0.0,text="Starting shared read-only engine…")
+                def update(elapsed,total):
+                    progress.progress(min(1.0,elapsed/total),text=f"Observed session time: {int(elapsed)//60:02d}:{int(elapsed)%60:02d} / 15:00")
+                result=stream144_run(credentials,confirmed=True,progress=update)
+                if journal_access(credentials) and account_binding(credentials)==binding:
+                    saved=result;st.session_state[STREAM144_STATE]=saved
+            except Exception:st.error("Paired engine unavailable; no automatic retry or order.");return
+            finally:
+                if progress is not None:progress.empty()
+        if not saved:st.info("Run manually with the tab open. No persistent storage or background service.");return
+        status=saved.get("status") if flags else "WITHHELD"
+        complete=status=="COMPLETE" and saved.get("comparison_exact",False)
+        rows=saved.get("comparison_rows",[]);fills=saved.get("comparison_fills",[])
+        duration={e["epoch"]:(e.get("intake_ms") or 0)/60000 for e in saved["epochs"]}
+        final_epoch=saved["epochs"][-1]["epoch"] if saved["epochs"] else None
+        summary=stream144_combine(rows,duration)
+        current={r["Strategy"]:r for r in summary if r["Epoch"]==final_epoch}
+        cols=st.columns(4)
+        for col,name in zip(cols[:3],STREAM144_VARIANTS):
+            r=current.get(name,{})
+            net=r.get("Net P&L USD",Decimal(0))
+            card(col,name+" net P&L",money(net,signed=True) if complete and r else "—",
+                 GREEN if complete and net>0 else RED if complete and net<0 else BLUE,
+                 f'{r["Closed trades"]} closed trades · {r["Net return %"]:+.4f}%' if complete and r else "No verified total")
+        card(cols[3],"Actual strategy execution","DISABLED",RED,"No dispatch, retry or order")
+        observed=sum(duration.values())
+        if complete:
+            st.success(f"COMPLETE · {observed:.2f} min intake. All three variants received identical current reviews and reconciled independent model ledgers. All engine resources retired.")
+            if saved["epochs"][-1]["stop"]!="OBSERVATION_WINDOW":st.info("Finite early-stop boundary reached; this is a shorter sample.")
+            if any(r["Model buys"]==0 for r in current.values()):st.info("A model with no entries has zero P&L because it did not trade, not because profitability was demonstrated.")
+            if len(saved["epochs"])>1:st.info("Recovery epochs are separate trials. Headline cards show only the final epoch; model inventory is not carried over.")
+        else:st.warning("Comparison withheld: "+str(saved.get("reason") or "Execution flags or ledger evidence unavailable")+". Displayed results are incomplete historical research.")
+        st.caption(f"Run {history27_display_time(saved['started'],True)} – {history27_display_time(saved['finished'],True)} · {saved['elapsed_sec']:.2f}s total · Five-minute display expiry.")
+        st.markdown("**Paired strategy performance**")
+        analytics_table(stream142_display_rows(summary,("Epoch","Strategy","Model buys","Closed trades","Closed trades/min","Wins","Losses","Win rate %",
+            "Gross midpoint P&L USD","Total modeled cost USD","Net P&L USD","Net return %","Worst asset drawdown %","Open model positions","Qualifying entries deferred")))
+        st.caption("Each strategy is a separate $2,000 fictional model across BTC and ETH. Drawdown is the larger individual asset drawdown, not a portfolio drawdown. Deferred entries count qualifying flat reviews rejected by that variant's extra filter, not distinct missed trades.")
+        st.markdown("**Per-asset results · equal source evidence**")
+        analytics_table(stream142_display_rows(rows,("Epoch","Strategy","Asset","Reviews","Eligible reviews","Model buys","Model sells","Win rate %",
+            "Realized net P&L USD","Unrealized net P&L USD","Net P&L USD","Max drawdown %","Latest decision","Latest momentum bps","Latest threshold bps","Ledger reconciled")))
+        asset=st.selectbox("Compare equity curves",list(STREAM102_ASSETS),key="stream144_asset")
+        curve=[r for r in saved.get("comparison_curve",[]) if r["Epoch"]==final_epoch and r["Asset"]==asset]
+        if curve:
+            fig=go.Figure()
+            for name in STREAM144_VARIANTS:
+                points=[r for r in curve if r["Strategy"]==name]
+                if points:fig.add_trace(go.Scatter(x=[r["Source UTC"] for r in points],y=[r["Model equity USD"] for r in points],name=name,mode="lines+markers",connectgaps=False))
+            fig.update_layout(height=340,margin=dict(l=20,r=20,t=20,b=20),yaxis_title="Model equity (USD)",xaxis_title="Source time (UTC)",xaxis_type="date")
+            st.plotly_chart(fig,use_container_width=True)
+        with st.expander("Simulated trades and session evidence",expanded=False):
+            if fills:
+                analytics_table(stream142_display_rows(fills,("Epoch","Strategy","Asset","Source UTC","Side","Model fill USD","Model quantity",
+                    "Model notional USD","Fee USD","Spread USD","Extra slippage USD","Closed-trade net P&L USD"),
+                    quantity_keys=("Model quantity",),price_keys=("Model fill USD",)))
+            else:st.caption("No simulated trades recorded.")
+            analytics_table([{"Epoch":e["epoch"],"Actual intake min":round(duration[e["epoch"]],3),"Data batches":e["messages"],"Quote rows":e["raw_count"],
+                "Stop":e["stop"],"Socket exit":e["closed"],"Full retirement":e["clean"]} for e in saved["epochs"]])
+            a=saved["resources"];b=saved["budget"]
+            analytics_table([{"Recovery used":f"{b['used']}/1","Children remaining":a["children_remaining"],"Sockets remaining":a["sockets_remaining"],
+                "Exact paired comparison":saved.get("comparison_exact",False)}])
+        st.info("Short experimental sample, not evidence of a profitable strategy or a broker fill. Sampled equity charts use observed marks; drawdown uses every verified current review. No actual account capital, database write, scheduler or order.")
 
 
 # Phase 11 Step 41 — deterministic, synthetic-only position lifecycle.
@@ -46492,6 +46748,7 @@ def show_snapshot(snapshot, credentials=None):
         show_stream141(credentials)
         show_stream142(credentials)
         show_stream143(credentials)
+        show_stream144(credentials)
         show_strategy_scanner(credentials)
         show_strategy_backtest(credentials)
         show_adaptive_research(credentials)
@@ -46724,6 +46981,7 @@ def main():
         st.session_state.pop(STREAM141_STATE, None)
         st.session_state.pop(STREAM142_STATE, None)
         st.session_state.pop(STREAM143_STATE, None)
+        st.session_state.pop(STREAM144_STATE, None)
         st.session_state.pop(COMPAT67_STATE, None)
         st.session_state.pop(LIFE41_STATE, None)
         st.session_state.pop(REPLAY42_STATE, None)
