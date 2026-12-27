@@ -411,6 +411,7 @@ def clear_desk():
     st.session_state.pop(STREAM138_STATE, None)
     st.session_state.pop(STREAM140_STATE, None)
     st.session_state.pop(STREAM141_STATE, None)
+    st.session_state.pop(STREAM142_STATE, None)
     st.session_state.pop(COMPAT67_STATE, None)
     st.session_state.pop(LIFE41_STATE, None)
     st.session_state.pop(REPLAY42_STATE, None)
@@ -43329,6 +43330,224 @@ def show_stream141(credentials):
         st.info("Research baseline only, not calibrated or evidence of profitability. An intent is not a simulated fill or an account position. Each epoch starts flat and warms up independently; an unresolved long intent at stop is not closed at an invented price. No database, scheduler, portfolio change, or actual paper/live order.")
 
 
+# Phase 11 Step 142 — quote-based shadow performance; no broker execution.
+STREAM142_STATE="_alpaca_stream142_shadow_performance"
+STREAM142_VERSION="STEP142_LIVE_SHADOW_PERFORMANCE_V1"
+# Same illustrative capital and crypto cost assumptions as the earlier
+# historical backtest. Additional observed bid/ask spread is charged separately.
+STREAM142_CAPITAL=Decimal("1000")
+STREAM142_FEE=Decimal("0.0025")
+STREAM142_SLIP=Decimal("0.0010")
+STREAM142_QTY_UNIT=Decimal("0.000000000001")
+
+
+class Stream142Ledger:
+    """Finite long/flat model ledger. All arithmetic uses actual verified quote
+    prices as references, with explicit friction. No broker order or fill."""
+    def __init__(self,epoch,asset):
+        self.epoch=epoch;self.asset=asset;self.cash=STREAM142_CAPITAL
+        self.qty=Decimal(0);self.entry=None;self.mark=None
+        self.gross=Decimal(0);self.spread=Decimal(0);self.slip=Decimal(0);self.fees=Decimal(0)
+        self.realized=Decimal(0);self.incurred_fees=Decimal(0)
+        self.entries=0;self.exits=0;self.reviews=0;self.fills=[]
+    def observe(self,row,decision):
+        with localcontext() as ctx:
+            ctx.prec=80
+            source=row[1];bid=Decimal(row[2])/STREAM114_SCALE;ask=Decimal(row[3])/STREAM114_SCALE
+            if not 0<bid<=ask or (self.mark is not None and source<=self.mark[0]):
+                raise Stream103Blocked("Performance quote source differs")
+            mid=(bid+ask)/2
+            if decision=="SHADOW_ENTRY":
+                if self.entry is not None or self.qty!=0:raise Stream103Blocked("Duplicate model entry")
+                price=ask*(1+STREAM142_SLIP)
+                qty=(self.cash/(price*(1+STREAM142_FEE))).quantize(STREAM142_QTY_UNIT,rounding=ROUND_FLOOR)
+                notional=qty*price;fee=notional*STREAM142_FEE;basis=notional+fee
+                if qty<=0 or not 0<basis<=self.cash:raise Stream103Blocked("Model cash insufficient for a positive simulated quantity")
+                spread=qty*(ask-mid);slip=qty*(price-ask)
+                self.cash-=basis;self.qty=qty
+                self.entry=dict(mid=mid,basis=basis,spread=spread,slip=slip,fee=fee,source=source)
+                self.incurred_fees+=fee;self.entries+=1;net=None
+                self.record(source,"BUY (SIMULATED)",bid,ask,mid,price,qty,notional,fee,spread,slip,net)
+            elif decision=="SHADOW_EXIT":
+                if self.entry is None or self.qty<=0:raise Stream103Blocked("Model exit without entry")
+                entry=self.entry;qty=self.qty;price=bid*(1-STREAM142_SLIP)
+                notional=qty*price;fee=notional*STREAM142_FEE;proceeds=notional-fee
+                spread=qty*(mid-bid);slip=qty*(bid-price)
+                net=proceeds-entry["basis"]
+                self.gross+=qty*(mid-entry["mid"])
+                self.spread+=entry["spread"]+spread;self.slip+=entry["slip"]+slip
+                self.fees+=entry["fee"]+fee;self.incurred_fees+=fee
+                self.realized+=net;self.cash+=proceeds;self.qty=Decimal(0);self.entry=None;self.exits+=1
+                self.record(source,"SELL (SIMULATED)",bid,ask,mid,price,qty,notional,fee,spread,slip,net)
+            self.mark=(source,bid,ask,mid);self.reviews+=1
+    def record(self,source,side,bid,ask,mid,price,qty,notional,fee,spread,slip,net):
+        self.fills.append({"Epoch":self.epoch,"Asset":self.asset,"Source UTC":stream109_stamp(source),
+            "Side":side,"Observed bid USD":bid,"Observed ask USD":ask,"Reference mid USD":mid,
+            "Model fill USD":price,"Model quantity":qty,"Model notional USD":notional,
+            "Fee USD":fee,"Spread USD":spread,"Extra slippage USD":slip,
+            "Closed-trade net P&L USD":net,"Cash after USD":self.cash})
+    def report(self):
+        with localcontext() as ctx:
+            ctx.prec=80
+            gross=self.gross;spread=self.spread;slip=self.slip;fees=self.fees
+            unrealized=Decimal(0);exit_fee=Decimal(0);mark_proceeds=Decimal(0)
+            if self.entry is not None:
+                source,bid,ask,mid=self.mark;entry=self.entry;qty=self.qty;price=bid*(1-STREAM142_SLIP)
+                exit_fee=qty*price*STREAM142_FEE;mark_proceeds=qty*price-exit_fee
+                unrealized=mark_proceeds-entry["basis"]
+                gross+=qty*(mid-entry["mid"]);spread+=entry["spread"]+qty*(mid-bid)
+                slip+=entry["slip"]+qty*(bid-price);fees+=entry["fee"]+exit_fee
+            equity=self.cash+mark_proceeds;net=self.realized+unrealized
+            reconciled=(self.cash>=0 and self.qty>=0 and self.entries-self.exits==int(self.entry is not None)
+                and (self.qty>0)==(self.entry is not None)
+                and len(self.fills)==self.entries+self.exits
+                and self.realized==self.gross-self.spread-self.slip-self.fees
+                and net==gross-spread-slip-fees==equity-STREAM142_CAPITAL
+                and fees==self.incurred_fees+exit_fee)
+            return {"Epoch":self.epoch,"Asset":self.asset,"Reviews":self.reviews,
+                "Initial model capital USD":STREAM142_CAPITAL,"Model buys":self.entries,"Model sells":self.exits,
+                "Open model quantity":self.qty,"Ending model cash USD":self.cash,
+                "Last verified mark UTC":stream109_stamp(self.mark[0]) if self.mark else None,
+                "Last verified bid USD":self.mark[1] if self.mark else None,
+                "Open net liquidation estimate USD":mark_proceeds if self.entry is not None else None,
+                "Realized net P&L USD":self.realized,"Unrealized net P&L USD":unrealized,
+                "Net P&L USD":net,"Net return %":net/STREAM142_CAPITAL*100,"Model equity USD":equity,
+                "Gross midpoint P&L USD":gross,"Spread incl. mark USD":spread,
+                "Slippage incl. mark USD":slip,"Fees incurred USD":self.incurred_fees,
+                "Estimated open exit fee USD":exit_fee,"Total fees incl. mark USD":fees,
+                "Ledger reconciled":reconciled}
+
+
+class Stream142Shadow(Stream141Shadow):
+    def __init__(self,epoch,asset):
+        super().__init__(epoch,asset);self.ledger=Stream142Ledger(epoch,asset)
+    def observe(self,row,ordinal,source):
+        # Use exactly the Step 141 rule, including the existing warmup,
+        # spread gate and scope. Simulate only actual shadow transitions.
+        super().observe(row,ordinal,source)
+        self.ledger.observe(row,self.last["Decision"])
+        if self.long!=(self.ledger.qty>0):
+            raise Stream103Blocked("Model intent and hypothetical inventory differ")
+
+
+class Stream142Engine(Stream141Engine):
+    def __init__(self,*args,**kwargs):
+        super().__init__(*args,**kwargs);self.ledgers={};self.performance_rows=[];self.performance_fills=[]
+        self.performance_exact=False
+    def make_lane(self,asset,routes,guard,clock,supervisor):
+        key=(routes.epoch,asset)
+        model=Stream142Shadow(*key);self.models[key]=model;self.ledgers[key]=model.ledger
+        return Stream141Lane(asset,routes,guard,clock,supervisor,model)
+    async def run(self):
+        ok=await super().run()
+        shadow={(r["Epoch"],r["Asset"]):r for r in self.shadow_rows}
+        self.performance_exact=self.shadow_exact and bool(shadow) and set(shadow)==set(self.ledgers)
+        for key,ledger in self.ledgers.items():
+            r=ledger.report();s=shadow.get(key,{})
+            self.performance_exact=bool(self.performance_exact and r["Ledger reconciled"]
+                and r["Reviews"]==s.get("Exact current reviews")
+                and r["Model buys"]==s.get("Hypothetical entries") and r["Model sells"]==s.get("Hypothetical exits"))
+            self.performance_rows.append(r);self.performance_fills.extend(ledger.fills)
+        self.performance_fills.sort(key=lambda r:(r["Epoch"],r["Source UTC"],r["Asset"]))
+        self.ledgers.clear()
+        if ok and not self.performance_exact:
+            self.reason="Shadow performance ledger could not reconcile";self.complete=False
+            self.supervisor.withhold();return False
+        return ok
+    def extra_report(self):
+        return {**super().extra_report(),"performance_rows":self.performance_rows,
+            "performance_fills":self.performance_fills,"performance_exact":self.performance_exact}
+
+
+def stream142_run(credentials,*,confirmed=False,open_once=None,stop_requested=None):
+    result=stream140_run(credentials,confirmed=confirmed,open_once=open_once,
+                         stop_requested=stop_requested,_engine_class=Stream142Engine)
+    result["version"]=STREAM142_VERSION
+    return result
+
+
+def stream142_display_rows(rows,keys,*,quantity_keys=(),price_keys=()):
+    # Presentation rounding only; the retained ledger uses exact Decimal values.
+    return [{k:(round(float(r[k]),12 if k in quantity_keys else 6 if k in price_keys else 4)
+               if isinstance(r.get(k),Decimal) else r.get(k)) for k in keys} for r in rows]
+
+
+def show_stream142(credentials):
+    with st.expander("Step 142 · Live shadow trading performance (READ ONLY · NO ORDERS)",expanded=True):
+        st.caption("Same Step 141 momentum rule and finite supervised engine. Each asset starts with $1,000 of fictional cash per epoch; buys use observed ask + 0.10% assumed slippage and sells observed bid − 0.10%, plus 0.25% assumed fee on model fill notional each side. These are research assumptions, not a current broker fee quote or executable prices.")
+        if not journal_access(credentials):st.session_state.pop(STREAM142_STATE,None);return
+        binding=account_binding(credentials);saved=st.session_state.get(STREAM142_STATE)
+        if not isinstance(saved,dict) or saved.get("version")!=STREAM142_VERSION or saved.get("binding")!=binding:
+            st.session_state.pop(STREAM142_STATE,None);saved=None
+        def retained(r):
+            a=r.get("resources",{}) if isinstance(r,dict) else {}
+            return bool(a.get("children_remaining") or a.get("sockets_remaining"))
+        if saved and not risk_snapshot_fresh(saved.get("finished"),saved.get("finished"),datetime.now(timezone.utc)):
+            if retained(saved):
+                for k in ("epochs","events","policy_rows","shadow_rows","shadow_events","shadow_latest","performance_rows","performance_fills"):saved[k]=[]
+                st.warning("Evidence expired; unverified resource retirement still blocks starts.")
+            else:st.session_state.pop(STREAM142_STATE,None);saved=None
+        blocked=retained(saved) or any(retained(st.session_state.get(key)) for key in (STREAM140_STATE,STREAM141_STATE))
+        flags=fill_audit_flags_off()
+        if not flags:st.warning("Both execution flags must remain explicitly OFF.")
+        if blocked:st.warning("Prior engine resource retirement is not certified; no new run.")
+        if st.button("Run / refresh shadow trading performance",key="stream142_run",use_container_width=True,disabled=not flags or blocked) and flags and not blocked:
+            try:
+                with st.spinner("Observing live quotes and calculating hypothetical trading costs and P&L…"):
+                    result=stream142_run(credentials,confirmed=True)
+                if journal_access(credentials) and account_binding(credentials)==binding:
+                    saved=result;st.session_state[STREAM142_STATE]=saved
+            except Exception:st.error("Shadow performance engine unavailable; no automatic retry or order.");return
+        if not saved:st.info("Start manually. Same finite 60-second or capacity-bound engine; no persistent service.");return
+        status=saved.get("status") if flags else "WITHHELD"
+        rows=saved.get("performance_rows",[]);fills=saved.get("performance_fills",[])
+        complete=status=="COMPLETE" and saved.get("performance_exact",False)
+        final_epoch=saved["epochs"][-1]["epoch"] if saved["epochs"] else None
+        current=[r for r in rows if r["Epoch"]==final_epoch]
+        p=sum((r["Net P&L USD"] for r in current),Decimal(0))
+        total_capital=sum((r["Initial model capital USD"] for r in current),Decimal(0))
+        pct=p/total_capital*100 if total_capital else None
+        buys=sum(r["Model buys"] for r in current);sells=sum(r["Model sells"] for r in current)
+        x,y,z,w=st.columns(4)
+        card(x,"Shadow performance",status,GREEN if complete else AMBER,"Verified current reviews only")
+        card(y,"Final epoch net P&L",money(p,signed=True) if complete and current else "—",
+             GREEN if complete and current and p>0 else RED if complete and current and p<0 else BLUE,
+             f"{pct:+.4f}% after modeled costs" if complete and pct is not None else "No verified total")
+        card(z,"Model buys / sells",f"{buys} / {sells}" if complete else "—",BLUE,"Final epoch; hypothetical only")
+        card(w,"Actual strategy execution","DISABLED",RED,"No dispatch, retry or order")
+        if complete:
+            st.success("Exact current-review, model intent, simulated trade and cash/P&L accounting reconciled. Engine and all resources retired.")
+            if not buys:st.info("No model entries in the final epoch. Zero P&L is a no-trade result, not evidence of profitability.")
+            elif not sells:st.info("No completed model round trip in the final epoch. Open inventory is marked using the last verified bid less modeled exit costs; no sell was invented.")
+            if len(saved["epochs"])>1:st.info("Recovery creates independent research trials. Old model positions are not carried across epochs; final epoch totals do not combine separate trials.")
+        else:st.warning("Performance withheld: "+str(saved.get("reason") or "Execution flags or ledger evidence unavailable")+". Any displayed rows are incomplete historical research.")
+        st.caption(f"Run {history27_display_time(saved['started'],True)} – {history27_display_time(saved['finished'],True)} · {saved['elapsed_sec']:.2f}s total · Five-minute display expiry.")
+        st.markdown("**Model performance by asset and epoch**")
+        analytics_table(stream142_display_rows(rows,("Epoch","Asset","Initial model capital USD","Model buys","Model sells",
+            "Realized net P&L USD","Unrealized net P&L USD","Net P&L USD","Net return %","Model equity USD","Ledger reconciled")))
+        st.markdown("**Profit and cost attribution**")
+        analytics_table(stream142_display_rows(rows,("Epoch","Asset","Gross midpoint P&L USD","Spread incl. mark USD",
+            "Slippage incl. mark USD","Fees incurred USD","Estimated open exit fee USD","Total fees incl. mark USD","Net P&L USD")))
+        st.caption("Net P&L = gross midpoint movement − bid/ask spread − extra slippage − fees. Costs include estimated liquidation costs for any open model quantity; realized P&L covers closed model round trips only.")
+        st.markdown("**Model inventory and last verified valuation**")
+        analytics_table(stream142_display_rows(rows,("Epoch","Asset","Open model quantity","Ending model cash USD","Last verified mark UTC",
+            "Last verified bid USD","Open net liquidation estimate USD"),quantity_keys=("Open model quantity",),price_keys=("Last verified bid USD",)))
+        st.markdown("**Simulated trade ledger**")
+        if fills:
+            analytics_table(stream142_display_rows(fills,("Epoch","Asset","Source UTC","Side","Observed bid USD","Observed ask USD",
+                "Model fill USD","Model quantity","Model notional USD","Fee USD","Spread USD","Extra slippage USD","Closed-trade net P&L USD","Cash after USD"),
+                quantity_keys=("Model quantity",),price_keys=("Observed bid USD","Observed ask USD","Model fill USD")))
+        else:st.caption("No simulated trade recorded in this run.")
+        if st.checkbox("Show strategy decisions and engine retirement",key="stream142_detail"):
+            analytics_table(saved.get("shadow_rows",[]));analytics_table(saved.get("shadow_latest",[]))
+            a=saved["resources"];b=saved["budget"]
+            analytics_table([{"Epoch":e["epoch"],"Stop":e["stop"],"Socket exit":e["closed"],"Quote rows":e["raw_count"],"Full retirement":e["clean"]} for e in saved["epochs"]])
+            analytics_table([{"Recovery used":f"{b['used']}/1","Children remaining":a["children_remaining"],
+                "Sockets remaining":a["sockets_remaining"],"Exact intent accounting":saved.get("shadow_exact",False),
+                "Exact performance accounting":saved.get("performance_exact",False)}])
+        st.info("This is an illustrative quote-based simulation, not fills or account holdings. Same-source model execution does not verify depth, latency, partial fills or actual fees. No forced close at stop, no connection across separate epochs, no database write, scheduler, paper/live trade, or execution authority.")
+
+
 # Phase 11 Step 41 — deterministic, synthetic-only position lifecycle.
 LIFE41_STATE="_alpaca_lifecycle_rehearsal"
 LIFE41_VERSION="STEP41_SYNTHETIC_LIFECYCLE_V1"
@@ -46039,6 +46258,7 @@ def show_snapshot(snapshot, credentials=None):
         show_stream138(credentials)
         show_stream140(credentials)
         show_stream141(credentials)
+        show_stream142(credentials)
         show_strategy_scanner(credentials)
         show_strategy_backtest(credentials)
         show_adaptive_research(credentials)
@@ -46269,6 +46489,7 @@ def main():
         st.session_state.pop(STREAM138_STATE, None)
         st.session_state.pop(STREAM140_STATE, None)
         st.session_state.pop(STREAM141_STATE, None)
+        st.session_state.pop(STREAM142_STATE, None)
         st.session_state.pop(COMPAT67_STATE, None)
         st.session_state.pop(LIFE41_STATE, None)
         st.session_state.pop(REPLAY42_STATE, None)
