@@ -48176,7 +48176,7 @@ def show_stream163(credentials):
 
 # Phase 11 Step 164 — cross-asset, multi-horizon historical research only.
 STREAM164_STATE="_alpaca_stream164_cross_asset_research"
-STREAM164_VERSION="STEP164_CROSS_ASSET_V1"
+STREAM164_VERSION="STEP164_CROSS_ASSET_V2_RISK_COMPARISON"
 STREAM164_VIEW="Cross-asset strategy research"
 STREAM164_GROUPS={
     "Crypto":("BTC/USD","ETH/USD","SOL/USD","DOGE/USD","XRP/USD","LINK/USD","AVAX/USD","LTC/USD","BCH/USD"),
@@ -48282,13 +48282,13 @@ def stream164_features(data,days):
         yield daily,weekly,week_done
 
 
-def stream164_evaluate(asset,data,days,start,cost,guard,*,lo,hi,features=None):
+def stream164_evaluate(asset,data,days,start,cost,guard,*,lo,hi,features=None,passive_out=None):
     fee,slip,half_spread=cost
     if start<31 or start>=len(days):raise PaperReadError("Cross-asset warmup or evaluation missing")
     names=STREAM164_NAMES[:-1]
     lanes={n:Stream153Ledger(n,assets=(asset,),capital=STREAM142_CAPITAL,fee=fee,slip=slip,half_spread=half_spread) for n in names}
     pending={n:None for n in names};entered={n:None for n in names};hold_days={n:[] for n in names}
-    market=days[start:]
+    market=days[start:];passive_path=[]
     with localcontext() as ctx:
         ctx.prec=80
         for i,(daily,weekly,week_done) in enumerate(stream164_features(data,days)):
@@ -48305,6 +48305,7 @@ def stream164_evaluate(asset,data,days,start,cost,guard,*,lo,hi,features=None):
                         if was is not None and lane.held is None:
                             hold_days[n].append((d-entered[n]).days);entered[n]=None
                     lane.mark({asset:c})
+                if passive_out is not None:passive_path.append(lanes["Buy and hold"].equity)
             if i<start-1:continue
             # At inception weekly rules may use the last already completed week;
             # later re-evaluate only after a known full exchange/UTC week ends.
@@ -48331,6 +48332,10 @@ def stream164_evaluate(asset,data,days,start,cost,guard,*,lo,hi,features=None):
         reports.append({"Strategy":"Cash","Net return %":Decimal(0),"CAGR %":0.0,"Drawdown %":Decimal(0),"Gross return %":Decimal(0),
             "Cost drag pp":Decimal(0),"Model buys":0,"Closed trades":0,"Wins":0,"Win rate %":None,"Mean closed hold days":None,
             "Open model position":False,"Open hold days":None,"Invested session marks %":Decimal(0),"Unfilled final signals":0,"Ledger reconciled":True})
+        if passive_out is not None:
+            for r in reports:
+                if r["Strategy"] in STREAM165_ACTIVE:
+                    passive_out[r["Strategy"]]=stream165_passive_match(passive_path,r["Drawdown %"],lo,hi)
         return reports
 
 
@@ -48372,9 +48377,11 @@ def stream164_run(credentials,*,confirmed=False,fetch_calendar=None,fetch_page=N
                         missing=sum(d not in data for d in sample)
                         status.update({"Evaluation sessions":len(sample)-start,"Missing warmup / evaluation bars":missing})
                         if not missing and start>=31 and len(sample)>start:
-                            base=stream164_evaluate(asset,data,sample,start,STREAM164_COSTS[group][0],guard,lo=lo,hi=hi)
-                            stress=stream164_evaluate(asset,data,sample,start,STREAM164_COSTS[group][1],guard,lo=lo,hi=hi)
-                            trials.append({"market":group,"asset":asset,"period":period,"base":base,"stress":stress})
+                            base_passive={};stress_passive={}
+                            base=stream164_evaluate(asset,data,sample,start,STREAM164_COSTS[group][0],guard,lo=lo,hi=hi,passive_out=base_passive)
+                            stress=stream164_evaluate(asset,data,sample,start,STREAM164_COSTS[group][1],guard,lo=lo,hi=hi,passive_out=stress_passive)
+                            trials.append({"market":group,"asset":asset,"period":period,"base":base,"stress":stress,
+                                           "base_passive":base_passive,"stress_passive":stress_passive})
                             status["Complete"]=True
                         else:status["Issue"]="Incomplete fixed warmup or evaluation; no imputation"
                     else:status["Issue"]=row.get("Issue","Historical data unavailable")
@@ -48490,6 +48497,171 @@ def show_stream164(credentials):
         analytics_table(saved["coverage"])
         st.caption("One missing or conflicting bar in a fixed sample excludes that asset-period from every model. No substitute feed or invented bars. The current hand-picked universe can have survivorship/selection bias; these historical periods are exploratory, not untouched holdouts. Historical data coverage does not establish current broker tradability.")
     st.caption("No new scheduled job. The existing ETF forward shadow experiment, SPY paper trial, and their separate ledgers remain unchanged.")
+
+
+# Phase 11 Step 165 — same-asset, drawdown-matched passive comparisons.
+STREAM165_ACTIVE=tuple(n for n,_,_ in STREAM164_RULES)
+
+
+def stream165_passive_match(path,active_dd,lo,hi):
+    """Highest CAGR of static fractional buy-and-hold + idle cash at/below
+    the active drawdown, with fraction floored to 0.000001. This is an
+    in-sample diagnostic, not a fitted investment allocation or signal.
+    """
+    capital=STREAM142_CAPITAL
+    if not path or (hi-lo).days<=0 or any(v<=0 for v in path) or not 0<=active_dd<=100:
+        raise PaperReadError("Risk comparison path or bound invalid")
+    with localcontext() as ctx:
+        ctx.prec=80
+        # E_w = capital + w * (E_full-capital). For w >= 0, the
+        # running peak is the same affine transform of the full peak.
+        # Drawdown <= D implies w * (P-E-D*(P-capital)) <= D*capital.
+        # Intersect constraints for every observed daily mark plus inception.
+        peak=capital;cap=Decimal(1);dd=active_dd/100
+        for v in path:
+            peak=max(peak,v)
+            denom=peak-v-dd*(peak-capital)
+            if denom>0:cap=min(cap,dd*capital/denom)
+        if path[-1]<=capital:
+            w=Decimal(0)  # static cash dominates any negative-return exposure
+        else:
+            w=max(Decimal(0),min(Decimal(1),cap)).quantize(Decimal(".000001"),rounding=ROUND_FLOOR)
+        def measure(weight):
+            peak=capital;worst=Decimal(0)
+            for value in path:
+                equity=capital+(value-capital)*weight
+                peak=max(peak,equity);worst=max(worst,(peak-equity)/peak*100)
+            net=(path[-1]-capital)*weight/capital*100
+            cagr=((1+float(net)/100)**(365.2425/(hi-lo).days)-1)*100
+            return worst,net,cagr
+        worst,net,cagr=measure(w)
+        # Conservatively floor one further quantum if finite-precision
+        # arithmetic lands microscopically above the exact active bound.
+        if worst>active_dd and w>0:
+            w=max(Decimal(0),w-Decimal(".000001"));worst,net,cagr=measure(w)
+        if worst>active_dd:raise PaperReadError("Passive drawdown comparison differs")
+        return {"Passive exposure %":w*100,"Passive CAGR %":cagr,"Passive drawdown %":worst,
+                "Passive net return %":net}
+
+
+def stream165_compare(trials):
+    ranked=stream164_rank(trials)
+    by={(p["asset"],p["period"]):p for p in trials}
+    result=[];detail=[]
+    for r in ranked:
+        name=r["Strategy"];asset=r["Asset"]
+        matches=[]
+        for i,(period,_,_) in enumerate(STREAM164_PERIODS):
+            trial=by[(asset,period)]
+            for case in ("base","stress"):
+                active=next(x for x in trial[case] if x["Strategy"]==name)
+                hold=next(x for x in trial[case] if x["Strategy"]=="Buy and hold")
+                passive=trial.get(case+"_passive",{}).get(name)
+                # Old session summaries have no benchmark path evidence and
+                # cannot be treated as cash or zero-drawdown comparisons.
+                if passive is None:continue
+                if passive["Passive drawdown %"]>active["Drawdown %"]:raise PaperReadError("Passive risk bound differs")
+                advantage=active["CAGR %"]-passive["Passive CAGR %"]
+                matches.append({"Market":r["Market"],"Asset":asset,"Strategy":name,"Period":period,
+                                "Cost case":case,"Active CAGR %":active["CAGR %"],
+                                "Active drawdown %":active["Drawdown %"],
+                                "Passive exposure %":passive["Passive exposure %"],
+                                "Passive CAGR %":passive["Passive CAGR %"],
+                                "Passive drawdown %":passive["Passive drawdown %"],
+                                "Advantage pp":advantage,
+                                "Full buy & hold CAGR %":hold["CAGR %"],"Full buy & hold drawdown %":hold["Drawdown %"],
+                                "Active cost drag pp":active["Cost drag pp"],
+                                "Model buys":active["Model buys"],"Closed trades":active["Closed trades"],
+                                "Wins":active["Wins"],"Win rate %":active["Win rate %"],
+                                "Mean closed hold days":active["Mean closed hold days"],
+                                "Invested session marks %":active["Invested session marks %"]})
+        if len(matches)!=4:continue
+        b0,s0,b1,s1=matches
+        closed=b0["Closed trades"]+b1["Closed trades"];wins=b0["Wins"]+b1["Wins"]
+        positive=sum(x["Advantage pp"]>0 for x in matches)
+        passed=r["Research screen"]=="REVIEW" and positive==4
+        result.append({"Market":r["Market"],"Asset":asset,"Strategy":name,
+                       "Risk screen":"REVIEW" if passed else "NO PASS",
+                       "Positive advantage tests / 4":positive,
+                       "Worst stress advantage pp":min(s0["Advantage pp"],s1["Advantage pp"]),
+                       "Earlier stress advantage pp":s0["Advantage pp"],"Recent stress advantage pp":s1["Advantage pp"],
+                       "Worst all-case advantage pp":min(x["Advantage pp"] for x in matches),
+                       "Worst stress active CAGR %":r["Worst stress CAGR %"],
+                       "Worst stress drawdown %":r["Worst stress drawdown %"],
+                       "Earlier stress passive exposure %":s0["Passive exposure %"],
+                       "Recent stress passive exposure %":s1["Passive exposure %"],
+                       "Earlier stress passive CAGR %":s0["Passive CAGR %"],
+                       "Recent stress passive CAGR %":s1["Passive CAGR %"],
+                       "Step 164 screen":r["Research screen"],
+                       "Closed trades":closed,"Base win rate %":100*wins/closed if closed else None,
+                       "Mean closed hold days":r["Mean closed hold days"],
+                       "Mean base cost drag pp":(b0["Active cost drag pp"]+b1["Active cost drag pp"])/2,
+                       "Mean base CAGR %":r["Mean base CAGR %"]})
+        detail.extend(matches)
+    return sorted(result,key=lambda x:(x["Risk screen"]=="REVIEW",x["Worst stress advantage pp"],
+                  x["Worst all-case advantage pp"],x["Worst stress active CAGR %"]),reverse=True),detail
+
+
+def show_stream165(credentials):
+    st.subheader("Step 165 · Multi-asset opportunity ranking")
+    st.caption("READ ONLY · NO ORDERS · Same-asset passive comparison at or below observed active drawdown · Crypto, ETFs and stocks")
+    saved=st.session_state.get(STREAM164_STATE)
+    if (not journal_access(credentials) or not fill_audit_flags_off() or not isinstance(saved,dict)
+        or saved.get("version")!=STREAM164_VERSION or saved.get("binding")!=account_binding(credentials)
+        or not risk_snapshot_fresh(saved.get("finished"),saved.get("finished"),datetime.now(timezone.utc))):
+        st.info("Run Step 164 above to evaluate both research screens from the same historical bars. No additional market data requests or separate run.")
+        return
+    try:ranked,detail=stream165_compare(saved["trials"])
+    except (PaperReadError,KeyError,TypeError,ValueError,DecimalException):
+        st.warning("Risk comparison evidence unavailable. Refresh Step 164; no candidate promoted.")
+        return
+    passed=[x for x in ranked if x["Risk screen"]=="REVIEW"]
+    crypto=[x for x in passed if x["Market"]=="Crypto"];best=passed[0] if passed else None
+    cols=st.columns(4)
+    card(cols[0],"Risk-screened candidates",f"{len(passed)}/{len(ranked)}",GREEN if passed else BLUE,
+         "Positive advantage in all 4 tests + Step 164 screen")
+    card(cols[1],"Crypto candidates",str(len(crypto)),GREEN if crypto else BLUE,
+         f"{len({x['Asset'] for x in crypto})} distinct crypto assets")
+    card(cols[2],"Top worst stress advantage",f"{best['Worst stress advantage pp']:+.2f} pp" if best else "—",GREEN if best else BLUE,
+         f"{best['Asset']} · {best['Strategy']}" if best else "No candidate met both screens")
+    card(cols[3],"Actual strategy execution","DISABLED",RED,"No orders, jobs or database writes")
+    if not ranked:
+        st.info("No matched asset/strategy with all four comparison results. Incomplete histories are excluded, not classified as failures.")
+        return
+    if passed:st.success(f"{len(passed)} candidate(s) across {len({x['Asset'] for x in passed})} distinct assets met both historical screens. Research review only.")
+    else:st.warning("No active candidate met both historical screens. No promotion; cash remains a comparator.")
+    st.caption("Same Step 164 data and costs, no extra GET requests. For each period/cost case, the passive benchmark buys the same asset at the first evaluation open and holds it with idle cash. It uses the largest static exposure allowed by the active model's observed daily maximum drawdown (floored to 0.0001 percentage point), or cash if full buy-and-hold did not gain. This hindsight risk-matching diagnostic is not a realizable ex-ante allocation or a trading rule. No interest, rebalancing, taxes or intraday drawdown.")
+    market=st.radio("Rank research candidates by market",("Crypto","All","ETFs","Stocks"),horizontal=True,key="stream165_market")
+    selected=[x for x in ranked if market=="All" or x["Market"]==market]
+    market_pass=[x for x in selected if x["Risk screen"]=="REVIEW"]
+    if market=="Crypto":
+        if market_pass:
+            q=market_pass[0]
+            st.success(f"Highest screened crypto candidate: {q['Asset']} · {q['Strategy']} · {q['Worst stress advantage pp']:+.2f} pp worst stress annualized advantage.")
+        else:st.info("No crypto candidate cleared both screens in the matched periods. This is a historical result, not a statement about every available crypto strategy.")
+    all_variants=st.checkbox("Include all strategy variants in ranked chart",value=False,key="stream165_variants")
+    unique=set();chart=[]
+    for x in market_pass or selected:
+        if not all_variants and x["Asset"] in unique:continue
+        chart.append(x);unique.add(x["Asset"])
+        if len(chart)>=10:break
+    if chart:
+        st.markdown("**Screened candidates · stress advantage by period**" if market_pass else "**Exploratory candidates · stress advantage by period (no pass)**")
+        labels=[f"{x['Asset']} · {x['Strategy']}" for x in chart]
+        fig=go.Figure()
+        fig.add_trace(go.Bar(name="2023–2024 stress",x=labels,y=[x["Earlier stress advantage pp"] for x in chart],marker_color="#2563eb"))
+        fig.add_trace(go.Bar(name="2025–2026 YTD stress",x=labels,y=[x["Recent stress advantage pp"] for x in chart],marker_color="#0f9d79"))
+        fig.update_layout(barmode="group",height=410,margin=dict(l=20,r=20,t=10,b=100),yaxis_title="CAGR advantage over matched passive (pp)",legend=dict(orientation="h"),xaxis_tickangle=-35)
+        st.plotly_chart(fig,use_container_width=True)
+    st.markdown("**Ranked opportunity research**")
+    if selected:
+        analytics_table([{k:round(float(v),4) if isinstance(v,(Decimal,float)) else v for k,v in x.items()} for x in selected])
+    else:st.info("No matched research candidates for this market.")
+    st.caption("REVIEW requires Step 164 REVIEW (positive net and entries in both periods under both cost assumptions, ≥5 closed base trades) and strictly higher CAGR than the drawdown-constrained passive comparator in every test. Rank by screen result, worst stress advantage, worst all-case advantage, then worst stress active CAGR. No candidate is promoted automatically; few trades, retrospective selection, correlated assets and shared research periods limit confidence.")
+    with st.expander("All four risk comparisons · exposure, return, costs and drawdown",expanded=False):
+        filtered=[x for x in detail if market=="All" or x["Market"]==market]
+        analytics_table([{k:round(float(v),4) if isinstance(v,(Decimal,float)) else v for k,v in x.items()} for x in filtered])
+    st.caption("Each candidate remains a separate $1,000 fictional historical trial. This is not a portfolio, an independent validation period, a current signal or a recommended trade.")
 
 
 # Phase 11 Step 41 — deterministic, synthetic-only position lifecycle.
@@ -51130,6 +51302,7 @@ def show_snapshot(snapshot, credentials=None):
             return
         if view==STREAM164_VIEW:
             show_stream164(credentials)
+            show_stream165(credentials)
             return
         show_executive_overview(credentials)
         show_ownership_baseline61(credentials)
