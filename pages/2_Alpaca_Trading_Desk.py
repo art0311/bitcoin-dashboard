@@ -427,6 +427,7 @@ def clear_desk():
     st.session_state.pop(STREAM155_STATE, None)
     st.session_state.pop(STREAM156_STATE, None)
     st.session_state.pop(STREAM157_STATE, None)
+    st.session_state.pop(STREAM158_STATE, None)
     st.session_state.pop(COMPAT67_STATE, None)
     st.session_state.pop(LIFE41_STATE, None)
     st.session_state.pop(REPLAY42_STATE, None)
@@ -47149,6 +47150,105 @@ def show_stream157(credentials):
         st.caption("Forward-dated replay, not an immutable live observation journal or persistent service. Each explicit refresh reconstructs from the same start; provider corrections/corporate-action adjustments may revise prior modeled outcomes. Adjusted session opens and closes are indicative references, not executable orders; costs, including estimated liquidation friction, are modeled. Cash earns no interest. Passive alternatives use the fixed initial allocations from Step 156. No actual order or database storage.")
 
 
+# Phase 11 Step 158 — read-only dashboard of scheduled prospective receipts.
+STREAM158_STATE="_alpaca_stream158_scheduled_shadow"
+STREAM158_VERSION="STEP158_SCHEDULED_SHADOW_V1"
+STREAM158_EXPERIMENT="step158-etf-breakout-v1"
+
+
+def stream158_money_reconciles(p):
+    with localcontext() as ctx:
+        ctx.prec=80
+        return Decimal(p["equity"])-STREAM154_CAPITAL==Decimal(p["net"])
+
+
+def stream158_read(credentials,*,store=None):
+    if not journal_access(credentials) or not fill_audit_flags_off():
+        raise PaperReadError("Desk access or execution flags block shadow receipt read")
+    binding=account_binding(credentials)
+    if store is None:
+        from etf_breakout_shadow_job import ShadowDailyStore
+        store=ShadowDailyStore(journal_secret("SUPABASE_URL"),journal_secret("STRATEGY_SHADOW_SUPABASE_KEY") or journal_secret("SUPABASE_KEY"))
+    rows=store.latest(40);prior=None
+    if not isinstance(rows,list) or len(rows)>40:raise PaperReadError("Shadow receipt response differs")
+    for row in rows:
+        try:
+            source=date.fromisoformat(row["source_session"]);target=date.fromisoformat(row["next_session"])
+            issued=datetime.fromisoformat(row["issued_at"].replace("Z","+00:00"))
+            opened=datetime.fromisoformat(row["next_open_at"].replace("Z","+00:00"))
+            p=row["payload"]
+            if (row["experiment"]!=STREAM158_EXPERIMENT or not source<target or not STREAM157_START<=target<STREAM157_END
+                or (prior is not None and source>=prior) or issued.tzinfo is None or opened.tzinfo is None
+                or issued>=opened or source>=issued.astimezone(STRATEGY_ET).date()
+                or opened.astimezone(STRATEGY_ET).date()!=target or p["version"]!=STREAM157_VERSION
+                or p["status"] not in ("AWAITING FIRST SESSION","COMPLETE")
+                or type(p["completed_sessions"]) is not int or p["completed_sessions"]<0
+                or type(p["pending_count"]) is not int or not 0<=p["pending_count"]<=3
+                or {x["Asset"] for x in p["reviews"]}!=set(STREAM154_ASSETS) or len(p["reviews"])!=3
+                or {x["Asset"] for x in p["positions"]}!=set(STREAM154_ASSETS) or len(p["positions"])!=3
+                or not all(x["Ledger reconciled"] is True for x in p["positions"])
+                or not all(Decimal(p[k]).is_finite() for k in ("equity","net","drawdown"))
+                or not stream158_money_reconciles(p)):
+                raise ValueError("Receipt differs")
+            prior=source
+        except (KeyError,TypeError,ValueError,DecimalException,AttributeError):
+            raise PaperReadError("Shadow receipt timing or contents invalid") from None
+    if not journal_access(credentials) or not fill_audit_flags_off() or account_binding(credentials)!=binding:
+        raise PaperReadError("Desk access, binding or execution flags changed")
+    return rows
+
+
+def show_stream158(credentials):
+    with st.expander("Step 158 · Scheduled ETF breakout shadow monitoring (READ ONLY · NO ORDERS)",expanded=True):
+        st.caption("Displays compact prospective snapshots saved by the independent daily GitHub workflow. Same frozen Step 157 breakout replay and fictional capital. Each snapshot uses a verified prior-date daily bar, is server-stamped before its next exchange open, and is append-only by source session. This panel never starts a job or writes data.")
+        if not journal_access(credentials):
+            st.session_state.pop(STREAM158_STATE,None);return
+        binding=account_binding(credentials);saved=st.session_state.get(STREAM158_STATE)
+        if not isinstance(saved,dict) or saved.get("version")!=STREAM158_VERSION or saved.get("binding")!=binding:
+            st.session_state.pop(STREAM158_STATE,None);saved=None
+        if saved and not risk_snapshot_fresh(saved.get("finished"),saved.get("finished"),datetime.now(timezone.utc)):
+            st.session_state.pop(STREAM158_STATE,None);saved=None
+        flags=fill_audit_flags_off()
+        if not flags:st.warning("Both execution flags must remain explicitly OFF.")
+        if st.button("Refresh scheduled shadow snapshots",key="stream158_read",use_container_width=True,disabled=not flags) and flags:
+            try:
+                rows=stream158_read(credentials)
+                saved={"version":STREAM158_VERSION,"binding":binding,"rows":rows,"finished":datetime.now(timezone.utc)}
+                st.session_state[STREAM158_STATE]=saved
+            except Exception:
+                st.session_state.pop(STREAM158_STATE,None);saved=None
+                st.warning("Scheduled snapshots unavailable. Verify the Step 158 table, uploaded job and successful save workflow. No fallback or orders.");return
+        if not saved or not flags:
+            st.info("Run the manual snapshot workflow in dry-run mode first, then save before the next exchange open. Scheduled capture is enabled separately by the repository variable ETF_BREAKOUT_SHADOW_CAPTURE=1. Refresh this panel to read saved observations.")
+            return
+        rows=saved["rows"];latest=rows[0] if rows else None;p=latest["payload"] if latest else None
+        cols=st.columns(4)
+        card(cols[0],"Latest prospective receipt","CAPTURED" if latest else "NO CAPTURE YET",GREEN if latest else BLUE,
+             f"Source {latest['source_session']} ET" if latest else "No stored observation")
+        card(cols[1],"Next session at capture",latest["next_session"] if latest else "—",BLUE,
+             f"{p['pending_count']} pending model intents" if p else "No model observation")
+        net=Decimal(p["net"]) if p else Decimal(0)
+        card(cols[2],"Model equity at capture",f"${Decimal(p['equity']):,.2f}" if p else "—",GREEN if net>0 else RED if net<0 else BLUE,
+             f"${net:+,.2f} net P&L" if p else "No stored model mark")
+        card(cols[3],"Actual strategy execution","DISABLED",RED,"No dispatch, retry or order")
+        if not latest:
+            st.info("No prospective snapshot saved for this experiment yet. Dry runs intentionally create no rows.")
+            return
+        st.success(f"{len(rows)} recent stored observation(s). Latest receipt issued {history27_display_time(datetime.fromisoformat(latest['issued_at'].replace('Z','+00:00')),True)} before its next exchange open.")
+        st.caption("A stored receipt confirms that particular capture, not that every scheduled invocation ran. No historical replay is backdated into missed capture windows. Each snapshot reflects the reconstructed model at that issuance time; it is not a broker fill or independent immutable transaction ledger.")
+        st.markdown("**Latest saved model decisions and holdings**")
+        analytics_table(p["reviews"])
+        analytics_table(p["positions"])
+        if p["performance"]:
+            st.markdown("**Saved forward performance and passive comparators**")
+            analytics_table(p["performance"])
+        with st.expander("Recent prospective capture history",expanded=False):
+            analytics_table([{"Source ET":x["source_session"],"Next session ET":x["next_session"],
+                "Issued UTC":x["issued_at"],"Next open UTC":x["next_open_at"],"Completed forward sessions":x["payload"]["completed_sessions"],
+                "Pending intents":x["payload"]["pending_count"],"Model equity USD":x["payload"]["equity"],"Net P&L USD":x["payload"]["net"]} for x in rows])
+        st.caption("One compact observation per source session in the dedicated ETF shadow table. Repeat runs ignore duplicates; raw daily bars are not stored. The dashboard reads at most 40 recent receipts. No automatic strategy selection or execution authority.")
+
+
 # Phase 11 Step 41 — deterministic, synthetic-only position lifecycle.
 LIFE41_STATE="_alpaca_lifecycle_rehearsal"
 LIFE41_VERSION="STEP41_SYNTHETIC_LIFECYCLE_V1"
@@ -49875,6 +49975,7 @@ def show_snapshot(snapshot, credentials=None):
         show_stream155(credentials)
         show_stream156(credentials)
         show_stream157(credentials)
+        show_stream158(credentials)
         show_strategy_scanner(credentials)
         show_strategy_backtest(credentials)
         show_adaptive_research(credentials)
@@ -50121,6 +50222,7 @@ def main():
         st.session_state.pop(STREAM155_STATE, None)
         st.session_state.pop(STREAM156_STATE, None)
         st.session_state.pop(STREAM157_STATE, None)
+        st.session_state.pop(STREAM158_STATE, None)
         st.session_state.pop(COMPAT67_STATE, None)
         st.session_state.pop(LIFE41_STATE, None)
         st.session_state.pop(REPLAY42_STATE, None)
