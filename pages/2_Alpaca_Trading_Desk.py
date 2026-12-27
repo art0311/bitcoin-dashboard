@@ -410,6 +410,7 @@ def clear_desk():
     st.session_state.pop(STREAM137_STATE, None)
     st.session_state.pop(STREAM138_STATE, None)
     st.session_state.pop(STREAM140_STATE, None)
+    st.session_state.pop(STREAM141_STATE, None)
     st.session_state.pop(COMPAT67_STATE, None)
     st.session_state.pop(LIFE41_STATE, None)
     st.session_state.pop(REPLAY42_STATE, None)
@@ -34354,6 +34355,9 @@ class Stream125Lane:
             if self.gate.complete(a,job,reply,received,reviewed,rw)=="CURRENT":
                 if not self.routes.permits(self.token):raise Stream103Blocked("Current reply from retired asset generation")
                 self.current_times.append(reviewed)
+                self.on_current(job,reviewed,rw)
+    def on_current(self,job,reviewed,wall):
+        pass  # No strategy in the existing diagnostic lanes.
     async def drain(self):
         import asyncio
         if self.tasks:
@@ -42783,6 +42787,10 @@ class Stream140Engine:
         self.supervisor=supervisor;self.budget=budget;self.fence=Stream129Fence()
         self.stop_requested=stop_requested if stop_requested is not None else lambda:False
         self.deadline=None;self.epochs=[];self.events=[];self.milestones={};self.reason=None;self.complete=False
+    def make_lane(self,asset,routes,guard,clock,supervisor):
+        return Stream138Lane(asset,routes,guard,clock,supervisor)
+    def extra_report(self):
+        return {}
     def note(self,epoch,event,action,detail):
         if len(self.events)>=16:raise Stream103Blocked("Engine event bound reached")
         self.events.append({"Epoch":epoch,"Event":event,"Disposition":action,"Detail":detail})
@@ -42952,7 +42960,7 @@ class Stream140Engine:
                     freeze("CAPACITY_BOUND");return
         try:
             for a in assets:
-                x=Stream138Lane(a,routes,guard,fence.clock,sup);lanes[a]=x;await x.start()
+                x=self.make_lane(a,routes,guard,fence.clock,sup);lanes[a]=x;await x.start()
             sup.workers_ready()
             async def open_checked():return await sup.open_socket(epoch,self.budget,self.connector)
             ws=await asyncio.wait_for(open_checked(),STREAM102_OPEN_SEC+.5);guard()
@@ -43046,7 +43054,7 @@ class Stream140Engine:
             counts=counts_rows,seed_rows=seed_rows,coverage=coverage,outcomes=outcomes,health=health,watchdogs=watchdog_rows,**remaining)
 
 
-def stream140_run(credentials,*,confirmed=False,open_once=None,stop_requested=None):
+def stream140_run(credentials,*,confirmed=False,open_once=None,stop_requested=None,_engine_class=Stream140Engine):
     import asyncio
     started=datetime.now(timezone.utc);t0=time.perf_counter_ns();binding=account_binding(credentials)
     supervisor=Stream140Supervisor(binding);budget=Stream134Budget();engine=None;reason=None;ok=False
@@ -43064,7 +43072,7 @@ def stream140_run(credentials,*,confirmed=False,open_once=None,stop_requested=No
         async def check_identity():
             guard();observed=await asyncio.to_thread(read_paper,"journal_identity",*credentials);guard()
             return type(observed) is str and observed==ref
-        engine=Stream140Engine(credentials,guard,connector,check_identity,supervisor,budget,stop_requested=stop_requested)
+        engine=_engine_class(credentials,guard,connector,check_identity,supervisor,budget,stop_requested=stop_requested)
         ok=asyncio.run(engine.run());reason=engine.reason
         guard()
     except (Stream103Blocked,Stream102Blocked) as exc:reason=str(exc);ok=False
@@ -43077,7 +43085,7 @@ def stream140_run(credentials,*,confirmed=False,open_once=None,stop_requested=No
     return dict(version=STREAM140_VERSION,binding=binding,started=started,finished=finished,status="COMPLETE" if ok else "WITHHELD",
         reason=reason,epochs=engine.epochs if engine else [],events=engine.events if engine else [],milestones=engine.milestones if engine else {},
         budget=dict(used=budget.used,requests=budget.requests,denied=budget.denied,terminal=budget.terminal,epoch_starts=budget.starts,socket_attempts=budget.socket_attempts),
-        resources=supervisor.report(),policy_rows=list(supervisor.policy_rows),elapsed_sec=round((time.perf_counter_ns()-t0)/1e9,3),authority="DISABLED")
+        resources=supervisor.report(),policy_rows=list(supervisor.policy_rows),elapsed_sec=round((time.perf_counter_ns()-t0)/1e9,3),authority="DISABLED",**(engine.extra_report() if engine is not None else {}))
 
 
 def show_stream140(credentials):
@@ -43145,6 +43153,180 @@ def show_stream140(credentials):
             analytics_table(a["audit"])
         st.info("This is a finite operational engine preview, not an always-on service or a trading strategy. Current evaluations are diagnostic arithmetic. The time and capacity limits, strict diagnostic freshness windows and one-recovery cap are preview constraints, not validated production trading thresholds. No database changes, scheduler, account mutation or orders.")
 
+
+
+# Phase 11 Step 141 — live shadow strategy, no execution authority.
+STREAM141_STATE="_alpaca_stream141_live_shadow"
+STREAM141_VERSION="STEP141_LIVE_SHADOW_MOMENTUM_V1"
+STREAM141_LOOKBACK_NS=10_000_000_000
+STREAM141_ANCHOR_MAX_NS=20_000_000_000
+STREAM141_MIN_BPS=Decimal("3")
+STREAM141_SPREAD_MULTIPLE=Decimal("2")
+STREAM141_MAX_SPREAD_BPS=Decimal("20")
+
+
+class Stream141Shadow:
+    """Research-only long/flat intent state, independent per asset and epoch.
+    Consumes only a verified CURRENT review, not all received quotes. The
+    historical anchor must be an actual observed current review; no interpolation.
+    No order objects, fills, positions, broker writes or persistence."""
+    def __init__(self,epoch,asset):
+        from collections import deque
+        self.epoch=epoch;self.asset=asset;self.history=deque()
+        self.last_source=None;self.last_ordinal=-1;self.long=False;self.observed=0
+        self.counts={k:0 for k in ("WARMING_UP","WIDE_SPREAD","WAIT","HOLD","SHADOW_ENTRY","SHADOW_EXIT")}
+        self.events=[];self.last=None
+    def observe(self,row,ordinal,source):
+        if (len(row)!=4 or tuple(row[:2])!=(ordinal,source) or ordinal<=self.last_ordinal
+                or (self.last_source is not None and source<=self.last_source)
+                or not 0<row[2]<=row[3]):
+            raise Stream103Blocked("Shadow input does not match strictly advancing current source")
+        mid2=row[2]+row[3]
+        spread=Decimal(20000)*(row[3]-row[2])/Decimal(mid2)
+        threshold=max(STREAM141_MIN_BPS,spread*STREAM141_SPREAD_MULTIPLE)
+        target=source-STREAM141_LOOKBACK_NS
+        while len(self.history)>=2 and self.history[1][0]<=target:
+            self.history.popleft()
+        anchor=self.history[0] if self.history and self.history[0][0]<=target else None
+        if anchor is not None and source-anchor[0]>STREAM141_ANCHOR_MAX_NS:anchor=None
+        momentum=None if anchor is None else Decimal(10000)*(mid2-anchor[1])/Decimal(anchor[1])
+        before="LONG INTENT" if self.long else "FLAT INTENT"
+        if momentum is None:decision="WARMING_UP"
+        elif spread>STREAM141_MAX_SPREAD_BPS:decision="WIDE_SPREAD"
+        elif not self.long and momentum>=threshold:self.long=True;decision="SHADOW_ENTRY"
+        elif self.long and momentum<=-threshold:self.long=False;decision="SHADOW_EXIT"
+        else:decision="HOLD" if self.long else "WAIT"
+        self.observed+=1;self.counts[decision]+=1
+        self.last_source=source;self.last_ordinal=ordinal
+        self.history.append((source,mid2))
+        # Existing quote capacity limits all history and event counts.
+        if len(self.history)>STREAM102_MAX_QUOTES or self.observed>STREAM102_MAX_QUOTES:
+            raise Stream103Blocked("Shadow observation capacity exceeded")
+        evidence={"Epoch":self.epoch,"Asset":self.asset,"Source UTC":stream109_stamp(source),
+            "Decision":decision,"Momentum bps":round(float(momentum),3) if momentum is not None else None,
+            "Anchor age sec":round((source-anchor[0])/1e9,3) if anchor is not None else None,
+            "Spread bps":round(float(spread),3),"Required move bps":round(float(threshold),3),
+            "Reference midpoint USD":float(Decimal(mid2)/(2*STREAM114_SCALE)),
+            "Prior intent":before,"New intent":"LONG INTENT" if self.long else "FLAT INTENT"}
+        self.last=evidence
+        if decision in ("SHADOW_ENTRY","SHADOW_EXIT"):self.events.append(evidence)
+    def report(self):
+        c=self.counts
+        return {"Epoch":self.epoch,"Asset":self.asset,"Exact current reviews":self.observed,
+            "Warmup / no recent anchor":c["WARMING_UP"],"Wide spread":c["WIDE_SPREAD"],
+            "Eligible reviews":sum(c[k] for k in ("WAIT","HOLD","SHADOW_ENTRY","SHADOW_EXIT")),
+            "Wait":c["WAIT"],"Hold":c["HOLD"],"Hypothetical entries":c["SHADOW_ENTRY"],
+            "Hypothetical exits":c["SHADOW_EXIT"],
+            "Final model intent":"LONG AT STOP (not a holding)" if self.long else "FLAT AT STOP"}
+
+
+class Stream141Lane(Stream138Lane):
+    def __init__(self,asset,routes,guard,clock,supervisor,model):
+        super().__init__(asset,routes,guard,clock,supervisor);self.model=model
+    def on_current(self,job,reviewed,wall):
+        # This synchronous hook is after exact isolated reply verification,
+        # CURRENT freshness/supersession review and live-route permission.
+        latest=self.gate.view.latest.get(self.asset)
+        if latest is None or job["asset"]!=self.asset or self.gate.closed or not self.routes.permits(self.token):
+            raise Stream103Blocked("Current shadow route unavailable")
+        self.model.observe(latest[0],job["ordinal"],job["source_ns"])
+
+
+class Stream141Engine(Stream140Engine):
+    def __init__(self,*args,**kwargs):
+        super().__init__(*args,**kwargs);self.models={};self.shadow_rows=[];self.shadow_events=[];self.shadow_latest=[];self.shadow_exact=False
+    def make_lane(self,asset,routes,guard,clock,supervisor):
+        key=(routes.epoch,asset)
+        model=Stream141Shadow(*key);self.models[key]=model
+        return Stream141Lane(asset,routes,guard,clock,supervisor,model)
+    async def run(self):
+        ok=await super().run()
+        expected={(e["epoch"],row["Asset"]):row["Current evaluations"]
+                  for e in self.epochs for row in e["coverage"]}
+        self.shadow_exact=(set(expected)==set(self.models)
+            and all(m.observed==expected[k]==sum(m.counts.values())
+                    and len(m.events)==m.counts["SHADOW_ENTRY"]+m.counts["SHADOW_EXIT"]
+                    for k,m in self.models.items()))
+        for m in self.models.values():
+            self.shadow_rows.append(m.report());self.shadow_events.extend(m.events)
+            if m.last is not None:self.shadow_latest.append(m.last)
+            m.history.clear()
+        self.shadow_events.sort(key=lambda r:(r["Epoch"],r["Source UTC"],r["Asset"]))
+        self.models.clear()
+        if ok and not self.shadow_exact:
+            self.reason="Shadow current-review accounting differs";self.complete=False
+            self.supervisor.withhold();return False
+        return ok
+    def extra_report(self):
+        return dict(shadow_rows=self.shadow_rows,shadow_events=self.shadow_events,
+                    shadow_latest=self.shadow_latest,shadow_exact=self.shadow_exact)
+
+
+def stream141_run(credentials,*,confirmed=False,open_once=None,stop_requested=None):
+    result=stream140_run(credentials,confirmed=confirmed,open_once=open_once,
+                         stop_requested=stop_requested,_engine_class=Stream141Engine)
+    result["version"]=STREAM141_VERSION
+    return result
+
+
+def show_stream141(credentials):
+    with st.expander("Step 141 · Live shadow strategy (READ ONLY · NO ORDERS)",expanded=True):
+        st.caption("Ordinary live BTC/USD + ETH/USD quotes, using the supervised Step 140 engine. Experimental long/flat momentum intent only: compare verified current midpoint to an actual current review at least 10 and at most 20 seconds earlier. Entry/exit requires a move of at least max(3 bps, twice current spread); spreads above 20 bps withhold decisions. No assumed fill, position sizing, or order.")
+        if not journal_access(credentials):st.session_state.pop(STREAM141_STATE,None);return
+        binding=account_binding(credentials);saved=st.session_state.get(STREAM141_STATE)
+        if not isinstance(saved,dict) or saved.get("version")!=STREAM141_VERSION or saved.get("binding")!=binding:
+            st.session_state.pop(STREAM141_STATE,None);saved=None
+        def retained(r):
+            a=r.get("resources",{}) if isinstance(r,dict) else {}
+            return bool(a.get("children_remaining") or a.get("sockets_remaining"))
+        if saved and not risk_snapshot_fresh(saved.get("finished"),saved.get("finished"),datetime.now(timezone.utc)):
+            if retained(saved):
+                for k in ("epochs","events","policy_rows","shadow_rows","shadow_events","shadow_latest"):saved[k]=[]
+                st.warning("Evidence expired; unverified resource retirement still blocks starts.")
+            else:st.session_state.pop(STREAM141_STATE,None);saved=None
+        blocked=retained(saved) or retained(st.session_state.get(STREAM140_STATE))
+        flags=fill_audit_flags_off()
+        if not flags:st.warning("Both execution flags must remain explicitly OFF.")
+        if blocked:st.warning("Prior engine resource retirement is not certified; no new run.")
+        if st.button("Run / refresh live shadow strategy",key="stream141_run",use_container_width=True,disabled=not flags or blocked) and flags and not blocked:
+            try:
+                with st.spinner("Observing live quotes and recording hypothetical strategy decisions…"):
+                    result=stream141_run(credentials,confirmed=True)
+                if journal_access(credentials) and account_binding(credentials)==binding:
+                    saved=result;st.session_state[STREAM141_STATE]=saved
+            except Exception:st.error("Shadow engine unavailable; no automatic retry or order.");return
+        if not saved:st.info("Start manually. Same finite 60-second or capacity-bound engine; no persistent service.");return
+        status=saved["status"] if flags else "WITHHELD"
+        rows=saved.get("shadow_rows",[]);events=saved.get("shadow_events",[])
+        final_epoch=saved["epochs"][-1]["epoch"] if saved["epochs"] else None
+        ready=sum(r["Eligible reviews"]>0 for r in rows if r["Epoch"]==final_epoch)
+        entries=sum(r["Hypothetical entries"] for r in rows);exits=sum(r["Hypothetical exits"] for r in rows)
+        x,y,z,w=st.columns(4)
+        card(x,"Live shadow strategy",status,GREEN if status=="COMPLETE" else AMBER,"Verified current reviews only")
+        card(y,"Assets with eligible reviews",f"{ready}/2",GREEN if ready==2 and status=="COMPLETE" else AMBER,"Final epoch; requires real time anchor")
+        card(z,"Hypothetical entries / exits",f"{entries} / {exits}",BLUE,"Model intent; not fills")
+        card(w,"Actual strategy execution","DISABLED",RED,"No dispatch, retry or order")
+        if status=="COMPLETE":
+            st.success("Supervised live run retired cleanly; every exact current evaluation was accounted for by the shadow rule. No orders or actual holdings.")
+            if ready<2:st.info("Some assets lacked an eligible recent anchor or acceptable spread before the finite boundary. No history was invented.")
+            elif not events:st.info("No entry or exit threshold was crossed from the applicable model state. This is a valid result, not an engine failure.")
+        else:st.warning("Shadow run withheld: "+str(saved.get("reason") or "Execution flags or evidence unavailable")+". Any displayed decisions are historical research only.")
+        st.caption(f"Run {history27_display_time(saved['started'],True)} – {history27_display_time(saved['finished'],True)} · {saved['elapsed_sec']:.2f}s total · Five-minute display expiry.")
+        st.markdown("**Per-asset shadow decision accounting**")
+        analytics_table(rows)
+        st.markdown("**Latest evaluated decision per asset and epoch**")
+        analytics_table(saved.get("shadow_latest",[]))
+        st.markdown("**Hypothetical entry / exit events**")
+        if events:analytics_table(events)
+        else:st.caption("No hypothetical position transition recorded.")
+        b=saved["budget"];a=saved["resources"]
+        st.markdown("**Engine retirement**")
+        analytics_table([{"Epoch":e["epoch"],"Stop":e["stop"],"Socket exit":e["closed"],"Quote rows":e["raw_count"],
+            "Exact subscription":e["exact"],"Full retirement":e["clean"]} for e in saved["epochs"]])
+        analytics_table([{"Recovery used":f"{b['used']}/1","Children retired":a["children_retired"],
+            "Sockets retired":a["sockets_retired"],"Children remaining":a["children_remaining"],
+            "Sockets remaining":a["sockets_remaining"],"Exact shadow accounting":saved.get("shadow_exact",False)}])
+        st.info("Research baseline only, not calibrated or evidence of profitability. An intent is not a simulated fill or an account position. Each epoch starts flat and warms up independently; an unresolved long intent at stop is not closed at an invented price. No database, scheduler, portfolio change, or actual paper/live order.")
 
 
 # Phase 11 Step 41 — deterministic, synthetic-only position lifecycle.
@@ -45856,6 +46038,7 @@ def show_snapshot(snapshot, credentials=None):
         show_stream137(credentials)
         show_stream138(credentials)
         show_stream140(credentials)
+        show_stream141(credentials)
         show_strategy_scanner(credentials)
         show_strategy_backtest(credentials)
         show_adaptive_research(credentials)
@@ -46085,6 +46268,7 @@ def main():
         st.session_state.pop(STREAM137_STATE, None)
         st.session_state.pop(STREAM138_STATE, None)
         st.session_state.pop(STREAM140_STATE, None)
+        st.session_state.pop(STREAM141_STATE, None)
         st.session_state.pop(COMPAT67_STATE, None)
         st.session_state.pop(LIFE41_STATE, None)
         st.session_state.pop(REPLAY42_STATE, None)
