@@ -419,6 +419,7 @@ def clear_desk():
     st.session_state.pop(STREAM147_STATE, None)
     st.session_state.pop(STREAM148_STATE, None)
     st.session_state.pop(STREAM149_STATE, None)
+    st.session_state.pop(STREAM150_STATE, None)
     st.session_state.pop(COMPAT67_STATE, None)
     st.session_state.pop(LIFE41_STATE, None)
     st.session_state.pop(REPLAY42_STATE, None)
@@ -45205,8 +45206,8 @@ class Stream149Lane(Stream147Lane):
                 "Ledger reconciled":exact}
 
 
-def stream149_evaluate(data,period,guard):
-    rows,summary,curve,weekly=stream147_evaluate(data,period,guard,_models=STREAM149_MODELS,_lane_class=Stream149Lane)
+def stream149_evaluate(data,period,guard,*,_models=STREAM149_MODELS,_lane_class=Stream149Lane,_adaptive=STREAM149_ADAPTIVE):
+    rows,summary,curve,weekly=stream147_evaluate(data,period,guard,_models=_models,_lane_class=_lane_class)
     with localcontext() as ctx:
         ctx.prec=80
         for r in summary:
@@ -45214,16 +45215,16 @@ def stream149_evaluate(data,period,guard):
             total_hours=sum(x["Evaluation hours"] for x in group)
             invested=sum(x["Invested hours"] for x in group)
             r["Invested hours %"]=Decimal(invested)*100/total_hours
-            if r["Strategy"] in STREAM149_ADAPTIVE:
+            if r["Strategy"] in _adaptive:
                 on=sum(x["Risk-on 4H closes"] for x in group)
                 off=sum(x["Risk-off 4H closes"] for x in group)
                 neutral=sum(x["Neutral 4H closes"] for x in group)
                 r.update({"Risk-on 4H closes":on,"Risk-off 4H closes":off,"Neutral 4H closes":neutral,
                           "Risk-on close share %":Decimal(on)*100/(on+off+neutral)})
-        # All three adaptive variants calculate exactly the same causal
+        # All matched adaptive variants calculate exactly the same causal
         # regime from each asset's completed input bars.
         for asset in STREAM102_ASSETS:
-            group=[x for x in rows if x["Asset"]==asset and x["Strategy"] in STREAM149_ADAPTIVE]
+            group=[x for x in rows if x["Asset"]==asset and x["Strategy"] in _adaptive]
             if len({(x["Risk-on 4H closes"],x["Risk-off 4H closes"],x["Neutral 4H closes"]) for x in group})!=1:
                 raise PaperReadError("Adaptive market-state evidence differs across matched rules")
     return rows,summary,curve,weekly
@@ -45360,6 +45361,203 @@ def show_stream149(credentials):
             analytics_table(stream142_display_rows(saved["annual_assets"] if annual else [],("Strategy","Asset","Evaluation hours","Invested hours %",
                 "Risk-on 4H closes","Risk-off 4H closes","Neutral 4H closes","Net return %","Ledger reconciled")))
         st.caption("Same fixed entry/exit rules as Step 147, with the adaptive filter additionally requiring risk-on and exiting on its loss. Completed bars only, idealized next-open fills, 0.25% modeled fee and 0.10% additional slippage per side, 0.05% assumed full spread; cash has zero modeled interest. This is exploratory strategy research, no automatic promotion or actual order.")
+
+# Phase 11 Step 150 — fixed breakout entry/exit refinements; research only.
+STREAM150_STATE="_alpaca_stream150_breakout_refinement"
+STREAM150_VERSION="STEP150_BREAKOUT_REFINEMENT_V1"
+STREAM150_BUFFER=Decimal("0.0025") # fixed 25 bps above the prior channel high
+STREAM150_CONTROL="4H Adaptive Breakout"
+STREAM150_REFINEMENTS=("Buffered entry","Neutral hold","Buffered + neutral hold")
+STREAM150_ADAPTIVE=(STREAM150_CONTROL,*STREAM150_REFINEMENTS)
+STREAM150_MODELS=(("4H Breakout",4,"Breakout"),(STREAM150_CONTROL,4,"Adaptive Breakout"),
+                  (STREAM150_REFINEMENTS[0],4,"Adaptive Buffered"),
+                  (STREAM150_REFINEMENTS[1],4,"Adaptive Neutral"),
+                  (STREAM150_REFINEMENTS[2],4,"Adaptive Both"),("Buy and hold",1,"Benchmark"))
+STREAM150_NAMES=tuple(n for n,_,_ in STREAM150_MODELS)+(STREAM148_CASH,)
+STREAM150_COLORS=("#64748b","#2563eb","#d97706","#0f9d79","#7c3aed","#475569","#606c38")
+
+
+def stream150_decision(history,long,buffered,neutral_hold):
+    """Changes only to the Step149 4H adaptive breakout. The 20/10
+    channel and causal risk-on rules are fixed; all inputs completed."""
+    regime=stream149_regime(history)
+    if long:
+        if regime not in ("Risk on","Neutral") or (regime=="Neutral" and not neutral_hold):
+            return "SHADOW_EXIT",False,False
+        action=stream147_decision(history,"Breakout",True)
+        return action,False,bool(neutral_hold and regime=="Neutral" and action is None)
+    if regime!="Risk on":return None,False,False
+    action=stream147_decision(history,"Breakout",False)
+    if action=="SHADOW_ENTRY" and buffered:
+        prior_high=max(b[2] for b in history[-21:-1])
+        # 25 bps above the *previous* channel high, not future profit
+        # or an estimate of net return. No intrabar entry.
+        if history[-1][4]<=prior_high*(1+STREAM150_BUFFER):
+            return None,True,False
+    return action,False,False
+
+
+class Stream150Lane(Stream149Lane):
+    def __init__(self,name,hours,rule,asset):
+        refined=rule in ("Adaptive Buffered","Adaptive Neutral","Adaptive Both")
+        super().__init__(name,hours,"Adaptive Breakout" if refined else rule,asset)
+        self.refined=refined
+        self.buffered=rule in ("Adaptive Buffered","Adaptive Both")
+        self.neutral_hold=rule in ("Adaptive Neutral","Adaptive Both")
+        self.filtered_closes=0;self.neutral_held_closes=0
+    def decide(self):
+        # Original 4H breakout, Step149 adaptive control and benchmark
+        # are called unchanged.
+        if not self.refined:return super().decide()
+        if self.count_regime:self.regime_counts[stream149_regime(self.history)]+=1
+        action,blocked,neutral=stream150_decision(self.history,self.ledger.qty>0,self.buffered,self.neutral_hold)
+        if self.count_regime:
+            self.filtered_closes+=int(blocked);self.neutral_held_closes+=int(neutral)
+        return action
+    def report(self):
+        r=super().report()
+        return {**r,"Buffered qualifying closes withheld":self.filtered_closes,
+                "Neutral holding closes":self.neutral_held_closes}
+
+
+def stream150_evaluate(data,period,guard):
+    rows,summary,curve,weekly=stream149_evaluate(data,period,guard,_models=STREAM150_MODELS,
+                                                _lane_class=Stream150Lane,_adaptive=STREAM150_ADAPTIVE)
+    for r in summary:
+        group=[x for x in rows if x["Strategy"]==r["Strategy"]]
+        r.update({"Buffered qualifying closes withheld":sum(x["Buffered qualifying closes withheld"] for x in group),
+                  "Neutral holding closes":sum(x["Neutral holding closes"] for x in group)})
+    return rows,summary,curve,weekly
+
+
+def stream150_run(credentials,*,confirmed=False,now=None,fetch_page=None,progress=None):
+    r=stream148_run(credentials,confirmed=confirmed,now=now,fetch_page=fetch_page,progress=progress,
+                    _evaluate=stream150_evaluate,_names=STREAM150_NAMES)
+    return {**r,"version":STREAM150_VERSION}
+
+
+def stream150_summary(blocks):
+    grouped=stream148_block_summary(blocks,names=STREAM150_NAMES)
+    capital=STREAM142_CAPITAL*len(STREAM102_ASSETS)
+    with localcontext() as ctx:
+        ctx.prec=80
+        for r in grouped:
+            group=[b for b in blocks if b["complete"] and (r["Regime"]=="All windows" or b["regime"]==r["Regime"])]
+            model=[next(x for x in b["summary"] if x["Strategy"]==r["Strategy"]) for b in group]
+            control=[next(x for x in b["summary"] if x["Strategy"]==STREAM150_CONTROL) for b in group]
+            count=len(model);alloc=capital*count
+            gross=sum(x["Gross reference P&L USD"] for x in model)
+            costs=sum(x["Modeled costs USD"] for x in model)
+            net=sum(x["Net P&L USD"] for x in model)
+            if gross-costs!=net:raise PaperReadError("Breakout cost attribution differs")
+            r.update({"Mean gross reference return %":gross/alloc*100,"Mean cost drag pp":costs/alloc*100,
+                      "Mean invested hours %":sum(x.get("Invested hours %",Decimal(0)) for x in model)/count,
+                      "Buffered qualifying closes withheld":sum(x.get("Buffered qualifying closes withheld",0) for x in model),
+                      "Neutral holding closes":sum(x.get("Neutral holding closes",0) for x in model)})
+            deltas=[x["Net return %"]-y["Net return %"] for x,y in zip(model,control)]
+            r.update({"Mean excess vs adaptive control pp":sum(deltas)/count,
+                      "Beat adaptive control":sum(x>0 for x in deltas),"Tied adaptive control":sum(x==0 for x in deltas)})
+    return grouped
+
+
+def show_stream150(credentials):
+    with st.expander("Step 150 · Adaptive breakout refinement (READ ONLY · NO ORDERS)",expanded=True):
+        st.caption("Four fixed adaptive 4H breakout variants; same original 20-bar high / 10-bar low channel, causal per-asset risk-on filter and next-bar-open model fills. Buffered entry requires a close strictly more than 0.25% above the previous 20-bar high. Neutral hold keeps an existing model position through a neutral state; risk-off or the original exit channel still closes it. No neutral-state entries. Original ungated breakout, buy-and-hold and zero-interest cash remain controls.")
+        if not journal_access(credentials):
+            st.session_state.pop(STREAM150_STATE,None);return
+        binding=account_binding(credentials);saved=st.session_state.get(STREAM150_STATE)
+        if not isinstance(saved,dict) or saved.get("version")!=STREAM150_VERSION or saved.get("binding")!=binding:
+            st.session_state.pop(STREAM150_STATE,None);saved=None
+        if saved and not risk_snapshot_fresh(saved.get("finished"),saved.get("finished"),datetime.now(timezone.utc)):
+            st.session_state.pop(STREAM150_STATE,None);saved=None
+        flags=fill_audit_flags_off()
+        if not flags:st.warning("Both execution flags must remain explicitly OFF.")
+        if st.button("Run adaptive breakout refinement",key="stream150_run",use_container_width=True,disabled=not flags) and flags:
+            progress=None
+            try:
+                progress=st.progress(0.0,text="Requesting matched historical hourly bars…")
+                result=stream150_run(credentials,confirmed=True,progress=lambda f,msg:progress.progress(f,text=msg))
+                if journal_access(credentials) and account_binding(credentials)==binding:
+                    saved=result;st.session_state[STREAM150_STATE]=saved
+            except Exception:
+                st.error("Breakout refinement unavailable; no alternate feed or order.");return
+            finally:
+                if progress is not None:progress.empty()
+        if not saved:
+            st.info("Manual research run. Same fixed 13 blocks, 14-day prior warmup, two assets, $2,000 fictional capital per model and historical data source as Step 149.")
+            return
+        status=saved["status"] if flags else "WITHHELD"
+        blocks=saved["blocks"] if flags else [];annual=saved["annual"] if flags else []
+        grouped=stream150_summary(blocks)
+        overall={x["Strategy"]:x for x in grouped if x["Regime"]=="All windows"}
+        control=overall.get(STREAM150_CONTROL)
+        active=[overall[n] for n in STREAM150_REFINEMENTS if n in overall and overall[n]["Windows with entries"]>0]
+        best=max(active,key=lambda x:x["Mean block return %"]) if active else None
+        cols=st.columns(4)
+        card(cols[0],"Adaptive control · mean block",f"{control['Mean block return %']:+.2f}%" if control else "—",
+             GREEN if control and control["Mean block return %"]>0 else RED if control and control["Mean block return %"]<0 else BLUE,
+             f"{control['Closed trades']} closed trades" if control else "No matched data")
+        card(cols[1],"Best active refinement · mean block",f"{best['Mean block return %']:+.2f}%" if best else "—",
+             GREEN if best and best["Mean block return %"]>0 else RED if best and best["Mean block return %"]<0 else BLUE,
+             best["Strategy"] if best else "No refinement entries")
+        card(cols[2],"Refinement vs adaptive control",f"{best['Mean excess vs adaptive control pp']:+.2f} pp" if best else "—",
+             GREEN if best and best["Mean excess vs adaptive control pp"]>0 else RED if best and best["Mean excess vs adaptive control pp"]<0 else BLUE,
+             f"{best['Beat adaptive control']}/{best['Completed windows']} improved blocks" if best else "No paired result")
+        card(cols[3],"Actual strategy execution","DISABLED",RED,"No dispatch, retry or order")
+        msg=f"{status} · {stream109_stamp(saved['start'])[:10]} to {stream109_stamp(saved['end'])[:10]} UTC (exclusive) · {saved['completed']}/{saved['planned']} paired blocks · {saved['requests']} historical GET requests."
+        if status=="COMPLETE":st.success(msg+" Annual and independent block ledgers reconciled.")
+        else:st.warning(msg+" "+str(saved["reason"] or "Incomplete fixed blocks excluded; continuous annual results withheld."))
+        st.caption(f"Run {history27_display_time(saved['started'],True)} – {history27_display_time(saved['finished'],True)} · {saved['elapsed_sec']:.2f}s · Five-minute display expiry.")
+        if overall:
+            if not any(x["Mean block return %"]>0 and x["Windows with entries"]>0 for x in [overall[n] for n in STREAM150_ADAPTIVE]):
+                st.info("No active adaptive breakout candidate had a positive mean net return on these matched blocks. Cash remains the zero-return comparator.")
+            else:
+                st.info("Positive historical mean net performance is exploratory. The parameters have not been validated on disjoint dates; no candidate is promoted.")
+            st.markdown("**Net return after modeled costs · matched four-week blocks**")
+            fig=go.Figure()
+            fig.add_trace(go.Bar(x=list(STREAM150_NAMES),y=[float(overall[n]["Mean block return %"]) for n in STREAM150_NAMES],
+                marker_color=[color if n not in ("Buy and hold",STREAM148_CASH) else "#64748b" for n,color in zip(STREAM150_NAMES,STREAM150_COLORS)],
+                customdata=[[overall[n]["Positive windows"],overall[n]["Closed trades"]] for n in STREAM150_NAMES],
+                hovertemplate="%{x}<br>Mean net return: %{y:.3f}%<br>Positive windows: %{customdata[0]}<br>Closed trades: %{customdata[1]}<extra></extra>"))
+            fig.update_layout(height=355,margin=dict(l=20,r=20,t=10,b=20),yaxis_title="Mean independent 28-day net return (%)",showlegend=False)
+            st.plotly_chart(fig,use_container_width=True)
+            st.markdown("**Gross performance and cost drag · adaptive candidates**")
+            fig=go.Figure()
+            for name,key,color,mult in (("Gross reference return","Mean gross reference return %","#2563eb",1),("Modeled cost drag","Mean cost drag pp","#d83a55",-1),("Net return","Mean block return %","#0f9d79",1)):
+                fig.add_trace(go.Bar(name=name,x=list(STREAM150_ADAPTIVE),y=[mult*float(overall[n][key]) for n in STREAM150_ADAPTIVE],marker_color=color))
+            fig.update_layout(barmode="group",height=345,margin=dict(l=20,r=20,t=10,b=20),yaxis_title="Mean return contribution (%)",legend=dict(orientation="h"))
+            st.plotly_chart(fig,use_container_width=True)
+            st.markdown("**Matched strategy performance and activity**")
+            analytics_table(stream142_display_rows(list(overall.values()),("Strategy","Completed windows","Windows with entries","Positive windows","Closed trades",
+                "Mean gross reference return %","Mean cost drag pp","Mean block return %","Worst block return %","Worst block drawdown %",
+                "Mean invested hours %","Mean excess vs adaptive control pp","Beat adaptive control","Tied adaptive control",
+                "Buffered qualifying closes withheld","Neutral holding closes")))
+            st.caption("Positive cost drag is subtracted from gross reference returns. Model capital resets independently in every complete 28-day block; means are not annual compounded returns. Withheld qualifying closes can repeat; they are not necessarily distinct missed trades. Neutral holding closes are actual observed 4H closes in which a held model position did not receive an exit signal.")
+            with st.expander("Market-regime breakdown and independent block returns",expanded=False):
+                analytics_table(stream142_display_rows([x for x in grouped if x["Regime"]!="All windows"],("Regime","Strategy","Completed windows",
+                    "Windows with entries","Positive windows","Mean gross reference return %","Mean cost drag pp","Mean block return %",
+                    "Mean excess vs adaptive control pp","Beat adaptive control","Mean invested hours %","Closed trades")))
+                matrix=[]
+                for b in blocks:
+                    row={"Start UTC":stream109_stamp(b["start"])[:10],"End UTC":stream109_stamp(b["end"])[:10],"Regime":b["regime"]}
+                    if b["complete"]:row.update({r["Strategy"]:round(float(r["Net return %"]),3) for r in b["summary"]})
+                    else:row["Issue"]=b["issue"]
+                    matrix.append(row)
+                analytics_table(matrix)
+        if annual:
+            st.markdown("**Continuous 364-day model equity · no capital resets**")
+            fig=go.Figure()
+            for name,color in zip(STREAM150_NAMES,STREAM150_COLORS):
+                fig.add_trace(go.Scatter(name=name,x=[x["UTC"] for x in saved["curve"]],y=[x[name] for x in saved["curve"]],
+                    mode="lines",line=dict(color=color,width=2,dash="dash" if name in ("Buy and hold",STREAM148_CASH) else "solid")))
+            fig.update_layout(height=380,margin=dict(l=20,r=20,t=10,b=20),yaxis_title="Net model equity (USD)",legend=dict(orientation="h"))
+            st.plotly_chart(fig,use_container_width=True)
+            analytics_table(stream142_display_rows(annual,("Strategy","Closed trades","Net P&L USD","Net return %","Portfolio max drawdown %","Invested hours %","Modeled costs USD")))
+        with st.expander("Data coverage and continuous per-asset results",expanded=False):
+            analytics_table(saved["coverage"])
+            analytics_table(stream142_display_rows(saved["annual_assets"] if annual else [],("Strategy","Asset","Evaluation hours","Invested hours %",
+                "Buffered qualifying closes withheld","Neutral holding closes","Net return %","Ledger reconciled")))
+        st.caption("Fixed 0.25% buffer is an exploratory threshold, not a claim of expected profit or guaranteed cost recovery. Same 0.25% fee and 0.10% extra slippage per side, 0.05% assumed full spread; open model inventory is marked after estimated exit costs. Completed 4H bars and next-open simulated fills only. No automatic promotion, persistence, or actual orders.")
 
 # Phase 11 Step 41 — deterministic, synthetic-only position lifecycle.
 LIFE41_STATE="_alpaca_lifecycle_rehearsal"
@@ -48079,6 +48277,7 @@ def show_snapshot(snapshot, credentials=None):
         show_stream147(credentials)
         show_stream148(credentials)
         show_stream149(credentials)
+        show_stream150(credentials)
         show_strategy_scanner(credentials)
         show_strategy_backtest(credentials)
         show_adaptive_research(credentials)
@@ -48317,6 +48516,7 @@ def main():
         st.session_state.pop(STREAM147_STATE, None)
         st.session_state.pop(STREAM148_STATE, None)
         st.session_state.pop(STREAM149_STATE, None)
+        st.session_state.pop(STREAM150_STATE, None)
         st.session_state.pop(COMPAT67_STATE, None)
         st.session_state.pop(LIFE41_STATE, None)
         st.session_state.pop(REPLAY42_STATE, None)
