@@ -47333,7 +47333,7 @@ def stream159_outcomes(receipts,replay,frames):
             ctx.prec=80
             change=tf["equity"]-Decimal(p["equity"]) if ok else None
             rate=change/Decimal(p["equity"])*100 if ok and Decimal(p["equity"])>0 else None
-        out.append({"Source ET":source,"Target ET":target,"Issued UTC":row["issued_at"],"Outcome":status,
+        out.append({"Source ET":source,"Target ET":target,"Issued UTC":row["issued_at"],"Outcome":status,"Source matches replay":source_ok,
             "Saved pending intents":p["pending_count"],"Matched model transactions":len(target_fills) if ok else None,
             "Saved equity USD":Decimal(p["equity"]),
             "Target close equity USD":tf["equity"] if ok else None,
@@ -47364,7 +47364,8 @@ def stream159_run(credentials,*,confirmed=False,store=None,now=None,fetch_calend
     if not journal_access(credentials) or not fill_audit_flags_off() or account_binding(credentials)!=replay["binding"]:
         raise PaperReadError("Desk access, binding or execution flags changed")
     return {"version":STREAM159_VERSION,"binding":replay["binding"],"finished":datetime.now(timezone.utc),
-            "replay":replay,"outcomes":stream159_outcomes(rows,replay,frames) if replay["result"] else None}
+            "replay":replay,"outcomes":stream159_outcomes(rows,replay,frames) if replay["result"] else None,
+            "latest_receipt":rows[0] if rows else None}
 
 
 def show_stream159(credentials):
@@ -47439,6 +47440,121 @@ def show_stream159(credentials):
         else:
             st.info("No saved prospective receipts yet. Any reconstructed returns are not verified pre-open observations.")
         st.caption("Historical adjusted session prices and modeled costs are indicative. Provider revisions may change reconstructed history; saved receipts remain unchanged. No broker fills or actual position changes.")
+
+
+# Phase 11 Step 160 — compact read-only operational view of the frozen ETF model.
+STREAM160_VIEWS=("ETF operations","Full trading desk / diagnostics")
+
+
+def stream160_capture_status(saved,*,now):
+    """Describe evidence, never infer schedule success or order eligibility."""
+    replay=saved["replay"];r=replay["result"];o=saved["outcomes"]
+    latest=saved.get("latest_receipt")
+    if not r:return "MARKET DATA WITHHELD"
+    if not latest:return "NO SAVED RECEIPT"
+    if latest["source_session"]!=r["last_completed"] or latest["next_session"]!=r["next_session"]:
+        return "OLDER RECEIPT"
+    result=next((x for x in o["receipts"] if x["Source ET"]==latest["source_session"] and x["Target ET"]==latest["next_session"]),None)
+    if not result or not result.get("Source matches replay"):
+        return "SOURCE DIFFERS"
+    opened=datetime.fromisoformat(latest["next_open_at"].replace("Z","+00:00"))
+    return "CURRENT RECEIPT" if now<opened else "RECORDED · AWAITING BAR"
+
+
+def show_stream160(credentials):
+    st.subheader("Step 160 · ETF shadow operations")
+    st.caption("READ ONLY · SPY / QQQ / IWM · Frozen daily 20/10 breakout · Three fictional $1,000 sleeves · 5 bps modeled friction per side")
+    if not journal_access(credentials):
+        st.session_state.pop(STREAM159_STATE,None);return
+    binding=account_binding(credentials);saved=st.session_state.get(STREAM159_STATE)
+    if (not isinstance(saved,dict) or saved.get("version")!=STREAM159_VERSION or saved.get("binding")!=binding
+        or "latest_receipt" not in saved or not risk_snapshot_fresh(saved.get("finished"),saved.get("finished"),datetime.now(timezone.utc))):
+        st.session_state.pop(STREAM159_STATE,None);saved=None
+    flags=fill_audit_flags_off()
+    if not flags:
+        st.session_state.pop(STREAM159_STATE,None);saved=None
+        st.warning("ETF monitoring requires both execution flags explicitly OFF.")
+    if st.button("Refresh ETF operations",key="stream160_refresh",use_container_width=True,disabled=not flags) and flags:
+        progress=None
+        try:
+            progress=st.progress(0.0,text="Reading prospective receipts and completed daily history…")
+            saved=stream159_run(credentials,confirmed=True,progress=lambda f,msg:progress.progress(f,text=msg))
+            st.session_state[STREAM159_STATE]=saved
+        except Exception:
+            st.session_state.pop(STREAM159_STATE,None);saved=None
+            st.warning("ETF operations unavailable. Check receipt access and completed market data. No fallback or orders.")
+        finally:
+            if progress is not None:progress.empty()
+    cols=st.columns(4)
+    if not saved:
+        card(cols[0],"Shadow equity","—",BLUE,"Refresh to load the fictional portfolio")
+        card(cols[1],"Forward net return","—",BLUE,"Completed-session data required")
+        card(cols[2],"Prospective outcomes","—",BLUE,"Refresh saved receipt evidence")
+        card(cols[3],"ETF strategy execution","DISABLED",RED,"No order submission in this view")
+        return
+    replay=saved["replay"];r=replay["result"];o=saved["outcomes"];latest=saved["latest_receipt"]
+    now=datetime.now(timezone.utc)
+    capture_status=stream160_capture_status(saved,now=now)
+    active=r["summary"][0] if r and r["summary"] else None
+    def tint(v):return GREEN if v>0 else RED if v<0 else BLUE
+    card(cols[0],"Shadow equity",f"${r['equity']:,.2f}" if r else "—",tint(r["net"]) if r else BLUE,
+         f"${r['net']:+,.2f} after modeled costs" if active else "Starting fictional capital" if r else "Market data unavailable")
+    card(cols[1],"Forward net return",f"{active['Net return %']:+.2f}%" if active else "—",
+         tint(active["Net return %"]) if active else BLUE,
+         f"{active['Portfolio drawdown %']:.2f}% max drawdown · {r['sessions']} sessions" if active else "No completed forward return")
+    card(cols[2],"Prospective outcomes",f"{o['matched']} / {o['evaluated']}" if o else "—",
+         RED if o and o["unmatched"] else GREEN if o and o["matched"] else BLUE,
+         f"{o['matched_fills']} matched transactions · {o['pending']} pending receipts" if o else "No verified outcomes")
+    card(cols[3],"ETF strategy execution","DISABLED",RED,"No order submission in this view")
+    if latest:
+        issued=history27_display_time(datetime.fromisoformat(latest["issued_at"].replace("Z","+00:00")),True)
+        opened=history27_display_time(datetime.fromisoformat(latest["next_open_at"].replace("Z","+00:00")),True)
+        message=f"{capture_status} · Saved source {latest['source_session']} ET → target {latest['next_session']} ET. Captured {issued}; target opens {opened}."
+        if capture_status in ("CURRENT RECEIPT","RECORDED · AWAITING BAR"):st.success(message)
+        else:st.warning(message)
+    else:st.info("No saved prospective receipt found. Reconstructed signals are not timestamped pre-open observations.")
+    if not r:
+        st.warning("Market reconstruction withheld · "+str(replay["reason"] or "Required data unavailable."));return
+    if capture_status=="OLDER RECEIPT":
+        st.info("Latest saved observation is not for the current reconstructed source / target. Check the scheduled workflow if a new capture is expected; no missed receipt is backdated.")
+    if capture_status=="SOURCE DIFFERS":
+        st.warning("Current reconstructed source differs from the saved observation. The receipt remains unchanged; do not treat the reconstruction as the original prospective decision.")
+    if o["unmatched"]:
+        st.warning(f"{o['unmatched']} completed receipt(s) did not match the current reconstruction. See Step 159 in full desk.")
+    if not r["sessions"]:
+        st.info(f"Awaiting first completed session · {r['next_session']} ET. No model fill or return yet.")
+    st.markdown("**Latest completed-bar model signals**")
+    st.caption(f"Source {r['last_completed']} ET · Model target {r['next_session'] or 'None within horizon'} ET · Fictional intent, not broker orders")
+    recorded={x["Asset"]:x for x in latest["payload"]["reviews"]} if latest else {}
+    compatible= capture_status in ("CURRENT RECEIPT","RECORDED · AWAITING BAR")
+    cols=st.columns(3)
+    for col,review in zip(cols,r["reviews"]):
+        decision=review["Decision"];a=review["Asset"]
+        color={"ENTRY SIGNAL":GREEN,"EXIT SIGNAL":RED,"HOLD":BLUE,"WAIT":GRAY}.get(decision,GRAY)
+        card(col,a,decision,color,f"{review['Model holding']} model holding · {'Recorded before target open' if compatible else 'Reconstructed, not verified current receipt'}")
+    table=[]
+    for v in r["reviews"]:
+        a=v["Asset"];p=next(x for x in r["positions"] if x["Asset"]==a);rec=recorded.get(a)
+        table.append({"ETF":a,"Source close USD":v["Reference close USD"],"Prior 20-session high USD":v["Prior 20-session high USD"],
+            "Prior 10-session low USD":v["Prior 10-session low USD"],"Model decision":v["Decision"],
+            "Saved receipt decision":rec["Decision"] if rec else None,"Saved source ET":latest["source_session"] if latest else None,
+            "Model quantity":p["Model quantity"],"Model cash USD":p["Model cash USD"],"Net sleeve P&L USD":p["Net P&L USD"]})
+    analytics_table(stream142_display_rows(table,tuple(table[0]),quantity_keys=("Model quantity",),
+        price_keys=("Source close USD","Prior 20-session high USD","Prior 10-session low USD")))
+    if active:
+        st.markdown("**Forward performance · reconstructed from inception**")
+        names=("Daily breakout","Buy and hold","Cash")
+        fig=go.Figure()
+        for n,col in zip(names,("#0f9d79","#64748b","#526c3c")):
+            fig.add_trace(go.Scatter(name=n,x=[p["Date"] for p in r["curve"]],y=[p[n] for p in r["curve"]],mode="lines+markers",
+                line=dict(color=col,width=2,dash="solid" if n=="Daily breakout" else "dash"),marker=dict(size=4)))
+        fig.update_layout(height=335,margin=dict(l=20,r=20,t=10,b=20),yaxis_title="Net model equity (USD)",legend=dict(orientation="h"))
+        st.plotly_chart(fig,use_container_width=True)
+        analytics_table(stream142_display_rows([x for x in r["summary"] if x["Strategy"] in names],
+            ("Strategy","Net return %","Net P&L USD","Portfolio drawdown %","End equity USD","Model buys","Closed trades")))
+        st.caption("Modeled net liquidation equity and drawdown at daily marks; assumes 5 bps per side. Reconstructed history can include sessions without prospective receipts.")
+    st.caption(f"Recent pre-open coverage: {o['completed_with_receipt']} of {r['sessions']} completed sessions have a receipt among the latest {len(o['receipts'])} stored observations (maximum 40). Refresh is on demand; five-minute display expiry. Scheduled captures remain independent. For receipt-level outcomes and all prior tools, select Full trading desk / diagnostics.")
+    st.caption("These signals and returns describe the research model only, not the paper broker balance shown above. A favorable result is not trading readiness; no order route is added.")
 
 
 # Phase 11 Step 41 — deterministic, synthetic-only position lifecycle.
@@ -50070,6 +50186,10 @@ def show_snapshot(snapshot, credentials=None):
                "Cash flows or broker snapshot timing may affect it.")
 
     if credentials is not None:
+        view=st.radio("Trading desk view",STREAM160_VIEWS,horizontal=True,key="desk160_view")
+        if view==STREAM160_VIEWS[0]:
+            show_stream160(credentials)
+            return
         show_executive_overview(credentials)
         show_ownership_baseline61(credentials)
         show_ownership_bridge62(credentials)
