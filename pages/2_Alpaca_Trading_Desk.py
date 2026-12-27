@@ -451,6 +451,7 @@ def clear_desk():
     st.session_state.pop(STREAM166_STATE, None)
     st.session_state.pop(STREAM167_STATE, None)
     st.session_state.pop(STREAM168_STATE, None)
+    st.session_state.pop(STREAM169_STATE, None)
     st.session_state.pop(STREAM162_CONFIRM, None)
     st.session_state.pop(COMPAT67_STATE, None)
     st.session_state.pop(LIFE41_STATE, None)
@@ -49583,6 +49584,103 @@ def show_stream168(credentials):
     st.caption("Manual scan only · no automatic worker, no persisted capture, no order construction. Earlier research, ETF shadow monitoring and the separate manual SPY paper trial remain unchanged.")
 
 
+
+# Phase 11 Step 169 — scheduled opportunity receipts, dashboard read only.
+STREAM169_STATE="_alpaca_stream169_opportunity_receipts"
+STREAM169_VERSION="STEP169_OPPORTUNITY_RECEIPTS_V1"
+
+
+def stream169_read(credentials,*,store=None):
+    if not journal_access(credentials) or not fill_audit_flags_off():
+        raise PaperReadError("Desk access or execution flags block opportunity receipt read")
+    binding=account_binding(credentials)
+    from market_opportunity_capture import OpportunityStore,LATEST_LIMIT,validate_row,row_key,instant
+    if store is None:
+        store=OpportunityStore(journal_secret("SUPABASE_URL"),journal_secret("STRATEGY_SHADOW_SUPABASE_KEY") or journal_secret("SUPABASE_KEY"))
+    rows=store.latest(LATEST_LIMIT)
+    if not isinstance(rows,list) or len(rows)>LATEST_LIMIT:raise PaperReadError("Opportunity receipt limit exceeded")
+    for row in rows:validate_row(row,stored=True)
+    if len({row_key(r) for r in rows})!=len(rows) or any(instant(a["issued_at"])<instant(b["issued_at"]) for a,b in zip(rows,rows[1:])):
+        raise PaperReadError("Opportunity receipt ordering or identity differs")
+    if any(instant(r["issued_at"])>datetime.now(timezone.utc) for r in rows):
+        raise PaperReadError("Opportunity receipt clock differs")
+    if not journal_access(credentials) or not fill_audit_flags_off() or account_binding(credentials)!=binding:
+        raise PaperReadError("Desk access, binding or execution flags changed")
+    return rows
+
+
+def show_stream169(credentials):
+    with st.expander("Step 169 · Scheduled market opportunity tracking (READ ONLY · NO ORDERS)",expanded=True):
+        st.caption("Independent daily GitHub workflow records compact Step 168 observations before their future reference opens. One append-only receipt per asset / completed source date. All verified conditions, including no-setup controls, are retained.")
+        if not journal_access(credentials):st.session_state.pop(STREAM169_STATE,None);return
+        binding=account_binding(credentials);saved=st.session_state.get(STREAM169_STATE)
+        if (not isinstance(saved,dict) or saved.get("version")!=STREAM169_VERSION or saved.get("binding")!=binding or
+            not risk_snapshot_fresh(saved.get("finished"),saved.get("finished"),datetime.now(timezone.utc))):
+            st.session_state.pop(STREAM169_STATE,None);saved=None
+        flags=fill_audit_flags_off()
+        if not flags:
+            st.session_state.pop(STREAM169_STATE,None);saved=None;st.warning("Both legacy execution flags must remain OFF.")
+        if st.button("Refresh saved opportunity observations",key="stream169_read",use_container_width=True,disabled=not flags) and flags:
+            try:
+                rows=stream169_read(credentials)
+                saved={"version":STREAM169_VERSION,"binding":binding,"rows":rows,"finished":datetime.now(timezone.utc)}
+                st.session_state[STREAM169_STATE]=saved
+            except Exception:
+                st.session_state.pop(STREAM169_STATE,None);saved=None
+                st.warning("Opportunity receipts unavailable. Verify the Step 169 SQL table, module, credentials and capture workflow. No writes or fallback.")
+        if not saved:
+            st.info("Run Step 169 workflow in dry-run mode, then explicit save. Set repository variable MARKET_OPPORTUNITY_CAPTURE=1 to enable daily scheduling. This view only reads saved observations.")
+            return
+        from market_opportunity_capture import instant,LATEST_LIMIT
+        rows=saved["rows"];latest=rows[0] if rows else None
+        newest=[r for r in rows if latest and instant(r["observed_at"])==instant(latest["observed_at"])]
+        represented={r["asset"] for r in rows}
+        cols=st.columns(4)
+        card(cols[0],"Prospective capture","CAPTURED" if latest else "NO CAPTURE YET",GREEN if latest else BLUE,
+             history27_display_time(instant(latest["issued_at"]),True) if latest else "No stored observation")
+        card(cols[1],"Assets represented",f"{len(represented)}/26",GREEN if len(represented)==26 else BLUE,"Recent read window, not current scan coverage")
+        card(cols[2],"Latest saved batch",str(len(newest)) if latest else "—",BLUE,
+             f"{sum(r['payload']['watch']=='UPSIDE WATCH' for r in newest)} upside · {sum(r['payload']['watch']=='DOWNSIDE WATCH' for r in newest)} downside")
+        card(cols[3],"Actual strategy execution","DISABLED",RED,"No order submission or scheduling from this view")
+        if not latest:
+            st.info("No stored observations. A successful dry run intentionally creates no records.");return
+        st.success(f"{len(rows)} recent prospective receipts (maximum {LATEST_LIMIT}). Latest batch saved before each recorded future reference open.")
+        st.caption("Each asset retains its original server-stamped receipt. Repeated source dates are ignored, so weekends commonly add only crypto receipts. A late run uses only a genuinely future reference open; missed observations cannot be reconstructed or backdated. The latest batch counts inserted rows, not every asset reviewed by the job.")
+        market=st.radio("Saved observation market",("Crypto","All","ETFs","Stocks"),horizontal=True,key="stream169_market")
+        chosen=[r for r in rows if market=="All" or r["market"]==market]
+        recent={}
+        for r in chosen:
+            old=recent.get(r["asset"])
+            if old is None or r["source_date"]>old["source_date"]:recent[r["asset"]]=r
+        now=datetime.now(timezone.utc)
+        def display(r):
+            p=r["payload"]
+            return {"Asset":r["asset"],"Source date":r["source_date"],"Regime":p["regime"],"Watch":p["watch"],
+                    "Setups":", ".join(p["setups"]) or "None","Source close USD":p["close"],
+                    "5-session %":format(Decimal(p["r5"]),".4f"),"20-session %":format(Decimal(p["r20"]),".4f"),
+                    "ATR14 %":format(Decimal(p["atr"]),".4f"),"Volatility":p["volatility"],
+                    "Reference date":r["reference_date"],"Reference open UTC":r["reference_open_at"],
+                    "Receipt issued UTC":r["issued_at"],
+                    "Forward outcome":"Awaiting reference open" if instant(r["reference_open_at"])>now else "Not evaluated"}
+        st.markdown("**Latest saved observation by asset**")
+        if recent:analytics_table([display(recent[a]) for a in sorted(recent,key=lambda a:(recent[a]["payload"]["watch"]!="UPSIDE WATCH",a))])
+        else:st.info("No saved receipts for this market in the read window.")
+        with st.expander("Recent capture batches",expanded=False):
+            by_batch={}
+            for r in rows:by_batch.setdefault(instant(r["observed_at"]),[]).append(r)
+            analytics_table([{"Observed UTC":t.isoformat(),"Rows saved":len(batch),
+                              "Crypto":sum(r["market"]=="Crypto" for r in batch),
+                              "ETFs / stocks":sum(r["market"]!="Crypto" for r in batch),
+                              "Upside watches":sum(r["payload"]["watch"]=="UPSIDE WATCH" for r in batch),
+                              "Downside watches":sum(r["payload"]["watch"]=="DOWNSIDE WATCH" for r in batch),
+                              "Last receipt UTC":max(instant(r["issued_at"]) for r in batch).isoformat()}
+                             for t,batch in sorted(by_batch.items(),reverse=True)])
+        with st.expander("Recent individual receipts · selected market",expanded=False):
+            if chosen:analytics_table([display(r) for r in chosen])
+            else:st.info("No receipts for this selection.")
+        st.caption(f"Read {history27_display_time(saved['finished'],True)} · Five-minute display expiry. Compact observations only; no raw bars, repeated source dates or backfilled captures. Returns after the future reference open will be assessed separately in Step 170; the saved regime and setup are not execution authorization.")
+
+
 # Phase 11 Step 41 — deterministic, synthetic-only position lifecycle.
 LIFE41_STATE="_alpaca_lifecycle_rehearsal"
 LIFE41_VERSION="STEP41_SYNTHETIC_LIFECYCLE_V1"
@@ -52231,6 +52329,7 @@ def show_snapshot(snapshot, credentials=None):
             return
         if view==STREAM168_VIEW:
             show_stream168(credentials)
+            show_stream169(credentials)
             return
         show_executive_overview(credentials)
         show_ownership_baseline61(credentials)
@@ -52586,6 +52685,7 @@ def main():
         st.session_state.pop(STREAM166_STATE, None)
         st.session_state.pop(STREAM167_STATE, None)
         st.session_state.pop(STREAM168_STATE, None)
+        st.session_state.pop(STREAM169_STATE, None)
         st.session_state.pop(STREAM162_CONFIRM, None)
         st.session_state.pop(COMPAT67_STATE, None)
         st.session_state.pop(LIFE41_STATE, None)
