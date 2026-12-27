@@ -450,6 +450,7 @@ def clear_desk():
     st.session_state.pop(STREAM164_STATE, None)
     st.session_state.pop(STREAM166_STATE, None)
     st.session_state.pop(STREAM167_STATE, None)
+    st.session_state.pop(STREAM168_STATE, None)
     st.session_state.pop(STREAM162_CONFIRM, None)
     st.session_state.pop(COMPAT67_STATE, None)
     st.session_state.pop(LIFE41_STATE, None)
@@ -47465,7 +47466,7 @@ def show_stream159(credentials):
 
 
 # Phase 11 Step 160 — compact read-only operational view of the frozen ETF model.
-STREAM160_VIEWS=("ETF operations","Full trading desk / diagnostics","Cross-asset strategy research","Crypto volatility research","Multi-asset portfolio research")
+STREAM160_VIEWS=("ETF operations","Full trading desk / diagnostics","Cross-asset strategy research","Crypto volatility research","Multi-asset portfolio research","Market opportunity scanner")
 
 
 def stream160_capture_status(saved,*,now):
@@ -49280,6 +49281,306 @@ def show_stream167(credentials):
         analytics_table([{"Period":p["label"],"Complete":p["complete"],**p["missing"]} for p in saved["periods"]])
     st.caption("Consistency REVIEW: positive returns with modeled buys in both fixed periods and both cost cases; ≥5 combined base closed trades. Risk REVIEW also requires strictly greater CAGR than the same diversified passive path scaled to at/below observed portfolio drawdown in all four cases. Hindsight diagnostic, not an ex-ante allocation. Daily marks omit intraday drawdowns; selected assets and research windows are not untouched validation. No automated promotion.")
     st.caption("Prior research, ETF shadow monitoring and the separate SPY paper trial are unchanged.")
+
+
+# Phase 11 Step 168 — current-market opportunity observations, not trading decisions.
+STREAM168_STATE="_alpaca_stream168_opportunities"
+STREAM168_VERSION="STEP168_DAILY_OPPORTUNITY_V1"
+STREAM168_VIEW="Market opportunity scanner"
+STREAM168_LOOKBACK=45
+STREAM168_MAX_REQUESTS=80
+STREAM168_TOTAL_SEC=90
+STREAM168_COLORS={"Bullish":"#0f9d79","Bearish":"#d93654","Mixed":"#64748b"}
+
+
+def stream168_cutoffs(now):
+    if not isinstance(now,datetime) or now.tzinfo is None:
+        raise PaperReadError("Observation clock invalid")
+    # Only prior dates, with a short publication/delayed-history buffer.
+    return ((now-timedelta(minutes=16)).astimezone(timezone.utc).date(),
+            (now-timedelta(minutes=16)).astimezone(STRATEGY_ET).date())
+
+
+def stream168_calendar(payload,begin,end,cutoff):
+    if not isinstance(payload,list) or not 0<len(payload)<=(end-begin).days:
+        raise PaperReadError("Exchange calendar unavailable")
+    sessions=[];previous=None
+    for row in payload:
+        try:
+            d=date.fromisoformat(row["date"])
+            opened=datetime.strptime(row["open"],"%H:%M").time()
+            closed=datetime.strptime(row["close"],"%H:%M").time()
+            if (d.isoformat()!=row["date"] or not begin<=d<end or d.weekday()>4 or
+                opened>=closed or previous is not None and d<=previous):
+                raise ValueError()
+        except (KeyError,TypeError,ValueError):
+            raise PaperReadError("Exchange calendar malformed") from None
+        sessions.append((d,datetime.combine(d,opened,tzinfo=STRATEGY_ET).astimezone(timezone.utc)));previous=d
+    past=[d for d,o in sessions if d<cutoff]
+    if len(past)<STREAM168_LOOKBACK or (cutoff-past[-1]).days>7 or not any(d>=cutoff for d,o in sessions):
+        raise PaperReadError("Exchange calendar coverage insufficient")
+    return past[-STREAM168_LOOKBACK:],sessions
+
+
+def stream168_fetch(asset,days,token,credentials):
+    if (asset not in STREAM164_ASSETS or len(days)!=STREAM168_LOOKBACK or
+        (token is not None and (not isinstance(token,str) or not 0<len(token)<=2048))):
+        raise PaperReadError("Invalid opportunity history request")
+    crypto=asset in STREAM164_GROUPS["Crypto"]
+    tz=timezone.utc if crypto else STRATEGY_ET
+    start=datetime.combine(days[0],datetime.min.time(),tzinfo=tz)
+    end=datetime.combine(days[-1]+timedelta(days=1),datetime.min.time(),tzinfo=tz)-timedelta(seconds=1)
+    if end.astimezone(timezone.utc)>datetime.now(timezone.utc)-timedelta(minutes=15):
+        raise PaperReadError("Completed daily history not yet eligible")
+    params={"symbols":asset,"timeframe":"1Day","start":start.isoformat(),"end":end.isoformat(),
+            "limit":STREAM154_PAGE_SIZE,"sort":"asc"}
+    if token is not None:params["page_token"]=token
+    route="/v1beta3/crypto/us/bars" if crypto else "/v2/stocks/bars"
+    if not crypto:params.update({"feed":"sip","adjustment":"all"})
+    return stream154_get(MARKET_DATA_ORIGIN+route+"?"+urlencode(params),credentials,"Opportunity daily OHLCV")
+
+
+def stream168_read(asset,days,fetch,guard,reserve):
+    tz=timezone.utc if asset in STREAM164_GROUPS["Crypto"] else STRATEGY_ET
+    stamps={stream102_timestamp_ns(datetime.combine(d,datetime.min.time(),tzinfo=tz).isoformat()):d for d in days}
+    bars={};bad=set();seen=set();last=None;token=None;pages=raw=duplicates=invalid=0
+    for _ in range(4):
+        guard();reserve();page=fetch(asset,days,token);pages+=1
+        if not isinstance(page,dict) or "bars" not in page or "next_page_token" not in page:
+            raise PaperReadError("Opportunity history page shape differs")
+        body=page["bars"] if page["bars"] is not None else {}
+        if not isinstance(body,dict) or set(body)-{asset}:raise PaperReadError("Opportunity history symbol scope differs")
+        rows=body.get(asset,[])
+        if not isinstance(rows,list) or len(rows)>STREAM154_PAGE_SIZE:raise PaperReadError("Opportunity history page row bound")
+        for b in rows:
+            raw+=1
+            if raw>STREAM168_LOOKBACK+STREAM154_PAGE_SIZE or not isinstance(b,dict):
+                raise PaperReadError("Opportunity history row bound or shape differs")
+            t=stream102_timestamp_ns(b.get("t"))
+            if t not in stamps or last is not None and t<last:
+                raise PaperReadError("Bar outside expected completed-date grid")
+            last=t
+            try:
+                o,h,l,c=(stream147_price(b.get(k)) for k in ("o","h","l","c"));v=b.get("v")
+                if isinstance(v,bool) or not isinstance(v,(int,str,Decimal)):raise PaperReadError("Invalid volume")
+                v=Decimal(v)
+                if not v.is_finite() or not 0<=v<=Decimal("1e18") or not 0<l<=min(o,c)<=max(o,c)<=h:
+                    raise PaperReadError("Invalid OHLCV")
+                value=(t,o,h,l,c,v)
+            except (PaperReadError,DecimalException,ValueError,TypeError):
+                invalid+=1;bad.add(t);bars.pop(t,None);continue
+            if t in bad:continue
+            if t in bars:
+                if bars[t]==value:duplicates+=1
+                else:bad.add(t);bars.pop(t,None)
+            else:bars[t]=value
+        token=page["next_page_token"]
+        if token is None:break
+        if not isinstance(token,str) or not 0<len(token)<=2048 or token in seen:
+            raise PaperReadError("Opportunity pagination invalid or repeated")
+        seen.add(token)
+    guard()
+    complete=token is None and len(bars)==len(stamps)
+    coverage={"Expected bars":len(stamps),"Valid bars":len(bars),"Pages":pages,
+              "Missing / invalid":len(stamps)-len(bars),"Zero-volume bars":sum(b[5]==0 for b in bars.values()),
+              "Duplicate rows":duplicates,"Invalid rows":invalid,"Conflicted / invalid dates":len(bad),
+              "Complete":complete,"Issue":None if complete else "Unfinished pagination" if token is not None else "Incomplete completed-date history"}
+    return [bars[t] for t in sorted(stamps)] if complete else None,coverage
+
+
+def stream168_features(h):
+    if len(h)!=STREAM168_LOOKBACK:raise PaperReadError("Complete lookback required")
+    f=stream166_features(h);c=f["close"];s12=f["sma12"]
+    s30=sum(b[4] for b in h[-30:])/30
+    prev30=sum(b[4] for b in h[-36:-6])/30
+    prev12=sum(b[4] for b in h[-13:-1])/12
+    hi=max(b[2] for b in h[-21:-1]);lo=f["prior10low"]
+    regime="Bullish" if c>s30 and s12>s30 and s30>prev30 else "Bearish" if c<s30 and s12<s30 and s30<prev30 else "Mixed"
+    atr_pct=f["atr"]/c*100
+    prior_atr=stream166_atr(h[:-14])/h[-15][4]*100
+    vol_state="Expanding" if prior_atr>0 and atr_pct>=prior_atr*Decimal("1.25") else "Contracting" if prior_atr>0 and atr_pct<=prior_atr*Decimal(".8") else "Stable" if prior_atr>0 else "Undetermined"
+    mean_volume=sum(b[5] for b in h[-21:-1])/20
+    vr=h[-1][5]/mean_volume if mean_volume>0 else None
+    # Flags overlap deliberately. They are observable conditions, not trained scores.
+    flags=[]
+    if c>hi:flags.append("20-session breakout")
+    if f["entries"]["Volume breakout"]:flags.append("Volume breakout")
+    if f["entries"]["Compression expansion"]:flags.append("Compression expansion")
+    if f["entries"]["Oversold rebound"]:flags.append("Oversold rebound")
+    if s12>s30 and h[-2][4]<=prev12 and c>s12:flags.append("Pullback recovery")
+    if c<lo:flags.append("10-session downside break")
+    upside=[s for s in flags if s!="10-session downside break"]
+    label=("DOWNSIDE WATCH" if c<lo else "UPSIDE WATCH" if upside and h[-1][5]>0 else
+           "QUOTE / NO VOLUME" if h[-1][5]==0 else "NO NEW SETUP")
+    return {"Regime":regime,"Watch":label,"Setups":", ".join(flags) or "None",
+            "Close USD":c,"1-session %":(c/h[-2][4]-1)*100,
+            "5-session %":(c/h[-6][4]-1)*100,"20-session %":(c/h[-21][4]-1)*100,
+            "ATR14 %":atr_pct,"Volatility":vol_state,"Volume / prior 20 mean":vr,
+            "Source volume":h[-1][5],"SMA12":s12,"SMA30":s30,"Prior 20 high":hi,"Prior 10 low":lo,
+            "Distance to prior high %":(c/hi-1)*100}
+
+
+def stream168_target(market,finished,sessions):
+    # Freeze a strictly future reference open, not an open that has already
+    # occurred (especially important for a 24/7 market).
+    if market=="Crypto":
+        d=finished.astimezone(timezone.utc).date()+timedelta(days=1)
+        return d,datetime.combine(d,datetime.min.time(),tzinfo=timezone.utc)
+    return next(((d,o) for d,o in sessions if o>finished),None)
+
+
+def stream168_run(credentials,*,confirmed=False,now=None,fetch_calendar=None,fetch_page=None,progress=None,clock=None):
+    # Test injection keeps clock-dependent calculations deterministic; the UI
+    # always uses the actual UTC clock, never a user-provided as-of timestamp.
+    clock=clock or (lambda:datetime.now(timezone.utc))
+    started=now or clock();binding=account_binding(credentials);t0=time.perf_counter_ns()
+    requests=0;coverage=[];rows=[];issues=[];sessions=[]
+    def guard():
+        if not journal_access(credentials) or account_binding(credentials)!=binding or not fill_audit_flags_off():
+            raise PaperReadError("Desk access, binding or execution flags changed")
+        if (time.perf_counter_ns()-t0)/1e9>=STREAM168_TOTAL_SEC:raise PaperReadError("Opportunity scan time budget reached")
+    def reserve():
+        nonlocal requests
+        if requests>=STREAM168_MAX_REQUESTS:raise PaperReadError("Opportunity scan request budget reached")
+        requests+=1
+    try:
+        if not confirmed:raise PaperReadError("Explicit opportunity refresh required")
+        guard();crypto_cut,equity_cut=stream168_cutoffs(started)
+        cd=[crypto_cut-timedelta(days=i) for i in range(STREAM168_LOOKBACK,0,-1)]
+        begin=equity_cut-timedelta(days=105);end=equity_cut+timedelta(days=15)
+        ed=None
+        try:
+            reserve()
+            payload=fetch_calendar(begin,end) if fetch_calendar else stream154_fetch_calendar(credentials,begin=begin,end=end)
+            ed,sessions=stream168_calendar(payload,begin,end,equity_cut)
+        except (PaperReadError,Stream102Blocked,Stream103Blocked) as exc:issues.append("Exchange calendar: "+str(exc))
+        fetch=fetch_page or (lambda a,d,t:stream168_fetch(a,d,t,credentials))
+        for market,assets in STREAM164_GROUPS.items():
+            for asset in assets:
+                days=cd if market=="Crypto" else ed
+                pre=requests
+                cov={"Asset":asset,"Market":market,"Expected source":days[-1].isoformat() if days else None,
+                     "Complete":False,"Issue":"Exchange calendar unavailable"}
+                if days:
+                    try:
+                        guard();h,info=stream168_read(asset,days,fetch,guard,reserve);cov.update(info)
+                        if h is not None:
+                            f=stream168_features(h)
+                            rows.append({"Asset":asset,"Market":market,"Source date":days[-1].isoformat(),**f})
+                    except (PaperReadError,Stream102Blocked,Stream103Blocked) as exc:cov["Issue"]=str(exc)
+                cov["GET requests"]=requests-pre;coverage.append(cov)
+                if progress:progress(len(coverage)/len(STREAM164_ASSETS),f"Reviewed {asset} completed daily history")
+        guard()
+        if stream168_cutoffs(clock())!=(crypto_cut,equity_cut):
+            raise PaperReadError("Completed-date cutoff changed during scan; refresh")
+    except (PaperReadError,Stream102Blocked,Stream103Blocked) as exc:
+        issues.append(str(exc));rows=[]
+    except Exception:
+        issues.append("Opportunity scan unavailable or invalid");rows=[]
+    finished=clock()
+    if not journal_access(credentials) or account_binding(credentials)!=binding or not fill_audit_flags_off():
+        rows=[];coverage=[];issues=["Desk access, binding or execution flags changed"]
+    final=[]
+    for r in rows:
+        target=stream168_target(r["Market"],finished,sessions)
+        if target is None:
+            issues.append("Future exchange reference open unavailable");continue
+        d,opened=target
+        final.append({**r,"Observed UTC":finished.isoformat(),"Reference session":d.isoformat(),
+                      "Future reference open UTC":opened.isoformat()})
+    if not final:status="WITHHELD"
+    elif len(final)==len(STREAM164_ASSETS):status="COMPLETE"
+    else:status="PARTIAL"
+    return {"version":STREAM168_VERSION,"binding":binding,"status":status,"issues":issues,
+            "rows":final,"coverage":coverage,"requests":requests,"started":started,"finished":finished,
+            "authority":"DISABLED"}
+
+
+def stream168_export(saved):
+    # Portable manual record, not a broker fill or immutable server receipt.
+    payload={"schema":STREAM168_VERSION,"observed_at_utc":saved["finished"].isoformat(),"status":saved["status"],
+             "observations":saved["rows"],"coverage":saved["coverage"],"issues":saved["issues"],
+             "historical_GET_requests":saved["requests"],"authority":"DISABLED"}
+    return json.dumps(payload,default=str,allow_nan=False,indent=2)
+
+
+def show_stream168(credentials):
+    st.subheader("Step 168 · Market opportunity scanner")
+    st.caption("READ ONLY · NO ORDERS · Current completed daily bars · Crypto / ETFs / stocks · Research observations, not buy or sell recommendations")
+    if not journal_access(credentials):st.session_state.pop(STREAM168_STATE,None);return
+    binding=account_binding(credentials);saved=st.session_state.get(STREAM168_STATE)
+    if (not isinstance(saved,dict) or saved.get("version")!=STREAM168_VERSION or saved.get("binding")!=binding or
+        not risk_snapshot_fresh(saved.get("finished"),saved.get("finished"),datetime.now(timezone.utc))):
+        st.session_state.pop(STREAM168_STATE,None);saved=None
+    flags=fill_audit_flags_off()
+    if not flags:
+        st.session_state.pop(STREAM168_STATE,None);saved=None
+        st.warning("Both legacy execution flags must remain OFF.")
+    market=st.radio("Market",("Crypto","All","ETFs","Stocks"),horizontal=True,key="stream168_market")
+    if st.button("Scan current completed markets",key="stream168_run",use_container_width=True,disabled=not flags) and flags:
+        progress=None
+        try:
+            progress=st.progress(0.0,text="Loading completed daily market observations…")
+            saved=stream168_run(credentials,confirmed=True,progress=lambda f,msg:progress.progress(f,text=msg))
+            st.session_state[STREAM168_STATE]=saved
+        except Exception:
+            st.session_state.pop(STREAM168_STATE,None);saved=None;st.error("Opportunity scan unavailable. No orders sent.")
+        finally:
+            if progress is not None:progress.empty()
+    if not saved:
+        st.info("Scan all 26 assets once, then switch market views without additional data requests.")
+    else:
+        rows=saved["rows"];selected=[r for r in rows if market=="All" or r["Market"]==market]
+        total=len(STREAM164_ASSETS) if market=="All" else len(STREAM164_GROUPS[market])
+        up=[r for r in selected if r["Watch"]=="UPSIDE WATCH"];down=[r for r in selected if r["Watch"]=="DOWNSIDE WATCH"]
+        bull=sum(r["Regime"]=="Bullish" for r in selected)
+        cols=st.columns(4)
+        card(cols[0],"Current asset coverage",f"{len(selected)}/{total}",GREEN if len(selected)==total else BLUE,f"{market} · {len(rows)}/26 overall")
+        card(cols[1],"Bullish market regimes",f"{bull}/{len(selected)}" if selected else "—",GREEN if bull else BLUE,"Completed-bar trend classification")
+        card(cols[2],"New setup watches",f"{len(up)} upside / {len(down)} downside" if selected else "—",BLUE,"Conditions observed, not trade authorization")
+        card(cols[3],"Actual strategy execution","DISABLED",RED,"No order, job or database write")
+        msg=f"{saved['status']} · {len(rows)}/26 current asset histories · {saved['requests']} historical GET requests."
+        if saved["status"]=="COMPLETE":st.success(msg)
+        else:st.warning(msg+" Incomplete assets withheld. "+"; ".join(saved["issues"]))
+        st.caption(f"Observed {history27_display_time(saved['finished'],True)} · Five-minute display expiry. Crypto uses prior UTC dates; US-listed assets use prior ET trading dates.")
+        if selected:
+            st.markdown("**Market momentum · 5 and 20 completed sessions**")
+            ordered=sorted(selected,key=lambda r:r["20-session %"],reverse=True)
+            fig=go.Figure()
+            for key,name,color in (("5-session %","5 sessions","#2563eb"),("20-session %","20 sessions","#0f9d79")):
+                fig.add_trace(go.Bar(name=name,x=[r["Asset"] for r in ordered],y=[float(r[key]) for r in ordered],marker_color=color))
+            fig.update_layout(height=330,barmode="group",margin=dict(l=20,r=20,t=10,b=15),yaxis_title="Close-to-close change (%)",legend=dict(orientation="h"))
+            st.plotly_chart(fig,use_container_width=True)
+            st.markdown("**Current setup watchlist**")
+            watch=sorted(up+down,key=lambda r:(r["Watch"]!="UPSIDE WATCH",-abs(r["1-session %"]),r["Asset"]))
+            def display(rr,keys):
+                return [{k:round(float(r[k]),4) if isinstance(r[k],Decimal) else r[k] for k in keys} for r in rr]
+            if watch:
+                analytics_table(display(watch,("Asset","Source date","Watch","Setups","Regime","Close USD","1-session %","ATR14 %","Volume / prior 20 mean","Reference session")))
+            else:st.info("No new qualifying setup in this market on its latest completed bars. No-entry is not proof of profitability.")
+            st.markdown("**All current observations**")
+            analytics_table(display(ordered,("Asset","Market","Source date","Regime","Watch","Setups","Close USD","1-session %","5-session %","20-session %","ATR14 %","Volatility","Volume / prior 20 mean","Distance to prior high %")))
+            with st.expander("Reference levels and future observation windows",expanded=False):
+                analytics_table(display(ordered,("Asset","Source date","SMA12","SMA30","Prior 20 high","Prior 10 low","Source volume","Observed UTC","Reference session","Future reference open UTC")))
+        else:st.info("No verified current observations for this market. Inspect coverage; stale prices are not substituted.")
+        with st.expander("Daily data coverage · all assets",expanded=not bool(selected)):
+            analytics_table(saved["coverage"])
+        if rows:
+            st.download_button("Download timestamped research observation (JSON)",data=stream168_export(saved),
+                               file_name=f"opportunity_observations_{saved['finished'].strftime('%Y%m%dT%H%M%SZ')}.json",
+                               mime="application/json",key="stream168_export",use_container_width=True)
+            st.caption("Manual observation export only; not an immutable prospective receipt. The future reference open is strictly after scan completion, so returns from an earlier open must never be attributed to this observation. No outcome has been measured yet.")
+    with st.expander("Universe, fixed observation rules and timing",expanded=False):
+        analytics_table([{"Market":g,"Assets":", ".join(a)} for g,a in STREAM164_GROUPS.items()])
+        st.caption("45 consecutive valid expected daily bars per asset. Crypto: Alpaca US daily OHLCV on UTC dates. ETFs/stocks: adjusted consolidated SIP daily bars on exchange-calendar sessions. Prior-date cutoff with 16-minute buffer; no partial current bar, missing-bar interpolation or alternate feed.")
+        analytics_table([{"Observation":"Bullish / bearish regime","Rule":"Close and SMA12 above/below SMA30; SMA30 rises/falls versus six sessions earlier. Otherwise mixed."},
+                         {"Observation":"Breakout / downside break","Rule":"Close above previous 20 highs / below previous 10 lows."},
+                         {"Observation":"Pullback recovery","Rule":"SMA12 above SMA30; close recrosses SMA12 from at/below its preceding value."},
+                         {"Observation":"Volume breakout","Rule":"Prior 20-session high exceeded, close above SMA30, positive source volume at least 1.5× preceding 20-session mean."},
+                         {"Observation":"Compression expansion / oversold rebound","Rule":"Unchanged fixed Step 166 entry conditions. No refitting."},
+                         {"Observation":"Volatility state","Rule":"Current ATR14 / close versus the same measure 14 sessions earlier: ≥1.25× expanding, ≤0.8× contracting, otherwise stable."}])
+        st.caption("ATR and volume are descriptive; quote-derived crypto bars can have zero trade volume. Zero-volume source bars are labeled QUOTE / NO VOLUME rather than upside watch (downside breaks still flagged as risk observations). Momentum uses each market’s own sessions, not identical elapsed days. Flags can overlap. The watchlist orders upside then downside conditions by absolute daily change, not expected return. These rules have not demonstrated reliable profitability.")
+    st.caption("Manual scan only · no automatic worker, no persisted capture, no order construction. Earlier research, ETF shadow monitoring and the separate manual SPY paper trial remain unchanged.")
 
 
 # Phase 11 Step 41 — deterministic, synthetic-only position lifecycle.
@@ -51928,6 +52229,9 @@ def show_snapshot(snapshot, credentials=None):
         if view==STREAM167_VIEW:
             show_stream167(credentials)
             return
+        if view==STREAM168_VIEW:
+            show_stream168(credentials)
+            return
         show_executive_overview(credentials)
         show_ownership_baseline61(credentials)
         show_ownership_bridge62(credentials)
@@ -52281,6 +52585,7 @@ def main():
         st.session_state.pop(STREAM164_STATE, None)
         st.session_state.pop(STREAM166_STATE, None)
         st.session_state.pop(STREAM167_STATE, None)
+        st.session_state.pop(STREAM168_STATE, None)
         st.session_state.pop(STREAM162_CONFIRM, None)
         st.session_state.pop(COMPAT67_STATE, None)
         st.session_state.pop(LIFE41_STATE, None)
