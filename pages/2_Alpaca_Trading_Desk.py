@@ -429,6 +429,7 @@ def clear_desk():
     st.session_state.pop(STREAM157_STATE, None)
     st.session_state.pop(STREAM158_STATE, None)
     st.session_state.pop(STREAM159_STATE, None)
+    st.session_state.pop(STREAM161_STATE, None)
     st.session_state.pop(COMPAT67_STATE, None)
     st.session_state.pop(LIFE41_STATE, None)
     st.session_state.pop(REPLAY42_STATE, None)
@@ -47557,6 +47558,174 @@ def show_stream160(credentials):
     st.caption("These signals and returns describe the research model only, not the paper broker balance shown above. A favorable result is not trading readiness; no order route is added.")
 
 
+# Phase 11 Step 161 — independent paper-account planning preview, no order payload.
+STREAM161_STATE="_alpaca_stream161_paper_preview"
+STREAM161_VERSION="STEP161_PAPER_PREVIEW_V1"
+
+
+def stream161_fresh_source(saved,credentials,now):
+    return (isinstance(saved,dict) and saved.get("version")==STREAM159_VERSION
+        and saved.get("binding")==account_binding(credentials)
+        and risk_snapshot_fresh(saved.get("finished"),saved.get("finished"),now)
+        and bool(saved.get("replay",{}).get("result")))
+
+
+def stream161_read(credentials,saved,*,confirmed=False,reader=None):
+    """Only existing allowlisted paper GETs. Never builds or submits an order."""
+    started=datetime.now(timezone.utc);binding=account_binding(credentials)
+    if (not confirmed or not journal_access(credentials) or not fill_audit_flags_off()
+        or not stream161_fresh_source(saved,credentials,started)):
+        raise PaperReadError("Refresh the ETF model first; both execution flags must be OFF")
+    read=reader if reader is not None else read_paper
+    context={"assets":{},"errors":[],"requests":0}
+    def get(name,**kwargs):
+        context["requests"]+=1
+        try:return read(name,*credentials,**kwargs)
+        except PaperReadError:
+            context["errors"].append(kwargs.get("symbol",name));return None
+    context["account"]=get("account")
+    if context["account"] is not None:
+        for name in ("positions","open_orders","clock"):
+            context[name]=get(name)
+        for a in STREAM154_ASSETS:
+            context["assets"][a]=get("asset",symbol=a)
+    finished=datetime.now(timezone.utc)
+    if (not journal_access(credentials) or not fill_audit_flags_off() or account_binding(credentials)!=binding
+        or not stream161_fresh_source(saved,credentials,finished) or not risk_snapshot_fresh(started,finished,finished)):
+        raise PaperReadError("Model snapshot or paper context expired; refresh")
+    return {"version":STREAM161_VERSION,"binding":binding,"source_finished":saved["finished"],
+            "started":started,"finished":finished,"context":context}
+
+
+def stream161_project(saved,context,*,now):
+    r=saved["replay"]["result"];latest=saved["latest_receipt"]
+    capture=stream160_capture_status(saved,now=now)
+    account=context.get("account");positions=context.get("positions");orders=context.get("open_orders");clock=context.get("clock")
+    cash=decimal_number(account.get("cash")) if account else None
+    nonmargin=decimal_number(account.get("non_marginable_buying_power")) if account else None
+    available=min(cash,nonmargin) if cash is not None and nonmargin is not None else None
+    account_ok=bool(account and account.get("status")=="ACTIVE" and account.get("currency")=="USD"
+        and all(account.get(k) is False for k in ("account_blocked","trading_blocked","trade_suspended_by_user")))
+    clock_ok=False;market="UNAVAILABLE"
+    if isinstance(clock,dict):
+        try:
+            timestamp=datetime.fromisoformat(clock["timestamp"].replace("Z","+00:00"))
+            broker_open=datetime.fromisoformat(clock["next_open"].replace("Z","+00:00"))
+            if timestamp.tzinfo is not None and broker_open.tzinfo is not None and abs((now-timestamp).total_seconds())<=120:
+                market="OPEN" if clock["is_open"] is True else "CLOSED" if clock["is_open"] is False else "UNAVAILABLE"
+                if latest:
+                    target_open=datetime.fromisoformat(latest["next_open_at"].replace("Z","+00:00"))
+                    clock_ok=market=="CLOSED" and broker_open==target_open and now<target_open
+        except (KeyError,TypeError,ValueError,AttributeError,OverflowError):
+            pass
+    current=capture=="CURRENT RECEIPT"
+    # Fictional sleeve cash is the preview's reference budget, not the broker's
+    # actual buying power, quantity precision, or any executable price/amount.
+    reviews={v["Asset"]:v for v in r["reviews"]}
+    model_pos={v["Asset"]:v for v in r["positions"]}
+    with localcontext() as ctx:
+        ctx.prec=80
+        planned=sum((model_pos[a]["Model cash USD"] for a in STREAM154_ASSETS
+                     if current and reviews[a]["Decision"]=="ENTRY SIGNAL"),Decimal(0))
+        enough=available is not None and available>=planned
+        rows=[];compatible=entries=0
+        for a in STREAM154_ASSETS:
+            v=reviews[a];p=model_pos[a];decision=v["Decision"];entry=decision=="ENTRY SIGNAL"
+            if entry:entries+=1
+            asset=context.get("assets",{}).get(a)
+            asset_ok=bool(asset and asset.get("symbol")==a and asset.get("class")=="us_equity"
+                and asset.get("status")=="active" and asset.get("tradable") is True)
+            fractionable=asset.get("fractionable") if asset and type(asset.get("fractionable")) is bool else None
+            # The same broker account may hold other strategies' inventory.
+            # Never infer ETF ownership or use broker quantity to size a sale.
+            pv=[p for p in positions if p.get("symbol")==a] if isinstance(positions,list) else None
+            held=Decimal(0) if pv==[] else decimal_number(pv[0].get("qty")) if pv is not None and len(pv)==1 else None
+            if held is not None and pv and (pv[0].get("side")!="long" or held<0):
+                held=decimal_number(pv[0].get("qty"))
+                flat=False
+            else:flat=held is not None and held==0 and pv==[]
+            pending=sum(x.get("symbol")==a for x in orders) if isinstance(orders,list) and len(orders)<LIMITS["open_orders"] else None
+            budget=p["Model cash USD"] if entry and current else None
+            ref=v["Reference close USD"]
+            qty=(budget/(ref*(1+STREAM154_COST))) if budget is not None and ref>0 else None
+            if not current:status="NO CURRENT PRE-OPEN RECEIPT"
+            elif decision in ("HOLD","EXIT SIGNAL"):status="NO PAPER STRATEGY OWNERSHIP"
+            elif not entry:
+                status="NO MODEL TRANSACTION" if flat and pending==0 else "REVIEW PAPER INVENTORY / ORDERS"
+            elif not clock_ok:status="TARGET OPEN NOT VERIFIED"
+            elif not account_ok:status="ACCOUNT CONTEXT UNVERIFIED"
+            elif not asset_ok:status="ASSET UNAVAILABLE / NOT TRADABLE"
+            elif fractionable is not True:status="FRACTIONAL FIT UNVERIFIED"
+            elif not flat or pending!=0:status="REVIEW PAPER INVENTORY / ORDERS"
+            elif not enough:status="CASH CONTEXT UNVERIFIED / INSUFFICIENT"
+            elif budget is None or budget<=0:status="MODEL BUDGET UNAVAILABLE"
+            else:status="COMPATIBLE PREVIEW";compatible+=1
+            rows.append({"ETF":a,"Model decision":decision,"Fictional holding":v["Model holding"],
+                "Fictional cash budget USD":budget,"Prior close USD":ref,
+                "Illustrative model shares at prior close":qty,"Paper position quantity":held,
+                "Paper position side":pv[0].get("side") if pv is not None and len(pv)==1 else "FLAT" if pv==[] else None,
+                "Paper open orders":pending,"Reported tradable":asset_ok if asset else None,"Reported fractionable":fractionable,
+                "Paper preview status":status})
+    return {"capture":capture,"account_ok":account_ok,"clock_ok":clock_ok,"market":market,
+            "cash":cash,"nonmargin":nonmargin,"available":available,"planned":planned,
+            "entries":entries,"compatible":compatible,"rows":rows}
+
+
+def show_stream161(credentials):
+    with st.expander("Step 161 · ETF paper-account planning preview (READ ONLY · NO ORDERS)",expanded=True):
+        st.caption("Inspect the existing paper account against the frozen ETF model's recorded pre-open signals. The model is independent of broker holdings. Reference sizing uses the prior close and modeled friction, not an executable quantity or broker price.")
+        if not journal_access(credentials):
+            st.session_state.pop(STREAM161_STATE,None);return
+        now=datetime.now(timezone.utc);binding=account_binding(credentials)
+        source=st.session_state.get(STREAM159_STATE);view=st.session_state.get(STREAM161_STATE)
+        flags=fill_audit_flags_off()
+        ready=flags and stream161_fresh_source(source,credentials,now)
+        if (not ready or not isinstance(view,dict) or view.get("version")!=STREAM161_VERSION or view.get("binding")!=binding
+            or view.get("source_finished")!=source.get("finished") or not risk_snapshot_fresh(view.get("finished"),view.get("finished"),now)):
+            st.session_state.pop(STREAM161_STATE,None);view=None
+        if not flags:st.warning("Both execution flags must remain explicitly OFF.")
+        if st.button("Refresh ETF paper planning preview",key="stream161_refresh",use_container_width=True,disabled=not ready) and ready:
+            try:
+                with st.spinner("Reading paper account, positions, open orders, clock and three ETF assets…"):
+                    view=stream161_read(credentials,source,confirmed=True)
+                st.session_state[STREAM161_STATE]=view
+            except Exception:
+                st.session_state.pop(STREAM161_STATE,None);view=None
+                st.warning("Paper planning preview unavailable. Refresh ETF operations and check the paper account. No order was created.")
+        if not view:
+            st.info("Refresh ETF operations first, then refresh this paper-account preview. No automatic read or order.")
+            return
+        p=stream161_project(source,view["context"],now=view["finished"])
+        # A retained pre-open preview must not be presented as compatible after
+        # market open, even within its five-minute display window.
+        actual_now=datetime.now(timezone.utc)
+        if stream160_capture_status(source,now=actual_now)!=p["capture"]:
+            p=stream161_project(source,view["context"],now=actual_now)
+        cols=st.columns(4)
+        card(cols[0],"Recorded model context",p["capture"],GREEN if p["capture"]=="CURRENT RECEIPT" else AMBER,
+            f"Target {source['replay']['result']['next_session'] or '—'} ET")
+        card(cols[1],"Paper account context","ACTIVE / VERIFIED" if p["account_ok"] else "NOT VERIFIED",
+             GREEN if p["account_ok"] else AMBER,f"Broker market {p['market']} · target open {'matched' if p['clock_ok'] else 'not verified'}")
+        card(cols[2],"Compatible entry previews",f"{p['compatible']} / {p['entries']}",GREEN if p["compatible"] else BLUE,
+             f"${p['planned']:,.2f} fictional entry budget · no order quantity")
+        card(cols[3],"ETF strategy execution","DISABLED",RED,"No order construction or submission")
+        if p["compatible"]:
+            st.success("Paper context matched the indicated entry preview at this read. This is not order eligibility or authorization.")
+        elif p["capture"]!="CURRENT RECEIPT":
+            st.info("No matched current pre-open receipt. No compatible paper entry preview.")
+        else:st.info("No compatible paper entry preview. See the per-ETF status.")
+        if view["context"]["errors"]:
+            st.warning("Paper reads unavailable: "+", ".join(view["context"]["errors"])+". Missing paper data is not treated as empty.")
+        st.markdown("**Fictional intent versus actual paper context**")
+        analytics_table(stream142_display_rows(p["rows"],tuple(p["rows"][0]),quantity_keys=("Paper position quantity","Illustrative model shares at prior close"),
+                        price_keys=("Prior close USD",)))
+        analytics_table(stream142_display_rows([{"Paper cash USD":p["cash"],"Paper non-marginable buying power USD":p["nonmargin"],
+            "Observed lesser cash capacity USD":p["available"],"Total fictional entry budget USD":p["planned"]}],
+            ("Paper cash USD","Paper non-marginable buying power USD","Observed lesser cash capacity USD","Total fictional entry budget USD")))
+        st.caption(f"Paper reads: {view['context']['requests']} allowlisted GETs · {history27_display_time(view['finished'],True)}. Separate non-atomic, five-minute snapshots. A compatible preview establishes only observed cash, clean ETF inventory/order context, reported asset flags and matching target open, never actual order acceptance or readiness.")
+        st.caption("Any existing paper position is unassigned to this ETF experiment; no paper sell is sized or authorized. Fractional shares are illustrative, computed at the saved prior close using fictional cash and 5 bps modeled friction. Actual next open can differ. This preview does not use the legacy whole-share manual order route or change model capital.")
+
+
 # Phase 11 Step 41 — deterministic, synthetic-only position lifecycle.
 LIFE41_STATE="_alpaca_lifecycle_rehearsal"
 LIFE41_VERSION="STEP41_SYNTHETIC_LIFECYCLE_V1"
@@ -50189,6 +50358,7 @@ def show_snapshot(snapshot, credentials=None):
         view=st.radio("Trading desk view",STREAM160_VIEWS,horizontal=True,key="desk160_view")
         if view==STREAM160_VIEWS[0]:
             show_stream160(credentials)
+            show_stream161(credentials)
             return
         show_executive_overview(credentials)
         show_ownership_baseline61(credentials)
@@ -50537,6 +50707,7 @@ def main():
         st.session_state.pop(STREAM157_STATE, None)
         st.session_state.pop(STREAM158_STATE, None)
         st.session_state.pop(STREAM159_STATE, None)
+        st.session_state.pop(STREAM161_STATE, None)
         st.session_state.pop(COMPAT67_STATE, None)
         st.session_state.pop(LIFE41_STATE, None)
         st.session_state.pop(REPLAY42_STATE, None)
