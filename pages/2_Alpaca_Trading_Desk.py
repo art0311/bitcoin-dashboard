@@ -424,6 +424,7 @@ def clear_desk():
     st.session_state.pop(STREAM152_STATE, None)
     st.session_state.pop(STREAM153_STATE, None)
     st.session_state.pop(STREAM154_STATE, None)
+    st.session_state.pop(STREAM155_STATE, None)
     st.session_state.pop(COMPAT67_STATE, None)
     st.session_state.pop(LIFE41_STATE, None)
     st.session_state.pop(REPLAY42_STATE, None)
@@ -46252,9 +46253,9 @@ def stream154_get(url,credentials,label):
     except Exception:raise PaperReadError(f"{label} response unavailable or invalid") from None
 
 
-def stream154_fetch_calendar(credentials):
-    url=PAPER_ORIGIN+"/v2/calendar?"+urlencode({"start":STREAM154_BEGIN.isoformat(),
-          "end":(STREAM154_END-timedelta(days=1)).isoformat(),"date_type":"TRADING"})
+def stream154_fetch_calendar(credentials,*,begin=STREAM154_BEGIN,end=STREAM154_END):
+    url=PAPER_ORIGIN+"/v2/calendar?"+urlencode({"start":begin.isoformat(),
+          "end":(end-timedelta(days=1)).isoformat(),"date_type":"TRADING"})
     return stream154_get(url,credentials,"Historical trading calendar")
 
 
@@ -46262,34 +46263,35 @@ def stream154_midnight(day):
     return datetime.combine(day,datetime.min.time(),tzinfo=STRATEGY_ET)
 
 
-def stream154_fetch_page(asset,token,credentials):
+def stream154_fetch_page(asset,token,credentials,*,begin=STREAM154_BEGIN,end=STREAM154_END):
     if asset not in STREAM154_ASSETS or (token is not None and (not isinstance(token,str) or not 0<len(token)<=2048)):
         raise PaperReadError("Invalid ETF history request")
     # Historical consolidated feed is explicit. End is always well outside the
     # latest-15-minute subscription restriction; do not silently substitute IEX.
-    end=stream154_midnight(STREAM154_END)-timedelta(seconds=1)
+    end=stream154_midnight(end)-timedelta(seconds=1)
     if end.astimezone(timezone.utc)>datetime.now(timezone.utc)-timedelta(minutes=15):
         raise PaperReadError("Fixed historical end not yet eligible for delayed SIP history")
-    params={"symbols":asset,"timeframe":"1Day","start":stream154_midnight(STREAM154_BEGIN).isoformat(),
+    params={"symbols":asset,"timeframe":"1Day","start":stream154_midnight(begin).isoformat(),
             "end":end.isoformat(),"limit":STREAM154_PAGE_SIZE,"sort":"asc","feed":"sip","adjustment":"all"}
     if token is not None:params["page_token"]=token
     return stream154_get(MARKET_DATA_ORIGIN+"/v2/stocks/bars?"+urlencode(params),credentials,"Historical SIP ETF bars")
 
 
-def stream154_calendar(payload):
-    if not isinstance(payload,list) or not 0<len(payload)<=700:raise PaperReadError("Historical trading calendar shape differs")
+def stream154_calendar(payload,*,begin=STREAM154_BEGIN,periods=STREAM154_PERIODS):
+    end=periods[-1][2]
+    if not isinstance(payload,list) or not 0<len(payload)<=max(700,(end-begin).days):raise PaperReadError("Historical trading calendar shape differs")
     days=[];previous=None
     for row in payload:
         try:
             raw=row["date"];day=date.fromisoformat(raw)
             opened=datetime.strptime(row["open"],"%H:%M").time()
             closed=datetime.strptime(row["close"],"%H:%M").time()
-            if raw!=day.isoformat() or not STREAM154_BEGIN<=day<STREAM154_END or day.weekday()>4 or opened>=closed or (previous and day<=previous):
+            if raw!=day.isoformat() or not begin<=day<end or day.weekday()>4 or opened>=closed or (previous and day<=previous):
                 raise ValueError("Invalid date")
         except (KeyError,TypeError,ValueError):
             raise PaperReadError("Invalid or unordered historical trading calendar") from None
         days.append(day);previous=day
-    if any(sum(lo<=d<hi for d in days)<200 for _,lo,hi in STREAM154_PERIODS) or sum(d<STREAM154_PERIODS[0][1] for d in days)<STREAM154_WARMUP:
+    if any(sum(lo<=d<hi for d in days)<200 for _,lo,hi in periods) or sum(d<periods[0][1] for d in days)<STREAM154_WARMUP:
         raise PaperReadError("Historical trading calendar coverage insufficient")
     return days
 
@@ -46409,27 +46411,28 @@ def stream154_evaluate(data,days,start_index,cost,guard,*,period_end=None):
         return [next(x for x in summary if x["Strategy"]==n) for n in STREAM154_NAMES],curve
 
 
-def stream154_run(credentials,*,confirmed=False,fetch_calendar=None,fetch_page=None,progress=None):
+def stream154_run(credentials,*,confirmed=False,fetch_calendar=None,fetch_page=None,progress=None,
+                  _begin=STREAM154_BEGIN,_periods=STREAM154_PERIODS,_max_requests=STREAM154_MAX_REQUESTS,_continuous=False):
     started=datetime.now(timezone.utc);binding=account_binding(credentials);t0=time.perf_counter_ns()
-    periods=[];coverage=[];requests=0;reason=None
+    periods=[];coverage=[];requests=0;reason=None;continuous=None;end=_periods[-1][2]
     def guard():
         if not journal_access(credentials) or account_binding(credentials)!=binding or not fill_audit_flags_off():
             raise PaperReadError("Desk access, binding or execution flags changed")
         if (time.perf_counter_ns()-t0)/1e9>=STREAM154_TOTAL_SEC:raise PaperReadError("ETF research time budget reached")
     def reserve():
         nonlocal requests
-        if requests>=STREAM154_MAX_REQUESTS:raise PaperReadError("ETF historical request budget reached")
+        if requests>=_max_requests:raise PaperReadError("ETF historical request budget reached")
         requests+=1
-    calendar=fetch_calendar if fetch_calendar is not None else lambda:stream154_fetch_calendar(credentials)
-    fetch=fetch_page if fetch_page is not None else lambda a,t:stream154_fetch_page(a,t,credentials)
+    calendar=fetch_calendar if fetch_calendar is not None else lambda:stream154_fetch_calendar(credentials,begin=_begin,end=end)
+    fetch=fetch_page if fetch_page is not None else lambda a,t:stream154_fetch_page(a,t,credentials,begin=_begin,end=end)
     try:
         if not confirmed:raise PaperReadError("Explicit ETF research start required")
-        guard();reserve();days=stream154_calendar(calendar())
+        guard();reserve();days=stream154_calendar(calendar(),begin=_begin,periods=_periods)
         data={}
         for i,a in enumerate(STREAM154_ASSETS):
             data[a],row=stream154_read_asset(a,days,fetch,guard,reserve);coverage.append(row)
             if progress is not None:progress((i+1)*.2,f"{a} historical daily bars loaded")
-        for idx,(label,lo,hi) in enumerate(STREAM154_PERIODS):
+        for idx,(label,lo,hi) in enumerate(_periods):
             guard()
             before=[d for d in days if d<lo][-STREAM154_WARMUP:]
             evaluation=[d for d in days if lo<=d<hi]
@@ -46442,16 +46445,25 @@ def stream154_run(credentials,*,confirmed=False,fetch_calendar=None,fetch_page=N
                 stress,_=stream154_evaluate(data,sample,len(before),STREAM154_STRESS,guard,period_end=hi)
                 p.update({"complete":True,"summary":base,"stress":stress,"curve":curve})
             periods.append(p)
-            if progress is not None:progress(.6+.2*(idx+1),f"{label} paired trials evaluated")
+            if progress is not None:progress(.6+(.25 if _continuous else .4)*(idx+1)/len(_periods),f"{label} paired trials evaluated")
+        if _continuous and len(periods)==len(_periods) and all(p["complete"] for p in periods):
+            guard()
+            lo=_periods[0][1];before=[d for d in days if d<lo][-STREAM154_WARMUP:]
+            evaluation=[d for d in days if lo<=d<end];sample=before+evaluation
+            base,curve=stream154_evaluate(data,sample,len(before),STREAM154_COST,guard,period_end=end)
+            stress,_=stream154_evaluate(data,sample,len(before),STREAM154_STRESS,guard,period_end=end)
+            continuous={"summary":base,"stress":stress,"curve":curve,"sessions":len(evaluation)}
+        if _continuous and progress is not None:progress(1.0,"Matched historical trials evaluated")
         guard()
     except (PaperReadError,Stream102Blocked,Stream103Blocked) as exc:reason=str(exc)
     except Exception:reason="ETF historical research unavailable or invalid"
     if not journal_access(credentials) or account_binding(credentials)!=binding or not fill_audit_flags_off():
-        reason="Desk access, binding or execution flags changed";periods=[];coverage=[]
+        reason="Desk access, binding or execution flags changed";periods=[];coverage=[];continuous=None
+    if reason:continuous=None
     completed=sum(p["complete"] for p in periods)
-    status="COMPLETE" if completed==len(STREAM154_PERIODS) and not reason else "PARTIAL" if completed else "WITHHELD"
+    status="COMPLETE" if completed==len(_periods) and not reason and (not _continuous or continuous is not None) else "PARTIAL" if completed else "WITHHELD"
     return {"version":STREAM154_VERSION,"binding":binding,"status":status,"reason":reason,"periods":periods,"coverage":coverage,
-        "completed":completed,"requests":requests,"started":started,"finished":datetime.now(timezone.utc),
+        "completed":completed,"requests":requests,**({"continuous":continuous} if _continuous else {}),"started":started,"finished":datetime.now(timezone.utc),
         "elapsed_sec":round((time.perf_counter_ns()-t0)/1e9,3),"authority":"DISABLED"}
 
 
@@ -46553,6 +46565,153 @@ def show_stream154(credentials):
                 **{f"{a} missing incl. warmup":p["missing"][a] for a in STREAM154_ASSETS},"Complete":p["complete"]} for p in periods])
             st.caption("Trend enters when the 12-session SMA exceeds 30-session SMA and exits otherwise. Breakout enters above prior 20-session high and exits below prior 10-session low. Weekly rotation reviews at prior session close before each period, then last calendar trading day of each week; chooses strongest positive 10-session return with close above its 10-session SMA, else cash. Exact ties keep a tied incumbent, else cash.")
         st.caption("Trend, breakout and equal-weight buy-and-hold have individual $1,000 sleeves with no rebalancing; weekly rotation uses a single $3,000 cash balance, full allocation to one qualifying ETF. Decisions use completed daily bars and model fills at next session's reference open. Baseline 5 bps per side bundled friction, stress 10 bps, not broker fee quotes. Corporate-action-adjusted OHLC is a model reference, not executable prices; dividends not counted separately, no taxes or interest. Periods reset independently; average returns are not a compounded two-year result. No fitting, order or database storage.")
+
+
+# Phase 11 Step 155 — frozen disjoint ETF market-cycle validation.
+STREAM155_STATE="_alpaca_stream155_etf_cycle_validation"
+STREAM155_VERSION="STEP155_ETF_CYCLE_VALIDATION_V1"
+STREAM155_BEGIN=date(2017,10,1)
+STREAM155_PERIODS=tuple((str(y),date(y,1,1),date(y+1,1,1)) for y in range(2018,2025))
+STREAM155_END=STREAM155_PERIODS[-1][2]
+STREAM155_MAX_REQUESTS=64
+
+
+def stream155_run(credentials,*,confirmed=False,fetch_calendar=None,fetch_page=None,progress=None):
+    # No fitting: identical Step 154 evaluator, universe, warmup, timing and
+    # costs. Only the earlier fixed calendar range and reporting change.
+    r=stream154_run(credentials,confirmed=confirmed,fetch_calendar=fetch_calendar,fetch_page=fetch_page,
+        progress=progress,_begin=STREAM155_BEGIN,_periods=STREAM155_PERIODS,
+        _max_requests=STREAM155_MAX_REQUESTS,_continuous=True)
+    return {**r,"version":STREAM155_VERSION}
+
+
+def stream155_comparison(saved):
+    periods=saved["periods"];grouped=stream154_compare(periods)
+    good=[p for p in periods if p["complete"]]
+    if not grouped:return []
+    bc=[next(r for r in p["summary"] if r["Strategy"]=="Buy and hold") for p in good]
+    down=[i for i,r in enumerate(bc) if r["Net return %"]<0]
+    continuous=saved.get("continuous")
+    with localcontext() as ctx:
+        ctx.prec=80
+        for row in grouped:
+            n=row["Strategy"];annual=[next(r for r in p["summary"] if r["Strategy"]==n) for p in good]
+            row.update({"Worst year return %":min(r["Net return %"] for r in annual),
+                "Benchmark down years":len(down),
+                "Beat benchmark in down years":sum(annual[i]["Net return %"]>bc[i]["Net return %"] for i in down),
+                "Years with smaller drawdown":sum(r["Portfolio drawdown %"]<b["Portfolio drawdown %"] for r,b in zip(annual,bc)),
+                "Mean return in benchmark down years %":sum(annual[i]["Net return %"] for i in down)/len(down) if down else None})
+            if continuous:
+                base=next(r for r in continuous["summary"] if r["Strategy"]==n)
+                stress=next(r for r in continuous["stress"] if r["Strategy"]==n)
+                benchmark=next(r for r in continuous["summary"] if r["Strategy"]=="Buy and hold")
+                years=len(STREAM155_PERIODS)
+                # Seven exact calendar years, one capital balance throughout;
+                # never annualize the independent reset-window mean.
+                annualized=((base["End equity USD"]/STREAM154_CAPITAL)**(Decimal(1)/years)-1)*100
+                stress_annualized=((stress["End equity USD"]/STREAM154_CAPITAL)**(Decimal(1)/years)-1)*100
+                dd=base["Portfolio drawdown %"]
+                row.update({"Continuous net return %":base["Net return %"],"Continuous CAGR %":annualized,
+                    "Stress CAGR %":stress_annualized,"Continuous max drawdown %":dd,
+                    "Drawdown reduction vs buy & hold pp":benchmark["Portfolio drawdown %"]-dd,
+                    "CAGR / max drawdown":annualized/dd if dd>0 else None,
+                    "Continuous closed trades":base["Closed trades"],
+                    "Continuous end equity USD":base["End equity USD"],
+                    "Stress max drawdown %":stress["Portfolio drawdown %"]})
+    return grouped
+
+
+def show_stream155(credentials):
+    with st.expander("Step 155 · Disjoint ETF market-cycle validation (READ ONLY · NO ORDERS)",expanded=True):
+        st.caption("Frozen Step 154 rules, three ETFs (SPY, QQQ, IWM), identical 5/10 bps per-side cost scenarios. Seven earlier calendar years 2018–2024, each with 31 prior trading-session warmup bars and a $3,000 reset. Separately run one continuous seven-year portfolio without resets if all years are complete. No 2025/2026 evaluation dates or parameter fitting.")
+        if not journal_access(credentials):
+            st.session_state.pop(STREAM155_STATE,None);return
+        binding=account_binding(credentials);saved=st.session_state.get(STREAM155_STATE)
+        if not isinstance(saved,dict) or saved.get("version")!=STREAM155_VERSION or saved.get("binding")!=binding:
+            st.session_state.pop(STREAM155_STATE,None);saved=None
+        if saved and not risk_snapshot_fresh(saved.get("finished"),saved.get("finished"),datetime.now(timezone.utc)):
+            st.session_state.pop(STREAM155_STATE,None);saved=None
+        flags=fill_audit_flags_off()
+        if not flags:st.warning("Both execution flags must remain explicitly OFF.")
+        if st.button("Run disjoint ETF market-cycle validation",key="stream155_run",use_container_width=True,disabled=not flags) and flags:
+            progress=None
+            try:
+                progress=st.progress(0.0,text="Requesting seven years of matched exchange sessions…")
+                result=stream155_run(credentials,confirmed=True,progress=lambda f,msg:progress.progress(f,text=msg))
+                if journal_access(credentials) and account_binding(credentials)==binding:
+                    saved=result;st.session_state[STREAM155_STATE]=saved
+            except Exception:
+                st.error("ETF market-cycle research unavailable; no fallback feed or order.");return
+            finally:
+                if progress is not None:progress.empty()
+        if not saved:
+            st.info("Explicit historical research only. Earlier market years include distinct rising and falling conditions; the negative benchmark years are identified after returns are computed, never used by the strategy. No database changes.")
+            return
+        status=saved["status"] if flags else "WITHHELD"
+        periods=saved["periods"] if flags else [];continuous=saved.get("continuous") if flags else None
+        grouped=stream155_comparison({"periods":periods,"continuous":continuous})
+        active=[r for r in grouped if r["Strategy"] in STREAM154_ACTIVE and r["Periods with entries"]>0]
+        key="Continuous CAGR %" if continuous else "Mean net return %"
+        best=max(active,key=lambda r:r[key]) if active else None
+        bench=next((r for r in grouped if r["Strategy"]=="Buy and hold"),None)
+        cols=st.columns(4)
+        def tint(v):return GREEN if v>0 else RED if v<0 else BLUE
+        metric="CAGR" if continuous else "mean available year"
+        card(cols[0],f"Best active · {metric}",f"{best[key]:+.2f}%" if best else "—",tint(best[key]) if best else BLUE,
+             f"{best['Strategy']} · {best['Positive base periods']}/{saved['completed']} positive years" if best else "No active results")
+        card(cols[1],f"Buy and hold · {metric}",f"{bench[key]:+.2f}%" if bench else "—",tint(bench[key]) if bench else BLUE,
+             f"{bench['Continuous max drawdown %']:.2f}% maximum drawdown" if bench and continuous else "Equal-weight initial allocation")
+        gap=best["Drawdown reduction vs buy & hold pp"] if best and continuous else None
+        card(cols[2],"Best return model · drawdown reduction",f"{gap:+.2f} pp" if gap is not None else "—",
+             tint(gap) if gap is not None else BLUE,
+             f"{best['Continuous max drawdown %']:.2f}% maximum drawdown" if best and continuous else "Continuous history required")
+        card(cols[3],"Actual strategy execution","DISABLED",RED,"No dispatch, retry or order")
+        msg=f"{status} · 2018–2024 · {saved['completed']}/7 paired years · {saved['requests']} historical GET requests."
+        if status=="COMPLETE":st.success(msg+" Independent yearly and continuous ledgers reconciled in both cost scenarios.")
+        else:st.warning(msg+" "+str(saved["reason"] or "Incomplete years excluded; continuous results withheld."))
+        st.caption(f"Run {history27_display_time(saved['started'],True)} – {history27_display_time(saved['finished'],True)} · {saved['elapsed_sec']:.2f}s · Five-minute display expiry.")
+        if continuous:
+            st.markdown("**Seven-year continuous portfolio · net liquidation equity**")
+            fig=go.Figure()
+            for n,col in zip(STREAM154_NAMES,STREAM154_COLORS):
+                fig.add_trace(go.Scatter(name=n,x=[r["Date"] for r in continuous["curve"]],y=[r[n] for r in continuous["curve"]],mode="lines",
+                    line=dict(color=col,width=2,dash="dash" if n in ("Cash","Buy and hold") else "solid")))
+            fig.update_layout(height=390,margin=dict(l=20,r=20,t=10,b=20),yaxis_title="Net model equity (USD)",legend=dict(orientation="h"))
+            st.plotly_chart(fig,use_container_width=True)
+            st.markdown("**Continuous annualized return versus maximum drawdown**")
+            fig=go.Figure()
+            for title,k,c in (("CAGR","Continuous CAGR %","#2563eb"),("Max drawdown","Continuous max drawdown %","#d83a55")):
+                fig.add_trace(go.Bar(name=title,x=[r["Strategy"] for r in grouped],y=[float(r[k]) for r in grouped],marker_color=c))
+            fig.update_layout(barmode="group",height=345,margin=dict(l=20,r=20,t=10,b=20),yaxis_title="Percent (drawdown is loss magnitude)",legend=dict(orientation="h"))
+            st.plotly_chart(fig,use_container_width=True)
+            analytics_table(stream142_display_rows(grouped,("Strategy","Continuous CAGR %","Stress CAGR %","Continuous net return %","Continuous max drawdown %",
+                "Stress max drawdown %","Drawdown reduction vs buy & hold pp","CAGR / max drawdown","Continuous closed trades","Continuous end equity USD")))
+            st.caption("Continuous CAGR uses one seven-year account with no resets. Maximum drawdown uses daily net liquidation marks and may miss intraday drawdowns. CAGR / max drawdown is a descriptive ratio, not a statistical risk estimate.")
+        if grouped:
+            st.markdown("**Net returns by independent calendar year**")
+            fig=go.Figure()
+            good=[p for p in periods if p["complete"]]
+            for n,col in zip(STREAM154_NAMES,STREAM154_COLORS):
+                fig.add_trace(go.Bar(name=n,x=[p["label"] for p in good],y=[float(next(r["Net return %"] for r in p["summary"] if r["Strategy"]==n)) for p in good],marker_color=col))
+            fig.update_layout(barmode="group",height=370,margin=dict(l=20,r=20,t=10,b=20),yaxis_title="Independent year net return (%)",legend=dict(orientation="h"))
+            st.plotly_chart(fig,use_container_width=True)
+            st.markdown("**Consistency and downside protection · fixed years**")
+            analytics_table(stream142_display_rows(grouped,("Strategy","Completed periods","Positive base periods","Positive stress periods","Mean net return %",
+                "Mean stress return %","Worst year return %","Beat buy & hold periods","Benchmark down years","Beat benchmark in down years",
+                "Mean return in benchmark down years %","Years with smaller drawdown","Worst drawdown %","Closed trades")))
+            st.caption("A benchmark down year means equal-weight buy-and-hold finished that independent calendar year below zero after modeled costs. Fewer losses than buy-and-hold do not necessarily imply a positive return; annual trials are reset, not chained.")
+            with st.expander("Per-year drawdowns, stress returns and trading activity",expanded=False):
+                rows=[]
+                for p in good:
+                    for r in p["summary"]:
+                        rows.append({"Year":p["label"],**r,"Stress return %":next(s["Net return %"] for s in p["stress"] if s["Strategy"]==r["Strategy"])})
+                analytics_table(stream142_display_rows(rows,("Year","Strategy","Net return %","Stress return %","Portfolio drawdown %",
+                    "Cost drag pp","Model buys","Closed trades","Invested sleeve sessions %","Ledger reconciled")))
+        with st.expander("Exchange calendar and data coverage",expanded=False):
+            analytics_table(saved["coverage"] if flags else [])
+            analytics_table([{"Year":p["label"],"Start ET":p["start"],"End ET (exclusive)":p["end"],"Evaluation sessions":p["sessions"],
+                **{f"{a} missing incl. warmup":p["missing"][a] for a in STREAM154_ASSETS},"Complete":p["complete"]} for p in periods])
+        st.caption("Same adjusted SIP daily OHLC, next-session reference opens, fictional capital, long/cash rules, no interest or taxes and modeled costs as Step 154. Calendar-year evaluation dates are disjoint from Step 154; its warmup may overlap late 2024. Older historical evidence and a lower drawdown do not establish future profitability or permission to trade. No automatic selection, orders or database writes.")
 
 
 # Phase 11 Step 41 — deterministic, synthetic-only position lifecycle.
@@ -49278,6 +49437,7 @@ def show_snapshot(snapshot, credentials=None):
         show_stream152(credentials)
         show_stream153(credentials)
         show_stream154(credentials)
+        show_stream155(credentials)
         show_strategy_scanner(credentials)
         show_strategy_backtest(credentials)
         show_adaptive_research(credentials)
@@ -49521,6 +49681,7 @@ def main():
         st.session_state.pop(STREAM152_STATE, None)
         st.session_state.pop(STREAM153_STATE, None)
         st.session_state.pop(STREAM154_STATE, None)
+        st.session_state.pop(STREAM155_STATE, None)
         st.session_state.pop(COMPAT67_STATE, None)
         st.session_state.pop(LIFE41_STATE, None)
         st.session_state.pop(REPLAY42_STATE, None)
