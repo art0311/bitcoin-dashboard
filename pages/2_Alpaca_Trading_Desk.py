@@ -428,6 +428,7 @@ def clear_desk():
     st.session_state.pop(STREAM156_STATE, None)
     st.session_state.pop(STREAM157_STATE, None)
     st.session_state.pop(STREAM158_STATE, None)
+    st.session_state.pop(STREAM159_STATE, None)
     st.session_state.pop(COMPAT67_STATE, None)
     st.session_state.pop(LIFE41_STATE, None)
     st.session_state.pop(REPLAY42_STATE, None)
@@ -46944,7 +46945,7 @@ def stream157_bounds(now):
     return cutoff,calendar_end
 
 
-def stream157_replay(data,days,calendar,guard,*,cutoff):
+def stream157_replay(data,days,calendar,guard,*,cutoff,_observe=None):
     before=[d for d in days if d<STREAM157_START][-STREAM154_WARMUP:]
     evaluation=[d for d in days if STREAM157_START<=d<cutoff]
     sample=before+evaluation
@@ -46999,6 +47000,14 @@ def stream157_replay(data,days,calendar,guard,*,cutoff):
                     pending[a]=(action,d)
                     signals.append({"Asset":a,"Signal session ET":d.isoformat(),"Decision":label,
                         "Next calendar session ET":later.isoformat() if later else None})
+            if _observe is not None:
+                _observe(d.isoformat(),{"sessions":max(0,i-first_index+1),
+                    "equity":sum(l.equity for l in ledgers.values()),"drawdown":max_dd,
+                    "pending_count":sum(v is not None for v in pending.values()),
+                    "reviews":{a:dict(review) for a,review in reviews.items()},
+                    "positions":{a:{"Model cash USD":l.cash,"Model quantity":l.qty,"Model buys":l.buys,
+                        "Closed trades":l.sells,"End equity USD":l.equity,"Net P&L USD":l.equity-l.capital,
+                        "Ledger reconciled":True} for a,l in ledgers.items()}})
         rows=[];expected=len(evaluation)
         for a,l in ledgers.items():
             report=l.report(closes,expected,pending[a]) if expected else {
@@ -47030,7 +47039,7 @@ def stream157_replay(data,days,calendar,guard,*,cutoff):
                 "net":net,"equity":equity,"drawdown":max_dd,"pending_count":sum(v is not None for v in pending.values())}
 
 
-def stream157_run(credentials,*,confirmed=False,now=None,fetch_calendar=None,fetch_page=None,progress=None):
+def stream157_run(credentials,*,confirmed=False,now=None,fetch_calendar=None,fetch_page=None,progress=None,_observe=None):
     started=datetime.now(timezone.utc);binding=account_binding(credentials);t0=time.perf_counter_ns()
     reference_now=now or started;requests=0;coverage=[];reason=None;result=None;cutoff=None
     def guard():
@@ -47060,7 +47069,7 @@ def stream157_run(credentials,*,confirmed=False,now=None,fetch_calendar=None,fet
         for i,a in enumerate(STREAM154_ASSETS):
             data[a],row=stream154_read_asset(a,days,fetch,guard,reserve);coverage.append(row)
             if progress is not None:progress((i+1)*.25,f"{a} completed daily history loaded")
-        result=stream157_replay(data,days,calendar,guard,cutoff=cutoff)
+        result=stream157_replay(data,days,calendar,guard,cutoff=cutoff,_observe=_observe)
         guard()
         if progress is not None:progress(1.0,"Forward breakout shadow portfolio reconciled")
     except (PaperReadError,Stream102Blocked,Stream103Blocked) as exc:reason=str(exc)
@@ -47247,6 +47256,189 @@ def show_stream158(credentials):
                 "Issued UTC":x["issued_at"],"Next open UTC":x["next_open_at"],"Completed forward sessions":x["payload"]["completed_sessions"],
                 "Pending intents":x["payload"]["pending_count"],"Model equity USD":x["payload"]["equity"],"Net P&L USD":x["payload"]["net"]} for x in rows])
         st.caption("One compact observation per source session in the dedicated ETF shadow table. Repeat runs ignore duplicates; raw daily bars are not stored. The dashboard reads at most 40 recent receipts. No automatic strategy selection or execution authority.")
+
+
+# Phase 11 Step 159 — forward outcome monitoring, no additional persistence.
+STREAM159_STATE="_alpaca_stream159_forward_monitor"
+STREAM159_VERSION="STEP159_FORWARD_MONITOR_V1"
+
+
+def stream159_source_matches(payload,frame):
+    # Numeric strings in JSONB compare against exact Decimal replay values,
+    # never against presentation-rounded values or floating chart points.
+    with localcontext() as ctx:
+        ctx.prec=80
+        try:
+            if (payload["completed_sessions"]!=frame["sessions"]
+                or Decimal(payload["equity"])!=frame["equity"]
+                or Decimal(payload["net"])!=frame["equity"]-STREAM154_CAPITAL
+                or Decimal(payload["drawdown"])!=frame["drawdown"]
+                or payload["pending_count"]!=frame["pending_count"]):
+                return False
+            pos={r["Asset"]:r for r in payload["positions"]}
+            rev={r["Asset"]:r for r in payload["reviews"]}
+            for a in STREAM154_ASSETS:
+                for k,v in frame["reviews"][a].items():
+                    original=rev[a][k]
+                    if isinstance(v,Decimal):
+                        if Decimal(original)!=v:return False
+                    elif type(original)!=type(v) or original!=v:return False
+                for k,v in frame["positions"][a].items():
+                    original=pos[a][k]
+                    if isinstance(v,Decimal):
+                        if Decimal(original)!=v:return False
+                    elif type(original)!=type(v) or original!=v:return False
+            return True
+        except (TypeError,KeyError,ValueError,DecimalException):
+            return False
+
+
+def stream159_outcomes(receipts,replay,frames):
+    r=replay["result"];cutoff=replay["cutoff"];out=[];details=[]
+    completed={p["Date"] for p in r["curve"] if p["Point"]=="Close"}
+    by_target={}
+    for fill in r["fills"]:
+        by_target.setdefault(fill["Modeled open session ET"],[]).append(fill)
+    evaluated=matched=matching_fills=pending=unmatched=0
+    for row in receipts:
+        source=row["source_session"];target=row["next_session"];p=row["payload"]
+        sf=frames.get(source);tf=frames.get(target)
+        target_fills=by_target.get(target,[])
+        source_ok=sf is not None and stream159_source_matches(p,sf)
+        detail=[]
+        for review in p["reviews"]:
+            a=review["Asset"];decision=review["Decision"]
+            expected={"ENTRY SIGNAL":"BUY (SHADOW)","EXIT SIGNAL":"SELL (SHADOW)","HOLD":"NONE","WAIT":"NONE"}.get(decision)
+            found=[x for x in target_fills if x["Asset"]==a]
+            actual=found[0] if len(found)==1 else None
+            same=bool(expected is not None and (not found if expected=="NONE" else
+                actual is not None and actual["Side"]==expected and actual["Signal session ET"]==source))
+            detail.append((a,decision,expected,actual,same))
+        # A future target remains pending, not a missed trade. A past target
+        # absent from the exchange calendar is not treated as a no-trade result.
+        if target>=cutoff:
+            status="AWAITING COMPLETED SESSION";pending+=1
+        else:
+            evaluated+=1
+            if target not in completed or tf is None:
+                status="TARGET NOT VERIFIED";unmatched+=1
+            elif not source_ok:
+                status="SOURCE DIFFERS FROM REPLAY";unmatched+=1
+            elif not all(x[4] for x in detail):
+                status="TRANSACTION DIFFERS FROM REPLAY";unmatched+=1
+            else:
+                status="MATCHED";matched+=1;matching_fills+=len(target_fills)
+        ok=status=="MATCHED"
+        with localcontext() as ctx:
+            ctx.prec=80
+            change=tf["equity"]-Decimal(p["equity"]) if ok else None
+            rate=change/Decimal(p["equity"])*100 if ok and Decimal(p["equity"])>0 else None
+        out.append({"Source ET":source,"Target ET":target,"Issued UTC":row["issued_at"],"Outcome":status,
+            "Saved pending intents":p["pending_count"],"Matched model transactions":len(target_fills) if ok else None,
+            "Saved equity USD":Decimal(p["equity"]),
+            "Target close equity USD":tf["equity"] if ok else None,
+            "Net session P&L USD":change,"Net session return %":rate})
+        for a,decision,expected,actual,same in detail:
+            verified=ok and same
+            details.append({"Target ET":target,"Asset":a,"Saved decision":decision,"Expected transaction":expected,
+                "Outcome":status,"Matched transaction":expected if verified else None,
+                "Reference open USD":actual["Reference open USD"] if verified and actual else None,
+                "Modeled price USD":actual["Modeled price USD"] if verified and actual else None,
+                "Model quantity":actual["Model quantity"] if verified and actual else None,
+                "Modeled friction USD":actual["Modeled friction USD"] if verified and actual else None,
+                "Closed net P&L USD":actual["Closed net P&L USD"] if verified and actual else None})
+    return {"receipts":out,"details":details,"evaluated":evaluated,"matched":matched,
+            "matched_fills":matching_fills,"pending":pending,"unmatched":unmatched,
+            "completed_with_receipt":len(completed&{x["next_session"] for x in receipts})}
+
+
+def stream159_run(credentials,*,confirmed=False,store=None,now=None,fetch_calendar=None,fetch_page=None,progress=None):
+    if not confirmed:raise PaperReadError("Explicit forward monitor refresh required")
+    rows=stream158_read(credentials,store=store)
+    wanted={x[k] for x in rows for k in ("source_session","next_session")}
+    frames={}
+    def observe(d,frame):
+        if d in wanted:frames[d]=frame
+    replay=stream157_run(credentials,confirmed=True,now=now,fetch_calendar=fetch_calendar,
+                         fetch_page=fetch_page,progress=progress,_observe=observe)
+    if not journal_access(credentials) or not fill_audit_flags_off() or account_binding(credentials)!=replay["binding"]:
+        raise PaperReadError("Desk access, binding or execution flags changed")
+    return {"version":STREAM159_VERSION,"binding":replay["binding"],"finished":datetime.now(timezone.utc),
+            "replay":replay,"outcomes":stream159_outcomes(rows,replay,frames) if replay["result"] else None}
+
+
+def show_stream159(credentials):
+    with st.expander("Step 159 · ETF forward performance monitoring (READ ONLY · NO ORDERS)",expanded=True):
+        st.caption("Compare the frozen daily breakout's prospective Step 158 receipts with the actual subsequently completed daily bars and the unchanged Step 157 simulated next-open ledger. Three $1,000 fictional sleeves; 5 bps modeled friction per side. No new writes, workers or orders.")
+        if not journal_access(credentials):
+            st.session_state.pop(STREAM159_STATE,None);return
+        binding=account_binding(credentials);saved=st.session_state.get(STREAM159_STATE)
+        if not isinstance(saved,dict) or saved.get("version")!=STREAM159_VERSION or saved.get("binding")!=binding:
+            st.session_state.pop(STREAM159_STATE,None);saved=None
+        if saved and not risk_snapshot_fresh(saved.get("finished"),saved.get("finished"),datetime.now(timezone.utc)):
+            st.session_state.pop(STREAM159_STATE,None);saved=None
+        flags=fill_audit_flags_off()
+        if not flags:st.warning("Both execution flags must remain explicitly OFF.")
+        if st.button("Refresh forward performance and prospective outcomes",key="stream159_run",use_container_width=True,disabled=not flags) and flags:
+            progress=None
+            try:
+                progress=st.progress(0.0,text="Reading saved receipts and completed daily history…")
+                saved=stream159_run(credentials,confirmed=True,progress=lambda f,msg:progress.progress(f,text=msg))
+                st.session_state[STREAM159_STATE]=saved
+            except Exception:
+                st.session_state.pop(STREAM159_STATE,None);saved=None
+                st.warning("Forward monitor unavailable. Verify Step 158 receipt access and completed daily data. No fallback or orders.");return
+            finally:
+                if progress is not None:progress.empty()
+        if not saved or not flags:
+            st.info("Refresh to check prospective signals and forward returns. Before the first completed forward session, performance is pending, not zero-return evidence.")
+            return
+        replay=saved["replay"];r=replay["result"];o=saved["outcomes"]
+        cols=st.columns(4)
+        def tint(v):return GREEN if v>0 else RED if v<0 else BLUE
+        card(cols[0],"Forward performance",replay["status"],GREEN if r and r["sessions"] else BLUE if r else RED,
+             f"{r['sessions']} completed forward sessions" if r else "No verified replay")
+        active=r["summary"][0] if r and r["summary"] else None
+        card(cols[1],"Reconstructed net return",f"{active['Net return %']:+.2f}%" if active else "—",
+             tint(active["Net return %"]) if active else BLUE,
+             f"${r['net']:+,.2f} · ${r['equity']:,.2f} net equity" if active else "No completed forward return")
+        card(cols[2],"Prospective outcomes matched",f"{o['matched']} / {o['evaluated']}" if o else "—",
+             RED if o and o["unmatched"] else GREEN if o and o["matched"] else BLUE,
+             f"{o['matched_fills']} matched model transactions · {o['pending']} pending" if o else "No verified outcomes")
+        card(cols[3],"Actual strategy execution","DISABLED",RED,"No dispatch, retry or order")
+        if not r:
+            st.warning("WITHHELD · "+str(replay["reason"] or "Completed data unavailable."));return
+        if not r["sessions"]:
+            st.info(f"AWAITING FIRST SESSION · Next exchange session {r['next_session']} ET. No modeled forward fill or return yet.")
+        elif o["unmatched"]:
+            st.warning("One or more saved observations could not be matched to the current reconstruction. Unmatched outcomes are not counted as verified prospective results.")
+        else:
+            st.success(f"Forward replay through {r['last_completed']} ET reconciled. {o['matched']} completed prospective receipt(s) matched.")
+        st.caption(f"{len(o['receipts'])} recent stored receipts (maximum 40); {o['completed_with_receipt']} of {r['sessions']} completed forward sessions have a receipt among these rows. Older receipts are outside this read window. {replay['requests']} historical GET requests. Five-minute display expiry.")
+        if active:
+            st.markdown("**Forward equity · reconstructed from inception**")
+            names=("Daily breakout","Buy and hold","Cash")
+            fig=go.Figure()
+            for n,col in zip(names,("#0f9d79","#64748b","#526c3c")):
+                fig.add_trace(go.Scatter(name=n,x=[p["Date"] for p in r["curve"]],y=[p[n] for p in r["curve"]],mode="lines+markers",
+                    line=dict(color=col,width=2,dash="solid" if n=="Daily breakout" else "dash"),marker=dict(size=4)))
+            fig.update_layout(height=340,margin=dict(l=20,r=20,t=10,b=20),yaxis_title="Net model equity (USD)",legend=dict(orientation="h"))
+            st.plotly_chart(fig,use_container_width=True)
+            analytics_table(stream142_display_rows([x for x in r["summary"] if x["Strategy"] in names],
+                ("Strategy","Net return %","Net P&L USD","End equity USD","Portfolio drawdown %","Model buys","Closed trades","Modeled costs USD","Ledger reconciled")))
+            st.caption("Returns and drawdown cover all completed sessions in the current reconstruction, including sessions without a receipt. Drawdown uses daily marks, not intraday extremes. Buy and hold is equal initial ETF allocation; cash earns no interest. These are not independent executed trade results.")
+            st.markdown("**Reconstructed model holdings and trade performance**")
+            analytics_table(stream142_display_rows(r["positions"],("Asset","Model quantity","Model buys","Closed trades","Realized net P&L USD","Unrealized net P&L USD","Net P&L USD","End equity USD","Modeled costs USD","Ledger reconciled"),quantity_keys=("Model quantity",)))
+        st.markdown("**Prospective receipts and subsequent completed-session outcomes**")
+        if o["receipts"]:
+            analytics_table(stream142_display_rows(o["receipts"],("Source ET","Target ET","Issued UTC","Outcome","Saved pending intents","Matched model transactions","Saved equity USD","Target close equity USD","Net session P&L USD","Net session return %")))
+            st.caption("MATCHED requires the saved source decisions, cash, holdings and equity to agree with the reconstructed source, and all expected next-open transactions to agree. Session P&L is the modeled target close liquidation equity minus saved source equity. Pending or differing receipts have no attributed return. No backdating or chaining of isolated receipts into an independent equity curve.")
+            with st.expander("Saved decisions and matched modeled transactions",expanded=False):
+                analytics_table(stream142_display_rows(o["details"],("Target ET","Asset","Saved decision","Expected transaction","Outcome","Matched transaction","Reference open USD","Modeled price USD","Model quantity","Modeled friction USD","Closed net P&L USD"),
+                    quantity_keys=("Model quantity",),price_keys=("Reference open USD","Modeled price USD")))
+        else:
+            st.info("No saved prospective receipts yet. Any reconstructed returns are not verified pre-open observations.")
+        st.caption("Historical adjusted session prices and modeled costs are indicative. Provider revisions may change reconstructed history; saved receipts remain unchanged. No broker fills or actual position changes.")
 
 
 # Phase 11 Step 41 — deterministic, synthetic-only position lifecycle.
@@ -49976,6 +50168,7 @@ def show_snapshot(snapshot, credentials=None):
         show_stream156(credentials)
         show_stream157(credentials)
         show_stream158(credentials)
+        show_stream159(credentials)
         show_strategy_scanner(credentials)
         show_strategy_backtest(credentials)
         show_adaptive_research(credentials)
@@ -50223,6 +50416,7 @@ def main():
         st.session_state.pop(STREAM156_STATE, None)
         st.session_state.pop(STREAM157_STATE, None)
         st.session_state.pop(STREAM158_STATE, None)
+        st.session_state.pop(STREAM159_STATE, None)
         st.session_state.pop(COMPAT67_STATE, None)
         st.session_state.pop(LIFE41_STATE, None)
         st.session_state.pop(REPLAY42_STATE, None)
