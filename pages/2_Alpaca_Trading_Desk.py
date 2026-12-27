@@ -224,6 +224,8 @@ def read_paper(name: str, key: str, secret: str, *, symbol: str | None = None,
         path = "/v2/account/activities?" + urlencode(params)
     elif name == "control_test_lookup" and symbol is None and valid_control_test_id(client_id) and history_range is None and page_token is None:
         path = "/v2/orders:by_client_order_id?" + urlencode({"client_order_id":client_id})
+    elif name == "etf_trial_lookup" and symbol is None and client_id==STREAM162_CLIENT_ID and history_range is None and page_token is None:
+        path = "/v2/orders:by_client_order_id?" + urlencode({"client_order_id":client_id})
     elif name == "order_lookup" and symbol is None and valid_client_id(client_id) and history_range is None and page_token is None:
         path = "/v2/orders:by_client_order_id?client_order_id=" + client_id
     elif name == "asset" and client_id is None and symbol in PREVIEW_ASSETS and history_range is None and page_token is None:
@@ -256,14 +258,14 @@ def read_paper(name: str, key: str, secret: str, *, symbol: str | None = None,
             return sanitize_strategy_calendar(payload, calendar_start, calendar_end)
         if name == "backtest_calendar":
             return sanitize_backtest_calendar(payload, calendar_start, calendar_end)
-        if name in ("order_lookup","control_test_lookup"):
+        if name in ("order_lookup","control_test_lookup","etf_trial_lookup"):
             return sanitize_order_record(payload, client_id)
         if name in ("portfolio_history", "analytics_activities", "compat67_activities"):
             return sanitize_analytics_response(name, payload)
         return sanitize_response(name, payload)
     except HTTPError as err:
         code = err.code
-        if name in ("order_lookup","control_test_lookup") and code == 404:
+        if name in ("order_lookup","control_test_lookup","etf_trial_lookup") and code == 404:
             return None
         if code in (401, 403):
             raise PaperReadError(f"Paper API authentication/permission error (HTTP {code}).") from None
@@ -430,6 +432,8 @@ def clear_desk():
     st.session_state.pop(STREAM158_STATE, None)
     st.session_state.pop(STREAM159_STATE, None)
     st.session_state.pop(STREAM161_STATE, None)
+    st.session_state.pop(STREAM162_STATE, None)
+    st.session_state.pop(STREAM162_CONFIRM, None)
     st.session_state.pop(COMPAT67_STATE, None)
     st.session_state.pop(LIFE41_STATE, None)
     st.session_state.pop(REPLAY42_STATE, None)
@@ -47726,6 +47730,237 @@ def show_stream161(credentials):
         st.caption("Any existing paper position is unassigned to this ETF experiment; no paper sell is sized or authorized. Fractional shares are illustrative, computed at the saved prior close using fictional cash and 5 bps modeled friction. Actual next open can differ. This preview does not use the legacy whole-share manual order route or change model capital.")
 
 
+# Phase 11 Step 162 — one manually authorized PAPER entry mechanics trial.
+STREAM162_STATE="_alpaca_stream162_trial"
+STREAM162_CONFIRM="_alpaca_stream162_confirm"
+STREAM162_VERSION="STEP162_PAPER_SPY_TRIAL_V1"
+STREAM162_FLAG="ALPACA_ETF_PAPER_TRIAL"
+STREAM162_ENABLE="PAPER_TEST_ONLY"
+STREAM162_SYMBOL="SPY"
+STREAM162_SOURCE="2026-12-24"
+STREAM162_TARGET="2026-12-28"
+STREAM162_CLIENT_ID="p11s162-etf-spy-20261228-buy"
+STREAM162_NOTIONAL=Decimal("100.00")
+
+
+def stream162_armed():
+    value=os.environ.get(STREAM162_FLAG)
+    if value is None:
+        try:value=st.secrets.get(STREAM162_FLAG)
+        except Exception:value=None
+    return value==STREAM162_ENABLE and fill_audit_flags_off()
+
+
+def stream162_payload():
+    # One immutable, dollar-notional PAPER-only market-entry mechanics test.
+    # No user-configurable URL, symbol, side, quantity, size or order type.
+    return {"symbol":STREAM162_SYMBOL,"side":"buy","type":"market","time_in_force":"day",
+            "notional":format(STREAM162_NOTIONAL,".2f"),"extended_hours":False,"client_order_id":STREAM162_CLIENT_ID}
+
+
+def stream162_record_matches(record):
+    return (isinstance(record,dict) and record.get("client_order_id")==STREAM162_CLIENT_ID
+            and record.get("symbol")==STREAM162_SYMBOL and record.get("side")=="buy"
+            and record.get("type")=="market" and record.get("time_in_force")=="day"
+            and decimal_number(record.get("notional"))==STREAM162_NOTIONAL
+            and isinstance(record.get("status"),str) and bool(record["status"]))
+
+
+def stream162_assess(source,context,*,now):
+    """Read-only eligibility projection. A ready preview is not an order."""
+    def result(status,ready=False):return {"status":status,"ready":ready}
+    if not source or not source.get("replay",{}).get("result"):return result("REFRESH ETF OPERATIONS")
+    latest=source.get("latest_receipt")
+    capture=stream160_capture_status(source,now=now)
+    if (not latest or latest["source_session"]!=STREAM162_SOURCE or latest["next_session"]!=STREAM162_TARGET
+        or capture not in ("CURRENT RECEIPT","RECORDED · AWAITING BAR")):
+        return result("FIXED RECEIPT NOT CURRENT")
+    review=next((v for v in latest["payload"]["reviews"] if v["Asset"]==STREAM162_SYMBOL),None)
+    pos=next((v for v in latest["payload"]["positions"] if v["Asset"]==STREAM162_SYMBOL),None)
+    if (not review or review["Decision"]!="ENTRY SIGNAL" or review["Model holding"]!="FLAT"
+        or review["Pending modeled transaction"] is not True or not pos or Decimal(pos["Model quantity"])!=0
+        or Decimal(pos["Model cash USD"])<STREAM162_NOTIONAL):return result("NO MATCHED SPY ENTRY")
+    if not context:return result("REFRESH PAPER TRIAL")
+    account=context.get("account");positions=context.get("positions");orders=context.get("open_orders")
+    asset=context.get("assets",{}).get(STREAM162_SYMBOL);clock=context.get("clock")
+    if (not account or account.get("status")!="ACTIVE" or account.get("currency")!="USD"
+        or not all(account.get(k) is False for k in ("account_blocked","trading_blocked","trade_suspended_by_user"))):
+        return result("PAPER ACCOUNT NOT VERIFIED")
+    cash=decimal_number(account.get("cash"));nonmargin=decimal_number(account.get("non_marginable_buying_power"))
+    if cash is None or nonmargin is None or min(cash,nonmargin)<STREAM162_NOTIONAL:
+        return result("PAPER CASH NOT VERIFIED / INSUFFICIENT")
+    if (not asset or asset.get("symbol")!=STREAM162_SYMBOL or asset.get("class")!="us_equity"
+        or asset.get("status")!="active" or asset.get("tradable") is not True or asset.get("fractionable") is not True):
+        return result("PAPER SPY NOT VERIFIED")
+    if (not isinstance(positions,list) or any(p.get("symbol")==STREAM162_SYMBOL for p in positions)
+        or not isinstance(orders,list) or len(orders)>=LIMITS["open_orders"]
+        or any(p.get("symbol")==STREAM162_SYMBOL for p in orders)):
+        return result("PAPER SPY POSITION / ORDER CONTEXT NOT CLEAR")
+    try:
+        opened=datetime.fromisoformat(latest["next_open_at"].replace("Z","+00:00"))
+        clock_ts=datetime.fromisoformat(clock["timestamp"].replace("Z","+00:00"))
+        if opened.tzinfo is None or clock_ts.tzinfo is None or abs((now-clock_ts).total_seconds())>60:
+            return result("BROKER CLOCK NOT VERIFIED")
+        if now<opened:
+            broker_next=datetime.fromisoformat(clock["next_open"].replace("Z","+00:00"))
+            return result("AWAITING TARGET OPEN" if clock["is_open"] is False and broker_next==opened else "TARGET OPEN NOT VERIFIED")
+        if now.astimezone(STRATEGY_ET).date().isoformat()!=STREAM162_TARGET:
+            return result("FIXED TARGET SESSION EXPIRED")
+        close=datetime.fromisoformat(clock["next_close"].replace("Z","+00:00"))
+        if (not clock_open(clock,now) or close.tzinfo is None or close<=now or close.astimezone(STRATEGY_ET).date().isoformat()!=STREAM162_TARGET):
+            return result("TARGET REGULAR SESSION NOT OPEN")
+    except (TypeError,KeyError,ValueError,AttributeError,OverflowError):
+        return result("BROKER CLOCK NOT VERIFIED")
+    return result("TARGET SESSION OPEN",True)
+
+
+def stream162_read(credentials,source,*,confirmed=False):
+    if not confirmed or not journal_access(credentials):raise PaperReadError("Explicit authorized paper status refresh required")
+    binding=account_binding(credentials);order=None;lookup_ok=False;paper=None
+    try:
+        order=read_paper("etf_trial_lookup",*credentials,client_id=STREAM162_CLIENT_ID);lookup_ok=True
+    except PaperReadError:pass
+    # Broker status is independently readable even after the signal expires.
+    if fill_audit_flags_off() and stream161_fresh_source(source,credentials,datetime.now(timezone.utc)):
+        try:paper=stream161_read(credentials,source,confirmed=True)
+        except PaperReadError:pass
+    if not journal_access(credentials) or account_binding(credentials)!=binding:raise PaperReadError("Paper desk scope changed")
+    return {"version":STREAM162_VERSION,"binding":binding,"source_finished":source.get("finished") if source else None,
+            "finished":datetime.now(timezone.utc),"lookup_ok":lookup_ok,"order":order,"paper":paper,"message":None,"kind":None}
+
+
+def stream162_post(credentials,source,context,guard,*,confirmed=False,clock_fn=None):
+    now=(clock_fn or (lambda:datetime.now(timezone.utc)))()
+    slot=(account_binding(credentials),STREAM162_CLIENT_ID)
+    if (confirmed is not True or not journal_access(credentials) or not stream162_armed()
+        or not stream161_fresh_source(source,credentials,datetime.now(timezone.utc))
+        or not stream162_assess(source,context,now=now)["ready"]
+        or not guard["lock"].locked() or slot not in guard["attempted"]):
+        raise PaperSubmitUncertain("Trial permission or target context changed; no POST attempted.")
+    # Literal paper endpoint, existing no-redirect opener, no automatic retries.
+    url="https://paper-api.alpaca.markets/v2/orders"
+    try:
+        req=Request(url,headers={"APCA-API-KEY-ID":credentials[0],"APCA-API-SECRET-KEY":credentials[1],
+                    "Accept":"application/json","Content-Type":"application/json"},
+                    method="POST",data=json.dumps(stream162_payload(),separators=(",",":")).encode("utf-8"))
+        with build_opener(NoRedirect()).open(req,timeout=TIMEOUT_SEC) as response:
+            if response.geturl()!=url:raise PaperSubmitUncertain("Unexpected response location.")
+            raw=response.read(MAX_RESPONSE_BYTES+1)
+        if len(raw)>MAX_RESPONSE_BYTES:raise PaperSubmitUncertain("Unexpected response size.")
+        record=sanitize_order_record(json.loads(raw),STREAM162_CLIENT_ID)
+        if not stream162_record_matches(record):raise PaperSubmitUncertain("Broker record differs from the fixed trial.")
+        return record
+    except Exception:
+        # Even a broker rejection/timeout is not grounds for a resend.
+        raise PaperSubmitUncertain("Paper order response not confirmed. Do not resend; look up the fixed client ID.") from None
+
+
+def stream162_submit(credentials,source,view,*,confirmed=False,clock_fn=None):
+    """One explicit paper click, fresh broker context, fixed broker ID, no retry."""
+    clock_fn=clock_fn or (lambda:datetime.now(timezone.utc))
+    binding=account_binding(credentials);slot=(binding,STREAM162_CLIENT_ID)
+    output={"version":STREAM162_VERSION,"binding":binding,"source_finished":source.get("finished") if source else None,
+            "finished":datetime.now(timezone.utc),"lookup_ok":False,"order":None,"paper":None,"kind":"blocked","message":"No order sent."}
+    now=datetime.now(timezone.utc)
+    if (confirmed is not True or not journal_access(credentials) or not stream162_armed()
+        or not stream161_fresh_source(source,credentials,now)
+        or not isinstance(view,dict) or view.get("version")!=STREAM162_VERSION or view.get("binding")!=binding
+        or view.get("source_finished")!=source["finished"] or not risk_snapshot_fresh(view.get("finished"),view.get("finished"),now)
+        or not view.get("lookup_ok") or view.get("order") is not None or not view.get("paper")
+        or not stream162_assess(source,view["paper"]["context"],now=clock_fn())["ready"]):
+        output["message"]="Trial not explicitly armed, confirmed, or freshly reviewed during target session. No POST."
+        return output
+    guard=local_execution_guard()
+    if not guard["lock"].acquire(blocking=False):
+        output["message"]="Another paper submission is being checked. No POST.";return output
+    try:
+        record=read_paper("etf_trial_lookup",*credentials,client_id=STREAM162_CLIENT_ID)
+        output["lookup_ok"]=True;output["order"]=record
+        if record is not None:
+            output.update(kind="existing",message="Fixed trial client ID already has a broker record. No POST.");return output
+        if slot in guard["attempted"] or any(b==binding for b,_ in guard["uncertain"]):
+            output.update(kind="uncertain",message="Previous submission outcome exists or is unresolved in this process. Do not resend.");return output
+        paper=stream161_read(credentials,source,confirmed=True);output["paper"]=paper
+        assessment=stream162_assess(source,paper["context"],now=clock_fn())
+        if not assessment["ready"] or not stream162_armed() or not journal_access(credentials):
+            output["message"]=assessment["status"]+" · no POST.";return output
+        guard["attempted"].add(slot);guard["uncertain"].add(slot)
+        record=stream162_post(credentials,source,paper["context"],guard,confirmed=True,clock_fn=clock_fn)
+        guard["uncertain"].discard(slot)
+        output.update(kind="recorded",order=record,message="PAPER broker returned the fixed trial order record. A submitted order is not a guaranteed fill.")
+    except Exception:
+        if slot in guard["uncertain"]:
+            output.update(kind="uncertain",message="Trial response uncertain. Do not resend; reconcile the fixed client ID in Alpaca PAPER.")
+        else:output["message"]="Fresh paper validation or lookup failed. No POST."
+    finally:
+        output["finished"]=datetime.now(timezone.utc);guard["lock"].release()
+    return output
+
+
+def show_stream162(credentials):
+    with st.expander("Step 162 · One-time SPY paper execution trial (PAPER ONLY · MANUAL)",expanded=True):
+        st.caption("Fixed December 24 receipt → December 28, 2026 regular session only. One $100 paper market buy to test broker mechanics, separate from the $1,000 shadow sleeve. No live-money endpoint, scheduled submission, sell or automatic retry. The test is not a next-open performance fill.")
+        if not journal_access(credentials):
+            st.session_state.pop(STREAM162_STATE,None);return
+        now=datetime.now(timezone.utc);binding=account_binding(credentials)
+        source=st.session_state.get(STREAM159_STATE);view=st.session_state.get(STREAM162_STATE)
+        if (not isinstance(view,dict) or view.get("version")!=STREAM162_VERSION or view.get("binding")!=binding
+            or not risk_snapshot_fresh(view.get("finished"),view.get("finished"),now)):
+            st.session_state.pop(STREAM162_STATE,None);view=None
+        if st.button("Refresh paper trial preview / broker status",key="stream162_refresh",use_container_width=True):
+            st.session_state.pop(STREAM162_CONFIRM,None)
+            try:
+                with st.spinner("Checking fixed paper client ID and current paper context…"):
+                    view=stream162_read(credentials,source,confirmed=True)
+                st.session_state[STREAM162_STATE]=view
+            except Exception:
+                st.session_state.pop(STREAM162_STATE,None);view=None
+                st.warning("Paper trial status unavailable. No order sent.")
+        now=datetime.now(timezone.utc)
+        valid=stream161_fresh_source(source,credentials,now)
+        paper=view.get("paper") if view and valid and view.get("source_finished")==source["finished"] else None
+        assessment=stream162_assess(source if valid else None,paper["context"] if paper else None,now=now)
+        order=view.get("order") if view else None
+        guard=local_execution_guard();slot=(binding,STREAM162_CLIENT_ID)
+        attempted=slot in guard["attempted"]
+        armed=stream162_armed()
+        cols=st.columns(4)
+        card(cols[0],"Manual paper trial","ARMED" if armed else "OFF",AMBER if armed else BLUE,
+            "Disabled unless dedicated flag is explicitly set")
+        card(cols[1],"Fixed target context",assessment["status"],GREEN if assessment["ready"] else BLUE,
+            "December 28 ET · no order queued")
+        card(cols[2],"Fixed paper test","$100.00 SPY",BLUE,"Market buy · day · regular session only")
+        broker_status=("IDENTITY DIFFERS" if not stream162_record_matches(order) else order["status"].upper()) if order is not None else "ATTEMPT UNRESOLVED" if attempted else "NO RECORD" if view and view["lookup_ok"] else "NOT CHECKED"
+        card(cols[3],"Trial broker status",broker_status,GREEN if order and stream162_record_matches(order) else AMBER if attempted or order else BLUE,
+            "Lookup by fixed client ID; no automatic retry")
+        st.caption("Client order ID: "+STREAM162_CLIENT_ID+" · Live and automated strategy execution remain disabled.")
+        if view and view.get("message"):
+            if view.get("kind")=="recorded":st.success(view["message"])
+            elif view.get("kind")=="uncertain":st.error(view["message"])
+            else:st.info(view["message"])
+        if order is not None:
+            analytics_table([{k:order.get(k) for k in ("symbol","side","type","time_in_force","notional","status","filled_qty","filled_avg_price","submitted_at","filled_at","client_order_id")}])
+            st.info("The fixed ID is already used. No additional trial order will be submitted.")
+            return
+        if attempted or (view and view.get("kind")=="uncertain"):
+            st.warning("Do not resend. Inspect the original fixed client ID in Alpaca PAPER. Local attempt latch is process-scoped; the broker ID remains fixed across restarts.")
+            return
+        if not view or not view.get("lookup_ok"):
+            st.info("Refresh ETF operations and the paper trial preview. A broker lookup is required before any possible paper test.")
+            return
+        if not armed:
+            st.info("Paper trial is OFF. Leave it OFF for today's deployment verification; it requires separate explicit configuration and confirmation during the target session.")
+            return
+        if not assessment["ready"]:
+            st.info("No paper trial can be sent outside the verified target's regular trading session.")
+            return
+        confirmed=st.checkbox("I authorize ONE $100 SPY market buy in the Alpaca PAPER account for execution mechanics testing.",key=STREAM162_CONFIRM)
+        if st.button("Submit one $100 SPY PAPER trial",key="stream162_submit",disabled=not confirmed,use_container_width=True) and confirmed:
+            submitted=stream162_submit(credentials,source,view,confirmed=True)
+            st.session_state[STREAM162_STATE]=submitted
+            st.rerun()
+
+
 # Phase 11 Step 41 — deterministic, synthetic-only position lifecycle.
 LIFE41_STATE="_alpaca_lifecycle_rehearsal"
 LIFE41_VERSION="STEP41_SYNTHETIC_LIFECYCLE_V1"
@@ -50359,6 +50594,7 @@ def show_snapshot(snapshot, credentials=None):
         if view==STREAM160_VIEWS[0]:
             show_stream160(credentials)
             show_stream161(credentials)
+            show_stream162(credentials)
             return
         show_executive_overview(credentials)
         show_ownership_baseline61(credentials)
@@ -50708,6 +50944,8 @@ def main():
         st.session_state.pop(STREAM158_STATE, None)
         st.session_state.pop(STREAM159_STATE, None)
         st.session_state.pop(STREAM161_STATE, None)
+        st.session_state.pop(STREAM162_STATE, None)
+        st.session_state.pop(STREAM162_CONFIRM, None)
         st.session_state.pop(COMPAT67_STATE, None)
         st.session_state.pop(LIFE41_STATE, None)
         st.session_state.pop(REPLAY42_STATE, None)
