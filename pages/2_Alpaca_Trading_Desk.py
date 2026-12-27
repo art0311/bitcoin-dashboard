@@ -418,6 +418,7 @@ def clear_desk():
     st.session_state.pop(STREAM146_STATE, None)
     st.session_state.pop(STREAM147_STATE, None)
     st.session_state.pop(STREAM148_STATE, None)
+    st.session_state.pop(STREAM149_STATE, None)
     st.session_state.pop(COMPAT67_STATE, None)
     st.session_state.pop(LIFE41_STATE, None)
     st.session_state.pop(REPLAY42_STATE, None)
@@ -44696,6 +44697,8 @@ class Stream147Lane:
         self.name=name;self.hours=hours;self.rule=rule;self.asset=asset
         self.ledger=Stream143Ledger(1,asset);self.history=[];self.group=[]
         self.pending=None;self.entry_signals=0;self.exit_signals=0;self.eval_hours=0
+    def decide(self):
+        return stream147_decision(self.history,self.rule,self.ledger.qty>0)
     def observe(self,bar,eval_start):
         t,o,h,l,c=bar;end=t+STREAM147_HOUR
         # Any prior completed signal can execute only at this next hourly open.
@@ -44711,9 +44714,9 @@ class Stream147Lane:
         aggregate=bar if self.hours==1 else stream147_aggregate(self.group)
         self.group=[]
         self.history.append(aggregate)
-        self.history=self.history[-31:]
+        self.history=self.history[-getattr(self,"history_limit",31):]
         if self.rule=="Benchmark" or end<eval_start:return
-        action=stream147_decision(self.history,self.rule,self.ledger.qty>0)
+        action=self.decide()
         if action:
             self.pending=action
             self.entry_signals+=int(action=="SHADOW_ENTRY");self.exit_signals+=int(action=="SHADOW_EXIT")
@@ -44726,18 +44729,18 @@ class Stream147Lane:
                 "Exit signals":self.exit_signals,"Signals unfilled at end":int(self.pending is not None),"Ledger reconciled":exact}
 
 
-def stream147_evaluate(data,period,guard):
+def stream147_evaluate(data,period,guard,*,_models=STREAM147_MODELS,_lane_class=Stream147Lane):
     begin,eval_start,end=period
-    lanes={(name,a):Stream147Lane(name,hours,rule,a) for name,hours,rule in STREAM147_MODELS for a in STREAM102_ASSETS}
+    lanes={(name,a):_lane_class(name,hours,rule,a) for name,hours,rule in _models for a in STREAM102_ASSETS}
     capital=STREAM142_CAPITAL*len(STREAM102_ASSETS)
-    peaks={n:capital for n,_,_ in STREAM147_MODELS};drawdowns={n:Decimal(0) for n in peaks}
+    peaks={n:capital for n,_,_ in _models};drawdowns={n:Decimal(0) for n in peaks}
     equity={n:capital for n in peaks};curve=[{"UTC":stream109_stamp(eval_start),**{n:float(capital) for n in peaks}}]
     weekly=[];period_open=dict(equity)
     with localcontext() as ctx:
         ctx.prec=80
         for i,t in enumerate(range(begin,end,STREAM147_HOUR)):
             if i%24==0:guard()
-            for name,_,_ in STREAM147_MODELS:
+            for name,_,_ in _models:
                 group=[lanes[name,a] for a in STREAM102_ASSETS]
                 for lane in group:lane.observe(data[lane.asset][t],eval_start)
                 if t<eval_start:continue
@@ -44756,7 +44759,7 @@ def stream147_evaluate(data,period,guard):
         if not all(r["Ledger reconciled"] and r["Evaluation hours"]==expected for r in rows):
             raise PaperReadError("Historical model ledger failed reconciliation")
         summary=[]
-        for name,_,_ in STREAM147_MODELS:
+        for name,_,_ in _models:
             group=[r for r in rows if r["Strategy"]==name]
             buys=sum(r["Model buys"] for r in group);closed=sum(r["Model sells"] for r in group)
             wins=sum(r["Winning round trips"] for r in group);losses=sum(r["Losing round trips"] for r in group)
@@ -44940,14 +44943,14 @@ def stream148_cash_summary():
             "Portfolio max drawdown %":zero,"Open model positions":0,"Signals unfilled at end":0}
 
 
-def stream148_block_summary(blocks):
+def stream148_block_summary(blocks,*,names=STREAM148_NAMES):
     """Equal-weight independent window stats; never a compounded return."""
     result=[]
     with localcontext() as ctx:
         ctx.prec=80
         for regime in ("All windows",*STREAM148_REGIMES):
             cohort=[b for b in blocks if b["complete"] and (regime=="All windows" or b["regime"]==regime)]
-            for name in STREAM148_NAMES:
+            for name in names:
                 model=[next(r for r in b["summary"] if r["Strategy"]==name) for b in cohort]
                 bh=[next(r for r in b["summary"] if r["Strategy"]=="Buy and hold") for b in cohort]
                 count=len(model)
@@ -44970,7 +44973,7 @@ def stream148_block_summary(blocks):
     return result
 
 
-def stream148_run(credentials,*,confirmed=False,now=None,fetch_page=None,progress=None):
+def stream148_run(credentials,*,confirmed=False,now=None,fetch_page=None,progress=None,_evaluate=stream147_evaluate,_names=STREAM148_NAMES):
     started=datetime.now(timezone.utc);binding=account_binding(credentials);t0=time.perf_counter_ns()
     lo,first,hi=stream148_range(now or started);requests=0;data={};coverage=[];blocks=[]
     annual=[];curve=[];annual_assets=[];reason=None
@@ -45002,7 +45005,7 @@ def stream148_run(credentials,*,confirmed=False,now=None,fetch_page=None,progres
             if not stream148_complete(data,warm,end):
                 block["issue"]="Missing common warmup/evaluation hours"
             else:
-                _,ss,_,_=stream147_evaluate(data,(warm,start,end),guard)
+                _,ss,_,_=_evaluate(data,(warm,start,end),guard)
                 block.update({"complete":True,"summary":ss+[stream148_cash_summary()]})
                 label,change=stream148_regime(data,start,end)
                 block.update({"regime":label,"btc_return":change})
@@ -45011,7 +45014,7 @@ def stream148_run(credentials,*,confirmed=False,now=None,fetch_page=None,progres
         # Annual continuous portfolio is a separate run, with no monthly
         # capital reset; never interpret summed block returns as its return.
         if len(blocks)==STREAM148_BLOCKS and all(b["complete"] for b in blocks):
-            annual_assets,annual,curve,_=stream147_evaluate(data,(lo,first,hi),guard)
+            annual_assets,annual,curve,_=_evaluate(data,(lo,first,hi),guard)
             annual.append(stream148_cash_summary())
             for point in curve:point[STREAM148_CASH]=float(STREAM142_CAPITAL*len(STREAM102_ASSETS))
         guard()
@@ -45026,7 +45029,7 @@ def stream148_run(credentials,*,confirmed=False,now=None,fetch_page=None,progres
         # valid; no interrupted annual result or partially paired window.
         annual=[];curve=[];annual_assets=[]
     done=sum(b["complete"] for b in blocks)
-    status="COMPLETE" if done==STREAM148_BLOCKS and len(annual)==len(STREAM148_NAMES) and not reason else "PARTIAL" if done else "WITHHELD"
+    status="COMPLETE" if done==STREAM148_BLOCKS and len(annual)==len(_names) and not reason else "PARTIAL" if done else "WITHHELD"
     return {"version":STREAM148_VERSION,"binding":binding,"status":status,"reason":reason,"start":first,"end":hi,
             "blocks":blocks,"completed":done,"planned":STREAM148_BLOCKS,"annual":annual,"annual_assets":annual_assets,
             "curve":curve,"coverage":coverage,"requests":requests,"started":started,"finished":datetime.now(timezone.utc),
@@ -45135,6 +45138,228 @@ def show_stream148(credentials):
             analytics_table(stream142_display_rows(saved["annual_assets"] if flags else [],("Strategy","Asset","Evaluation hours",
                 "Model buys","Model sells","Win rate %","Realized net P&L USD","Unrealized net P&L USD","Net return %","Ledger reconciled")))
         st.caption("Same fixed SMA, pullback and breakout rules as Step 147. 1H and aligned 4H bars, next-bar-open simulated fills, 0.25% fee and 0.10% extra slippage per side, 0.05% assumed full spread. Open holdings marked with modeled exit costs. Drawdown computed at hourly closes. Blocks independently reset capital; their arithmetic mean is not a compounded annual return. Annual curve uses daily display samples; cash earns no interest. A block with missing common warmup or evaluation data is excluded for every model. No genuine out-of-sample promotion or real execution.")
+
+# Phase 11 Step 149 — causal regime-gated 4H models versus matched controls.
+STREAM149_STATE="_alpaca_stream149_adaptive_regime_research"
+STREAM149_VERSION="STEP149_ADAPTIVE_REGIME_V1"
+STREAM149_PAIRS=tuple((f"4H {rule}",f"4H Adaptive {rule}") for rule in STREAM147_RULES)
+STREAM149_MODELS=tuple(model for rule in STREAM147_RULES for model in
+                       ((f"4H {rule}",4,rule),(f"4H Adaptive {rule}",4,f"Adaptive {rule}")))+(("Buy and hold",1,"Benchmark"),)
+STREAM149_NAMES=tuple(n for n,_,_ in STREAM149_MODELS)+(STREAM148_CASH,)
+STREAM149_ADAPTIVE=tuple(a for _,a in STREAM149_PAIRS)
+STREAM149_COLORS=("#64748b","#2563eb","#64748b","#0f9d79","#64748b","#d97706","#7c3aed","#526c3c")
+
+
+def stream149_regime(history):
+    """Known at the completed 4H close, per asset; no future observations.
+
+    Rising/falling 30-bar SMA compares its latest sum with its sum six
+    completed 4H bars earlier. Equality or disagreement means neutral.
+    """
+    if len(history)<36:return "Warming"
+    close=history[-1][4]
+    fast=sum(b[4] for b in history[-12:]);slow=sum(b[4] for b in history[-30:])
+    prior_slow=sum(b[4] for b in history[-36:-6])
+    if fast*30>slow*12 and close*30>slow and slow>prior_slow:return "Risk on"
+    if fast*30<slow*12 and close*30<slow and slow<prior_slow:return "Risk off"
+    return "Neutral"
+
+
+def stream149_decision(history,rule,long):
+    regime=stream149_regime(history)
+    # No same-bar fills or retrospective regime labels. The parent lane
+    # schedules the transition at the next chronological bar open.
+    if regime!="Risk on":
+        return "SHADOW_EXIT" if long else None
+    return stream147_decision(history,rule,long)
+
+
+class Stream149Lane(Stream147Lane):
+    def __init__(self,name,hours,rule,asset):
+        self.adaptive=rule.startswith("Adaptive ")
+        super().__init__(name,hours,rule[len("Adaptive "):] if self.adaptive else rule,asset)
+        self.history_limit=36 if self.adaptive else 31
+        self.invested_hours=0
+        self.regime_counts={k:0 for k in ("Risk on","Risk off","Neutral","Warming")}
+        self.count_regime=False
+    def decide(self):
+        if not self.adaptive:return super().decide()
+        if self.count_regime:self.regime_counts[stream149_regime(self.history)]+=1
+        return stream149_decision(self.history,self.rule,self.ledger.qty>0)
+    def observe(self,bar,eval_start):
+        self.count_regime=bar[0]>=eval_start
+        super().observe(bar,eval_start)
+        # Inventory measured at each evaluation-hour close, not at signals.
+        if self.count_regime:self.invested_hours+=int(self.ledger.qty>0)
+    def report(self):
+        r=super().report()
+        exact=(r["Ledger reconciled"] and 0<=self.invested_hours<=self.eval_hours
+            and (not self.adaptive or (sum(self.regime_counts.values())==self.eval_hours//4 and self.regime_counts["Warming"]==0)))
+        with localcontext() as ctx:
+            ctx.prec=80
+            return {**r,"Invested hours":self.invested_hours,
+                "Invested hours %":Decimal(self.invested_hours)*100/self.eval_hours if self.eval_hours else None,
+                "Risk-on 4H closes":self.regime_counts["Risk on"] if self.adaptive else None,
+                "Risk-off 4H closes":self.regime_counts["Risk off"] if self.adaptive else None,
+                "Neutral 4H closes":self.regime_counts["Neutral"] if self.adaptive else None,
+                "Ledger reconciled":exact}
+
+
+def stream149_evaluate(data,period,guard):
+    rows,summary,curve,weekly=stream147_evaluate(data,period,guard,_models=STREAM149_MODELS,_lane_class=Stream149Lane)
+    with localcontext() as ctx:
+        ctx.prec=80
+        for r in summary:
+            group=[x for x in rows if x["Strategy"]==r["Strategy"]]
+            total_hours=sum(x["Evaluation hours"] for x in group)
+            invested=sum(x["Invested hours"] for x in group)
+            r["Invested hours %"]=Decimal(invested)*100/total_hours
+            if r["Strategy"] in STREAM149_ADAPTIVE:
+                on=sum(x["Risk-on 4H closes"] for x in group)
+                off=sum(x["Risk-off 4H closes"] for x in group)
+                neutral=sum(x["Neutral 4H closes"] for x in group)
+                r.update({"Risk-on 4H closes":on,"Risk-off 4H closes":off,"Neutral 4H closes":neutral,
+                          "Risk-on close share %":Decimal(on)*100/(on+off+neutral)})
+        # All three adaptive variants calculate exactly the same causal
+        # regime from each asset's completed input bars.
+        for asset in STREAM102_ASSETS:
+            group=[x for x in rows if x["Asset"]==asset and x["Strategy"] in STREAM149_ADAPTIVE]
+            if len({(x["Risk-on 4H closes"],x["Risk-off 4H closes"],x["Neutral 4H closes"]) for x in group})!=1:
+                raise PaperReadError("Adaptive market-state evidence differs across matched rules")
+    return rows,summary,curve,weekly
+
+
+def stream149_run(credentials,*,confirmed=False,now=None,fetch_page=None,progress=None):
+    r=stream148_run(credentials,confirmed=confirmed,now=now,fetch_page=fetch_page,progress=progress,
+                    _evaluate=stream149_evaluate,_names=STREAM149_NAMES)
+    return {**r,"version":STREAM149_VERSION}
+
+
+def stream149_summary(blocks):
+    grouped=stream148_block_summary(blocks,names=STREAM149_NAMES)
+    with localcontext() as ctx:
+        ctx.prec=80
+        for r in grouped:
+            group=[b for b in blocks if b["complete"] and (r["Regime"]=="All windows" or b["regime"]==r["Regime"])]
+            model=[next(x for x in b["summary"] if x["Strategy"]==r["Strategy"]) for b in group]
+            r["Mean invested hours %"]=sum(x.get("Invested hours %",Decimal(0)) for x in model)/len(model)
+            if r["Strategy"] in STREAM149_ADAPTIVE:
+                control=next(n for n,a in STREAM149_PAIRS if a==r["Strategy"])
+                paired=[next(x for x in b["summary"] if x["Strategy"]==control) for b in group]
+                deltas=[x["Net return %"]-y["Net return %"] for x,y in zip(model,paired)]
+                r["Mean excess vs matched control pp"]=sum(deltas)/len(deltas)
+                r["Beat matched control"]=sum(d>0 for d in deltas)
+                r["Tied matched control"]=sum(d==0 for d in deltas)
+                r["Mean control return %"]=sum(x["Net return %"] for x in paired)/len(paired)
+                r["Mean risk-on 4H close share %"]=sum(x["Risk-on close share %"] for x in model)/len(model)
+    return grouped
+
+
+def show_stream149(credentials):
+    with st.expander("Step 149 · Adaptive regime strategy backtest (READ ONLY · NO ORDERS)",expanded=True):
+        st.caption("Three matched 4H rule pairs: original trend, pullback and breakout versus the same entries with a causal per-asset risk-on filter. Risk-on requires close above the 30-bar SMA, 12-bar SMA above 30-bar SMA, and 30-bar SMA rising relative to six completed 4H bars earlier. In other states adaptive models remain cash or exit at the next bar open. No hindsight regime labels enter trading decisions.")
+        if not journal_access(credentials):
+            st.session_state.pop(STREAM149_STATE,None);return
+        binding=account_binding(credentials);saved=st.session_state.get(STREAM149_STATE)
+        if not isinstance(saved,dict) or saved.get("version")!=STREAM149_VERSION or saved.get("binding")!=binding:
+            st.session_state.pop(STREAM149_STATE,None);saved=None
+        if saved and not risk_snapshot_fresh(saved.get("finished"),saved.get("finished"),datetime.now(timezone.utc)):
+            st.session_state.pop(STREAM149_STATE,None);saved=None
+        flags=fill_audit_flags_off()
+        if not flags:st.warning("Both execution flags must remain explicitly OFF.")
+        if st.button("Run adaptive regime comparison",key="stream149_run",use_container_width=True,disabled=not flags) and flags:
+            progress=None
+            try:
+                progress=st.progress(0.0,text="Requesting matched annual hourly history…")
+                result=stream149_run(credentials,confirmed=True,progress=lambda f,msg:progress.progress(f,text=msg))
+                if journal_access(credentials) and account_binding(credentials)==binding:
+                    saved=result;st.session_state[STREAM149_STATE]=saved
+            except Exception:
+                st.error("Adaptive-regime research unavailable; no alternate feed or order.");return
+            finally:
+                if progress is not None:progress.empty()
+        if not saved:
+            st.info("Manual historical research, same 13 fixed blocks and 14-day prior warmup as Step 148. No repeat quote calls per model, fitted parameters, or additional database storage.")
+            return
+        status=saved["status"] if flags else "WITHHELD"
+        blocks=saved["blocks"] if flags else [];annual=saved["annual"] if flags else []
+        grouped=stream149_summary(blocks)
+        overall={x["Strategy"]:x for x in grouped if x["Regime"]=="All windows"}
+        active=[overall[n] for n in STREAM149_ADAPTIVE if n in overall and overall[n]["Windows with entries"]>0]
+        best=max(active,key=lambda x:x["Mean block return %"]) if active else None
+        paired=overall.get(next((n for n,a in STREAM149_PAIRS if best and best["Strategy"]==a),""))
+        cols=st.columns(4)
+        card(cols[0],"Best active adaptive · mean block",f"{best['Mean block return %']:+.2f}%" if best else "—",
+             GREEN if best and best["Mean block return %"]>0 else RED if best and best["Mean block return %"]<0 else BLUE,
+             f"{best['Strategy']} · {best['Windows with entries']} active blocks" if best else "No adaptive entries")
+        card(cols[1],"Matched original · mean block",f"{paired['Mean block return %']:+.2f}%" if paired else "—",
+             GREEN if paired and paired["Mean block return %"]>0 else RED if paired and paired["Mean block return %"]<0 else BLUE,
+             paired["Strategy"] if paired else "No paired result")
+        card(cols[2],"Adaptive vs matched original",f"{best['Mean excess vs matched control pp']:+.2f} pp" if best else "—",
+             GREEN if best and best["Mean excess vs matched control pp"]>0 else RED if best and best["Mean excess vs matched control pp"]<0 else BLUE,
+             f"{best['Beat matched control']}/{best['Completed windows']} improved blocks" if best else "No paired result")
+        card(cols[3],"Actual strategy execution","DISABLED",RED,"No dispatch, retry or order")
+        done=saved["completed"];planned=saved["planned"]
+        msg=f"{status} · {stream109_stamp(saved['start'])[:10]} to {stream109_stamp(saved['end'])[:10]} UTC (exclusive) · {done}/{planned} paired blocks · {saved['requests']} historical GET requests."
+        if status=="COMPLETE":st.success(msg+" Annual and independent block ledgers reconciled.")
+        else:st.warning(msg+" "+str(saved["reason"] or "Incomplete fixed blocks excluded; continuous annual results withheld."))
+        st.caption(f"Run {history27_display_time(saved['started'],True)} – {history27_display_time(saved['finished'],True)} · {saved['elapsed_sec']:.2f}s · Five-minute display expiry.")
+        if overall:
+            st.markdown("**Matched four-week net return · original versus adaptive**")
+            fig=go.Figure()
+            for variant,color,index in (("Original","#64748b",0),("Adaptive","#0f9d79",1)):
+                vals=[overall.get(p[index]) for p in STREAM149_PAIRS]
+                fig.add_trace(go.Bar(name=variant,x=list(STREAM147_RULES),
+                    y=[float(x["Mean block return %"]) if x else None for x in vals],marker_color=color,
+                    customdata=[[x["Windows with entries"],x["Closed trades"]] if x else [None,None] for x in vals],
+                    hovertemplate="%{x}<br>Mean net return: %{y:.2f}%<br>Active blocks: %{customdata[0]}<br>Closed trades: %{customdata[1]}<extra>%{fullData.name}</extra>"))
+            benchmarks=[overall[n] for n in ("Buy and hold",STREAM148_CASH) if n in overall]
+            for bench,color in zip(benchmarks,("#7c3aed","#64748b")):
+                value=float(bench["Mean block return %"])
+                fig.add_trace(go.Scatter(name=bench["Strategy"],x=list(STREAM147_RULES),y=[value]*3,mode="lines",
+                    line=dict(color=color,width=2,dash="dash"),hovertemplate="%{y:.2f}%<extra>%{fullData.name}</extra>"))
+            fig.update_layout(barmode="group",height=355,margin=dict(l=20,r=20,t=10,b=20),yaxis_title="Mean independent 28-day net return (%)",legend=dict(orientation="h"))
+            st.plotly_chart(fig,use_container_width=True)
+            st.markdown("**Matched returns, activity and exposure**")
+            analytics_table(stream142_display_rows(list(overall.values()),("Strategy","Completed windows","Windows with entries","Positive windows",
+                "Beat buy & hold","Mean block return %","Median block return %","Worst block return %","Closed trades",
+                "Mean invested hours %","Worst block drawdown %","Total block costs USD","Mean excess vs matched control pp","Beat matched control")))
+            st.caption("Each fixed block resets to $2,000 total fictional capital; the headline is the arithmetic mean of complete independent 28-day returns, not a continuous annual or compounded return. Invested hours measure actual model inventory at evaluation-hour closes. A cash/no-entry result is not a profitable active strategy.")
+            st.markdown("**Adaptive performance by retrospective market regime**")
+            fig=go.Figure()
+            for name,color in zip((*STREAM149_ADAPTIVE,"Buy and hold",STREAM148_CASH),("#2563eb","#0f9d79","#d97706","#7c3aed","#64748b")):
+                vals={x["Regime"]:x for x in grouped if x["Strategy"]==name}
+                fig.add_trace(go.Bar(name=name,x=list(STREAM148_REGIMES),
+                    y=[float(vals[k]["Mean block return %"]) if k in vals else None for k in STREAM148_REGIMES],
+                    marker_color=color,hovertemplate="%{x}<br>Mean 28-day net return: %{y:.2f}%<extra>%{fullData.name}</extra>"))
+            fig.update_layout(barmode="group",height=355,margin=dict(l=20,r=20,t=10,b=20),yaxis_title="Mean independent block net return (%)",legend=dict(orientation="h"))
+            st.plotly_chart(fig,use_container_width=True)
+            st.caption("Retrospective group: BTC first open to last close ≥ +5% bullish, ≤ −5% bearish, otherwise sideways. These labels are assigned after evaluation, not used by the causal 4H market filter.")
+            with st.expander("Matched-control improvement by regime",expanded=False):
+                analytics_table(stream142_display_rows([x for x in grouped if x["Strategy"] in STREAM149_ADAPTIVE and x["Regime"]!="All windows"],
+                    ("Regime","Strategy","Completed windows","Windows with entries","Positive windows","Mean control return %",
+                     "Mean block return %","Mean excess vs matched control pp","Beat matched control","Mean invested hours %","Mean risk-on 4H close share %")))
+                matrix=[]
+                for b in blocks:
+                    row={"Start UTC":stream109_stamp(b["start"])[:10],"End UTC":stream109_stamp(b["end"])[:10],"Regime":b["regime"]}
+                    if b["complete"]:row.update({r["Strategy"]:round(float(r["Net return %"]),3) for r in b["summary"]})
+                    else:row["Issue"]=b["issue"]
+                    matrix.append(row)
+                analytics_table(matrix)
+        if annual:
+            st.markdown("**Continuous 364-day portfolio equity · no capital resets**")
+            fig=go.Figure()
+            for name,color in zip(STREAM149_NAMES,STREAM149_COLORS):
+                fig.add_trace(go.Scatter(name=name,x=[x["UTC"] for x in saved["curve"]],y=[x[name] for x in saved["curve"]],
+                    mode="lines",line=dict(color=color,width=2,dash="dash" if name in ("Buy and hold",STREAM148_CASH) else "solid")))
+            fig.update_layout(height=380,margin=dict(l=20,r=20,t=10,b=20),yaxis_title="Net model equity (USD)",legend=dict(orientation="h"))
+            st.plotly_chart(fig,use_container_width=True)
+            analytics_table(stream142_display_rows(annual,("Strategy","Closed trades","Net P&L USD","Net return %","Portfolio max drawdown %","Invested hours %","Modeled costs USD")))
+        with st.expander("Data coverage and continuous per-asset market states",expanded=False):
+            analytics_table(saved["coverage"])
+            analytics_table(stream142_display_rows(saved["annual_assets"] if annual else [],("Strategy","Asset","Evaluation hours","Invested hours %",
+                "Risk-on 4H closes","Risk-off 4H closes","Neutral 4H closes","Net return %","Ledger reconciled")))
+        st.caption("Same fixed entry/exit rules as Step 147, with the adaptive filter additionally requiring risk-on and exiting on its loss. Completed bars only, idealized next-open fills, 0.25% modeled fee and 0.10% additional slippage per side, 0.05% assumed full spread; cash has zero modeled interest. This is exploratory strategy research, no automatic promotion or actual order.")
 
 # Phase 11 Step 41 — deterministic, synthetic-only position lifecycle.
 LIFE41_STATE="_alpaca_lifecycle_rehearsal"
@@ -47853,6 +48078,7 @@ def show_snapshot(snapshot, credentials=None):
         show_stream146(credentials)
         show_stream147(credentials)
         show_stream148(credentials)
+        show_stream149(credentials)
         show_strategy_scanner(credentials)
         show_strategy_backtest(credentials)
         show_adaptive_research(credentials)
@@ -48090,6 +48316,7 @@ def main():
         st.session_state.pop(STREAM146_STATE, None)
         st.session_state.pop(STREAM147_STATE, None)
         st.session_state.pop(STREAM148_STATE, None)
+        st.session_state.pop(STREAM149_STATE, None)
         st.session_state.pop(COMPAT67_STATE, None)
         st.session_state.pop(LIFE41_STATE, None)
         st.session_state.pop(REPLAY42_STATE, None)
