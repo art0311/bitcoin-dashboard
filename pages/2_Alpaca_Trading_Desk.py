@@ -416,6 +416,7 @@ def clear_desk():
     st.session_state.pop(STREAM144_STATE, None)
     st.session_state.pop(STREAM145_STATE, None)
     st.session_state.pop(STREAM146_STATE, None)
+    st.session_state.pop(STREAM147_STATE, None)
     st.session_state.pop(COMPAT67_STATE, None)
     st.session_state.pop(LIFE41_STATE, None)
     st.session_state.pop(REPLAY42_STATE, None)
@@ -44535,6 +44536,361 @@ def show_stream146(credentials):
             analytics_table(saved["trials"]);analytics_table(saved["coverage"])
         st.caption("Fixed exploratory grid, not parameter fitting or out-of-sample evidence. Identical input quotes and transaction-cost assumptions, but horizon-specific warmup. No real fill, order, account mutation or database storage.")
 
+# Phase 11 Step 147 — multi-week hour-bar research, no execution authority.
+STREAM147_STATE="_alpaca_stream147_multiday_research"
+STREAM147_VERSION="STEP147_MULTIDAY_RESEARCH_V1"
+STREAM147_HOUR=3_600_000_000_000
+STREAM147_DAY=24*STREAM147_HOUR
+STREAM147_WARMUP_DAYS=14
+STREAM147_EVAL_DAYS=56
+STREAM147_MIN_EVAL_DAYS=28
+STREAM147_PAGE_SIZE=2000
+STREAM147_MAX_REQUESTS=12
+STREAM147_TOTAL_SEC=90
+STREAM147_HALF_SPREAD=Decimal("0.00025") # 5 bps full assumed spread; not observed quotes
+STREAM147_PRICE_UNIT=Decimal("0.0000000000001")
+STREAM147_RULES=("Trend","Pullback","Breakout")
+STREAM147_MODELS=tuple((f"{hours}H {rule}",hours,rule) for hours in (1,4) for rule in STREAM147_RULES)+(("Buy and hold",1,"Benchmark"),)
+
+
+def stream147_range(now):
+    end=now.astimezone(timezone.utc).replace(hour=0,minute=0,second=0,microsecond=0)
+    hi=stream102_timestamp_ns(end.isoformat())
+    return hi-(STREAM147_WARMUP_DAYS+STREAM147_EVAL_DAYS)*STREAM147_DAY,hi
+
+
+def stream147_fetch_page(asset,lo,hi,token,credentials):
+    if asset not in STREAM102_ASSETS or not 0<lo<hi or (token is not None and (not isinstance(token,str) or not 0<len(token)<=2048)):
+        raise PaperReadError("Invalid historical bar request")
+    params={"symbols":asset,"timeframe":"1Hour","start":stream109_stamp(lo),"end":stream109_stamp(hi-1),
+            "limit":STREAM147_PAGE_SIZE,"sort":"asc"}
+    if token is not None:params["page_token"]=token
+    url=MARKET_DATA_ORIGIN+"/v1beta3/crypto/us/bars?"+urlencode(params)
+    try:
+        req=Request(url,headers={"APCA-API-KEY-ID":credentials[0],"APCA-API-SECRET-KEY":credentials[1],"Accept":"application/json"},method="GET")
+        with build_opener(NoRedirect()).open(req,timeout=TIMEOUT_SEC) as response:
+            if response.geturl()!=url:raise PaperReadError("Unexpected historical bar response destination")
+            raw=response.read(MAX_RESPONSE_BYTES+1)
+        if len(raw)>MAX_RESPONSE_BYTES:raise PaperReadError("Historical bar response exceeds size bound")
+        return json.loads(raw,parse_float=Decimal)
+    except PaperReadError:raise
+    except HTTPError as exc:raise PaperReadError(f"Historical bars GET failed (HTTP {exc.code}); no fallback feed") from None
+    except Exception:raise PaperReadError("Historical bars response unavailable or invalid") from None
+
+
+def stream147_price(x):
+    if isinstance(x,bool) or not isinstance(x,(int,Decimal,str)):raise PaperReadError("Historical bar price invalid")
+    d=Decimal(x)
+    if not d.is_finite() or not Decimal("0.00000001")<=d<=Decimal("1000000000"):
+        raise PaperReadError("Historical bar price outside bounded decimal range")
+    # Exchange bar input typically has much less precision. This documented
+    # rounding is only to enable exact fixed-point modeled bid/ask conversion.
+    with localcontext() as ctx:
+        ctx.prec=50
+        return d.quantize(STREAM147_PRICE_UNIT)
+
+
+def stream147_read_asset(asset,lo,hi,fetch,guard,reserve):
+    data={};token=None;seen=set();last=None;raw_count=0;duplicates=0;invalid=0;conflicts=set();pages=0
+    while True:
+        guard();reserve()
+        response=fetch(asset,lo,hi,token);pages+=1
+        if not isinstance(response,dict) or "bars" not in response or "next_page_token" not in response:
+            raise PaperReadError("Historical bars page shape differs")
+        payload=response["bars"]
+        if payload is None:payload={}
+        if not isinstance(payload,dict) or set(payload)-{asset}:raise PaperReadError("Historical bars symbol scope differs")
+        batch=payload.get(asset,[])
+        if not isinstance(batch,list) or len(batch)>STREAM147_PAGE_SIZE:raise PaperReadError("Historical bar page row bound")
+        for bar in batch:
+            raw_count+=1
+            if raw_count>(hi-lo)//STREAM147_HOUR+STREAM147_PAGE_SIZE:
+                raise PaperReadError("Historical bar row capacity reached")
+            if not isinstance(bar,dict):raise PaperReadError("Historical bar row shape differs")
+            t=stream102_timestamp_ns(bar.get("t"))
+            if not lo<=t<hi or t%STREAM147_HOUR or (last is not None and t<last):
+                raise PaperReadError("Historical bar timestamp outside ordered hourly range")
+            last=t
+            try:
+                o,h,l,c=(stream147_price(bar.get(k)) for k in ("o","h","l","c"))
+                if not 0<l<=min(o,c)<=max(o,c)<=h:raise PaperReadError("Invalid OHLC")
+                value=(t,o,h,l,c)
+            except (PaperReadError,DecimalException,ValueError,TypeError):
+                invalid+=1;conflicts.add(t);data.pop(t,None);continue
+            if t in conflicts:continue
+            if t in data:
+                if data[t]==value:duplicates+=1
+                else:conflicts.add(t);data.pop(t,None)
+            else:data[t]=value
+        token=response["next_page_token"]
+        if token is None:break
+        if not isinstance(token,str) or not 0<len(token)<=2048 or token in seen:
+            raise PaperReadError("Historical bar continuation token invalid or repeated")
+        seen.add(token)
+    guard()
+    return data,{"Asset":asset,"Pages":pages,"Raw bar rows":raw_count,"Unique valid hours":len(data),
+        "Missing / invalid hours":(hi-lo)//STREAM147_HOUR-len(data),"Duplicate rows":duplicates,
+        "Invalid OHLC rows":invalid,"Conflicted or invalid hours":len(conflicts)}
+
+
+def stream147_common_period(data,lo,hi):
+    # Pick the longest contiguous run of *complete UTC days* for both assets.
+    # Ties choose latest. Selection is based only on presence, not returns.
+    # Never manufacture missing bars or let a pending order jump a data gap.
+    runs=[];start=None
+    for d in range(lo,hi,STREAM147_DAY):
+        good=all(all(t in data[a] for t in range(d,d+STREAM147_DAY,STREAM147_HOUR)) for a in STREAM102_ASSETS)
+        if good and start is None:start=d
+        elif not good and start is not None:runs.append((start,d));start=None
+    if start is not None:runs.append((start,hi))
+    if not runs:return None
+    a,b=max(runs,key=lambda x:(x[1]-x[0],x[1]))
+    eval_start=a+STREAM147_WARMUP_DAYS*STREAM147_DAY
+    if b-eval_start<STREAM147_MIN_EVAL_DAYS*STREAM147_DAY:return None
+    return a,eval_start,b
+
+
+def stream147_aggregate(bars):
+    # Only four actual aligned hourly bars, already known at the close.
+    if len(bars)!=4 or bars[0][0]%(4*STREAM147_HOUR) or any(bars[i][0]!=bars[0][0]+i*STREAM147_HOUR for i in range(4)):
+        raise PaperReadError("Four-hour aggregate is not four consecutive UTC hours")
+    return bars[0][0],bars[0][1],max(b[2] for b in bars),min(b[3] for b in bars),bars[-1][4]
+
+
+def stream147_decision(history,rule,long):
+    """Use only completed bars. All parameters fixed before sampling."""
+    if len(history)<31:return None
+    close=history[-1][4]
+    # Compare sums/cross-products with exact decimal rather than rounded SMAs.
+    fast=sum(b[4] for b in history[-12:]);slow=sum(b[4] for b in history[-30:])
+    up=fast*30>slow*12
+    if rule=="Trend":
+        enter=up;exit_=not up
+    elif rule=="Pullback":
+        prior_fast=sum(b[4] for b in history[-13:-1]);prior_close=history[-2][4]
+        enter=up and prior_close*12<=prior_fast and close*12>fast
+        exit_=not up or close*30<slow
+    elif rule=="Breakout":
+        # Exclude the signal bar from both channel extrema.
+        enter=close>max(b[2] for b in history[-21:-1])
+        exit_=close<min(b[3] for b in history[-11:-1])
+    else:raise PaperReadError("Historical rule not in fixed research grid")
+    if long and exit_:return "SHADOW_EXIT"
+    if not long and enter:return "SHADOW_ENTRY"
+    return None
+
+
+def stream147_modeled_row(source,price):
+    # OHLC price is an indicative reference, not a real bid/ask or fill.
+    # Symmetric synthetic spread around it; exact 18-decimal representation.
+    with localcontext() as ctx:
+        ctx.prec=50
+        b=stream114_units(price*(1-STREAM147_HALF_SPREAD))
+        a=stream114_units(price*(1+STREAM147_HALF_SPREAD))
+    return (0,source,b,a)
+
+
+class Stream147Lane:
+    def __init__(self,name,hours,rule,asset):
+        self.name=name;self.hours=hours;self.rule=rule;self.asset=asset
+        self.ledger=Stream143Ledger(1,asset);self.history=[];self.group=[]
+        self.pending=None;self.entry_signals=0;self.exit_signals=0;self.eval_hours=0
+    def observe(self,bar,eval_start):
+        t,o,h,l,c=bar;end=t+STREAM147_HOUR
+        # Any prior completed signal can execute only at this next hourly open.
+        # For a 4H rule, this is the next 4H bar's first hourly open.
+        if t>=eval_start:
+            action=self.pending;self.pending=None
+            if self.rule=="Benchmark" and t==eval_start:action="SHADOW_ENTRY";self.entry_signals+=1
+            if action:self.ledger.observe(stream147_modeled_row(t,o),action)
+            self.ledger.observe(stream147_modeled_row(end-1,c),"WAIT")
+            self.eval_hours+=1
+        self.group.append(bar)
+        if self.hours==4 and len(self.group)<4:return
+        aggregate=bar if self.hours==1 else stream147_aggregate(self.group)
+        self.group=[]
+        self.history.append(aggregate)
+        self.history=self.history[-31:]
+        if self.rule=="Benchmark" or end<eval_start:return
+        action=stream147_decision(self.history,self.rule,self.ledger.qty>0)
+        if action:
+            self.pending=action
+            self.entry_signals+=int(action=="SHADOW_ENTRY");self.exit_signals+=int(action=="SHADOW_EXIT")
+    def report(self):
+        r=self.ledger.report()
+        exact=(r["Ledger reconciled"] and self.entry_signals==r["Model buys"]+int(self.pending=="SHADOW_ENTRY")
+            and self.exit_signals==r["Model sells"]+int(self.pending=="SHADOW_EXIT")
+            and r["Reviews"]==self.eval_hours+r["Model buys"]+r["Model sells"])
+        return {**r,"Strategy":self.name,"Evaluation hours":self.eval_hours,"Entry signals":self.entry_signals,
+                "Exit signals":self.exit_signals,"Signals unfilled at end":int(self.pending is not None),"Ledger reconciled":exact}
+
+
+def stream147_evaluate(data,period,guard):
+    begin,eval_start,end=period
+    lanes={(name,a):Stream147Lane(name,hours,rule,a) for name,hours,rule in STREAM147_MODELS for a in STREAM102_ASSETS}
+    capital=STREAM142_CAPITAL*len(STREAM102_ASSETS)
+    peaks={n:capital for n,_,_ in STREAM147_MODELS};drawdowns={n:Decimal(0) for n in peaks}
+    equity={n:capital for n in peaks};curve=[{"UTC":stream109_stamp(eval_start),**{n:float(capital) for n in peaks}}]
+    weekly=[];period_open=dict(equity)
+    with localcontext() as ctx:
+        ctx.prec=80
+        for i,t in enumerate(range(begin,end,STREAM147_HOUR)):
+            if i%24==0:guard()
+            for name,_,_ in STREAM147_MODELS:
+                group=[lanes[name,a] for a in STREAM102_ASSETS]
+                for lane in group:lane.observe(data[lane.asset][t],eval_start)
+                if t<eval_start:continue
+                total=sum(lane.ledger.last_point[1] for lane in group)
+                equity[name]=total;peaks[name]=max(peaks[name],total)
+                drawdowns[name]=max(drawdowns[name],(peaks[name]-total)/peaks[name]*100)
+            if t<eval_start:continue
+            close=t+STREAM147_HOUR
+            if close%STREAM147_DAY==0:
+                curve.append({"UTC":stream109_stamp(close),**{n:float(equity[n]) for n in peaks}})
+            if (close-eval_start)%(7*STREAM147_DAY)==0 or close==end:
+                weekly.append({"Through UTC":stream109_stamp(close)[:10],**{n:float(equity[n]-period_open[n]) for n in peaks}})
+                period_open=dict(equity)
+        rows=[lane.report() for lane in lanes.values()]
+        expected=(end-eval_start)//STREAM147_HOUR
+        if not all(r["Ledger reconciled"] and r["Evaluation hours"]==expected for r in rows):
+            raise PaperReadError("Historical model ledger failed reconciliation")
+        summary=[]
+        for name,_,_ in STREAM147_MODELS:
+            group=[r for r in rows if r["Strategy"]==name]
+            buys=sum(r["Model buys"] for r in group);closed=sum(r["Model sells"] for r in group)
+            wins=sum(r["Winning round trips"] for r in group);losses=sum(r["Losing round trips"] for r in group)
+            net=sum(r["Net P&L USD"] for r in group)
+            gross=sum(r["Gross midpoint P&L USD"] for r in group)
+            costs=sum(r["Spread incl. mark USD"]+r["Slippage incl. mark USD"]+r["Total fees incl. mark USD"] for r in group)
+            if net!=gross-costs or net!=equity[name]-capital:raise PaperReadError("Historical portfolio accounting differs")
+            summary.append({"Strategy":name,"Model buys":buys,"Closed trades":closed,"Wins":wins,"Losses":losses,
+                "Win rate %":Decimal(wins)*100/closed if closed else None,"Gross reference P&L USD":gross,
+                "Modeled costs USD":costs,"Realized net P&L USD":sum(r["Realized net P&L USD"] for r in group),
+                "Unrealized net P&L USD":sum(r["Unrealized net P&L USD"] for r in group),
+                "Net P&L USD":net,"Net return %":net/capital*100,"End equity USD":equity[name],
+                "Portfolio max drawdown %":drawdowns[name],"Open model positions":sum(r["Open model quantity"]>0 for r in group),
+                "Signals unfilled at end":sum(r["Signals unfilled at end"] for r in group)})
+    return rows,summary,curve,weekly
+
+
+def stream147_run(credentials,*,confirmed=False,now=None,fetch_page=None,progress=None):
+    started=datetime.now(timezone.utc);binding=account_binding(credentials);t0=time.perf_counter_ns()
+    lo,hi=stream147_range(now or started);requests=0;data={};coverage=[];period=None
+    rows=[];summary=[];curve=[];weekly=[];reason=None
+    def guard():
+        if not journal_access(credentials) or account_binding(credentials)!=binding or not fill_audit_flags_off():
+            raise PaperReadError("Desk access, binding or execution flags changed")
+        if (time.perf_counter_ns()-t0)/1e9>=STREAM147_TOTAL_SEC:raise PaperReadError("Historical bar research time budget reached")
+    def reserve():
+        nonlocal requests
+        if requests>=STREAM147_MAX_REQUESTS:raise PaperReadError("Historical bar request bound reached")
+        requests+=1
+    fetch=fetch_page if fetch_page is not None else lambda a,l,h,t:stream147_fetch_page(a,l,h,t,credentials)
+    try:
+        if not confirmed:raise PaperReadError("Explicit historical research start required")
+        guard()
+        for i,asset in enumerate(STREAM102_ASSETS):
+            data[asset],info=stream147_read_asset(asset,lo,hi,fetch,guard,reserve)
+            coverage.append(info)
+            if progress is not None:progress((i+1)/3,f"{asset} hourly bars loaded")
+        period=stream147_common_period(data,lo,hi)
+        if period is None:raise PaperReadError("No common complete UTC-day segment with 14 warmup and at least 28 evaluation days")
+        rows,summary,curve,weekly=stream147_evaluate(data,period,guard)
+        if progress is not None:progress(1.0,"Matched historical models reconciled")
+        guard()
+    except (PaperReadError,Stream102Blocked,Stream103Blocked) as exc:reason=str(exc)
+    except Exception:reason="Historical bar research unavailable or invalid"
+    if not journal_access(credentials) or account_binding(credentials)!=binding or not fill_audit_flags_off():
+        reason="Desk access, binding or execution flags changed";coverage=[];period=None
+    if reason:rows=[];summary=[];curve=[];weekly=[]
+    status="WITHHELD" if reason else "COMPLETE" if period==(lo,lo+STREAM147_WARMUP_DAYS*STREAM147_DAY,hi) else "PARTIAL"
+    return {"version":STREAM147_VERSION,"binding":binding,"status":status,"reason":reason,"requested_start":lo,"requested_end":hi,
+            "period":period,"coverage":coverage,"requests":requests,"rows":rows,"summary":summary,"curve":curve,"weekly":weekly,
+            "started":started,"finished":datetime.now(timezone.utc),"elapsed_sec":round((time.perf_counter_ns()-t0)/1e9,3),"authority":"DISABLED"}
+
+
+def show_stream147(credentials):
+    with st.expander("Step 147 · Multi-week strategy backtesting (READ ONLY · NO ORDERS)",expanded=True):
+        st.caption("BTC/USD and ETH/USD historical Alpaca US hourly OHLC bars. Last 56 completed UTC days for evaluation after 14 warmup days. Each model has separate $1,000 fictional capital per asset; continuous equity through the paired time period. 4H signals use four actual contiguous UTC hourly bars.")
+        if not journal_access(credentials):
+            st.session_state.pop(STREAM147_STATE,None);return
+        binding=account_binding(credentials);saved=st.session_state.get(STREAM147_STATE)
+        if not isinstance(saved,dict) or saved.get("version")!=STREAM147_VERSION or saved.get("binding")!=binding:
+            st.session_state.pop(STREAM147_STATE,None);saved=None
+        if saved and not risk_snapshot_fresh(saved.get("finished"),saved.get("finished"),datetime.now(timezone.utc)):
+            st.session_state.pop(STREAM147_STATE,None);saved=None
+        flags=fill_audit_flags_off()
+        if not flags:st.warning("Both execution flags must remain explicitly OFF.")
+        if st.button("Run multi-week strategy backtest",key="stream147_run",use_container_width=True,disabled=not flags) and flags:
+            progress=None
+            try:
+                progress=st.progress(0.0,text="Requesting historical hourly bars…")
+                result=stream147_run(credentials,confirmed=True,progress=lambda fraction,message:progress.progress(fraction,text=message))
+                if journal_access(credentials) and account_binding(credentials)==binding:
+                    saved=result;st.session_state[STREAM147_STATE]=saved
+            except Exception:
+                st.error("Historical bar research unavailable; no alternate feed or order.");return
+            finally:
+                if progress is not None:progress.empty()
+        if not saved:
+            st.info("Manual research only. Seven models use the same two historical datasets; no quote streaming or raw-bar database storage.")
+            return
+        status=saved["status"] if flags else "WITHHELD"
+        summary=saved["summary"] if flags else [];rows=saved["rows"] if flags else []
+        by_name={r["Strategy"]:r for r in summary}
+        benchmark=by_name.get("Buy and hold")
+        active=[r for r in summary if r["Strategy"]!="Buy and hold" and r["Model buys"]>0]
+        best=max(active,key=lambda r:r["Net return %"]) if active else None
+        positives=sum(r["Net return %"]>0 for r in active)
+        cols=st.columns(4)
+        card(cols[0],"Buy and hold net return",f"{benchmark['Net return %']:+.2f}%" if benchmark else "—",
+             GREEN if benchmark and benchmark["Net P&L USD"]>0 else RED if benchmark and benchmark["Net P&L USD"]<0 else BLUE,
+             money(benchmark["Net P&L USD"],signed=True)+" after modeled costs" if benchmark else "No paired result")
+        card(cols[1],"Highest net · active strategies",f"{best['Net return %']:+.2f}%" if best else "—",
+             GREEN if best and best["Net return %"]>0 else RED if best and best["Net return %"]<0 else BLUE,
+             f"{best['Strategy']} · {best['Closed trades']} closed trades" if best else "No model entries")
+        card(cols[2],"Positive active strategies",f"{positives}/6" if summary else "—",
+             GREEN if positives else BLUE,"Exploratory sample; no selection")
+        card(cols[3],"Actual strategy execution","DISABLED",RED,"No dispatch, retry or order")
+        p=saved["period"]
+        dates=f"{stream109_stamp(p[1])[:10]} to {stream109_stamp(p[2])[:10]} UTC (end exclusive) · {(p[2]-p[1])//STREAM147_DAY} evaluation days" if p else "No eligible paired evaluation period"
+        msg=f"{status} · {dates} · {saved['requests']} historical GET requests."
+        if status=="COMPLETE":st.success(msg+" All portfolio ledgers reconciled.")
+        else:st.warning(msg+" "+str(saved["reason"] or "Used longest common contiguous UTC-day segment; no missing bars filled."))
+        st.caption(f"Run {history27_display_time(saved['started'],True)} – {history27_display_time(saved['finished'],True)} · {saved['elapsed_sec']:.2f}s · Five-minute display expiry.")
+        if summary:
+            st.markdown("**Net portfolio return after modeled costs**")
+            fig=go.Figure()
+            fig.add_trace(go.Bar(x=[r["Strategy"] for r in summary],y=[float(r["Net return %"]) for r in summary],
+                marker_color=["#64748b" if r["Strategy"]=="Buy and hold" else "#14966c" if r["Net return %"]>0 else "#d83a55" if r["Net return %"]<0 else "#2563eb" for r in summary],
+                customdata=[[r["Closed trades"],r["Model buys"]] for r in summary],
+                hovertemplate="%{x}<br>Net return: %{y:.3f}%<br>Closed trades: %{customdata[0]}<br>Buys: %{customdata[1]}<extra></extra>"))
+            fig.update_layout(height=340,margin=dict(l=20,r=20,t=10,b=20),yaxis_title="Net return (%)",showlegend=False)
+            st.plotly_chart(fig,use_container_width=True)
+            st.markdown("**Portfolio equity · $2,000 starting capital**")
+            fig=go.Figure()
+            colors=("#2563eb","#0e9f87","#a16207","#7c3aed","#d9469b","#ea580c","#64748b")
+            for (name,_,_),color in zip(STREAM147_MODELS,colors):
+                fig.add_trace(go.Scatter(name=name,x=[x["UTC"] for x in saved["curve"]],y=[x[name] for x in saved["curve"]],
+                    mode="lines",line=dict(color=color,width=3 if name=="Buy and hold" else 2,dash="dash" if name=="Buy and hold" else "solid")))
+            fig.update_layout(height=380,margin=dict(l=20,r=20,t=10,b=20),yaxis_title="Modeled net liquidation equity (USD)",legend=dict(orientation="h"))
+            st.plotly_chart(fig,use_container_width=True)
+            st.markdown("**Strategy comparison**")
+            analytics_table(stream142_display_rows(summary,("Strategy","Model buys","Closed trades","Wins","Losses","Win rate %",
+                "Gross reference P&L USD","Modeled costs USD","Net P&L USD","Net return %","Portfolio max drawdown %",
+                "Open model positions","Signals unfilled at end")))
+            st.caption("Portfolio drawdown is calculated at every hourly close, not from daily chart samples or intrabar highs/lows. Open holdings are valued at the last bar close less estimated exit costs; no forced final sell. Buy-and-hold buys once at the first evaluation-hour open and remains invested. A no-entry model is not proof of profit.")
+            st.markdown("**Weekly net equity change · USD**")
+            analytics_table(saved["weekly"])
+        with st.expander("Fixed strategy rules and per-asset coverage",expanded=False):
+            analytics_table([{"Strategy":"Trend","Entry":"12-bar SMA above 30-bar SMA","Exit":"12-bar SMA at or below 30-bar SMA"},
+                {"Strategy":"Pullback","Entry":"Uptrend (12 > 30 SMA); close recrosses above 12-bar SMA","Exit":"Trend ends or close below 30-bar SMA"},
+                {"Strategy":"Breakout","Entry":"Close above previous 20 bars' high","Exit":"Close below previous 10 bars' low"}])
+            analytics_table(stream142_display_rows(rows,("Strategy","Asset","Evaluation hours","Model buys","Model sells","Win rate %",
+                "Realized net P&L USD","Unrealized net P&L USD","Net P&L USD","Net return %","Signals unfilled at end","Ledger reconciled")))
+            analytics_table(saved["coverage"])
+        st.caption("Signals use completed bars only and may execute at the next bar's open reference (an idealized timing assumption, not an executable fill). 0.25% fee and 0.10% extra slippage per side, plus 0.05% assumed full spread since historical OHLC has no observed bid/ask. Venue bars may include quote midpoints. If data is missing the longest common complete UTC-day segment is used only if it contains 14 warmup + 28 evaluation days. This is an exploratory fixed-sample comparison; no out-of-sample validation, auto-selection, orders, or database changes.")
+
 # Phase 11 Step 41 — deterministic, synthetic-only position lifecycle.
 LIFE41_STATE="_alpaca_lifecycle_rehearsal"
 LIFE41_VERSION="STEP41_SYNTHETIC_LIFECYCLE_V1"
@@ -47250,6 +47606,7 @@ def show_snapshot(snapshot, credentials=None):
         show_stream144(credentials)
         show_stream145(credentials)
         show_stream146(credentials)
+        show_stream147(credentials)
         show_strategy_scanner(credentials)
         show_strategy_backtest(credentials)
         show_adaptive_research(credentials)
@@ -47485,6 +47842,7 @@ def main():
         st.session_state.pop(STREAM144_STATE, None)
         st.session_state.pop(STREAM145_STATE, None)
         st.session_state.pop(STREAM146_STATE, None)
+        st.session_state.pop(STREAM147_STATE, None)
         st.session_state.pop(COMPAT67_STATE, None)
         st.session_state.pop(LIFE41_STATE, None)
         st.session_state.pop(REPLAY42_STATE, None)
