@@ -415,6 +415,7 @@ def clear_desk():
     st.session_state.pop(STREAM143_STATE, None)
     st.session_state.pop(STREAM144_STATE, None)
     st.session_state.pop(STREAM145_STATE, None)
+    st.session_state.pop(STREAM146_STATE, None)
     st.session_state.pop(COMPAT67_STATE, None)
     st.session_state.pop(LIFE41_STATE, None)
     st.session_state.pop(REPLAY42_STATE, None)
@@ -43203,11 +43204,11 @@ class Stream141Shadow:
         mid2=row[2]+row[3]
         spread=Decimal(20000)*(row[3]-row[2])/Decimal(mid2)
         threshold=max(STREAM141_MIN_BPS,spread*STREAM141_SPREAD_MULTIPLE)
-        target=source-STREAM141_LOOKBACK_NS
+        target=source-getattr(self,"lookback_ns",STREAM141_LOOKBACK_NS)
         while len(self.history)>=2 and self.history[1][0]<=target:
             self.history.popleft()
         anchor=self.history[0] if self.history and self.history[0][0]<=target else None
-        if anchor is not None and source-anchor[0]>STREAM141_ANCHOR_MAX_NS:anchor=None
+        if anchor is not None and source-anchor[0]>getattr(self,"anchor_max_ns",STREAM141_ANCHOR_MAX_NS):anchor=None
         momentum=None if anchor is None else Decimal(10000)*(mid2-anchor[1])/Decimal(anchor[1])
         before="LONG INTENT" if self.long else "FLAT INTENT"
         decision,threshold=self.select_decision(row,momentum,spread,threshold)
@@ -44168,6 +44169,8 @@ class Stream145QuoteReplay:
         if self.values is None:self.values=values;self.valid_in_group=1
         elif values==self.values:self.duplicates+=1
         else:self.conflict=True;self.valid_in_group+=1
+    def eligible_comparison(self,rows):
+        return len({r["Eligible reviews"] for r in rows})==1
     def finish(self):
         self.flush()
         rows=[model.final_report() for model in self.models]
@@ -44176,7 +44179,7 @@ class Stream145QuoteReplay:
         # at least one eligible review on each variant, no favorable imputation.
         exact=(self.used>=4 and self.first is not None and self.last-self.first>=(self.hi-self.lo)*9//10
             and all(r["Ledger reconciled"] and r["Reviews"]==self.used and r["Eligible reviews"]>0 for r in rows)
-            and len({r["Eligible reviews"] for r in rows})==1
+            and self.eligible_comparison(rows)
             and self.raw==self.used+self.duplicates+self.invalid+self.conflict_rows)
         return rows,exact
     def coverage(self,window,reason=None):
@@ -44189,8 +44192,8 @@ class Stream145QuoteReplay:
             "Max internal gap sec":round(self.max_gap_ns/1e9,3),"Issue":reason}
 
 
-def stream145_replay_asset(window,asset,lo,hi,fetch,guard,reserve_page):
-    replay=Stream145QuoteReplay(window,asset,lo,hi)
+def stream145_replay_asset(window,asset,lo,hi,fetch,guard,reserve_page,*,_replay_class=Stream145QuoteReplay):
+    replay=_replay_class(window,asset,lo,hi)
     token=None;seen=set();reason=None
     try:
         while True:
@@ -44223,7 +44226,7 @@ def stream145_replay_asset(window,asset,lo,hi,fetch,guard,reserve_page):
     return [],replay.coverage(window,reason)
 
 
-def stream145_run(credentials,*,confirmed=False,now=None,fetch_page=None,progress=None):
+def stream145_run(credentials,*,confirmed=False,now=None,fetch_page=None,progress=None,_replay_class=Stream145QuoteReplay,_strategies=STREAM144_VARIANTS):
     started=datetime.now(timezone.utc);binding=account_binding(credentials);t0=time.perf_counter_ns()
     def guard():
         if not journal_access(credentials) or account_binding(credentials)!=binding or not fill_audit_flags_off():
@@ -44244,14 +44247,16 @@ def stream145_run(credentials,*,confirmed=False,now=None,fetch_page=None,progres
             lo=stream102_timestamp_ns(start.isoformat());hi=stream102_timestamp_ns(end.isoformat())
             paired=[];checks=[]
             for asset in STREAM102_ASSETS:
-                result,info=stream145_replay_asset(window,asset,lo,hi,fetch,guard,reserve_page)
+                result,info=stream145_replay_asset(window,asset,lo,hi,fetch,guard,reserve_page,_replay_class=_replay_class)
                 paired.extend(result);checks.append(info)
                 if progress is not None:progress(window,asset,len(windows))
                 issue=info.get("Issue") or ""
                 if any(f"HTTP {code}" in issue for code in (401,403,429)):
                     reason=issue;break
             coverage.extend(checks)
-            ok=len(paired)==len(STREAM102_ASSETS)*len(STREAM144_VARIANTS) and all(c["Issue"] is None for c in checks)
+            ok=(len(paired)==len(STREAM102_ASSETS)*len(_strategies)
+                and {(r["Asset"],r["Strategy"]) for r in paired}=={(a,s) for a in STREAM102_ASSETS for s in _strategies}
+                and all(c["Issue"] is None for c in checks))
             trials.append({"Epoch":window,"Window start UTC":start.isoformat(),"Window end UTC":end.isoformat(),
                 "Paired complete":ok,"Replayed distinct quotes":sum(c["Replayed distinct quotes"] for c in checks),
                 "Pages":sum(c["Pages"] for c in checks),"Issue":None if ok else "; ".join(c["Asset"]+": "+str(c["Issue"]) for c in checks if c["Issue"])})
@@ -44274,14 +44279,14 @@ def stream145_run(credentials,*,confirmed=False,now=None,fetch_page=None,progres
             "elapsed_sec":round((time.perf_counter_ns()-t0)/1e9,3),"authority":"DISABLED"}
 
 
-def stream145_summary(rows):
+def stream145_summary(rows,strategies=STREAM144_VARIANTS):
     # Independent window/asset trials have equal starting capital. Report
     # pooled P&L relative to total fictional initial allocations across trials,
     # NOT a compounded multi-day return or connected portfolio.
     result=[]
     with localcontext() as ctx:
         ctx.prec=80
-        for name in STREAM144_VARIANTS:
+        for name in strategies:
             group=[r for r in rows if r["Strategy"]==name]
             if not group:continue
             capital=sum(r["Initial model capital USD"] for r in group)
@@ -44364,6 +44369,171 @@ def show_stream145(credentials):
             analytics_table(saved["coverage"])
         st.info("Only fully paginated, paired windows with at least 90% observed source span on each asset and reconciled usable observations enter the comparison. This does not certify continuous provider coverage. Valid quotes are replayed in source order; duplicates, conflicting timestamps and invalid price/size rows are handled explicitly. Gaps and missing provider records are not reconstructed. No trade on same-timestamp quotes, no forced liquidation at window end, no actual holdings or orders. Historical fills are estimates, not execution-quality evidence.")
 
+
+# Phase 11 Step 146 — matched longer-horizon historical quote research.
+STREAM146_STATE="_alpaca_stream146_horizon_research"
+STREAM146_VERSION="STEP146_HORIZON_RESEARCH_V1"
+STREAM146_HORIZONS=(("10 sec",10),("1 min",60),("5 min",300),("15 min",900),("30 min",1800))
+STREAM146_FILTERS=("Baseline","Cost-aware")
+STREAM146_STRATEGIES=tuple(f"{label} / {variant}" for label,_ in STREAM146_HORIZONS for variant in STREAM146_FILTERS)
+
+
+class Stream146Replay(Stream145Replay):
+    """Same ledger, thresholds and causal next-quote fills as Step 145.
+    Only the observed lookback time and the predeclared entry filter vary."""
+    def __init__(self,window,asset,label,seconds,variant):
+        super().__init__(window,asset,variant)
+        self.horizon=label
+        self.lookback_ns=seconds*1_000_000_000
+        # Latest actual anchor at or before the target, within 10s of it.
+        # The original 10s baseline remains exactly 10–20s.
+        self.anchor_max_ns=self.lookback_ns+10_000_000_000
+        self.first_eligible=None
+    def observe(self,row,ordinal,source):
+        super().observe(row,ordinal,source)
+        if self.first_eligible is None and self.last["Decision"] not in ("WARMING_UP","WIDE_SPREAD"):
+            self.first_eligible=source
+    def final_report(self):
+        r=super().final_report()
+        return {**r,"Strategy":f"{self.horizon} / {self.variant}","Horizon":self.horizon,"Entry filter":self.variant,
+                "First eligible UTC":stream109_stamp(self.first_eligible) if self.first_eligible is not None else None}
+
+
+class Stream146QuoteReplay(Stream145QuoteReplay):
+    def __init__(self,window,asset,lo,hi):
+        super().__init__(window,asset,lo,hi)
+        self.models=[Stream146Replay(window,asset,label,sec,variant)
+                     for label,sec in STREAM146_HORIZONS for variant in STREAM146_FILTERS]
+    def eligible_comparison(self,rows):
+        # Different lookback times inherently have different warmup/eligible
+        # counts. Within each horizon both filters must see equal evidence.
+        return (len(rows)==len(STREAM146_STRATEGIES)
+                and {r["Strategy"] for r in rows}==set(STREAM146_STRATEGIES)
+                and all(len({(r["Eligible reviews"],r["First eligible UTC"]) for r in rows if r["Horizon"]==label})==1
+                        for label,_ in STREAM146_HORIZONS))
+
+
+def stream146_run(credentials,*,confirmed=False,now=None,fetch_page=None,progress=None):
+    result=stream145_run(credentials,confirmed=confirmed,now=now,fetch_page=fetch_page,progress=progress,
+                         _replay_class=Stream146QuoteReplay,_strategies=STREAM146_STRATEGIES)
+    return {**result,"version":STREAM146_VERSION}
+
+
+def stream146_summary(rows):
+    result=stream145_summary(rows,STREAM146_STRATEGIES)
+    with localcontext() as ctx:
+        ctx.prec=80
+        for r in result:
+            label,variant=r["Strategy"].split(" / ")
+            group=[x for x in rows if x["Strategy"]==r["Strategy"]]
+            per_window={}
+            for x in group:
+                epoch=x["Epoch"];per_window[epoch]=per_window.get(epoch,Decimal(0))+x["Net P&L USD"]
+            positive=sum(v>0 for v in per_window.values())
+            negative=sum(v<0 for v in per_window.values())
+            r.update({"Horizon":label,"Entry filter":variant,"Positive windows":positive,"Negative windows":negative,
+                      "Zero P&L windows":len(per_window)-positive-negative,
+                      "Active asset trials":sum(x["Model buys"]>0 for x in group),
+                      "Eligible reviews":sum(x["Eligible reviews"] for x in group),
+                      "Entry signals":sum(x["Entry signals"] for x in group),
+                      "Entry filters deferred":sum(x["Qualifying entries deferred"] for x in group)})
+    return result
+
+
+def show_stream146(credentials):
+    with st.expander("Step 146 · Historical time-horizon comparison (READ ONLY · NO ORDERS)",expanded=True):
+        st.caption("Ten fixed long/flat momentum candidates: 10 seconds, 1, 5, 15 and 30 minutes × original and cost-aware entry rules. They share the same seven rotating two-hour BTC/USD + ETH/USD historical quote windows. Each asset/window starts flat with $1,000 fictional capital.")
+        if not journal_access(credentials):
+            st.session_state.pop(STREAM146_STATE,None);return
+        binding=account_binding(credentials);saved=st.session_state.get(STREAM146_STATE)
+        if not isinstance(saved,dict) or saved.get("version")!=STREAM146_VERSION or saved.get("binding")!=binding:
+            st.session_state.pop(STREAM146_STATE,None);saved=None
+        if saved and not risk_snapshot_fresh(saved.get("finished"),saved.get("finished"),datetime.now(timezone.utc)):
+            st.session_state.pop(STREAM146_STATE,None);saved=None
+        flags=fill_audit_flags_off()
+        if not flags:st.warning("Both execution flags must remain explicitly OFF.")
+        if st.button("Run historical horizon comparison",key="stream146_run",use_container_width=True,disabled=not flags) and flags:
+            progress=None
+            try:
+                progress=st.progress(0.0,text="Requesting matched historical quote windows…")
+                def update(window,asset,total):
+                    fraction=((window-1)*2+STREAM102_ASSETS.index(asset)+1)/(total*2)
+                    progress.progress(fraction,text=f"Historical window {window}/{total} · {asset} processed across all ten candidates")
+                result=stream146_run(credentials,confirmed=True,progress=update)
+                if journal_access(credentials) and account_binding(credentials)==binding:
+                    saved=result;st.session_state[STREAM146_STATE]=saved
+            except Exception:
+                st.error("Historical horizon research unavailable; no alternate feed or order.");return
+            finally:
+                if progress is not None:progress.empty()
+        if not saved:
+            st.info("Manual research run, same historical GET and bounded pagination as Step 145. No additional quote or order I/O for each candidate. Prior diagnostics are not rerun.")
+            return
+        status=saved["status"] if flags else "WITHHELD"
+        rows=saved["rows"] if flags else []
+        summary=stream146_summary(rows)
+        by_name={r["Strategy"]:r for r in summary}
+        control=by_name.get("10 sec / Baseline")
+        # No-trade candidates cannot be called the best trading result.
+        active=[r for r in summary if r["Model buys"]>0]
+        best=max(active,key=lambda r:r["Net P&L USD"]) if active else None
+        profitable=sum(r["Net P&L USD"]>0 and r["Model buys"]>0 for r in summary)
+        cols=st.columns(4)
+        card(cols[0],"10-second baseline net",money(control["Net P&L USD"],signed=True) if control else "—",
+             GREEN if control and control["Net P&L USD"]>0 else RED if control and control["Net P&L USD"]<0 else BLUE,
+             f"{control['Closed trades']} closed trades" if control else "No paired sample")
+        card(cols[1],"Highest net among active models",money(best["Net P&L USD"],signed=True) if best else "—",
+             GREEN if best and best["Net P&L USD"]>0 else RED if best and best["Net P&L USD"]<0 else BLUE,
+             f"{best['Strategy']} · {best['Closed trades']} closed trades" if best else "No model entries")
+        card(cols[2],"Positive active candidates",f"{profitable}/{len(summary)}" if summary else "—",
+             GREEN if profitable else BLUE,"In-sample only; no strategy promoted")
+        card(cols[3],"Actual strategy execution","DISABLED",RED,"No dispatch, retry or order")
+        done=saved["complete_windows"];planned=saved["planned_windows"]
+        message=f"{status} · {done}/{planned} paired windows · {done*STREAM145_WINDOW_HOURS} hours of requested window coverage · {saved['requests']} historical GET requests."
+        if status=="COMPLETE":st.success(message+" Equal-source ledgers reconciled.")
+        else:st.warning(message+" "+str(saved.get("reason") or "One or more windows unavailable; see coverage."))
+        if summary and not profitable:
+            st.info("No active candidate produced positive modeled net P&L in these samples. No-entry candidates are cash controls, not evidence of profitability.")
+        elif profitable:
+            st.info("Positive historical net P&L is an exploratory in-sample result, not a validated trading edge. Check trade count, individual windows, drawdown and separate dates before any selection.")
+        st.caption(f"Run {history27_display_time(saved['started'],True)} – {history27_display_time(saved['finished'],True)} · {saved['elapsed_sec']:.2f}s · Five-minute display expiry.")
+        if summary:
+            st.markdown("**After-cost return by momentum horizon**")
+            fig=go.Figure()
+            for variant,color in zip(STREAM146_FILTERS,("#2563eb","#0f9d79")):
+                data=[by_name.get(f"{label} / {variant}") for label,_ in STREAM146_HORIZONS]
+                fig.add_trace(go.Bar(name=variant,x=[label for label,_ in STREAM146_HORIZONS],
+                    y=[float(r["Average trial return %"]) if r else None for r in data],marker_color=color,
+                    customdata=[[r["Closed trades"],r["Model buys"]] if r else [None,None] for r in data],
+                    hovertemplate="%{x}<br>Average net return: %{y:.3f}%<br>Closed trades: %{customdata[0]}<br>Model buys: %{customdata[1]}<extra>%{fullData.name}</extra>"))
+            fig.update_layout(barmode="group",height=345,margin=dict(l=20,r=20,t=12,b=20),
+                              yaxis_title="Average independent trial net return (%)",legend=dict(orientation="h"))
+            st.plotly_chart(fig,use_container_width=True)
+        st.markdown("**Matched strategy performance · completed paired windows**")
+        analytics_table(stream142_display_rows(summary,("Horizon","Entry filter","Model buys","Closed trades","Wins","Losses",
+            "Win rate %","Positive windows","Negative windows","Active asset trials","Gross midpoint P&L USD",
+            "Modeled costs USD","Net P&L USD","Average trial return %","Worst asset/window drawdown %",
+            "Open model positions","Expired signals","End-window unfilled signals","Eligible reviews")))
+        st.caption("Original threshold = max(3 bps, 2× observed spread); cost-aware entry additionally requires a move covering estimated round-trip costs at the observed proportional spread. Both use the original exit threshold and 20 bps spread gate. An actual anchor must be at or before the specified lookback, no more than 10 seconds older. Longer horizons have more warmup and fewer eligible reviews. Fills occur on the next valid distinct quote within 10 seconds; open quantities are marked at observed bid less modeled exit costs. Fee 0.25% and extra slippage 0.10% per side. The total represents independent trials, not a compounded portfolio return.")
+        if summary:
+            st.markdown("**Window-by-window net P&L (USD)**")
+            matrix=[]
+            with localcontext() as ctx:
+                ctx.prec=80
+                for trial in saved["trials"]:
+                    if not trial["Paired complete"]:continue
+                    epoch=trial["Epoch"]
+                    row={"Window UTC":trial["Window start UTC"][:16].replace("T"," ")}
+                    for name in STREAM146_STRATEGIES:
+                        row[name]=float(sum(x["Net P&L USD"] for x in rows if x["Epoch"]==epoch and x["Strategy"]==name))
+                    matrix.append(row)
+            analytics_table(matrix)
+        with st.expander("Per-asset results and paired quote coverage",expanded=False):
+            analytics_table(stream142_display_rows(rows,("Epoch","Asset","Horizon","Entry filter","Reviews","Eligible reviews",
+                "First eligible UTC","Entry signals","Model buys","Model sells","Win rate %","Net P&L USD","Net return %",
+                "Max drawdown %","Ledger reconciled")))
+            analytics_table(saved["trials"]);analytics_table(saved["coverage"])
+        st.caption("Fixed exploratory grid, not parameter fitting or out-of-sample evidence. Identical input quotes and transaction-cost assumptions, but horizon-specific warmup. No real fill, order, account mutation or database storage.")
 
 # Phase 11 Step 41 — deterministic, synthetic-only position lifecycle.
 LIFE41_STATE="_alpaca_lifecycle_rehearsal"
@@ -47079,6 +47249,7 @@ def show_snapshot(snapshot, credentials=None):
         show_stream143(credentials)
         show_stream144(credentials)
         show_stream145(credentials)
+        show_stream146(credentials)
         show_strategy_scanner(credentials)
         show_strategy_backtest(credentials)
         show_adaptive_research(credentials)
@@ -47313,6 +47484,7 @@ def main():
         st.session_state.pop(STREAM143_STATE, None)
         st.session_state.pop(STREAM144_STATE, None)
         st.session_state.pop(STREAM145_STATE, None)
+        st.session_state.pop(STREAM146_STATE, None)
         st.session_state.pop(COMPAT67_STATE, None)
         st.session_state.pop(LIFE41_STATE, None)
         st.session_state.pop(REPLAY42_STATE, None)
