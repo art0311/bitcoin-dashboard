@@ -396,10 +396,17 @@ def _score(candidate, trials, full_batch, earlier):
     return out
 
 
-def run(store, market, *, clock=None, monotonic=time.monotonic, progress=None, access=None):
+def run(store, market, *, clock=None, monotonic=time.monotonic, progress=None, access=None,
+        planner=None, expected_history=None, prior_candidates=()):
     clock = clock or (lambda: datetime.now(timezone.utc))
     access = access or (lambda: True)
     started = clock(); t0 = monotonic(); gets = 0
+    if expected_history is not None:
+        keys={(w["asset"],w["frame"],w["year"]) for w in windows()}
+        if set(expected_history)!=keys or any(not isinstance(v,str) or not f.HEX.fullmatch(v) for v in expected_history.values()):
+            raise ValueError("Expected frozen historical evidence differs")
+    if not isinstance(prior_candidates,(list,tuple)) or len(prior_candidates)>48:
+        raise ValueError("Prior challenger evidence bound differs")
     if started.tzinfo is None or not access():
         raise ValueError("Research access or clock unavailable")
     ref = market.account_ref()
@@ -425,6 +432,8 @@ def run(store, market, *, clock=None, monotonic=time.monotonic, progress=None, a
             bars = f.read_bars(market,*key[:2],w["lo"],w["hi"],reserve)
             ds = decisions(w,bars,guard)
             hd = a.digest([[v if isinstance(v,int) else str(v) for v in bars[t]] for t in sorted(bars)])
+            if expected_history is not None and hd!=expected_history[key]:
+                raise ValueError("Frozen historical window changed")
             parents = {lane: replay(w,bars,ds,lane,None,guard) for lane in scope_ids(*key[:2])}
             rec = {"history_digest": hd, "parents": parents, "challengers": {}}
         else:
@@ -447,8 +456,10 @@ def run(store, market, *, clock=None, monotonic=time.monotonic, progress=None, a
             cov["issue"]="Discovery history withheld or research budget reached"
         cov["bar_gets"]=gets-before;coverage[k]=cov
         if progress:progress((i+1)/24,f"Discovery · {k[0]} · {k[1]} · {k[2]}")
-    plan,diagnostics=freeze_plan(trials,forward)
+    plan,diagnostics=(planner or freeze_plan)(trials,forward)
     plan_digest=a.digest(plan)
+    if len(plan["candidates"])>MAX_CANDIDATES or plan["policy_id"]!=POLICY_ID:
+        raise ValueError("Research plan bound differs")
     candidates=plan["candidates"]
 
     # Retest frozen challengers on the cached discovery window, no new GETs.
@@ -479,7 +490,7 @@ def run(store, market, *, clock=None, monotonic=time.monotonic, progress=None, a
     complete=len(trials)==len(jobs) and all(c["complete"] for c in coverage.values())
     results=[]
     for c in candidates:
-        results.append(_score(c,trials,complete,results))
+        results.append(_score(c,trials,complete,[*prior_candidates,*results]))
     qualified=sum(r["disposition"]=="REUSED_HISTORY_SCREEN_MET" for r in results)
     report={
         "version":VERSION,"policy":POLICY,"policy_id":POLICY_ID,"plan":plan,"plan_digest":plan_digest,
