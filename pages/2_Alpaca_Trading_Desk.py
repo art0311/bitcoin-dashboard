@@ -464,6 +464,7 @@ def clear_desk():
     st.session_state.pop(STREAM180_STATE, None)
     st.session_state.pop(STREAM181_STATE, None)
     st.session_state.pop(STREAM182_STATE, None)
+    st.session_state.pop(STREAM183_STATE, None)
     st.session_state.pop(STREAM162_CONFIRM, None)
     st.session_state.pop(COMPAT67_STATE, None)
     st.session_state.pop(LIFE41_STATE, None)
@@ -47479,7 +47480,7 @@ def show_stream159(credentials):
 
 
 # Phase 11 Step 160 — compact read-only operational view of the frozen ETF model.
-STREAM160_VIEWS=("ETF operations","Full trading desk / diagnostics","Cross-asset strategy research","Crypto volatility research","Multi-asset portfolio research","Market opportunity scanner","Opportunity dashboard","Multi-timeframe crypto scanner","Multi-timeframe crypto backtesting","Crypto entry and exit research","Crypto trading cost intelligence","Crypto liquidity & data intelligence","Crypto spread & execution quality","Historical crypto spread calibration","Asset-specific cost stress backtesting","Crypto trade frequency & holding periods","Crypto market regime & strategy performance")
+STREAM160_VIEWS=("ETF operations","Full trading desk / diagnostics","Cross-asset strategy research","Crypto volatility research","Multi-asset portfolio research","Market opportunity scanner","Opportunity dashboard","Multi-timeframe crypto scanner","Multi-timeframe crypto backtesting","Crypto entry and exit research","Crypto trading cost intelligence","Crypto liquidity & data intelligence","Crypto spread & execution quality","Historical crypto spread calibration","Asset-specific cost stress backtesting","Crypto trade frequency & holding periods","Crypto market regime & strategy performance","Crypto market regime filter comparison")
 
 
 def stream160_capture_status(saved,*,now):
@@ -53443,6 +53444,361 @@ def show_stream182(credentials):
         st.caption("Regimes may be persistent and correlated; unequal exposure and sparse periods are not independent observations. Quote-volume proxies and counterfactual Step 179 costs remain limitations. No statistical validation, tuning or promotion; timeframes are not pooled. Session summaries only; prior research and scheduled jobs unchanged.")
 
 
+# Phase 11 Step 183 — controlled causal entry-regime filters.
+STREAM183_VIEW="Crypto market regime filter comparison"
+STREAM183_STATE="_alpaca_stream183_regime_filters"
+STREAM183_VERSION="STEP183_CRYPTO_REGIME_FILTER_V1"
+STREAM183_POLICIES={
+    "Unfiltered":frozenset(STREAM182_REGIMES),
+    "Bullish only":frozenset(("Bullish",)),
+    "Exclude mixed":frozenset(("Bullish","Bearish")),
+}
+STREAM183_UNFILTERED=next(iter(STREAM183_POLICIES))
+STREAM183_FILTERS=tuple(STREAM183_POLICIES)[1:]
+STREAM183_NAMES=tuple(STREAM175_VARIANTS)+(STREAM174_PASSIVE,STREAM174_CASH)
+STREAM183_POLICY_COLORS=("#64748b","#2563eb","#0f9d79")
+
+
+def stream183_decisions(decisions):
+    """Only suppress raw UPSIDE WATCH flags; leave downside signals and all timing untouched."""
+    grouped={};watch_counts={g:0 for g in STREAM182_REGIMES}
+    for d in decisions:
+        regime=d.get("regime")
+        if regime not in STREAM182_REGIMES:raise PaperReadError("Unknown completed-bar entry regime")
+        if d["watch"]=="UPSIDE WATCH":watch_counts[regime]+=1
+    for policy,allowed in STREAM183_POLICIES.items():
+        grouped[policy]=[dict(d,watch="NO NEW SETUP") if d["watch"]=="UPSIDE WATCH" and d["regime"] not in allowed else d
+                         for d in decisions]
+    return grouped,watch_counts
+
+
+def stream183_validate_reports(reports):
+    if len(reports)!=len(STREAM183_NAMES) or {r["Strategy"] for r in reports}!=set(STREAM183_NAMES):
+        raise PaperReadError("Unexpected filter replay strategy set")
+    with localcontext() as ctx:
+        ctx.prec=80
+        for r in reports:
+            if (r["Ledger reconciled"] is not True or r["Gross return %"]-r["Cost drag pp"]!=r["Net return %"]
+                or r["Buys"]-r["Closed trades"]!=int(r["Open at end"]) or r["Actions"]!=r["Buys"]+r["Closed trades"]):
+                raise PaperReadError("Filter replay ledger not reconciled")
+
+
+def stream183_evaluate(frame,asset,data,w,decisions,costs,guard):
+    gated,counts=stream183_decisions(decisions)
+    # Skip identical cost/decision paths, but retain all declared comparison lanes.
+    # Gate fingerprints encode the exact watch sequence; order and other features are unchanged.
+    fingerprints={p:tuple(d["watch"] for d in ds) for p,ds in gated.items()}
+    cache={};cases={};unique=0
+    for case,cost in zip(STREAM180_CASES,costs):
+        results={}
+        for p,ds in gated.items():
+            guard();key=(cost,fingerprints[p])
+            if key not in cache:
+                rr=stream175_evaluate(frame,asset,data,w,ds,cost,guard)
+                stream183_validate_reports(rr);cache[key]=rr;unique+=1
+            results[p]=cache[key]
+        control={r["Strategy"]:r for r in results[STREAM183_UNFILTERED]}
+        for p in STREAM183_FILTERS:
+            for r in results[p]:
+                if r["Strategy"] in (STREAM174_PASSIVE,STREAM174_CASH):
+                    # The engine's relative-to-baseline diagnostic is policy-local;
+                    # every economic and action field of passive and cash must remain identical.
+                    if {k:v for k,v in r.items() if k!="vs baseline pp"}!={k:v for k,v in control[r["Strategy"]].items() if k!="vs baseline pp"}:
+                        raise PaperReadError("Control lane changed under entry filter")
+        cases[case]=results
+    return {"cases":cases,"watch_counts":counts,"unique_paths":unique,
+            "filters_identical":fingerprints[STREAM183_FILTERS[0]]==fingerprints[STREAM183_FILTERS[1]]}
+
+
+def stream183_run(credentials,*,frame,stage,source,confirmed=False,fetch_page=None,progress=None,clock=None):
+    if not confirmed or frame not in STREAM174_CONFIG or stage not in STREAM175_STAGES:
+        raise PaperReadError("Explicit valid fixed filter scope required")
+    clock=clock or (lambda:datetime.now(timezone.utc));started=clock();binding=account_binding(credentials);t0=time.monotonic()
+    def authorized():
+        return journal_access(credentials) and fill_audit_flags_off() and account_binding(credentials)==binding
+    if not authorized() or not stream179_cached(source,binding,started):
+        raise PaperReadError("Fresh Step 179 calibration and desk access required")
+    token=stream180_source_token(source);profiles,profile_rows=stream180_profiles(source,frame)
+    windows=stream175_windows(frame,stage);planned=len(profiles)*len(windows)
+    requests=0;coverage=[];trials=[];done=0
+    def guard():
+        if not authorized() or not stream179_cached(source,binding,clock()):raise PaperReadError("Desk access or source calibration expired")
+        if time.monotonic()-t0>=STREAM175_TIME_LIMIT:raise PaperReadError("Filter replay time budget reached")
+    def reserve():
+        nonlocal requests
+        if requests>=STREAM175_REQUEST_LIMIT:raise PaperReadError("Filter replay request budget reached")
+        requests+=1
+    fetch=fetch_page or (lambda sc,f,a,l,h,t:stream175_fetch(stage,sc,f,a,l,h,t,credentials))
+    for a,costs in profiles.items():
+        for w in windows:
+            lo,hi=w["base"];before=requests
+            c={"Asset":a,"Window":str(w["year"]),"Timeframe":frame,"Complete":False,
+                "Start UTC":stream109_stamp(lo),"End UTC exclusive":stream109_stamp(hi)}
+            try:
+                guard()
+                data,info=stream174_read(frame,frame,a,lo,hi,fetch,guard,reserve);c.update(info)
+                if data is not None:
+                    ds=stream175_decisions(frame,data,w,guard,_include_regime=True)
+                    trials.append({"asset":a,"year":w["year"],**stream183_evaluate(frame,a,data,w,ds,costs,guard)})
+            except (PaperReadError,Stream102Blocked,Stream103Blocked,DecimalException) as exc:
+                c.update(Complete=False,Issue=str(exc))
+            except Exception:
+                c.update(Complete=False,Issue="History or entry-filter ledger unavailable or invalid")
+            c["GET requests"]=requests-before;coverage.append(c);done+=1
+            if progress:progress(done/planned,f"{a} · {w['year']} · three policies, four cost cases")
+    if not authorized() or not stream179_cached(source,binding,clock()) or stream180_source_token(source)!=token:
+        raise PaperReadError("Desk access or calibration changed; filter replay withheld")
+    return {"version":STREAM183_VERSION,"authority":"DISABLED","binding":binding,"source":token,"frame":frame,"stage":stage,
+            "started":started,"finished":clock(),"profiles":profile_rows,"requests":requests,"planned":planned,
+            "trials":trials,"coverage":coverage,"status":"COMPLETE" if planned and len(trials)==planned else "PARTIAL" if trials else "WITHHELD"}
+
+
+def stream183_cached(saved,binding,now,frame,stage,source):
+    return (stream179_cached(source,binding,now) and isinstance(saved,dict) and saved.get("version")==STREAM183_VERSION
+            and saved.get("authority")=="DISABLED" and saved.get("binding")==binding and saved.get("frame")==frame
+            and saved.get("stage")==stage and saved.get("source")==stream180_source_token(source)
+            and isinstance(saved.get("finished"),datetime) and saved["finished"].tzinfo is not None
+            and 0<=(now-saved["finished"]).total_seconds()<=STREAM180_CACHE_SEC)
+
+
+def stream183_matched(saved,*,assets=None):
+    frame=saved["frame"];years=STREAM175_STAGES[saved["stage"]]
+    if frame not in STREAM174_CONFIG:raise PaperReadError("Invalid entry-filter frame")
+    eligible={r["Asset"] for r in saved["profiles"] if r.get("Eligible") is True}
+    index={}
+    for t in saved["trials"]:
+        key=(t["asset"],t["year"])
+        if (key in index or key[0] not in eligible or key[0] not in stream174_assets(frame) or key[1] not in years
+            or set(t["cases"])!=set(STREAM180_CASES) or set(t["watch_counts"])!=set(STREAM182_REGIMES)):
+            raise PaperReadError("Unexpected or incomplete entry-filter trial")
+        for policies in t["cases"].values():
+            if set(policies)!=set(STREAM183_POLICIES):raise PaperReadError("Missing entry-filter policy")
+            for rr in policies.values():stream183_validate_reports(rr)
+        index[key]=t
+    paired=[a for a in stream174_assets(frame) if a in eligible and (assets is None or a in assets) and all((a,y) in index for y in years)]
+    return paired,[index[a,y] for a in paired for y in years]
+
+
+def stream183_screens(saved,*,assets=None):
+    paired,trials=stream183_matched(saved,assets=assets);rows=[]
+    def clean(rr):return not any(r["Zero-volume action bars"] or r["Final mark zero volume"] for r in rr)
+    with localcontext() as ctx:
+        ctx.prec=80
+        for a in paired:
+            tts=[t for t in trials if t["asset"]==a]
+            index={(t["year"],c,p,r["Strategy"]):r for t in tts for c,policies in t["cases"].items() for p,rr in policies.items() for r in rr}
+            keys=[(t["year"],c) for t in tts for c in STREAM180_CASES]
+            for variant in STREAM175_VARIANTS:
+                original=[index[y,c,STREAM183_UNFILTERED,variant] for y,c in keys]
+                passive=[index[y,c,STREAM183_UNFILTERED,STREAM174_PASSIVE] for y,c in keys]
+                for policy in STREAM183_POLICIES:
+                    rs=[index[y,c,policy,variant] for y,c in keys]
+                    positive=sum(r["Net return %"]>0 and r["Buys"]>0 for r in rs)
+                    beats_parent=sum(r["Net return %"]>o["Net return %"] for r,o in zip(rs,original))
+                    beats_passive=sum(r["Net return %"]>p["Net return %"] and r["Net return %"]>0 for r,p in zip(rs,passive))
+                    old_closed=sum(index[t["year"],"Original base",policy,variant]["Closed trades"] for t in tts)
+                    adj_closed=sum(index[t["year"],"Adjusted base",policy,variant]["Closed trades"] for t in tts)
+                    consistent=positive==8 and min(old_closed,adj_closed)>=STREAM174_MIN_CLOSED and clean(rs)
+                    strict=consistent and beats_passive==8 and clean(passive) and (policy==STREAM183_UNFILTERED or beats_parent==8 and clean(original))
+                    stress=[index[t["year"],"Adjusted stress",policy,variant] for t in tts]
+                    parent=[index[t["year"],"Adjusted stress",STREAM183_UNFILTERED,variant] for t in tts]
+                    rows.append({"Asset":a,"Variant":variant,"Entry policy":policy,"Positive net tests / 8":positive,
+                        "Beat own unfiltered / 8":beats_parent if policy!=STREAM183_UNFILTERED else None,
+                        "Beat passive & cash / 8":beats_passive,"Original base closed trades":old_closed,
+                        "Adjusted base closed trades":adj_closed,"All action/mark volume clean":clean(rs),
+                        "Worst adjusted stress net %":min(r["Net return %"] for r in stress),
+                        "Worst adjusted stress lift vs parent pp":min(r["Net return %"]-o["Net return %"] for r,o in zip(stress,parent)),
+                        "Worst adjusted stress drawdown %":max(r["Drawdown %"] for r in stress),
+                        "Consistency":consistent,"Strict comparison":strict})
+    return paired,rows
+
+
+def stream183_summary(saved,case,*,assets=None):
+    if case not in STREAM180_CASES:raise PaperReadError("Invalid filter cost scenario")
+    paired,trials=stream183_matched(saved,assets=assets)
+    details=[];summary=[];watch_rows=[]
+    if not paired:return paired,summary,details,watch_rows
+    days=STREAM174_CONFIG[saved["frame"]][0]
+    with localcontext() as ctx:
+        ctx.prec=80
+        for t in trials:
+            wc=t["watch_counts"]
+            watch_rows.append({"Asset":t["asset"],"Year":t["year"],"Bullish upside watch bars":wc["Bullish"],
+                "Bearish upside watch bars":wc["Bearish"],"Mixed upside watch bars":wc["Mixed"],
+                "Bullish-only raw watches suppressed":wc["Mixed"]+wc["Bearish"],
+                "Exclude-mixed raw watches suppressed":wc["Mixed"],"Two filters identical raw decision path":t["filters_identical"]})
+            parent={r["Strategy"]:r for r in t["cases"][case][STREAM183_UNFILTERED]}
+            for p in STREAM183_POLICIES:
+                for r in t["cases"][case][p]:
+                    if p!=STREAM183_UNFILTERED and r["Strategy"] not in STREAM175_VARIANTS:continue
+                    o=parent[r["Strategy"]]
+                    details.append({"Asset":t["asset"],"Year":t["year"],"Strategy":r["Strategy"],"Entry policy":p,
+                        "Net return %":r["Net return %"],"Net lift vs own unfiltered pp":r["Net return %"]-o["Net return %"],
+                        "Gross return %":r["Gross return %"],"Cost drag pp":r["Cost drag pp"],"Drawdown %":r["Drawdown %"],
+                        "Drawdown change vs own unfiltered pp":r["Drawdown %"]-o["Drawdown %"],
+                        "Buys":r["Buys"],"Closed trades":r["Closed trades"],"Actions / 30 days":Decimal(r["Actions"])*30/days,
+                        "Invested bars %":r["Invested bars %"],"Open at end":r["Open at end"],
+                        "Quote-volume proxy":bool(r["Zero-volume action bars"] or r["Final mark zero volume"])})
+        for name in STREAM183_NAMES:
+            for p in STREAM183_POLICIES:
+                rr=[r for r in details if r["Strategy"]==name and r["Entry policy"]==p]
+                if not rr:continue
+                mean=lambda k:sum((r[k] for r in rr),Decimal(0))/len(rr)
+                summary.append({"Strategy":name,"Entry policy":p,"Matched windows":len(rr),
+                    "Mean net return %":mean("Net return %"),"Mean net lift vs parent pp":mean("Net lift vs own unfiltered pp"),
+                    "Mean gross return %":mean("Gross return %"),"Mean cost drag pp":mean("Cost drag pp"),
+                    "Mean drawdown %":mean("Drawdown %"),"Mean drawdown change vs parent pp":mean("Drawdown change vs own unfiltered pp"),
+                    "Mean actions / 30 days":mean("Actions / 30 days"),"Mean invested bars %":mean("Invested bars %"),
+                    "Closed trades":sum(r["Closed trades"] for r in rr),"No-entry windows":sum(r["Buys"]==0 for r in rr),
+                    "Positive net windows":sum(r["Net return %"]>0 and r["Buys"]>0 for r in rr),
+                    "Windows improved vs parent":sum(r["Net lift vs own unfiltered pp"]>0 for r in rr),
+                    "Quote-volume proxy windows":sum(r["Quote-volume proxy"] for r in rr)})
+    return paired,summary,details,watch_rows
+
+
+def stream183_joint(explore,reserved):
+    if (explore["frame"]!=reserved["frame"] or explore["source"]!=reserved["source"] or explore["binding"]!=reserved["binding"]
+        or explore["stage"]!=STREAM175_EXPLORE or reserved["stage"]!=STREAM175_RESERVED):
+        raise PaperReadError("Nonmatching filter stages")
+    a,_=stream183_screens(explore);b,_=stream183_screens(reserved);shared=[v for v in a if v in b]
+    _,x=stream183_screens(explore,assets=shared);_,y=stream183_screens(reserved,assets=shared)
+    look={(r["Asset"],r["Variant"],r["Entry policy"]):r for r in y}
+    return shared,[{"Asset":r["Asset"],"Variant":r["Variant"],"Entry policy":r["Entry policy"],
+        "Exploratory strict comparison":r["Strict comparison"],"Reserved strict comparison":look[r["Asset"],r["Variant"],r["Entry policy"]]["Strict comparison"],
+        "Both-stage comparison":r["Strict comparison"] and look[r["Asset"],r["Variant"],r["Entry policy"]]["Strict comparison"],
+        "Exploratory worst adjusted stress lift pp":r["Worst adjusted stress lift vs parent pp"],
+        "Reserved worst adjusted stress lift pp":look[r["Asset"],r["Variant"],r["Entry policy"]]["Worst adjusted stress lift vs parent pp"]}
+        for r in x if r["Entry policy"] in STREAM183_FILTERS]
+
+
+def show_stream183(credentials):
+    st.subheader("Step 183 · Market regime filtering & controlled strategy comparison")
+    st.caption("READ ONLY · NO ORDERS · Same six frozen parent strategies · Filter only new entries · No parameter search or promotion")
+    st.caption("Three policies: Unfiltered (original), Bullish only, Exclude mixed (bullish or bearish upside watches). All original downside exits, caps, cooldowns, volume rules and causal delay remain unchanged. Existing positions are not forcibly closed on regime changes.")
+    def access():return journal_access(credentials) and fill_audit_flags_off()
+    if not access():
+        st.session_state.pop(STREAM183_STATE,None);st.warning("Desk access and both execution flags must permit read-only research.");return
+    binding=account_binding(credentials);now=datetime.now(timezone.utc);source=st.session_state.get(STREAM179_STATE)
+    if not stream179_cached(source,binding,now):
+        st.session_state.pop(STREAM183_STATE,None);st.info("A fresh Step 179 calibration is required. No automatic requests.")
+        if st.button("Refresh Step 179 calibration",key="stream183_calibrate",use_container_width=True):
+            p=None
+            try:
+                p=st.progress(0.,text="Reading fixed quote calibration…")
+                st.session_state[STREAM179_STATE]=stream179_run(credentials,confirmed=True,progress=lambda f,msg:p.progress(f,text=msg))
+            except Exception:st.warning("Calibration unavailable. Prior spread assumptions not substituted.")
+            finally:
+                if p is not None:p.empty()
+        source=st.session_state.get(STREAM179_STATE);now=datetime.now(timezone.utc)
+    if not access() or account_binding(credentials)!=binding:
+        st.session_state.pop(STREAM183_STATE,None);st.warning("Desk access changed. Results withheld.");return
+    if not stream179_cached(source,binding,now):return
+    frame=st.radio("Entry-filter timeframe",("Daily","4H","1H","15m"),horizontal=True,key="stream183_frame")
+    stage=st.radio("Historical comparison",tuple(STREAM175_STAGES),horizontal=True,key="stream183_stage")
+    case=st.radio("Chart cost case",STREAM181_CASES,horizontal=True,key="stream183_case")
+    profiles,profile_rows=stream180_profiles(source,frame);key=(frame,stage)
+    stored=st.session_state.get(STREAM183_STATE,{})
+    if not isinstance(stored,dict):stored={}
+    stored={k:v for k,v in stored.items() if isinstance(k,tuple) and len(k)==2 and k[0] in STREAM174_CONFIG and k[1] in STREAM175_STAGES
+            and stream183_cached(v,binding,now,k[0],k[1],source)}
+    st.session_state[STREAM183_STATE]=stored
+    st.caption(f"{len(profiles)}/{len(profile_rows)} coverage-qualified scope assets · {STREAM174_CONFIG[frame][0]}-day windows · {STREAM175_STAGES[stage][0]} / {STREAM175_STAGES[stage][1]} · source {history27_display_time(source['finished'],True)} · ≤{STREAM175_REQUEST_LIMIT} bar GETs per explicit replay.")
+    if not profiles:st.warning("No eligible scope assets. No bar requests.");return
+    if st.button("Run selected entry-filter replay" if key not in stored else "Refresh selected entry-filter replay",key="stream183_run",use_container_width=True):
+        stored.pop(key,None);progress=None
+        try:
+            progress=st.progress(0.,text="Comparing fixed entry gates on identical histories…")
+            stored[key]=stream183_run(credentials,frame=frame,stage=stage,source=source,confirmed=True,progress=lambda f,msg:progress.progress(f,text=msg))
+        except Exception:st.warning("Entry-filter replay unavailable. No previous selected result reused.");return
+        finally:
+            if progress is not None:progress.empty()
+    now=datetime.now(timezone.utc);saved=stored.get(key)
+    if not access() or account_binding(credentials)!=binding:
+        st.session_state.pop(STREAM183_STATE,None);st.warning("Desk access changed. Results withheld.");return
+    if not stream183_cached(saved,binding,now,frame,stage,source):
+        stored.pop(key,None);st.info("Run this scope once. Earlier replay summaries do not contain the alternative entry paths; changing chart cost uses the new cached replay.");return
+    try:
+        paired,summary,details,watches=stream183_summary(saved,case);_,screens=stream183_screens(saved)
+    except (PaperReadError,KeyError,TypeError,ValueError,DecimalException):
+        st.warning("Controlled comparison could not be reconciled. Results withheld.");return
+    filt=[r for r in screens if r["Entry policy"] in STREAM183_FILTERS]
+    strict=sum(r["Strict comparison"] for r in filt);consistent=sum(r["Consistency"] for r in filt)
+    cols=st.columns(4)
+    card(cols[0],"Paired eligible assets",f"{len(paired)}/{len(profiles)}",GREEN if len(paired)==len(profiles) else AMBER,f"{len(saved['trials'])}/{saved['planned']} verified windows")
+    card(cols[1],"Consistent filtered variants",f"{consistent}/{len(filt)}",GREEN if consistent else BLUE,"Positive all eight net tests, with activity & volume checks")
+    card(cols[2],"Strict improvement screen",f"{strict}/{len(filt)}",GREEN if strict else BLUE,"Beats own unfiltered, passive & cash in all eight tests")
+    card(cols[3],"Actual strategy execution","DISABLED",RED,"No orders, jobs or database writes")
+    msg=f"{saved['status']} · {saved['requests']} bar GETs · {len(saved['trials'])}/{saved['planned']} verified windows · three policies, four cost scenarios."
+    if saved["status"]=="COMPLETE":st.success(msg)
+    else:st.warning(msg+" Incomplete pairs excluded.")
+    st.caption(f"Run finished {history27_display_time(saved['finished'],True)} · {case} charts · screens always use both base/stress models across both years · 30-minute/source expiry.")
+    if not paired:st.info("No complete matched pairs; no comparison inferred.")
+    else:
+        names=list(STREAM183_NAMES);variants=list(STREAM175_VARIANTS)
+        labels=dict(zip(names,("Baseline<br>20 bars","Shorter<br>10 bars","Longer<br>40 bars","Time-only<br>20 bars","Cooldown<br>5 bars","Volume<br>breakout","Buy & hold","Cash")))
+        def ticks(items):return dict(tickmode="array",tickvals=items,ticktext=[labels[n] for n in items],tickangle=0,automargin=True)
+        legend=dict(orientation="h",yanchor="bottom",y=1.03,xanchor="left",x=0,font=dict(size=11))
+        look={(r["Strategy"],r["Entry policy"]):r for r in summary}
+        st.markdown("**Matched mean net return · original entries versus controlled filters**")
+        fig=go.Figure()
+        for p,color in zip(STREAM183_POLICIES,STREAM183_POLICY_COLORS):
+            fig.add_trace(go.Bar(name=p,x=names,y=[float(look[n,p]["Mean net return %"]) if (n,p) in look else None for n in names],marker_color=color))
+        fig.update_layout(height=405,barmode="group",margin=dict(l=15,r=15,t=75,b=65),xaxis=ticks(names),yaxis_title=f"Mean {STREAM174_CONFIG[frame][0]}-day net return (%)",legend=legend)
+        st.plotly_chart(fig,use_container_width=True)
+        st.caption("Independent matched asset-windows, equal-weight means. Passive and cash unchanged and plotted once. Chart cost selection does not change the all-eight-test screen.")
+        policy=st.radio("Inspect filter",STREAM183_FILTERS,horizontal=True,key="stream183_policy")
+        st.markdown(f"**{policy} · net lift versus its own unfiltered parent**")
+        fig=go.Figure()
+        for a in paired:
+            vals=[]
+            for n in variants:
+                rr=[r for r in details if r["Asset"]==a and r["Strategy"]==n and r["Entry policy"]==policy]
+                vals.append(float(sum(r["Net lift vs own unfiltered pp"] for r in rr)/len(rr)))
+            fig.add_trace(go.Bar(name=a,x=variants,y=vals))
+        fig.update_layout(height=380,barmode="group",margin=dict(l=15,r=15,t=75,b=65),xaxis=ticks(variants),yaxis_title="Mean matched net lift (percentage points)",legend=legend)
+        st.plotly_chart(fig,use_container_width=True)
+        st.caption("A positive lift can mean smaller losses, not necessarily profitability.")
+        left,right=st.columns(2)
+        for area,title,k,axis in ((left,"Modeled trading frequency","Mean actions / 30 days","Actions / 30 calendar days"),(right,"Mean full-window drawdown","Mean drawdown %","Peak-to-trough drawdown (%)")):
+            with area:
+                st.markdown(f"**{title}**")
+                fig=go.Figure()
+                for p,color in ((STREAM183_UNFILTERED,"#64748b"),(policy,"#2563eb" if policy==STREAM183_FILTERS[0] else "#0f9d79")):
+                    fig.add_trace(go.Bar(name=p,x=variants,y=[float(look[n,p][k]) for n in variants],marker_color=color))
+                fig.update_layout(height=355,barmode="group",margin=dict(l=10,r=10,t=75,b=85),xaxis={**ticks(variants),"tickangle":-25,"tickfont":dict(size=10)},yaxis_title=axis,legend=legend)
+                st.plotly_chart(fig,use_container_width=True)
+        st.markdown("**Raw upside-watch regime mix**")
+        totals=[sum(r[g+" upside watch bars"] for r in watches) for g in STREAM182_REGIMES]
+        fig=go.Figure(go.Bar(x=list(STREAM182_REGIMES),y=totals,marker_color=[STREAM182_REGIME_COLORS[g] for g in STREAM182_REGIMES],text=totals,textposition="outside",cliponaxis=False))
+        fig.update_layout(height=280,margin=dict(l=15,r=15,t=35,b=45),yaxis_title="Raw upstream upside-watch bars",showlegend=False)
+        st.plotly_chart(fig,use_container_width=True)
+        same=sum(r["Two filters identical raw decision path"] for r in watches)
+        st.caption(f"{same}/{len(watches)} matched asset-windows have identical bullish-only and exclude-mixed raw paths. These are raw watch bars, not blocked trades; existing positions, cooldowns and volume-only rules can prevent actual entries.")
+        with st.expander("Strict comparison screen · all eight matched tests",expanded=True):
+            stream181_table(screens)
+            st.caption("Across two years × original/adjusted × base/stress: positive net with buys in every test; at least five closed base trades across the two years in each cost model; no zero-volume modeled action or held final mark. Strict filtered comparison additionally beats the identical unfiltered parent and full buy-and-hold and cash in all eight tests, with clean parent and passive proxies. Unfiltered control is screened only against passive/cash. No ranking or selection by observed returns.")
+        with st.expander("Matched return, cost, activity, risk and exposure"):
+            stream181_table(summary)
+        with st.expander("Per-window details and raw watch suppression"):
+            stream181_table(watches)
+            a=st.selectbox("Inspect matched asset",paired,key="stream183_asset")
+            n=st.selectbox("Inspect parent strategy",variants,key="stream183_variant")
+            stream181_table([r for r in details if r["Asset"]==a and r["Strategy"]==n])
+    ex=stored.get((frame,STREAM175_EXPLORE));rv=stored.get((frame,STREAM175_RESERVED))
+    if all(stream183_cached(v,binding,now,frame,s,source) for v,s in ((ex,STREAM175_EXPLORE),(rv,STREAM175_RESERVED))):
+        try:
+            shared,joint=stream183_joint(ex,rv)
+            with st.expander("Both-stage filter comparison · shared complete assets",expanded=True):
+                st.caption(f"{len(shared)} shared assets · {sum(r['Both-stage comparison'] for r in joint)}/{len(joint)} filtered variants meet the strict screen in both historical stages. No promotion.")
+                if joint:stream181_table(joint)
+                else:st.info("No shared complete asset pairs.")
+        except (PaperReadError,KeyError,TypeError,ValueError,DecimalException):st.warning("Both-stage comparison withheld.")
+    else:st.caption("Run both historical comparisons on the same calibration for a matched both-stage review.")
+    with st.expander("Fixed design, coverage and limitations"):
+        stream181_table(saved["profiles"]);stream181_table(saved["coverage"])
+        st.caption("This hypothesis follows Step 182's observed exploratory and reserved results; both historical stages have already informed research and are not untouched out-of-sample evidence. Multiple correlated assets, variants and possibly identical gate paths are not independent tests. Adjusted historical costs are counterfactual, not realized fills. No shorting, new exit policy, sizing adjustment, threshold fitting, scheduled capture, database write or actual execution.")
+
+
 # Phase 11 Step 41 — deterministic, synthetic-only position lifecycle.
 LIFE41_STATE="_alpaca_lifecycle_rehearsal"
 LIFE41_VERSION="STEP41_SYNTHETIC_LIFECYCLE_V1"
@@ -56089,6 +56445,9 @@ def show_snapshot(snapshot, credentials=None):
         if view==STREAM167_VIEW:
             show_stream167(credentials)
             return
+        if view==STREAM183_VIEW:
+            show_stream183(credentials)
+            return
         if view==STREAM182_VIEW:
             show_stream182(credentials)
             return
@@ -56495,6 +56854,7 @@ def main():
         st.session_state.pop(STREAM180_STATE, None)
         st.session_state.pop(STREAM181_STATE, None)
         st.session_state.pop(STREAM182_STATE, None)
+        st.session_state.pop(STREAM183_STATE, None)
         st.session_state.pop(STREAM162_CONFIRM, None)
         st.session_state.pop(COMPAT67_STATE, None)
         st.session_state.pop(LIFE41_STATE, None)
