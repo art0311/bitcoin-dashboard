@@ -462,6 +462,7 @@ def clear_desk():
     st.session_state.pop(STREAM178_STATE, None)
     st.session_state.pop(STREAM179_STATE, None)
     st.session_state.pop(STREAM180_STATE, None)
+    st.session_state.pop(STREAM181_STATE, None)
     st.session_state.pop(STREAM162_CONFIRM, None)
     st.session_state.pop(COMPAT67_STATE, None)
     st.session_state.pop(LIFE41_STATE, None)
@@ -47477,7 +47478,7 @@ def show_stream159(credentials):
 
 
 # Phase 11 Step 160 — compact read-only operational view of the frozen ETF model.
-STREAM160_VIEWS=("ETF operations","Full trading desk / diagnostics","Cross-asset strategy research","Crypto volatility research","Multi-asset portfolio research","Market opportunity scanner","Opportunity dashboard","Multi-timeframe crypto scanner","Multi-timeframe crypto backtesting","Crypto entry and exit research","Crypto trading cost intelligence","Crypto liquidity & data intelligence","Crypto spread & execution quality","Historical crypto spread calibration","Asset-specific cost stress backtesting")
+STREAM160_VIEWS=("ETF operations","Full trading desk / diagnostics","Cross-asset strategy research","Crypto volatility research","Multi-asset portfolio research","Market opportunity scanner","Opportunity dashboard","Multi-timeframe crypto scanner","Multi-timeframe crypto backtesting","Crypto entry and exit research","Crypto trading cost intelligence","Crypto liquidity & data intelligence","Crypto spread & execution quality","Historical crypto spread calibration","Asset-specific cost stress backtesting","Crypto trade frequency & holding periods")
 
 
 def stream160_capture_status(saved,*,now):
@@ -52848,6 +52849,273 @@ def show_stream180(credentials):
     st.caption("Previous research, prospective opportunity tracking, ETF shadow research and paper trials are independent and unchanged.")
 
 
+# Phase 11 Step 181 — descriptive trade activity diagnostics of fixed cost replays.
+STREAM181_VIEW="Crypto trade frequency & holding periods"
+STREAM181_STATE="_alpaca_stream181_activity_replays"
+STREAM181_CASES=("Adjusted stress","Adjusted base","Original stress","Original base")
+STREAM181_NAMES=tuple(STREAM175_VARIANTS)+(STREAM174_PASSIVE,STREAM174_CASH)
+
+
+def stream181_rows(saved,case,*,assets=None):
+    """Read matched rows from an existing Step 180 run without modifying it."""
+    if case not in STREAM181_CASES or saved.get("frame") not in STREAM174_CONFIG or saved.get("stage") not in STREAM175_STAGES:
+        raise PaperReadError("Invalid trade activity diagnostic scope")
+    frame=saved["frame"];days=STREAM174_CONFIG[frame][0]
+    years=STREAM175_STAGES[saved["stage"]]
+    eligible={r["Asset"] for r in saved["profiles"] if r.get("Eligible") is True}
+    index={}
+    for t in saved["trials"]:
+        key=(t["asset"],t["year"])
+        if key in index or key[0] not in eligible or key[0] not in stream174_assets(frame) or key[1] not in years:
+            raise PaperReadError("Unexpected or duplicate cost replay window")
+        if set(t["cases"])!=set(STREAM180_CASES):
+            raise PaperReadError("Incomplete cost replay scenarios")
+        for reports in t["cases"].values():
+            if len(reports)!=len(STREAM181_NAMES) or {r["Strategy"] for r in reports}!=set(STREAM181_NAMES) or not all(r["Ledger reconciled"] is True for r in reports):
+                raise PaperReadError("Unreconciled replay strategy set")
+        index[key]=t
+    paired=[a for a in stream174_assets(frame) if a in eligible and (assets is None or a in assets)
+            and all((a,y) in index for y in years)]
+    rows=[]
+    with localcontext() as ctx:
+        ctx.prec=80
+        for a in paired:
+            for year in years:
+                reports={r["Strategy"]:r for r in index[a,year]["cases"][case]}
+                for name in STREAM181_NAMES:
+                    r=reports[name]
+                    buys=r["Buys"];closed=r["Closed trades"];actions=r["Actions"];opened=r["Open at end"]
+                    hold=r["Mean closed hold hours"];gross=r["Gross return %"];cost=r["Cost drag pp"];net=r["Net return %"]
+                    invested=r["Invested bars %"];cap=r["Cap exits"];down=r["Downside exits"]
+                    if (any(type(v) is not int or v<0 for v in (buys,closed,actions,cap,down,r["Wins"],r["Zero-volume action bars"]))
+                        or type(opened) is not bool or buys-closed!=int(opened) or actions!=buys+closed
+                        or r["Wins"]>closed or r["Zero-volume action bars"]>actions or (name in STREAM175_VARIANTS and cap+down!=closed)
+                        or not all(isinstance(v,Decimal) and v.is_finite() for v in (gross,cost,net,invested))
+                        or cost<0 or not 0<=invested<=100 or net!=gross-cost
+                        or (closed==0 and hold is not None)
+                        or (closed>0 and (not isinstance(hold,Decimal) or not hold.is_finite() or not 0<hold<=days*24))
+                        or (buys==0 and (gross!=0 or net!=0 or cost!=0 or invested!=0))):
+                        raise PaperReadError("Trade activity totals do not reconcile")
+                    if not buys:diagnosis="No entry"
+                    elif gross<=0:diagnosis="Non-positive gross"
+                    elif net<=0:diagnosis="Positive gross erased by costs"
+                    else:diagnosis="Positive net"
+                    rows.append({"Asset":a,"Year":year,"Strategy":name,"Cost case":case,"Window days":days,
+                        "Buys":buys,"Closed trades":closed,"Open at end":opened,"Model actions":actions,
+                        "Actions / 30 days":Decimal(actions)*30/days,"Closes / 30 days":Decimal(closed)*30/days,
+                        "Mean closed hold hours":hold,"Invested bars %":invested,"Gross return %":gross,
+                        "Cost drag pp":cost,"Net return %":net,"Drawdown %":r["Drawdown %"],
+                        "Cap exits":cap,"Downside exits":down,"Excluded flat watches":r["Excluded flat watches"],
+                        "Wins":r["Wins"],"Quote-volume proxy":bool(r["Zero-volume action bars"] or r["Final mark zero volume"]),
+                        "Zero-volume action bars":r["Zero-volume action bars"],"Final mark zero volume":r["Final mark zero volume"],
+                        "Diagnosis":diagnosis})
+    return paired,rows
+
+
+def stream181_groups(rows):
+    out=[]
+    with localcontext() as ctx:
+        ctx.prec=80
+        for name in STREAM181_NAMES:
+            rr=[r for r in rows if r["Strategy"]==name]
+            if not rr:continue
+            n=len(rr);closed=sum(r["Closed trades"] for r in rr)
+            mean=lambda k:sum((r[k] for r in rr),Decimal(0))/n
+            count=lambda label:sum(r["Diagnosis"]==label for r in rr)
+            # Weight by closed trades, not by number of windows. Open positions do not contribute.
+            hours=sum((r["Mean closed hold hours"] or Decimal(0))*r["Closed trades"] for r in rr)
+            out.append({"Strategy":name,"Matched trial windows":n,"Model buys":sum(r["Buys"] for r in rr),
+                "Closed trades":closed,"Open at window ends":sum(r["Open at end"] for r in rr),
+                "Mean actions / 30 days":mean("Actions / 30 days"),"Mean closes / 30 days":mean("Closes / 30 days"),
+                "Trade-weighted mean closed hold hours":hours/closed if closed else None,
+                "Mean invested bars %":mean("Invested bars %"),
+                "Mean gross return %":mean("Gross return %"),"Mean cost drag pp":mean("Cost drag pp"),"Mean net return %":mean("Net return %"),
+                "Mean drawdown %":mean("Drawdown %"),
+                "Closed win rate %":Decimal(sum(r["Wins"] for r in rr))*100/closed if closed else None,
+                "Cap exits":sum(r["Cap exits"] for r in rr),"Downside exits":sum(r["Downside exits"] for r in rr),
+                "Excluded flat watches":sum(r["Excluded flat watches"] for r in rr),
+                "No entry windows":count("No entry"),"Non-positive gross windows":count("Non-positive gross"),
+                "Gross erased by costs windows":count("Positive gross erased by costs"),"Positive net windows":count("Positive net"),
+                "Windows with quote-volume proxy":sum(r["Quote-volume proxy"] for r in rr)})
+    return out
+
+
+def stream181_joint(explore,reserved,case):
+    if (explore["frame"]!=reserved["frame"] or explore["source"]!=reserved["source"]
+        or explore["binding"]!=reserved["binding"] or explore["stage"]!=STREAM175_EXPLORE or reserved["stage"]!=STREAM175_RESERVED):
+        raise PaperReadError("Activity stages must share calibration and timeframe")
+    a,_=stream181_rows(explore,case);b,_=stream181_rows(reserved,case)
+    shared=[v for v in a if v in b]
+    x=stream181_groups(stream181_rows(explore,case,assets=shared)[1])
+    y={r["Strategy"]:r for r in stream181_groups(stream181_rows(reserved,case,assets=shared)[1])}
+    return shared,[{"Strategy":r["Strategy"],"Shared assets":len(shared),
+        "Exploratory actions / 30 days":r["Mean actions / 30 days"],"Reserved actions / 30 days":y[r["Strategy"]]["Mean actions / 30 days"],
+        "Exploratory mean hold hours":r["Trade-weighted mean closed hold hours"],"Reserved mean hold hours":y[r["Strategy"]]["Trade-weighted mean closed hold hours"],
+        "Exploratory cost drag pp":r["Mean cost drag pp"],"Reserved cost drag pp":y[r["Strategy"]]["Mean cost drag pp"],
+        "Exploratory net %":r["Mean net return %"],"Reserved net %":y[r["Strategy"]]["Mean net return %"]} for r in x]
+
+
+def stream181_table(rows):
+    # Display-only rounding for readability; retain exact Decimal arithmetic in replay and diagnostics.
+    analytics_table([{k:round(float(v),4) if isinstance(v,Decimal) else v for k,v in r.items()} for r in rows])
+
+
+def stream181_cached_replays(state,binding,now,source):
+    if not isinstance(state,dict):return {}
+    return {k:v for k,v in state.items() if isinstance(k,tuple) and len(k)==2 and k[0] in STREAM174_CONFIG
+        and k[1] in STREAM175_STAGES and stream180_cached(v,binding,now,k[0],k[1],source)}
+
+
+def show_stream181(credentials):
+    st.subheader("Step 181 · Crypto trade frequency & holding-period analysis")
+    st.caption("READ ONLY · NO ORDERS · Matched Step 180 replay ledgers · Fixed rules, no optimization or strategy promotion")
+    def access():
+        return journal_access(credentials) and fill_audit_flags_off()
+    if not access():
+        st.session_state.pop(STREAM181_STATE,None)
+        st.warning("Desk access and both legacy execution flags must permit read-only research.");return
+    binding=account_binding(credentials);now=datetime.now(timezone.utc)
+    source=st.session_state.get(STREAM179_STATE)
+    if not stream179_cached(source,binding,now):
+        st.session_state.pop(STREAM181_STATE,None)
+        st.info("A fresh Step 179 spread calibration is required. Reuse it from Steps 179/180 or refresh here; no automatic requests.")
+        if st.button("Refresh Step 179 calibration",key="stream181_calibrate",use_container_width=True):
+            p=None
+            try:
+                p=st.progress(0.,text="Reading fixed Step 179 quote windows…")
+                st.session_state[STREAM179_STATE]=stream179_run(credentials,confirmed=True,progress=lambda f,msg:p.progress(f,text=msg))
+            except Exception:st.warning("Calibration unavailable. No stale cost assumptions substituted.")
+            finally:
+                if p is not None:p.empty()
+        source=st.session_state.get(STREAM179_STATE);now=datetime.now(timezone.utc)
+    if not access() or account_binding(credentials)!=binding:
+        st.session_state.pop(STREAM181_STATE,None);st.warning("Desk access changed. Results withheld.");return
+    if not stream179_cached(source,binding,now):return
+    frame=st.radio("Diagnostic timeframe",("Daily","4H","1H","15m"),horizontal=True,key="stream181_frame")
+    stage=st.radio("Historical comparison",tuple(STREAM175_STAGES),horizontal=True,key="stream181_stage")
+    case=st.radio("Modeled cost case",STREAM181_CASES,horizontal=True,key="stream181_case")
+    profiles,profile_rows=stream180_profiles(source,frame);key=(frame,stage)
+    own=stream181_cached_replays(st.session_state.get(STREAM181_STATE),binding,now,source)
+    st.session_state[STREAM181_STATE]=own
+    shared=stream181_cached_replays(st.session_state.get(STREAM180_STATE),binding,now,source)
+    def choose(k):
+        # Prefer newest available replay with the same source, not best return.
+        candidates=[(v,origin) for v,origin in ((shared.get(k),"Step 180"),(own.get(k),"Step 181 explicit replay")) if v is not None]
+        return max(candidates,key=lambda x:x[0]["finished"]) if candidates else (None,None)
+    saved,origin=choose(key)
+    st.caption(f"Calibration {history27_display_time(source['finished'],True)} · {len(profiles)}/{len(profile_rows)} coverage-qualified scope assets · {STREAM174_CONFIG[frame][0]}-day windows · {STREAM175_STAGES[stage][0]} / {STREAM175_STAGES[stage][1]} · up to {STREAM175_REQUEST_LIMIT} bar GETs only on explicit replay.")
+    if not profiles:
+        st.warning("No eligible assets in this scope. No bars requested.");return
+    if st.button("Run selected activity replay" if saved is None else "Refresh selected activity replay",key="stream181_run",use_container_width=True):
+        own.pop(key,None);p=None
+        try:
+            p=st.progress(0.,text="Replaying unchanged Step 180 cost scenarios…")
+            own[key]=stream180_run(credentials,frame=frame,stage=stage,source=source,confirmed=True,
+                progress=lambda f,msg:p.progress(f,text=msg))
+        except Exception:
+            st.warning("Selected replay failed; no new diagnostic inferred.");return
+        finally:
+            if p is not None:p.empty()
+        saved,origin=own[key],"Step 181 explicit replay"
+    now=datetime.now(timezone.utc)
+    if not access() or account_binding(credentials)!=binding:
+        st.session_state.pop(STREAM181_STATE,None);st.warning("Desk access changed. Results withheld.");return
+    if not stream180_cached(saved,binding,now,frame,stage,source):
+        own.pop(key,None);st.info("Run the selected activity replay once, or open a fresh Step 180 result. Selectors make no data requests.");return
+    try:
+        paired,rows=stream181_rows(saved,case);summary=stream181_groups(rows)
+    except (PaperReadError,KeyError,TypeError,ValueError,DecimalException):
+        st.warning("Activity details could not be reconciled; no diagnostic results displayed.");return
+    active=[r for r in rows if r["Strategy"] in STREAM175_VARIANTS]
+    positive_gross=sum(r["Gross return %"]>0 and r["Buys"]>0 for r in active)
+    erased=sum(r["Diagnosis"]=="Positive gross erased by costs" for r in active)
+    cols=st.columns(4)
+    card(cols[0],"Paired eligible assets",f"{len(paired)}/{len(profiles)}",GREEN if len(paired)==len(profiles) else AMBER,f"{len(saved['trials'])}/{saved['planned']} verified windows")
+    card(cols[1],"Active closed trades",f"{sum(r['Closed trades'] for r in active):,}",BLUE,f"{len(active)} independent variant-window trials · selected cost")
+    card(cols[2],"Positive gross erased by costs",f"{erased}/{positive_gross}" if positive_gross else "—",AMBER if erased else BLUE,"Active trial windows with positive gross")
+    card(cols[3],"Actual strategy execution","DISABLED",RED,"No orders, jobs or database writes")
+    msg=f"{saved['status']} · {origin} · {saved['requests']} bar GETs on source replay · {len(saved['trials'])}/{saved['planned']} verified windows."
+    if saved["status"]=="COMPLETE":st.success(msg)
+    else:st.warning(msg+" Incomplete pairs excluded.")
+    st.caption(f"Source replay finished {history27_display_time(saved['finished'],True)} · {case} · 30-minute/source expiry · no new requests for diagnostics or cost-case selection.")
+    if not paired:
+        st.info("No complete matched pairs. No return, cost or activity comparisons inferred.")
+    else:
+        labels=[r["Strategy"] for r in summary]
+        st.markdown("**Activity vs. modeled net return · individual active trials**")
+        fig=go.Figure()
+        colors=("#2563eb","#e11d48","#0f9d79","#d97706","#8b5cf6","#0891b2")
+        for name,color in zip(STREAM175_VARIANTS,colors):
+            rr=[r for r in active if r["Strategy"]==name]
+            fig.add_trace(go.Scatter(name=name,mode="markers",x=[float(r["Actions / 30 days"]) for r in rr],
+                y=[float(r["Net return %"]) for r in rr],marker=dict(color=color,size=9,opacity=.8,
+                    symbol=["diamond-open" if r["Quote-volume proxy"] else "circle" for r in rr]),
+                customdata=[[r["Asset"],r["Year"],float(r["Gross return %"]),float(r["Cost drag pp"]),r["Closed trades"],r["Diagnosis"]] for r in rr],
+                hovertemplate="%{customdata[0]} · %{customdata[1]}<br>Actions/30 days: %{x:.2f}<br>Net: %{y:.2f}%<br>Gross: %{customdata[2]:.2f}%<br>Cost drag: %{customdata[3]:.2f} pp<br>Closes: %{customdata[4]}<br>%{customdata[5]}<extra>%{fullData.name}</extra>"))
+        fig.add_hline(y=0,line_dash="dash",line_color="#64748b")
+        fig.update_layout(height=405,margin=dict(l=15,r=15,t=15,b=10),xaxis_title="Model buy/sell actions per 30 days",yaxis_title=f"{STREAM174_CONFIG[frame][0]}-day net return (%)",legend=dict(orientation="h"))
+        st.plotly_chart(fig,use_container_width=True)
+        st.caption("Each point is one independent asset/variant/window, not a trade or portfolio. Open diamonds flag quote-volume proxies. Frequency is normalized for description; returns are not annualized. The pattern is not a causal estimate.")
+        st.markdown("**Gross reference return, modeled cost drag and net return**")
+        fig=go.Figure()
+        for k,label,color,sign in (("Mean gross return %","Gross reference","#2563eb",1),("Mean cost drag pp","Cost drag","#be2448",-1),("Mean net return %","Net after costs","#0f9d79",1)):
+            fig.add_trace(go.Bar(name=label,x=labels,y=[float(r[k])*sign for r in summary],marker_color=color))
+        fig.update_layout(height=365,barmode="group",margin=dict(l=15,r=15,t=10,b=65),yaxis_title="Mean window return (%) / cost drag (pp)",xaxis_tickangle=-20,legend=dict(orientation="h"))
+        st.plotly_chart(fig,use_container_width=True)
+        st.caption("Gross reference P&L uses the same cost-constrained holdings, including open positions net-marked at the last close; it is not a zero-friction rerun. Means weight matched asset-windows equally.")
+        left,right=st.columns(2)
+        with left:
+            st.markdown("**Trade frequency**")
+            fig=go.Figure()
+            for k,label,color in (("Mean actions / 30 days","Buy/sell actions","#2563eb"),("Mean closes / 30 days","Closed trades","#0f9d79")):
+                fig.add_trace(go.Bar(name=label,x=labels,y=[float(r[k]) for r in summary],marker_color=color))
+            fig.update_layout(height=335,barmode="group",margin=dict(l=10,r=10,t=10,b=70),yaxis_title="Count / 30 calendar days",xaxis_tickangle=-30,legend=dict(orientation="h"))
+            st.plotly_chart(fig,use_container_width=True)
+        with right:
+            st.markdown("**Closed-trade holding duration**")
+            fig=go.Figure(go.Bar(x=labels,y=[float(r["Trade-weighted mean closed hold hours"]) if r["Trade-weighted mean closed hold hours"] is not None else None for r in summary],
+                marker_color="#0f9d79",customdata=[r["Closed trades"] for r in summary],
+                hovertemplate="%{x}<br>Mean: %{y:.2f} hours<br>%{customdata} closed trades<extra></extra>"))
+            fig.update_layout(height=335,margin=dict(l=10,r=10,t=10,b=70),yaxis_title="Trade-weighted mean hours",xaxis_tickangle=-30)
+            st.plotly_chart(fig,use_container_width=True)
+            st.caption("No closed trades = unavailable, not zero hours. Open-at-end positions are excluded from holding-duration means.")
+        st.markdown("**Why did the trial finish positive or negative?**")
+        fig=go.Figure()
+        for k,label,color in (("Positive net windows","Positive net","#0f9d79"),("Gross erased by costs windows","Positive gross erased by costs","#d97706"),
+            ("Non-positive gross windows","Non-positive gross with entry","#be2448"),("No entry windows","No entry / cash","#94a3b8")):
+            fig.add_trace(go.Bar(name=label,x=labels,y=[r[k] for r in summary],marker_color=color))
+        fig.update_layout(height=330,barmode="stack",margin=dict(l=15,r=15,t=10,b=60),yaxis_title="Matched trial windows",xaxis_tickangle=-20,legend=dict(orientation="h"))
+        st.plotly_chart(fig,use_container_width=True)
+        st.caption("These mutually exclusive sign-based categories describe the selected replay; a positive gross erased by costs is not evidence of a tradable edge without costs.")
+        with st.expander("Activity, holding exposure, cost and exit attribution",expanded=True):
+            stream181_table(summary)
+            st.caption("Closed trades count sells, not buys. Actions count buys plus sells; a final hypothetical liquidation mark adds modeled costs but is not a sell/action. Cap exits, downside exits and open-at-end counts remain separate. Invested bar percentage includes positions open at window end.")
+        with st.expander("Asset and strategy detail"):
+            asset=st.selectbox("Inspect asset",paired,key="stream181_asset")
+            variant=st.selectbox("Inspect variant",STREAM181_NAMES,key="stream181_variant")
+            detail=[]
+            for c in STREAM181_CASES:
+                _,rr=stream181_rows(saved,c,assets=[asset])
+                detail.extend(r for r in rr if r["Strategy"]==variant)
+            stream181_table(detail)
+        with st.expander("Matched trial detail · selected cost case"):
+            stream181_table(rows)
+    ex,_=choose((frame,STREAM175_EXPLORE));rv,_=choose((frame,STREAM175_RESERVED))
+    if all(stream180_cached(v,binding,now,frame,s,source) for v,s in ((ex,STREAM175_EXPLORE),(rv,STREAM175_RESERVED))):
+        try:
+            common,joint=stream181_joint(ex,rv,case)
+            with st.expander("Both-stage activity comparison · same shared assets",expanded=True):
+                st.caption(f"{len(common)} shared assets · same timeframe and cost case; historical stages remain separate.")
+                if joint:stream181_table(joint)
+                else:st.info("No shared complete asset pairs across stages.")
+        except (PaperReadError,KeyError,TypeError,ValueError,DecimalException):
+            st.warning("Both-stage activity comparison withheld; replay details do not reconcile.")
+    else:st.caption("Run both historical comparisons in the same calibration session to inspect matching activity across stages.")
+    with st.expander("Replay coverage and limitations"):
+        stream181_table(saved["profiles"]);stream181_table(saved["coverage"])
+        st.caption("Only duration means are available from the existing ledgers; no fabricated per-trade medians, quantiles, or distributions. Costs use Step 179 recent spread samples counterfactually, not prices or liquidity at historical fills. Positive-volume bars do not establish actual execution. Distinct timeframe windows and asset universes are not pooled. No new trade rules or revised historical screens. Session-only, no storage or order changes.")
+
+
 # Phase 11 Step 41 — deterministic, synthetic-only position lifecycle.
 LIFE41_STATE="_alpaca_lifecycle_rehearsal"
 LIFE41_VERSION="STEP41_SYNTHETIC_LIFECYCLE_V1"
@@ -55494,6 +55762,9 @@ def show_snapshot(snapshot, credentials=None):
         if view==STREAM167_VIEW:
             show_stream167(credentials)
             return
+        if view==STREAM181_VIEW:
+            show_stream181(credentials)
+            return
         if view==STREAM180_VIEW:
             show_stream180(credentials)
             return
@@ -55892,6 +56163,7 @@ def main():
         st.session_state.pop(STREAM178_STATE, None)
         st.session_state.pop(STREAM179_STATE, None)
         st.session_state.pop(STREAM180_STATE, None)
+        st.session_state.pop(STREAM181_STATE, None)
         st.session_state.pop(STREAM162_CONFIRM, None)
         st.session_state.pop(COMPAT67_STATE, None)
         st.session_state.pop(LIFE41_STATE, None)
