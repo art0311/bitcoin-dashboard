@@ -473,6 +473,7 @@ def clear_desk():
     st.session_state.pop(STREAM190_STATE, None)
     st.session_state.pop(STREAM191_STATE, None)
     st.session_state.pop(STREAM192_STATE, None)
+    st.session_state.pop(STREAM199_STATE, None)
     st.session_state.pop(STREAM198_STATE, None)
     st.session_state.pop(STREAM197_STATE, None)
     st.session_state.pop(STREAM196_STATE, None)
@@ -47491,7 +47492,7 @@ def show_stream159(credentials):
 
 
 # Phase 11 Step 160 — compact read-only operational view of the frozen ETF model.
-STREAM160_VIEWS=("ETF operations","Full trading desk / diagnostics","Cross-asset strategy research","Crypto volatility research","Multi-asset portfolio research","Market opportunity scanner","Opportunity dashboard","Multi-timeframe crypto scanner","Multi-timeframe crypto backtesting","Crypto entry and exit research","Crypto trading cost intelligence","Crypto liquidity & data intelligence","Crypto spread & execution quality","Historical crypto spread calibration","Asset-specific cost stress backtesting","Crypto trade frequency & holding periods","Crypto market regime & strategy performance","Crypto market regime filter comparison","Automated strategy research","Virtual trading arena","Virtual arena performance","Challenger strategy research","Autonomous research controller","Intelligent strategy discovery","Prospective family trials","Unified strategy intelligence","Strategy evidence & qualification","Strategy lifecycle & review management","Multi-asset research expansion","Multi-asset historical research")
+STREAM160_VIEWS=("ETF operations","Full trading desk / diagnostics","Cross-asset strategy research","Crypto volatility research","Multi-asset portfolio research","Market opportunity scanner","Opportunity dashboard","Multi-timeframe crypto scanner","Multi-timeframe crypto backtesting","Crypto entry and exit research","Crypto trading cost intelligence","Crypto liquidity & data intelligence","Crypto spread & execution quality","Historical crypto spread calibration","Asset-specific cost stress backtesting","Crypto trade frequency & holding periods","Crypto market regime & strategy performance","Crypto market regime filter comparison","Automated strategy research","Virtual trading arena","Virtual arena performance","Challenger strategy research","Autonomous research controller","Intelligent strategy discovery","Prospective family trials","Unified strategy intelligence","Strategy evidence & qualification","Strategy lifecycle & review management","Multi-asset research expansion","Multi-asset historical research","Multi-asset prospective cohort")
 
 
 def stream160_capture_status(saved,*,now):
@@ -54663,6 +54664,105 @@ def show_stream192(credentials):
 
 
 
+# Phase 11 Step 199 — immutable expansion cohort registration, no capture.
+STREAM199_VIEW="Multi-asset prospective cohort"
+STREAM199_STATE="_alpaca_stream199_prospective_registry"
+
+
+def stream199_read(credentials, *, store=None, identity=None, clock=None):
+    import strategy_multi_asset_prospective_registry as p
+    binding=account_binding(credentials)
+    def access():return journal_access(credentials) and fill_audit_flags_off() and account_binding(credentials)==binding
+    if not access():raise PaperReadError("Research access blocked")
+    if store is None:
+        store=p.RegistryStore(journal_secret("SUPABASE_URL"),journal_secret("STRATEGY_SHADOW_SUPABASE_KEY") or journal_secret("SUPABASE_KEY"))
+    if identity is None:identity=p.IdentityChecks(*credentials,access)
+    return {"binding":binding,"saved":p.run(store,identity,mode="read",clock=clock or p.x.utc_now,access=access)}
+
+
+def show_stream199(credentials):
+    st.subheader("Step 199 · Multi-asset prospective cohort registration")
+    st.caption("READ ONLY DASHBOARD · 66 frozen experimental lanes · 22 matched controls · NO BROKER ORDERS")
+    if not journal_access(credentials) or not fill_audit_flags_off():
+        st.session_state.pop(STREAM199_STATE,None)
+        st.warning("Desk access and both legacy execution flags must permit research.");return
+    try:
+        import strategy_multi_asset_prospective_registry as p
+    except Exception:
+        st.error("Deploy the Step 199, 198 and 197 root modules.");return
+    binding=account_binding(credentials)
+    def access():return journal_access(credentials) and fill_audit_flags_off() and account_binding(credentials)==binding
+    if st.button("Read prospective cohort registration",key="stream199_read",use_container_width=True):
+        st.session_state.pop(STREAM199_STATE,None)
+        try:
+            with st.spinner("Verifying the immutable registry and paper account…"):
+                st.session_state[STREAM199_STATE]=stream199_read(credentials)
+        except Exception:
+            st.error("Registry read unavailable or access changed. Verify the Step 199 SQL migration and server credentials. No writes attempted.");return
+    if not access():
+        st.session_state.pop(STREAM199_STATE,None);st.warning("Research access changed.");return
+    cached=st.session_state.get(STREAM199_STATE)
+    r=None
+    if isinstance(cached,dict) and cached.get("binding")==binding and p.valid_cache(cached.get("saved")):
+        r=p.public_report(cached["saved"]["snapshot"],"read")
+    else:
+        st.session_state.pop(STREAM199_STATE,None)
+    registered=bool(r and r["registered_lanes"]==len(p.SPECS))
+    cols=st.columns(4)
+    card(cols[0],"Frozen enrolled assets","11","#2563eb","AVAX withheld from this cohort")
+    card(cols[1],"Registered research lanes",f"{r['registered_experimental']}/66" if r else "—","#059669" if registered else "#2563eb","Six families per enrolled asset")
+    card(cols[2],"Registered control lanes",f"{r['registered_controls']}/22" if r else "—","#059669" if registered else "#2563eb","Matched cash and buy-and-hold")
+    card(cols[3],"Actual strategy execution","DISABLED","#be123c","0 paper qualification · no broker orders")
+    if r is None:
+        st.info("Read the immutable registry to verify whether the prospective cohort has been registered.")
+    elif not r["base_ready"]:
+        st.warning("PREREQUISITE UNAVAILABLE · The existing isolated virtual arena and family registries must both be verified.")
+    elif not registered:
+        st.info("READY TO REGISTER · An explicit MAIN-branch workflow save must independently match the Step 198 source evaluation digest. No registration occurs in the dashboard.")
+    else:
+        st.success("GENESIS REGISTERED · 88 independent flat virtual lanes. Forward capture is not implemented in Step 199.")
+    if r:
+        st.caption(f"Registry read {history27_display_time(p.parse_time(r['server_at']),local=True)} · 30-minute session cache · no writes on refresh.")
+    if registered:
+        st.markdown("**Immutable cohort registration**")
+        stream181_table([{"Registered virtual lanes":r["registered_lanes"],"Registered local":history27_display_time(p.parse_time(r["registered_at"]),local=True),
+                         "Not before (UTC)":r["not_before"],"Not before (local)":history27_display_time(p.parse_time(r["not_before"]),local=True),
+                         "Observation horizon":f"{p.HORIZON} daily observations","Capture":"Not implemented in Step 199"}])
+        st.caption("Source evaluation digest: "+r["source_evaluation_digest"]+" · source replay receipt: "+r["source_report_digest"])
+    st.markdown("**Frozen cohort by asset class**")
+    groups=list(p.x.GROUPS)
+    fig=go.Figure()
+    for kind,name,color in (("EXPERIMENTAL","Experimental","#2563eb"),("CONTROL","Controls","#0d9488")):
+        counts=[sum(s["class"]==g and s["kind"]==kind for s in p.SPECS) for g in groups]
+        fig.add_trace(go.Bar(name=name,x=counts,y=groups,orientation="h",marker_color=color,text=[str(n) for n in counts],textposition="inside"))
+    fig.update_layout(height=250,barmode="stack",margin=dict(l=10,r=10,t=10,b=10),xaxis_title="Registered lanes" if registered else "Planned lanes",yaxis=dict(autorange="reversed"),legend=dict(orientation="h",y=-.2))
+    st.plotly_chart(fig,use_container_width=True,key="stream199_cohort")
+    stream181_table([{"Class":group,"Asset":a,"Cohort state":"Withheld · not enrolled" if a==p.EXCLUDED else "Registered" if registered else "Planned",
+                      "Experimental":0 if a==p.EXCLUDED else 6,"Controls":0 if a==p.EXCLUDED else 2,
+                      "Initial virtual equity per lane":1000 if registered and a!=p.EXCLUDED else None,"Horizon bars":p.HORIZON if a!=p.EXCLUDED else None}
+                     for a,group in p.x.ASSETS.items()])
+    st.caption("All 66 historically evaluated experimental scopes are included regardless of historical performance. AVAX was excluded on data quality only; no late additions to this frozen cohort.")
+    st.markdown("**Prospective lane genesis**")
+    group=st.radio("Asset class",groups,horizontal=True,key="stream199_group")
+    asset=st.selectbox("Asset",tuple(a for a in p.x.GROUPS[group] if a in p.ASSETS),key="stream199_asset_"+group)
+    stream181_table([{"Strategy":s["name"],"Classification":s["kind"].title(),"Registration":"Registered" if registered else "Planned",
+                      "Genesis virtual cash USD":1000 if registered else None,"Genesis position":0 if registered else None,
+                      "Genesis modeled closed trades":0 if registered else None,"Performance":None}
+                     for s in p.SPECS if s["asset"]==asset])
+    st.caption("Genesis values only, not a report of subsequent performance. Historical pilot returns are not inherited. This registry view does not read any future capture ledger.")
+    st.markdown("**Frozen prospective research design**")
+    stream181_table([{"Asset class":g,"Timeframe":"Daily","Base friction bps/side":p.h.COST_BPS[g][0],
+                     "Stress friction bps/side":p.h.COST_BPS[g][1],"Horizon observations":p.HORIZON,
+                     "Observation unit":"UTC calendar day" if g=="Crypto" else "Exchange session"} for g in groups])
+    with st.expander("Research policy and authority"):
+        st.write(p.POLICY["source_gate"])
+        st.write(p.POLICY["start"])
+        st.write(p.POLICY["signal"])
+        st.write(p.POLICY["data_rule"])
+        st.write(p.POLICY["review_rule"])
+        st.write("Separate USD1,000 fictional accounts; no pooled capital or account positions. Exactly one append-only registration per account. Signed provider data is not available: SQL validates the compact source proof's shape and roster, while the trusted worker verifies the fresh source replay. No market-data storage, automatic enrollment, paper qualification or broker orders. Existing 116 virtual portfolios and workflows unchanged.")
+
+
 # Phase 11 Step 198 — frozen multi-asset historical diagnostic replay.
 STREAM198_VIEW="Multi-asset historical research"
 STREAM198_STATE="_alpaca_stream198_historical_pilot"
@@ -58333,6 +58433,9 @@ def show_snapshot(snapshot, credentials=None):
         if view==STREAM167_VIEW:
             show_stream167(credentials)
             return
+        if view==STREAM199_VIEW:
+            show_stream199(credentials)
+            return
         if view==STREAM198_VIEW:
             show_stream198(credentials)
             return
@@ -58787,6 +58890,7 @@ def main():
         st.session_state.pop(STREAM190_STATE, None)
         st.session_state.pop(STREAM191_STATE, None)
         st.session_state.pop(STREAM192_STATE, None)
+        st.session_state.pop(STREAM199_STATE, None)
         st.session_state.pop(STREAM198_STATE, None)
         st.session_state.pop(STREAM197_STATE, None)
         st.session_state.pop(STREAM196_STATE, None)
