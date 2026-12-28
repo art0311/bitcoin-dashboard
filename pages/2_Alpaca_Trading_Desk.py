@@ -459,6 +459,7 @@ def clear_desk():
     st.session_state.pop(STREAM175_STATE, None)
     st.session_state.pop(STREAM176_STATE, None)
     st.session_state.pop(STREAM177_STATE, None)
+    st.session_state.pop(STREAM178_STATE, None)
     st.session_state.pop(STREAM162_CONFIRM, None)
     st.session_state.pop(COMPAT67_STATE, None)
     st.session_state.pop(LIFE41_STATE, None)
@@ -47474,7 +47475,7 @@ def show_stream159(credentials):
 
 
 # Phase 11 Step 160 — compact read-only operational view of the frozen ETF model.
-STREAM160_VIEWS=("ETF operations","Full trading desk / diagnostics","Cross-asset strategy research","Crypto volatility research","Multi-asset portfolio research","Market opportunity scanner","Opportunity dashboard","Multi-timeframe crypto scanner","Multi-timeframe crypto backtesting","Crypto entry and exit research","Crypto trading cost intelligence","Crypto liquidity & data intelligence")
+STREAM160_VIEWS=("ETF operations","Full trading desk / diagnostics","Cross-asset strategy research","Crypto volatility research","Multi-asset portfolio research","Market opportunity scanner","Opportunity dashboard","Multi-timeframe crypto scanner","Multi-timeframe crypto backtesting","Crypto entry and exit research","Crypto trading cost intelligence","Crypto liquidity & data intelligence","Crypto spread & execution quality")
 
 
 def stream160_capture_status(saved,*,now):
@@ -51854,6 +51855,343 @@ def show_stream177(credentials):
         st.caption("Current scope follows Step 173's 45-bar windows and nine pairs. Historical scope follows Step 175's fixed assets, evaluation dates, warmup and cost model. No parameters are optimized; no score authorizes promotion. No new endpoint, database records, jobs, broker orders or changes to the independent ETF trial.")
 
 
+# Phase 11 Step 178 — non-executable current crypto spread and depth research.
+STREAM178_VIEW="Crypto spread & execution quality"
+STREAM178_STATE="_alpaca_stream178_execution_quality"
+STREAM178_VERSION="STEP178_CRYPTO_SPREAD_DEPTH_V1"
+STREAM178_ENDPOINTS={"quotes":"/v1beta3/crypto/us/latest/quotes",
+                     "orderbooks":"/v1beta3/crypto/us/latest/orderbooks"}
+STREAM178_SIZES=(100,1000,5000)
+STREAM178_TTL_NS=60*STREAM173_NS
+STREAM178_FUTURE_NS=2*STREAM173_NS
+STREAM178_LEVEL_LIMIT=500
+STREAM178_DEPTH_BPS=Decimal(25)
+
+
+def stream178_read(kind,credentials):
+    """Exactly two fixed market-data GET routes; no fallback or account writes."""
+    if kind not in STREAM178_ENDPOINTS:raise PaperReadError("Unsupported market data read")
+    if not journal_access(credentials) or not fill_audit_flags_off():
+        raise PaperReadError("Desk access or legacy execution flags block market data")
+    url=MARKET_DATA_ORIGIN+STREAM178_ENDPOINTS[kind]+"?"+urlencode({"symbols":",".join(STREAM173_ASSETS)})
+    def pairs(items):
+        result={}
+        for k,v in items:
+            if k in result:raise ValueError("Repeated JSON field")
+            result[k]=v
+        return result
+    def bad_constant(_):raise ValueError("Nonfinite JSON")
+    try:
+        req=Request(url,headers={"APCA-API-KEY-ID":credentials[0],"APCA-API-SECRET-KEY":credentials[1],
+                                "Accept":"application/json"},method="GET")
+        with build_opener(NoRedirect()).open(req,timeout=TIMEOUT_SEC) as response:
+            if response.geturl()!=url:raise PaperReadError("Unexpected market data destination")
+            raw=response.read(MAX_RESPONSE_BYTES+1)
+        if len(raw)>MAX_RESPONSE_BYTES:raise PaperReadError("Market data response size bound reached")
+        return json.loads(raw,parse_float=Decimal,parse_constant=bad_constant,object_pairs_hook=pairs)
+    except PaperReadError:raise
+    except HTTPError as exc:raise PaperReadError(f"Market data GET failed (HTTP {exc.code}); no fallback feed") from None
+    except Exception:raise PaperReadError("Market data response unavailable or invalid") from None
+
+
+def stream178_number(value,top):
+    # Preserve exact reported price/size precision, without quantizing to a
+    # trading increment or accepting nonfinite/unbounded numeric strings.
+    if isinstance(value,bool) or not isinstance(value,(Decimal,int,str)):
+        raise PaperReadError("Invalid price or size")
+    if isinstance(value,str) and (not value or len(value)>64):raise PaperReadError("Invalid numeric length")
+    try:
+        d=Decimal(value)
+        if not d.is_finite() or not Decimal("1e-24")<=d<=top or len(d.as_tuple().digits)>64 or abs(d.as_tuple().exponent)>64:
+            raise PaperReadError("Price or size outside bounded positive decimal range")
+        return d
+    except (DecimalException,ValueError,TypeError):raise PaperReadError("Invalid price or size") from None
+
+
+def stream178_stamp(raw):
+    try:return stream102_timestamp_ns(raw.get("t"))
+    except (Stream102Blocked,ValueError,TypeError):raise PaperReadError("Invalid provider timestamp") from None
+
+
+def stream178_now_ns(now):
+    if not isinstance(now,datetime) or now.tzinfo is None:raise PaperReadError("Invalid observation clock")
+    return stream102_timestamp_ns(now.astimezone(timezone.utc).isoformat())
+
+
+def stream178_fresh(source,now_ns):
+    return type(source) is int and -STREAM178_FUTURE_NS<=now_ns-source<=STREAM178_TTL_NS
+
+
+def stream178_top(bid,ask):
+    if bid>ask:raise PaperReadError("Crossed two-sided market")
+    with localcontext() as ctx:
+        ctx.prec=80
+        mid=(bid+ask)/2
+        return mid,(ask-bid)*10000/mid
+
+
+def stream178_quote(raw):
+    if not isinstance(raw,dict):raise PaperReadError("Quote unavailable or invalid")
+    t=stream178_stamp(raw)
+    b,a=(stream178_number(raw.get(k),Decimal("1e9")) for k in ("bp","ap"))
+    bs,az=(stream178_number(raw.get(k),Decimal("1e18")) for k in ("bs","as"))
+    mid,spread=stream178_top(b,a)
+    with localcontext() as ctx:
+        ctx.prec=80
+        return {"t":t,"bid":b,"ask":a,"mid":mid,"spread":spread,"bid_usd":b*bs,"ask_usd":a*az}
+
+
+def stream178_levels(raw,side):
+    if not isinstance(raw,list) or not 1<=len(raw)<=STREAM178_LEVEL_LIMIT:
+        raise PaperReadError("Missing or oversized order-book side")
+    levels={}
+    for row in raw:
+        if not isinstance(row,dict):raise PaperReadError("Invalid order-book level")
+        p=stream178_number(row.get("p"),Decimal("1e9"));s=stream178_number(row.get("s"),Decimal("1e18"))
+        if p in levels:raise PaperReadError("Repeated price level; book withheld")
+        levels[p]=s
+    # Sort by price rather than relying on provider array order.
+    return sorted(levels.items(),reverse=side=="bid")
+
+
+def stream178_sweep(levels,mid,size,side):
+    """Consume displayed levels for exactly 'size' USD at the book midpoint.
+    Both sides target the same fictional base quantity size/mid. Weight by
+    midpoint notional to avoid prematurely rounding fractional quantities.
+    Never extrapolate beyond the returned levels. No executable order quantity.
+    """
+    if size not in STREAM178_SIZES or side not in ("buy","sell"):raise PaperReadError("Invalid fixed book scenario")
+    with localcontext() as ctx:
+        ctx.prec=80
+        target=Decimal(size);left=target;concession_usd=Decimal(0);used=0
+        for price,qty in levels:
+            amount=min(left,qty*mid)
+            delta=price-mid if side=="buy" else mid-price
+            if delta<0:raise PaperReadError("Book concession invalid")
+            concession_usd+=amount*delta/mid;left-=amount;used+=1
+            if left==0:break
+        covered=target-left
+        if left>0:
+            return {"complete":False,"covered_pct":covered*100/target,"levels":None,
+                    "vwap":None,"concession":None,"nominal":None}
+        concession=concession_usd*10000/target
+        vwap=mid*(1+concession/10000 if side=="buy" else 1-concession/10000)
+        # Half spread AND additional book impact are already in the
+        # concession. Add only the old nominal fee, not spread/slip again.
+        fee=STREAM164_COSTS["Crypto"][0][0]*10000
+        return {"complete":True,"covered_pct":Decimal(100),"levels":used,"vwap":vwap,
+                "concession":concession,"nominal":concession+fee}
+
+
+def stream178_book(raw):
+    if not isinstance(raw,dict):raise PaperReadError("Order book unavailable or invalid")
+    t=stream178_stamp(raw);b=stream178_levels(raw.get("b"),"bid");a=stream178_levels(raw.get("a"),"ask")
+    mid,spread=stream178_top(b[0][0],a[0][0])
+    with localcontext() as ctx:
+        ctx.prec=80
+        lo=mid*(1-STREAM178_DEPTH_BPS/10000);hi=mid*(1+STREAM178_DEPTH_BPS/10000)
+        return {"t":t,"bid":b[0][0],"ask":a[0][0],"mid":mid,"spread":spread,
+                "bid_usd":b[0][0]*b[0][1],"ask_usd":a[0][0]*a[0][1],
+                "bid_levels":len(b),"ask_levels":len(a),
+                "bid_depth":sum((p*s for p,s in b if p>=lo),Decimal(0)),
+                "ask_depth":sum((p*s for p,s in a if p<=hi),Decimal(0)),
+                "bid_total":sum((p*s for p,s in b),Decimal(0)),
+                "ask_total":sum((p*s for p,s in a),Decimal(0)),
+                "scenarios":{size:{"buy":stream178_sweep(a,mid,size,"buy"),
+                                   "sell":stream178_sweep(b,mid,size,"sell")} for size in STREAM178_SIZES}}
+
+
+def stream178_run(credentials,*,confirmed=False,clock=None,fetch=None):
+    if not confirmed:raise PaperReadError("Explicit market quality refresh required")
+    clock=clock or (lambda:datetime.now(timezone.utc));started=clock();binding=account_binding(credentials)
+    def access():
+        return journal_access(credentials) and fill_audit_flags_off() and account_binding(credentials)==binding
+    if not access():raise PaperReadError("Desk access or legacy flags block audit")
+    fetch=fetch or (lambda kind:stream178_read(kind,credentials))
+    results={kind:{} for kind in STREAM178_ENDPOINTS};status={kind:{} for kind in STREAM178_ENDPOINTS}
+    requests=0
+    for kind in STREAM178_ENDPOINTS:
+        if not access():raise PaperReadError("Desk access, binding or execution flags changed")
+        try:
+            requests+=1;payload=fetch(kind);received=stream178_now_ns(clock())
+            if not isinstance(payload,dict) or not isinstance(payload.get(kind),dict) or set(payload[kind])-set(STREAM173_ASSETS):
+                raise PaperReadError("Unexpected market data response or symbol scope")
+        except PaperReadError as exc:
+            status[kind]={a:str(exc) for a in STREAM173_ASSETS};continue
+        except Exception:
+            status[kind]={a:"Market data read unavailable" for a in STREAM173_ASSETS};continue
+        for asset in STREAM173_ASSETS:
+            raw=payload[kind].get(asset)
+            if raw is None:status[kind][asset]="Missing asset";continue
+            try:
+                r=stream178_quote(raw) if kind=="quotes" else stream178_book(raw)
+                if not stream178_fresh(r["t"],received):
+                    status[kind][asset]="Stale or future provider timestamp";continue
+                results[kind][asset]=r;status[kind][asset]="Verified at read"
+            except PaperReadError as exc:status[kind][asset]=str(exc)
+            except Exception:status[kind][asset]="Invalid observation"
+    if not access():raise PaperReadError("Desk access, binding or execution flags changed")
+    finished=clock()
+    if not 0<=stream178_now_ns(finished)-stream178_now_ns(started)<=STREAM178_TTL_NS:
+        raise PaperReadError("Snapshot collection outside freshness window")
+    return {"version":STREAM178_VERSION,"binding":binding,"authority":"DISABLED","started":started,
+            "finished":finished,"requests":requests,"results":results,"status":status}
+
+
+def stream178_visible(saved,binding,now):
+    # Session replay is bounded by read and individual provider timestamps.
+    # Re-renders never issue market GETs; an expired chart is withheld.
+    if not isinstance(saved,dict) or saved.get("version")!=STREAM178_VERSION or saved.get("binding")!=binding or saved.get("authority")!="DISABLED":
+        return None
+    try:
+        current=stream178_now_ns(now);start=stream178_now_ns(saved["started"]);end=stream178_now_ns(saved["finished"])
+        if not start<=end<=current or current-start>STREAM178_TTL_NS:return None
+        results={kind:{} for kind in STREAM178_ENDPOINTS};status={kind:dict(saved["status"][kind]) for kind in STREAM178_ENDPOINTS}
+        for kind in STREAM178_ENDPOINTS:
+            for a,r in saved["results"][kind].items():
+                if a not in STREAM173_ASSETS:raise PaperReadError("Unexpected saved symbol")
+                if stream178_fresh(r["t"],current):
+                    results[kind][a]=r;status[kind][a]="Fresh at render"
+                else:status[kind][a]="Provider timestamp expired; refresh"
+        return {"results":results,"status":status,"now_ns":current}
+    except (KeyError,TypeError,ValueError,PaperReadError,Stream102Blocked):return None
+
+
+def stream178_compare(quote,book):
+    if quote is None or book is None:return "Not comparable"
+    if quote["t"]==book["t"] and (quote["bid"],quote["ask"])!=(book["bid"],book["ask"]):
+        return "Same timestamp / different prices"
+    if (quote["bid"],quote["ask"])==(book["bid"],book["ask"]):return "Reported top prices match"
+    return "Different prices / separate snapshots"
+
+
+def stream178_diag(vis,size):
+    if size not in STREAM178_SIZES:raise PaperReadError("Invalid fixed scenario")
+    q=vis["results"]["quotes"];b=vis["results"]["orderbooks"];now=vis["now_ns"]
+    base,stress=(sum(c,Decimal(0))*10000 for c in STREAM164_COSTS["Crypto"])
+    rows=[]
+    for a in STREAM173_ASSETS:
+        qr=q.get(a);br=b.get(a)
+        buy=br["scenarios"][size]["buy"] if br else None;sell=br["scenarios"][size]["sell"] if br else None
+        nominal_buy=buy["nominal"] if buy else None;nominal_sell=sell["nominal"] if sell else None
+        # Separate sources are never merged for walking or assumed synchronized.
+        comparable=nominal_buy is not None and nominal_sell is not None
+        diagnosis="Not evaluated" if not comparable else ("Both ≤ base" if max(nominal_buy,nominal_sell)<=base else
+                    "Both ≤ stress" if max(nominal_buy,nominal_sell)<=stress else "At least one > stress")
+        rows.append({"Asset":a,"Quote status":vis["status"]["quotes"].get(a),"Book status":vis["status"]["orderbooks"].get(a),
+                     "Quote full spread bp":qr["spread"] if qr else None,"Book full spread bp":br["spread"] if br else None,
+                     "Quote/source UTC":stream109_stamp(qr["t"]) if qr else None,
+                     "Book/source UTC":stream109_stamp(br["t"]) if br else None,
+                     "Quote age sec":Decimal(now-qr["t"])/STREAM173_NS if qr else None,
+                     "Book age sec":Decimal(now-br["t"])/STREAM173_NS if br else None,
+                     "Top-price comparison":stream178_compare(qr,br),
+                     "Timestamp gap sec":Decimal(abs(qr["t"]-br["t"]))/STREAM173_NS if qr and br else None,
+                     "Book buy covered %":buy["covered_pct"] if buy else None,"Book sell covered %":sell["covered_pct"] if sell else None,
+                     "Buy nominal bp":nominal_buy,"Sell nominal bp":nominal_sell,"Nominal comparison":diagnosis,
+                     "Quote bid USD":qr["bid"] if qr else None,"Quote ask USD":qr["ask"] if qr else None,
+                     "Quote best bid size USD":qr["bid_usd"] if qr else None,"Quote best ask size USD":qr["ask_usd"] if qr else None,
+                     "Book bid USD":br["bid"] if br else None,"Book ask USD":br["ask"] if br else None,
+                     "Book midpoint USD":br["mid"] if br else None,
+                     "Book best bid size USD":br["bid_usd"] if br else None,"Book best ask size USD":br["ask_usd"] if br else None,
+                     "Displayed bid depth within 25 bp USD":br["bid_depth"] if br else None,
+                     "Displayed ask depth within 25 bp USD":br["ask_depth"] if br else None,
+                     "Total returned bid USD":br["bid_total"] if br else None,"Total returned ask USD":br["ask_total"] if br else None,
+                     "Returned bid levels":br["bid_levels"] if br else None,"Returned ask levels":br["ask_levels"] if br else None,
+                     "Buy snapshot VWAP USD":buy["vwap"] if buy else None,"Sell snapshot VWAP USD":sell["vwap"] if sell else None,
+                     "Buy midpoint concession bp":buy["concession"] if buy else None,"Sell midpoint concession bp":sell["concession"] if sell else None,
+                     "Buy levels consumed":buy["levels"] if buy else None,"Sell levels consumed":sell["levels"] if sell else None})
+    return rows
+
+
+def show_stream178(credentials):
+    st.subheader("Step 178 · Crypto spread & execution quality intelligence")
+    st.caption("READ ONLY · NO ORDERS · Alpaca US latest quotes and displayed order books · Nine USD pairs · No actual fill or strategy eligibility assessment")
+    if not journal_access(credentials) or not fill_audit_flags_off():
+        st.session_state.pop(STREAM178_STATE,None);st.warning("Desk access and both legacy execution flags must permit read-only research.");return
+    binding=account_binding(credentials)
+    st.caption("Two separate batched market-data GETs per manual refresh. 60-second source and collection freshness at render; no streaming, retry, database or scheduled job.")
+    size=st.radio("Fictional midpoint notional (USD)",STREAM178_SIZES,index=1,horizontal=True,key="stream178_size")
+    if st.button("Refresh crypto spreads & displayed depth",key="stream178_refresh",use_container_width=True):
+        st.session_state.pop(STREAM178_STATE,None)
+        try:
+            with st.spinner("Reading latest quotes and order books…"):
+                st.session_state[STREAM178_STATE]=stream178_run(credentials,confirmed=True)
+        except Exception:st.warning("Market quality audit unavailable or access changed. No earlier result reused.")
+    if not journal_access(credentials) or not fill_audit_flags_off() or account_binding(credentials)!=binding:
+        st.session_state.pop(STREAM178_STATE,None);st.warning("Desk access, binding or execution flags changed. Results withheld.");return
+    saved=st.session_state.get(STREAM178_STATE);now=datetime.now(timezone.utc)
+    vis=stream178_visible(saved,binding,now)
+    if vis is None:
+        st.session_state.pop(STREAM178_STATE,None)
+        st.info("Refresh to inspect the nine pairs. Snapshot expires at the next render after 60 seconds; this page does not automatically refresh.")
+        return
+    rows=stream178_diag(vis,size);q=vis["results"]["quotes"];b=vis["results"]["orderbooks"]
+    n=len(STREAM173_ASSETS);both=sum(r["Buy nominal bp"] is not None and r["Sell nominal bp"] is not None for r in rows)
+    under=sum(r["Nominal comparison"]=="Both ≤ base" for r in rows)
+    cols=st.columns(4)
+    card(cols[0],"Verified quotes",f"{len(q)}/{n}",GREEN if len(q)==n else AMBER,"Positive two-sided price and size")
+    card(cols[1],"Verified books",f"{len(b)}/{n}",GREEN if len(b)==n else AMBER,"Fresh uncrossed, two-sided snapshots")
+    card(cols[2],"Both sides modeled",f"{both}/{n}",BLUE if both else AMBER,f"${size:,} midpoint notional · {under} within base assumption")
+    card(cols[3],"Actual strategy execution","DISABLED",RED,"No orders, jobs or database writes")
+    msg=f"{'COMPLETE' if len(q)==len(b)==n else 'PARTIAL' if q or b else 'WITHHELD'} · {saved['requests']} market-data GETs · {len(q)} fresh quotes · {len(b)} fresh books at render."
+    if len(q)==len(b)==n:st.success(msg)
+    else:st.warning(msg+" Missing, stale or invalid observations withheld separately.")
+    st.caption(f"Read {history27_display_time(saved['started'],True)} – {history27_display_time(saved['finished'],True)} · "
+               f"Rendered {history27_display_time(now,True)}. Static observations, not live quotes after render. Refresh manually for updated data.")
+    if q or b:
+        st.markdown("**Reported full bid/ask spread · separate quote and book snapshots**")
+        fig=go.Figure()
+        for name,key,color in (("Quote full spread","Quote full spread bp","#2563eb"),("Book full spread","Book full spread bp","#0f9d79")):
+            fig.add_trace(go.Bar(name=name,x=[r["Asset"] for r in rows],y=[float(r[key]) if r[key] is not None else None for r in rows],marker_color=color))
+        for i,c in enumerate(STREAM164_COSTS["Crypto"]):
+            fig.add_hline(y=float(c[2]*20000),line_dash="dash",line_color="#d97706" if i==0 else "#be2448",
+                          annotation_text="Base full spread" if i==0 else "Stress full spread",annotation_position="top right")
+        fig.update_layout(height=340,barmode="group",margin=dict(l=20,r=20,t=20,b=15),yaxis_title="Full spread (bp)",legend=dict(orientation="h"))
+        st.plotly_chart(fig,use_container_width=True)
+        st.caption("Full spread = (ask − bid) / midpoint × 10,000. Historical model assumes 5 bp full spread at base and 10 bp at stress. A point observation is not a historical spread distribution.")
+    if b:
+        st.markdown(f"**Displayed-book nominal midpoint cost · ${size:,} fictional size**")
+        fig=go.Figure()
+        for name,key,color in (("Buy + assumed fee","Buy nominal bp","#2563eb"),("Sell + assumed fee","Sell nominal bp","#0f9d79")):
+            fig.add_trace(go.Bar(name=name,x=[r["Asset"] for r in rows],y=[float(r[key]) if r[key] is not None else None for r in rows],marker_color=color))
+        for i,c in enumerate(STREAM164_COSTS["Crypto"]):
+            bp=sum(c,Decimal(0))*10000
+            fig.add_hline(y=float(bp),line_dash="dash",line_color="#d97706" if i==0 else "#be2448",
+                          annotation_text=f"{'Base' if i==0 else 'Stress'} {bp:g} bp",annotation_position="top right")
+        fig.update_layout(height=340,barmode="group",margin=dict(l=20,r=20,t=20,b=15),yaxis_title="Nominal one-side cost (bp)",legend=dict(orientation="h"))
+        st.plotly_chart(fig,use_container_width=True)
+        st.caption("Cost = book walk price concession from its own midpoint + assumed 25 bp fee (same nominal crypto fee as prior research). Depth already includes spread and book impact; no extra modeled spread or slippage is added. Insufficient displayed levels are blank, not zero. Not a fill estimate, live fee or round-trip forecast.")
+        st.markdown("**Displayed level notional within 25 bp of book midpoint**")
+        fig=go.Figure()
+        for name,key,color in (("Bid depth","Displayed bid depth within 25 bp USD","#0f9d79"),("Ask depth","Displayed ask depth within 25 bp USD","#be2448")):
+            fig.add_trace(go.Bar(name=name,x=[r["Asset"] for r in rows],y=[float(r[key]) if r[key] is not None else None for r in rows],marker_color=color))
+        fig.update_layout(height=330,barmode="group",margin=dict(l=20,r=20,t=12,b=15),yaxis_title="Displayed USD notional",legend=dict(orientation="h"))
+        st.plotly_chart(fig,use_container_width=True)
+        st.caption("Summed reported price × size inside the fixed midpoint band; zero may mean the first price lies outside the band, not that there are no orders. No hidden liquidity or other venue inferred.")
+    else:st.info("No fresh valid order books. No depth-based scenario costs inferred from quotes.")
+    st.markdown("**Per-asset observation & cost comparison**")
+    keys=("Asset","Quote status","Book status","Quote full spread bp","Book full spread bp","Book buy covered %",
+          "Book sell covered %","Buy nominal bp","Sell nominal bp","Nominal comparison","Top-price comparison")
+    fmt=lambda v:round(float(v),4) if isinstance(v,Decimal) else v
+    analytics_table([{k:fmt(r[k]) for k in keys} for r in rows])
+    with st.expander("Source timestamps, best prices and displayed depth",expanded=False):
+        ks=("Asset","Quote/source UTC","Book/source UTC","Quote age sec","Book age sec","Timestamp gap sec","Top-price comparison",
+            "Quote bid USD","Quote ask USD","Quote best bid size USD","Quote best ask size USD","Book bid USD","Book ask USD",
+            "Book midpoint USD","Book best bid size USD","Book best ask size USD","Displayed bid depth within 25 bp USD",
+            "Displayed ask depth within 25 bp USD","Total returned bid USD","Total returned ask USD","Returned bid levels","Returned ask levels")
+        analytics_table([{k:r[k] for k in ks} for r in rows])
+    with st.expander("Snapshot walk diagnostics · all three fictional sizes",expanded=False):
+        analytics_table([{"Fictional midpoint USD":s,**{k:fmt(r[k]) if "USD" not in k else r[k] for k in
+            ("Asset","Book buy covered %","Book sell covered %","Buy snapshot VWAP USD","Sell snapshot VWAP USD",
+             "Buy midpoint concession bp","Sell midpoint concession bp","Buy nominal bp","Sell nominal bp","Buy levels consumed",
+             "Sell levels consumed","Nominal comparison")}} for s in STREAM178_SIZES for r in stream178_diag(vis,s)])
+    with st.expander("Research scope and limitations",expanded=False):
+        st.caption("Book levels are sorted by price, positive sizes required, duplicate levels or crossed prices withheld. A $100/$1,000/$5,000 midpoint target is a fictional equal base-unit comparison for both sides, not dollar order sizing. Book coverage uses returned levels only; no extrapolation, quote-to-book merging, inferred liquidity capacity or trade recommendation.")
+        st.caption("Latest quotes and books are non-atomic independent reads. Even matching tops do not prove synchronization. Displayed liquidity changes, may be withdrawn, and does not establish execution price, depth available to this account, latency, realized fees or strategy performance. Fees in the diagnostic are nominal research assumptions, not verified account terms.")
+        st.markdown("[Alpaca latest crypto quotes](https://docs.alpaca.markets/us/reference/cryptolatestquotes-1) · [Latest order books](https://docs.alpaca.markets/us/reference/cryptolatestorderbooks-1) · [Crypto fee documentation](https://docs.alpaca.markets/us/docs/crypto-fees)")
+        st.caption("No previous backtest is recalculated from these point-in-time quotes. Step 177 bar-volume observations and this current book diagnostic are distinct. No broker trading endpoints, order construction, jobs, Supabase changes or modifications to the independent ETF trial.")
+
+
 # Phase 11 Step 41 — deterministic, synthetic-only position lifecycle.
 LIFE41_STATE="_alpaca_lifecycle_rehearsal"
 LIFE41_VERSION="STEP41_SYNTHETIC_LIFECYCLE_V1"
@@ -54500,6 +54838,9 @@ def show_snapshot(snapshot, credentials=None):
         if view==STREAM167_VIEW:
             show_stream167(credentials)
             return
+        if view==STREAM178_VIEW:
+            show_stream178(credentials)
+            return
         if view==STREAM177_VIEW:
             show_stream177(credentials)
             return
@@ -54886,6 +55227,7 @@ def main():
         st.session_state.pop(STREAM175_STATE, None)
         st.session_state.pop(STREAM176_STATE, None)
         st.session_state.pop(STREAM177_STATE, None)
+        st.session_state.pop(STREAM178_STATE, None)
         st.session_state.pop(STREAM162_CONFIRM, None)
         st.session_state.pop(COMPAT67_STATE, None)
         st.session_state.pop(LIFE41_STATE, None)
