@@ -469,6 +469,7 @@ def clear_desk():
     st.session_state.pop(STREAM185_STATE, None)
     st.session_state.pop(STREAM186_STATE, None)
     st.session_state.pop(STREAM188_STATE, None)
+    st.session_state.pop(STREAM189_STATE, None)
     st.session_state.pop(STREAM162_CONFIRM, None)
     st.session_state.pop(COMPAT67_STATE, None)
     st.session_state.pop(LIFE41_STATE, None)
@@ -47484,7 +47485,7 @@ def show_stream159(credentials):
 
 
 # Phase 11 Step 160 — compact read-only operational view of the frozen ETF model.
-STREAM160_VIEWS=("ETF operations","Full trading desk / diagnostics","Cross-asset strategy research","Crypto volatility research","Multi-asset portfolio research","Market opportunity scanner","Opportunity dashboard","Multi-timeframe crypto scanner","Multi-timeframe crypto backtesting","Crypto entry and exit research","Crypto trading cost intelligence","Crypto liquidity & data intelligence","Crypto spread & execution quality","Historical crypto spread calibration","Asset-specific cost stress backtesting","Crypto trade frequency & holding periods","Crypto market regime & strategy performance","Crypto market regime filter comparison","Automated strategy research","Virtual trading arena","Virtual arena performance","Challenger strategy research")
+STREAM160_VIEWS=("ETF operations","Full trading desk / diagnostics","Cross-asset strategy research","Crypto volatility research","Multi-asset portfolio research","Market opportunity scanner","Opportunity dashboard","Multi-timeframe crypto scanner","Multi-timeframe crypto backtesting","Crypto entry and exit research","Crypto trading cost intelligence","Crypto liquidity & data intelligence","Crypto spread & execution quality","Historical crypto spread calibration","Asset-specific cost stress backtesting","Crypto trade frequency & holding periods","Crypto market regime & strategy performance","Crypto market regime filter comparison","Automated strategy research","Virtual trading arena","Virtual arena performance","Challenger strategy research","Autonomous research controller")
 
 
 def stream160_capture_status(saved,*,now):
@@ -54461,6 +54462,120 @@ def show_stream187(credentials):
         st.code(f"Policy: {r['policy_id']}\nEvidence fingerprint: {r['evidence_id']}")
 
 
+# Phase 11 Step 189 — durable bounded autonomous research orchestration.
+STREAM189_VIEW="Autonomous research controller"
+STREAM189_STATE="_alpaca_stream189_controller"
+
+def stream189_read(credentials,*,store=None,forward_store=None,identity=None,clock=None,seed=None):
+    import strategy_virtual_arena_orchestration as o
+    import strategy_virtual_arena_evaluation as e
+    clock=clock or (lambda:datetime.now(timezone.utc))
+    binding=account_binding(credentials)
+    def access():return journal_access(credentials) and fill_audit_flags_off() and account_binding(credentials)==binding
+    if not access():raise PaperReadError("Research access blocked")
+    identity=identity or (lambda:read_paper("journal_identity",*credentials))
+    ref=identity()
+    if not isinstance(ref,str) or not JOURNAL_REF.fullmatch(ref):raise PaperReadError("Paper identity unavailable")
+    url=journal_secret("SUPABASE_URL");key=journal_secret("STRATEGY_SHADOW_SUPABASE_KEY") or journal_secret("SUPABASE_KEY")
+    db=store or o.MemoryStore(url,key);fw=forward_store or e.EvaluationStore(url,key)
+    if seed is not None:
+        o.validate_seed(seed)
+        if identity()!=ref or not access():raise PaperReadError("Research access changed")
+        _,memory=db.seed(ref,seed)
+    else:memory=db.read(ref)
+    memory=o.validate_memory(memory,ref)
+    forward=e.evaluate(fw.read(ref),ref,now=clock())
+    if identity()!=ref or not access():raise PaperReadError("Research access changed")
+    return {"binding":binding,"ref":ref,"finished":clock(),"memory":memory,"preview":o.preview(memory,forward)}
+
+def stream189_cached(saved,binding,now):
+    try:
+        import strategy_virtual_arena_orchestration as o
+        return (isinstance(saved,dict) and saved.get("binding")==binding and isinstance(saved.get("finished"),datetime)
+            and saved["finished"].tzinfo is not None and 0<=(now-saved["finished"]).total_seconds()<=1800
+            and o.validate_memory(saved["memory"],saved["ref"]) is not None)
+    except (KeyError,TypeError,ValueError,DecimalException):return False
+
+def show_stream189(credentials):
+    st.subheader("Step 189 · Autonomous research controller")
+    st.caption("SCHEDULED RESEARCH ONLY · Persistent experiment memory · No changes to the 80 virtual portfolios · NO BROKER ORDERS")
+    if not journal_access(credentials) or not fill_audit_flags_off():
+        st.session_state.pop(STREAM189_STATE,None);st.warning("Desk access and legacy execution flags must permit research.");return
+    try:
+        import strategy_virtual_arena_orchestration as o
+        import strategy_virtual_arena_core as a
+        import strategy_virtual_arena_challengers as h
+    except Exception:
+        st.error("Deploy the Step 189 root Python modules and research-memory migration.");return
+    binding=account_binding(credentials)
+    if st.button("Read latest experiment memory",key="stream189_read",use_container_width=True):
+        st.session_state.pop(STREAM189_STATE,None)
+        try:st.session_state[STREAM189_STATE]=stream189_read(credentials)
+        except Exception:st.error("Research memory unavailable or unverified. Check the SQL migration and access.");return
+    now=datetime.now(timezone.utc);saved=st.session_state.get(STREAM189_STATE)
+    valid=stream189_cached(saved,binding,now)
+    if not valid:
+        st.session_state.pop(STREAM189_STATE,None)
+        st.info("Read experiment memory to view the controller status. No history replay on page load.");return
+    mem=saved["memory"];p=saved["preview"];rows=mem["rows"]
+    if not rows and mem["registered"]:
+        st.info("Import the original completed Step 188 JSON receipt once. Download the workflow artifact and unzip it if needed; do not commit the JSON to GitHub.")
+        uploaded=st.file_uploader("Original Step 188 research receipt",type=["json"],key="stream189_seed_file")
+        confirmed=st.checkbox("I confirm this is the original completed Step 188 receipt and authorize one persistent research-memory import.",key="stream189_confirm")
+        if st.button("Import original research receipt",disabled=not (uploaded and confirmed),key="stream189_import",use_container_width=True):
+            st.session_state.pop(STREAM189_STATE,None)
+            try:
+                if not uploaded or not confirmed:raise ValueError("Explicit import required")
+                if uploaded.size>o.MAX_RECEIPT_BYTES:raise ValueError("Receipt exceeds bound")
+                seed,_=o.receipt_from_text(uploaded.getvalue().decode("utf-8"))
+                st.session_state[STREAM189_STATE]=stream189_read(credentials,seed=seed)
+                saved=st.session_state[STREAM189_STATE];mem=saved["memory"];p=saved["preview"];rows=mem["rows"]
+                st.success("Original receipt imported and independently verified.")
+            except Exception:st.warning("Import failed or unconfirmed. Read memory before trying again. No original arena changes.");return
+    if not journal_access(credentials) or not fill_audit_flags_off() or account_binding(credentials)!=binding:
+        st.session_state.pop(STREAM189_STATE,None);st.warning("Research access changed.");return
+    cols=st.columns(4)
+    card(cols[0],"Original research receipt","VERIFIED" if rows else "MISSING",GREEN if rows else AMBER,"Step 188 immutable seed")
+    card(cols[1],"Additional rounds reserved",f"{p['claims_used']}/{o.MAX_ROUNDS}",BLUE,"One per UTC day; failures count")
+    card(cols[2],"Unique configurations recorded",str(p["reserved_candidate_ids"]),BLUE,"Previously attempted IDs excluded")
+    card(cols[3],"Actual strategy execution","DISABLED",RED,"0 paper-qualified · no promotion")
+    messages={"NEED_SEED":"WAITING FOR SEED · import the original completed Step 188 receipt.",
+        "READY":"READY · new hypotheses available for the next enabled scheduled research run.",
+        "DAILY_LIMIT":"DAILY LIMIT · today's additional reservation has been used.",
+        "BUSY":"RESEARCH RESERVED · a worker holds a bounded lease.",
+        "BUDGET_EXHAUSTED":"RESEARCH CLOSED · fixed additional-round budget exhausted; existing virtual portfolios continue.",
+        "NO_UNTRIED_HYPOTHESIS":"NO NEW HYPOTHESES · no historical replay; await genuinely new eligible forward evidence.",
+        "ARENA_NOT_REGISTERED":"ARENA UNAVAILABLE · no research writes allowed."}
+    st.info(messages[p["status"]])
+    st.caption(f"Snapshot {history27_display_time(a.parse_stamp(mem['server_at']),True)} · refresh to see new commits. Daily workflow at 09:43 UTC when enabled; scheduling may be delayed.")
+    if rows:
+        st.markdown("**Persistent experiment ledger**")
+        summary=[]
+        for row in rows:
+            expired=row["status"]=="RESERVED" and (a.parse_stamp(mem["server_at"])-a.parse_stamp(row["claimed_at"])).total_seconds()>=o.LEASE_SECONDS
+            r=o.receipt_from_text(row["receipt_text"])[1] if row["receipt_text"] else None
+            summary.append({"Round":"Original Step 188" if row["slot"]==0 else f"Additional {row['slot']}",
+                "Status":"RESERVATION EXPIRED" if expired else row["status"],"Reserved candidates":len(row["candidate_ids"]),
+                "Verified windows":r["verified_windows"] if r else None,"Reused-history screen met":r["research_screen_met"] if r else None,
+                "Reserved local":history27_display_time(a.parse_stamp(row["claimed_at"]),True),
+                "Finished local":history27_display_time(a.parse_stamp(row["finished_at"]),True) if row["finished_at"] else None,
+                "Reason":row["reason"] or "Awaiting receipt"})
+        st.dataframe(summary,use_container_width=True,hide_index=True)
+        with st.expander("Download verified experiment receipts"):
+            for row in rows:
+                if row["receipt_text"]:
+                    st.download_button(f"Download round {row['slot']} JSON",data=row["receipt_text"],file_name=f"strategy_research_round_{row['slot']}.json",mime="application/json",key=f"stream189_receipt_{row['slot']}")
+    if p["candidates"]:
+        st.markdown("**Next eligible hypotheses · preview only**")
+        st.dataframe([{"Asset":c["asset"],"Timeframe":c["frame"],"Parent":c["parent_id"],
+            "Rule":c["rule"].replace("_"," ").title(),"Diagnosis":c["diagnosis"].replace("_"," ").title(),
+            "Evidence":c["diagnosis_source"].replace("_"," ").title()} for c in p["candidates"]],use_container_width=True,hide_index=True)
+    with st.expander("Research budget and boundaries"):
+        st.caption("Deterministic rule-based research, not an LLM or model training job. Zero model API calls. At most three additional reservations, one per UTC day, up to 12 hypotheses and 96 bar GETs per round, 150-second replay budget. Every reserved configuration counts, including interrupted attempts. Completed historical fingerprints must match the original receipt. These are reused windows, not independent validation.")
+        st.caption("No thresholds are loosened. No new virtual portfolios, broker paper orders, live orders or automatic promotion. Existing Step 186 and Step 187 workflows continue independently. Only the new bounded experiment-memory table may be written.")
+        st.code(f"Controller policy: {o.CONTROLLER_ID}\nForward evidence: {p['forward_evidence_id']}")
+
+
 # Phase 11 Step 188 — bounded deterministic challenger experimentation.
 STREAM188_VIEW="Challenger strategy research"
 STREAM188_STATE="_alpaca_stream188_challenger_research"
@@ -57249,6 +57364,9 @@ def show_snapshot(snapshot, credentials=None):
         if view==STREAM167_VIEW:
             show_stream167(credentials)
             return
+        if view==STREAM189_VIEW:
+            show_stream189(credentials)
+            return
         if view==STREAM188_VIEW:
             show_stream188(credentials)
             return
@@ -57675,6 +57793,7 @@ def main():
         st.session_state.pop(STREAM185_STATE, None)
         st.session_state.pop(STREAM186_STATE, None)
         st.session_state.pop(STREAM188_STATE, None)
+        st.session_state.pop(STREAM189_STATE, None)
         st.session_state.pop(STREAM162_CONFIRM, None)
         st.session_state.pop(COMPAT67_STATE, None)
         st.session_state.pop(LIFE41_STATE, None)
