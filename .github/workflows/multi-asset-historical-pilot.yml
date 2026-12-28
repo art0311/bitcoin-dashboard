@@ -1,0 +1,47 @@
+name: Multi-Asset Historical Research Pilot - Step 198
+on:
+  workflow_dispatch:
+    inputs:
+      mode:
+        description: Preview frozen manifest or evaluate fixed historical pilot (read-only)
+        required: true
+        type: choice
+        default: dry_run
+        options: [dry_run, evaluate]
+permissions:
+  contents: read
+concurrency:
+  group: multi-asset-historical-pilot-step198
+  cancel-in-progress: false
+jobs:
+  pilot:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - name: Compile isolated historical research modules
+        run: python -m py_compile strategy_multi_asset_research_expansion.py strategy_multi_asset_historical_pilot.py
+      - name: Preview or evaluate the frozen multi-asset pilot
+        env:
+          ALPACA_PAPER_API_KEY: ${{ secrets.ALPACA_PAPER_API_KEY }}
+          ALPACA_PAPER_SECRET_KEY: ${{ secrets.ALPACA_PAPER_SECRET_KEY }}
+          ALPACA_PAPER_MANUAL_EXECUTION: 'OFF'
+          ALPACA_PAPER_SUPERVISED_EXECUTION: 'OFF'
+          MODE: ${{ inputs.mode }}
+        run: |
+          case "$MODE" in dry_run|evaluate) ;; *) exit 1 ;; esac
+          python strategy_multi_asset_historical_pilot.py --mode "$MODE" --output step198_multi_asset_historical_pilot.json
+      - name: Retain bounded research receipt
+        if: ${{ success() && inputs.mode == 'evaluate' }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: step198-multi-asset-historical-pilot
+          path: step198_multi_asset_historical_pilot.json
+          retention-days: 14
+          if-no-files-found: error
