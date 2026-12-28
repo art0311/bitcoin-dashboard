@@ -461,6 +461,7 @@ def clear_desk():
     st.session_state.pop(STREAM177_STATE, None)
     st.session_state.pop(STREAM178_STATE, None)
     st.session_state.pop(STREAM179_STATE, None)
+    st.session_state.pop(STREAM180_STATE, None)
     st.session_state.pop(STREAM162_CONFIRM, None)
     st.session_state.pop(COMPAT67_STATE, None)
     st.session_state.pop(LIFE41_STATE, None)
@@ -47476,7 +47477,7 @@ def show_stream159(credentials):
 
 
 # Phase 11 Step 160 — compact read-only operational view of the frozen ETF model.
-STREAM160_VIEWS=("ETF operations","Full trading desk / diagnostics","Cross-asset strategy research","Crypto volatility research","Multi-asset portfolio research","Market opportunity scanner","Opportunity dashboard","Multi-timeframe crypto scanner","Multi-timeframe crypto backtesting","Crypto entry and exit research","Crypto trading cost intelligence","Crypto liquidity & data intelligence","Crypto spread & execution quality","Historical crypto spread calibration")
+STREAM160_VIEWS=("ETF operations","Full trading desk / diagnostics","Cross-asset strategy research","Crypto volatility research","Multi-asset portfolio research","Market opportunity scanner","Opportunity dashboard","Multi-timeframe crypto scanner","Multi-timeframe crypto backtesting","Crypto entry and exit research","Crypto trading cost intelligence","Crypto liquidity & data intelligence","Crypto spread & execution quality","Historical crypto spread calibration","Asset-specific cost stress backtesting")
 
 
 def stream160_capture_status(saved,*,now):
@@ -52579,6 +52580,274 @@ def show_stream179(credentials):
         st.caption("Only eight small windows per cohort, at fixed UTC times, not a continuous or independent validation data set. Adjacent samples are correlated and event availability can bias measured bins. No historical transaction prices, market depth, latency, actual fees or slippage measured. No auto changes to existing strategy fees, friction, orders, jobs, Supabase or the independent ETF trial.")
 
 
+# Phase 11 Step 180 — matched counterfactual asset-specific friction replay.
+STREAM180_VIEW="Asset-specific cost stress backtesting"
+STREAM180_STATE="_alpaca_stream180_cost_stress"
+STREAM180_VERSION="STEP180_ASSET_COST_STRESS_V1"
+STREAM180_CASES=("Original base","Original stress","Adjusted base","Adjusted stress")
+STREAM180_COSTS=STREAM164_COSTS["Crypto"]
+STREAM180_CACHE_SEC=1800
+
+
+def stream180_source_token(source):
+    # Bind comparisons to exactly the same unrounded source and refresh.
+    return hashlib.sha256(json.dumps([source["anchor"],source["started"],source["finished"],
+        source["calibration"]],sort_keys=True,default=str).encode()).hexdigest()
+
+
+def stream180_profiles(source,frame):
+    rows=[];profiles={}
+    for a in stream174_assets(frame):
+        matches=[r for r in source["calibration"] if r.get("Asset")==a]
+        r=matches[0] if len(matches)==1 else {}
+        row={"Asset":a,"Calibration sufficient":r.get("Calibration sufficient") is True,
+             "Later comparison sufficient":r.get("Later comparison sufficient") is True,
+             "Calibration median full spread bp":r.get("Calibration median full spread bp"),
+             "Calibration p95 full spread bp":r.get("Calibration p95 full spread bp"),
+             "Later p95 full spread bp":r.get("Later p95 full spread bp"),
+             "Later p95 within candidate stress":r.get("Later p95 within candidate stress"),
+             "Eligible":False,"Issue":"Both cohorts must have sufficient quote coverage"}
+        if row["Calibration sufficient"] and row["Later comparison sufficient"]:
+            try:
+                with localcontext() as ctx:
+                    ctx.prec=100
+                    med=Decimal(str(r["Calibration median full spread bp"]))
+                    p95=Decimal(str(r["Calibration p95 full spread bp"]))
+                    b=Decimal(str(r["Candidate base full spread bp"]))
+                    s=Decimal(str(r["Candidate stress full spread bp"]))
+                    oldb,olds=STREAM180_COSTS
+                    if not all(x.is_finite() and 0<=x<20000 for x in (med,p95,b,s)):
+                        raise ValueError("Invalid calibration values")
+                    if b!=max(oldb[2]*20000,med) or s!=max(olds[2]*20000,p95,b):
+                        raise ValueError("Candidate does not match frozen rules")
+                    # Tiny conservative upward rounding keeps exact Decimal ledger reconciliation.
+                    hb=(b/20000).quantize(Decimal("0.00000001"),rounding=ROUND_CEILING)
+                    hs=(s/20000).quantize(Decimal("0.00000001"),rounding=ROUND_CEILING)
+                    if not 0<=hb<=hs<1:raise ValueError("Invalid half-spread")
+                    costs=(oldb,olds,(oldb[0],oldb[1],hb),(olds[0],olds[1],hs))
+                    profiles[a]=costs
+                    row.update({"Eligible":True,"Issue":None,"Applied base full spread bp":hb*20000,
+                        "Applied stress full spread bp":hs*20000,
+                        "Original base bp/side":sum(oldb)*10000,"Original stress bp/side":sum(olds)*10000,
+                        "Adjusted base bp/side":sum(costs[2])*10000,"Adjusted stress bp/side":sum(costs[3])*10000})
+            except (ValueError,KeyError,TypeError,DecimalException):
+                row["Issue"]="Invalid or inconsistent calibration; no fallback"
+        rows.append(row)
+    return profiles,rows
+
+
+def stream180_run(credentials,*,frame,stage,source,confirmed=False,fetch_page=None,progress=None,clock=None):
+    if not confirmed or frame not in STREAM174_CONFIG or stage not in STREAM175_STAGES:
+        raise PaperReadError("Explicit valid fixed cost replay scope required")
+    clock=clock or (lambda:datetime.now(timezone.utc));started=clock()
+    binding=account_binding(credentials);t0=time.monotonic()
+    def authorized():
+        return journal_access(credentials) and fill_audit_flags_off() and account_binding(credentials)==binding
+    if not authorized() or not stream179_cached(source,binding,started):
+        raise PaperReadError("Fresh eligible Step 179 calibration and desk access required")
+    token=stream180_source_token(source)
+    profiles,profile_rows=stream180_profiles(source,frame)
+    windows=stream175_windows(frame,stage);planned=len(profiles)*len(windows)
+    requests=0;coverage=[];trials=[];done=0
+    def guard():
+        if not authorized() or not stream179_cached(source,binding,clock()):
+            raise PaperReadError("Desk access or source calibration expired")
+        if time.monotonic()-t0>=STREAM175_TIME_LIMIT:
+            raise PaperReadError("Cost replay time budget reached")
+    def reserve():
+        nonlocal requests
+        if requests>=STREAM175_REQUEST_LIMIT:raise PaperReadError("Cost replay request budget reached")
+        requests+=1
+    fetch=fetch_page or (lambda sc,f,a,l,h,t:stream175_fetch(stage,sc,f,a,l,h,t,credentials))
+    expected=set(STREAM175_VARIANTS)|(set((STREAM174_PASSIVE,STREAM174_CASH)))
+    for a,costs in profiles.items():
+        for w in windows:
+            lo,hi=w["base"];before=requests
+            c={"Asset":a,"Window":str(w["year"]),"Timeframe":frame,"Complete":False,
+               "Start UTC":stream109_stamp(lo),"End UTC exclusive":stream109_stamp(hi)}
+            try:
+                guard()
+                data,info=stream174_read(frame,frame,a,lo,hi,fetch,guard,reserve);c.update(info)
+                if data is not None:
+                    ds=stream175_decisions(frame,data,w,guard);cache={};cases={}
+                    for name,cost in zip(STREAM180_CASES,costs):
+                        guard()
+                        if cost not in cache:
+                            reports=stream175_evaluate(frame,a,data,w,ds,cost,guard)
+                            if len(reports)!=len(expected) or {r["Strategy"] for r in reports}!=expected or not all(r["Ledger reconciled"] is True for r in reports):
+                                raise PaperReadError("Replay ledger or strategy set not reconciled")
+                            cache[cost]=reports
+                        cases[name]=cache[cost]
+                    trials.append({"asset":a,"year":w["year"],"cases":cases})
+            except (PaperReadError,Stream102Blocked,Stream103Blocked,DecimalException) as exc:
+                c.update(Complete=False,Issue=str(exc))
+            except Exception:
+                c.update(Complete=False,Issue="History or replay ledger unavailable or invalid")
+            c["GET requests"]=requests-before;coverage.append(c);done+=1
+            if progress:progress(done/planned,f"{a} · {w['year']} · four cost scenarios")
+    if not authorized() or not stream179_cached(source,binding,clock()) or stream180_source_token(source)!=token:
+        raise PaperReadError("Desk access or calibration changed; replay withheld")
+    return {"version":STREAM180_VERSION,"authority":"DISABLED","binding":binding,"source":token,
+            "frame":frame,"stage":stage,"started":started,"finished":clock(),"profiles":profile_rows,
+            "requests":requests,"planned":planned,"trials":trials,"coverage":coverage,
+            "status":"COMPLETE" if planned and len(trials)==planned else "PARTIAL" if trials else "WITHHELD"}
+
+
+def stream180_cached(saved,binding,now,frame,stage,source):
+    return (stream179_cached(source,binding,now) and isinstance(saved,dict)
+            and saved.get("version")==STREAM180_VERSION and saved.get("authority")=="DISABLED"
+            and saved.get("binding")==binding and saved.get("frame")==frame and saved.get("stage")==stage
+            and saved.get("source")==stream180_source_token(source)
+            and isinstance(saved.get("finished"),datetime) and saved["finished"].tzinfo is not None
+            and 0<=(now-saved["finished"]).total_seconds()<=STREAM180_CACHE_SEC)
+
+
+def stream180_summary(saved):
+    summaries=[]
+    for prefix in ("Original","Adjusted"):
+        shadow={"frame":saved["frame"],"stage":saved["stage"],"trials":[
+            {"asset":t["asset"],"year":t["year"],"base":t["cases"][prefix+" base"],"stress":t["cases"][prefix+" stress"]}
+            for t in saved["trials"]]}
+        summaries.append(stream175_summary(shadow))
+    paired,old=summaries[0];other,new=summaries[1]
+    if paired!=other:raise PaperReadError("Unmatched replay coverage")
+    lookup={(r["Asset"],r["Variant"]):r for r in new};rows=[]
+    for x in old:
+        y=lookup[x["Asset"],x["Variant"]]
+        rows.append({"Asset":x["Asset"],"Variant":x["Variant"],
+            "Original positive tests / 4":x["Positive net tests / 4"],"Adjusted positive tests / 4":y["Positive net tests / 4"],
+            "Original consistency":x["Consistency"],"Adjusted consistency":y["Consistency"],
+            "Original stage screen":x["Stage screen"],"Adjusted stage screen":y["Stage screen"],
+            "Original worst stress net %":x["Worst stress net %"],"Adjusted worst stress net %":y["Worst stress net %"],
+            "Change in worst stress net pp":y["Worst stress net %"]-x["Worst stress net %"],
+            "Original worst stress drawdown %":x["Worst stress drawdown %"],"Adjusted worst stress drawdown %":y["Worst stress drawdown %"],
+            "Original mean stress cost drag pp":x["Mean stress cost drag pp"],"Adjusted mean stress cost drag pp":y["Mean stress cost drag pp"],
+            "Original closed base trades":x["Closed base trades"],"Adjusted closed base trades":y["Closed base trades"],
+            "Both consistency":x["Consistency"]==y["Consistency"]=="REVIEW",
+            "Both stage screens":x["Stage screen"]==y["Stage screen"]=="REVIEW"})
+    return paired,rows
+
+
+def stream180_joint(explore,reserved):
+    a,x=stream180_summary(explore);b,y=stream180_summary(reserved)
+    lookup={(r["Asset"],r["Variant"]):r for r in y}
+    return [{"Asset":r["Asset"],"Variant":r["Variant"],
+        "Original both stages":r["Original stage screen"]==lookup[r["Asset"],r["Variant"]]["Original stage screen"]=="REVIEW",
+        "Adjusted both stages":r["Adjusted stage screen"]==lookup[r["Asset"],r["Variant"]]["Adjusted stage screen"]=="REVIEW",
+        "All original & adjusted screens":r["Both stage screens"] and lookup[r["Asset"],r["Variant"]]["Both stage screens"]}
+        for r in x if r["Asset"] in b]
+
+
+def show_stream180(credentials):
+    st.subheader("Step 180 · Asset-specific cost stress backtesting")
+    st.caption("READ ONLY · NO ORDERS · Same Step 175 rules and historical windows · Step 179 spread assumptions only · No tuning or strategy promotion")
+    if not journal_access(credentials) or not fill_audit_flags_off():
+        st.session_state.pop(STREAM180_STATE,None);st.warning("Desk access and both legacy execution flags must permit read-only research.");return
+    binding=account_binding(credentials)
+    st.caption("Recent sampled quote spreads are applied counterfactually to older bar histories; they are not historical fill estimates. Both quote cohorts must meet the fixed coverage rule. Later spread comparisons are diagnostic only and never tune or select costs.")
+    if st.button("Refresh Step 179 calibration",key="stream180_calibrate",use_container_width=True):
+        st.session_state.pop(STREAM180_STATE,None);st.session_state.pop(STREAM179_STATE,None);p=None
+        try:
+            p=st.progress(0.,text="Reading fixed Step 179 quote windows…")
+            st.session_state[STREAM179_STATE]=stream179_run(credentials,confirmed=True,progress=lambda f,msg:p.progress(f,text=msg))
+        except Exception:st.warning("Calibration unavailable; previous cost replays cleared.")
+        finally:
+            if p is not None:p.empty()
+    source=st.session_state.get(STREAM179_STATE);now=datetime.now(timezone.utc)
+    if not journal_access(credentials) or not fill_audit_flags_off() or account_binding(credentials)!=binding:
+        st.session_state.pop(STREAM180_STATE,None);st.warning("Desk access changed. Results withheld.");return
+    if not stream179_cached(source,binding,now):
+        st.session_state.pop(STREAM180_STATE,None)
+        st.info("Refresh Step 179 calibration first. A fresh calibration from the existing Step 179 view is also accepted. No automatic requests.")
+        return
+    frame=st.radio("Replay timeframe",tuple(STREAM174_CONFIG),horizontal=True,key="stream180_frame")
+    stage=st.radio("Historical comparison",tuple(STREAM175_STAGES),horizontal=True,key="stream180_stage")
+    profiles,profile_rows=stream180_profiles(source,frame)
+    dates={g:[(source["anchor"]-timedelta(days=o)).isoformat() for o in STREAM179_OFFSETS[g]] for g in STREAM179_COHORTS}
+    st.caption(f"Source: Step 179 · {history27_display_time(source['finished'],True)} · calibration {', '.join(dates['Calibration'])} UTC · later comparison {', '.join(dates['Later comparison'])} UTC.")
+    st.caption(f"{len(profiles)}/{len(profile_rows)} scope assets eligible · {STREAM174_CONFIG[frame][0]}-day fixed windows · {STREAM175_STAGES[stage][0]} / {STREAM175_STAGES[stage][1]} · ≤{STREAM175_REQUEST_LIMIT} bar GETs per explicit run.")
+    with st.expander("Asset-specific cost assumptions and coverage",expanded=True):
+        if profiles:
+            fig=go.Figure()
+            for i,name,color in ((0,"Original base","#94a3b8"),(1,"Original stress","#475569"),(2,"Adjusted base","#2563eb"),(3,"Adjusted stress","#be2448")):
+                fig.add_trace(go.Bar(name=name,x=list(profiles),y=[float(sum(v[i])*10000) for v in profiles.values()],marker_color=color))
+            fig.update_layout(height=300,barmode="group",yaxis_title="Nominal bp / side",margin=dict(l=15,r=15,t=12,b=10),legend=dict(orientation="h"))
+            st.plotly_chart(fig,use_container_width=True)
+        analytics_table([{k:round(float(v),4) if isinstance(v,Decimal) else v for k,v in r.items()} for r in profile_rows])
+        st.caption("Nominal costs per side: original 37.5/60 bp. Same fee (25 bp) and slippage (10/30 bp); only half-spread changes. Half-spread rate rounded upward to 0.0001 bp for exact ledger accounting. No missing-asset fallback.")
+    stored=st.session_state.get(STREAM180_STATE,{})
+    if not isinstance(stored,dict):stored={}
+    stored={k:v for k,v in stored.items() if isinstance(k,tuple) and len(k)==2 and stream180_cached(v,binding,now,k[0],k[1],source)}
+    st.session_state[STREAM180_STATE]=stored
+    key=(frame,stage)
+    if not profiles:
+        st.warning("No scope assets have both sufficient quote cohorts. No replay or bar requests.");return
+    if st.button(f"Run {frame} · {stage} · cost stress",key="stream180_run",use_container_width=True):
+        stored.pop(key,None);p=None
+        try:
+            p=st.progress(0.,text="Reading fixed bars and replaying four cost cases…")
+            stored[key]=stream180_run(credentials,frame=frame,stage=stage,source=source,confirmed=True,
+                progress=lambda f,msg:p.progress(f,text=msg))
+        except Exception:st.warning("Replay unavailable or source expired. Previous selected result not reused.")
+        finally:
+            if p is not None:p.empty()
+    now=datetime.now(timezone.utc)
+    if not journal_access(credentials) or not fill_audit_flags_off() or account_binding(credentials)!=binding:
+        st.session_state.pop(STREAM180_STATE,None);st.warning("Desk access changed. Results withheld.");return
+    saved=stored.get(key)
+    if not stream180_cached(saved,binding,now,frame,stage,source):
+        stored.pop(key,None);st.info("Run the selected cost replay. Results expire with the calibration or after 30 minutes.");return
+    paired,rows=stream180_summary(saved)
+    old=sum(r["Original consistency"]=="REVIEW" for r in rows);new=sum(r["Adjusted consistency"]=="REVIEW" for r in rows)
+    survive=sum(r["Both consistency"] for r in rows);screen=sum(r["Both stage screens"] for r in rows)
+    cols=st.columns(4)
+    card(cols[0],"Paired eligible assets",f"{len(paired)}/{len(profiles)}",GREEN if len(paired)==len(profiles) else AMBER,f"{len(saved['trials'])}/{saved['planned']} verified replay windows")
+    card(cols[1],"Original consistent variants",f"{old}/{len(rows)}",GREEN if old else BLUE,"Unchanged Step 175 screen")
+    card(cols[2],"Adjusted consistent variants",f"{new}/{len(rows)}",GREEN if new else BLUE,f"{survive} consistent in both cost models")
+    card(cols[3],"Actual strategy execution","DISABLED",RED,"No orders, jobs or database writes")
+    msg=f"{saved['status']} · {saved['requests']} bar GETs · {len(saved['trials'])}/{saved['planned']} verified eligible windows · four cost cases per window."
+    if saved["status"]=="COMPLETE":st.success(msg)
+    else:st.warning(msg+" Incomplete pairs excluded.")
+    st.caption(f"Run {history27_display_time(saved['started'],True)} – {history27_display_time(saved['finished'],True)} · same exact bars and decisions per window, independent $1,000 trials per lane.")
+    if not paired:st.info("No complete asset pairs; no comparisons inferred.")
+    else:
+        st.info(f"{screen} variant(s) cleared the frozen stage screen under both cost models. No strategy promotion; cash is the zero-return research control.")
+        st.markdown("**Matched mean net return · original versus adjusted costs**")
+        names=list(STREAM175_VARIANTS)+[STREAM174_PASSIVE,STREAM174_CASH]
+        tr=[t for t in saved["trials"] if t["asset"] in paired];fig=go.Figure()
+        for name,color in zip(STREAM180_CASES,("#93b4f4","#2563eb","#e9a1b0","#be2448")):
+            vals=[]
+            for variant in names:
+                rs=[next(r["Net return %"] for r in t["cases"][name] if r["Strategy"]==variant) for t in tr]
+                vals.append(float(sum(rs)/len(rs)))
+            fig.add_trace(go.Bar(name=name,x=names,y=vals,marker_color=color))
+        fig.update_layout(height=400,barmode="group",yaxis_title=f"Mean {STREAM174_CONFIG[frame][0]}-day net return (%)",margin=dict(l=15,r=15,t=10,b=20),legend=dict(orientation="h"))
+        st.plotly_chart(fig,use_container_width=True)
+        st.caption("Equal-weight descriptive means of independent matched trials, not portfolio, annualized or compounded returns.")
+        st.markdown("**Paired strategy results · frozen screens**")
+        analytics_table(rows)
+        st.caption("Consistency is unchanged: positive net with buys in all four tests, ≥5 closed base trades, no zero-volume action or held final mark. Stage screen also requires beating cash and full passive and (for alternatives) baseline, with the existing Step 175 benchmark checks.")
+        asset=st.selectbox("Inspect matched asset",paired,key="stream180_asset")
+        variant=st.selectbox("Inspect strategy",names,key="stream180_variant")
+        details=[]
+        for t in tr:
+            if t["asset"]!=asset:continue
+            for case in STREAM180_CASES:
+                for r in t["cases"][case]:
+                    if r["Strategy"]==variant:details.append({"Year":t["year"],"Cost case":case,**r})
+        analytics_table(details)
+    ex=stored.get((frame,STREAM175_EXPLORE));rv=stored.get((frame,STREAM175_RESERVED))
+    if all(stream180_cached(v,binding,now,frame,s,source) for v,s in ((ex,STREAM175_EXPLORE),(rv,STREAM175_RESERVED))):
+        joint=stream180_joint(ex,rv)
+        st.markdown("**Both-stage comparison · same calibration and shared assets**")
+        st.caption(f"{sum(r['All original & adjusted screens'] for r in joint)}/{len(joint)} variants clear all original and adjusted stage screens. Both stages remain retrospective.")
+        if joint:analytics_table(joint)
+    else:st.caption("Run both historical comparisons within the same calibration session for a joint review.")
+    with st.expander("Historical replay coverage"):
+        analytics_table(saved["coverage"])
+    st.caption("Previous research, prospective opportunity tracking, ETF shadow research and paper trials are independent and unchanged.")
+
+
 # Phase 11 Step 41 — deterministic, synthetic-only position lifecycle.
 LIFE41_STATE="_alpaca_lifecycle_rehearsal"
 LIFE41_VERSION="STEP41_SYNTHETIC_LIFECYCLE_V1"
@@ -55225,6 +55494,9 @@ def show_snapshot(snapshot, credentials=None):
         if view==STREAM167_VIEW:
             show_stream167(credentials)
             return
+        if view==STREAM180_VIEW:
+            show_stream180(credentials)
+            return
         if view==STREAM179_VIEW:
             show_stream179(credentials)
             return
@@ -55619,6 +55891,7 @@ def main():
         st.session_state.pop(STREAM177_STATE, None)
         st.session_state.pop(STREAM178_STATE, None)
         st.session_state.pop(STREAM179_STATE, None)
+        st.session_state.pop(STREAM180_STATE, None)
         st.session_state.pop(STREAM162_CONFIRM, None)
         st.session_state.pop(COMPAT67_STATE, None)
         st.session_state.pop(LIFE41_STATE, None)
