@@ -1,0 +1,65 @@
+name: Virtual Arena Research Recovery - Step 194
+on:
+  workflow_dispatch:
+    inputs:
+      mode:
+        description: Inspect checkpoints only, or recover delayed virtual captures
+        required: true
+        type: choice
+        default: dry_run
+        options: [dry_run, recover]
+  schedule:
+    # 109 minutes after original :23; 95 minutes after family :37.
+    # No independent scheduler guarantee; persisted cursors determine recovery.
+    - cron: '12 2,6,10,14,18,22 * * *'
+permissions:
+  contents: read
+jobs:
+  recovery:
+    if: >-
+      github.ref == 'refs/heads/main' &&
+      ((github.event_name == 'workflow_dispatch' && inputs.mode == 'dry_run') ||
+      vars.STRATEGY_VIRTUAL_RECOVERY_ENABLED == '1')
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - cohort: arena
+            group: virtual-arena-forward-step186
+          - cohort: family
+            group: virtual-arena-family-forward-step191
+    concurrency:
+      # Share each normal worker's write lock for recover; dry reads need no lock.
+      group: ${{ github.event_name == 'workflow_dispatch' && inputs.mode == 'dry_run' && format('virtual-recovery-dry-{0}', matrix.cohort) || matrix.group }}
+      cancel-in-progress: false
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - name: Compile existing virtual engines and recovery controller
+        run: python -m py_compile strategy_virtual_arena_core.py strategy_virtual_arena_forward.py strategy_virtual_arena_evaluation.py strategy_virtual_arena_challengers.py strategy_virtual_arena_orchestration.py strategy_virtual_family_discovery.py strategy_virtual_family_forward.py strategy_virtual_research_intelligence.py strategy_virtual_research_recovery.py
+      - name: Inspect persisted checkpoints or recover one bounded batch
+        env:
+          SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
+          SUPABASE_KEY: ${{ secrets.SUPABASE_KEY }}
+          STRATEGY_SHADOW_SUPABASE_KEY: ${{ secrets.STRATEGY_SHADOW_SUPABASE_KEY }}
+          ALPACA_PAPER_API_KEY: ${{ secrets.ALPACA_PAPER_API_KEY }}
+          ALPACA_PAPER_SECRET_KEY: ${{ secrets.ALPACA_PAPER_SECRET_KEY }}
+          ALPACA_PAPER_MANUAL_EXECUTION: 'OFF'
+          ALPACA_PAPER_SUPERVISED_EXECUTION: 'OFF'
+          STRATEGY_VIRTUAL_ARENA_CAPTURE: ${{ vars.STRATEGY_VIRTUAL_ARENA_CAPTURE }}
+          STRATEGY_VIRTUAL_FAMILY_CAPTURE: ${{ vars.STRATEGY_VIRTUAL_FAMILY_CAPTURE }}
+          STRATEGY_VIRTUAL_RECOVERY_ENABLED: ${{ vars.STRATEGY_VIRTUAL_RECOVERY_ENABLED }}
+          MODE: ${{ inputs.mode }}
+          EVENT: ${{ github.event_name }}
+          COHORT: ${{ matrix.cohort }}
+        run: |
+          if [ "$EVENT" = schedule ]; then MODE=recover; fi
+          case "$MODE" in dry_run|recover) ;; *) exit 1 ;; esac
+          case "$COHORT" in arena|family) ;; *) exit 1 ;; esac
+          python strategy_virtual_research_recovery.py --mode "$MODE" --cohort "$COHORT"
