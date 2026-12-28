@@ -473,6 +473,7 @@ def clear_desk():
     st.session_state.pop(STREAM190_STATE, None)
     st.session_state.pop(STREAM191_STATE, None)
     st.session_state.pop(STREAM192_STATE, None)
+    st.session_state.pop(STREAM197_STATE, None)
     st.session_state.pop(STREAM196_STATE, None)
     st.session_state.pop(STREAM162_CONFIRM, None)
     st.session_state.pop(COMPAT67_STATE, None)
@@ -47489,7 +47490,7 @@ def show_stream159(credentials):
 
 
 # Phase 11 Step 160 — compact read-only operational view of the frozen ETF model.
-STREAM160_VIEWS=("ETF operations","Full trading desk / diagnostics","Cross-asset strategy research","Crypto volatility research","Multi-asset portfolio research","Market opportunity scanner","Opportunity dashboard","Multi-timeframe crypto scanner","Multi-timeframe crypto backtesting","Crypto entry and exit research","Crypto trading cost intelligence","Crypto liquidity & data intelligence","Crypto spread & execution quality","Historical crypto spread calibration","Asset-specific cost stress backtesting","Crypto trade frequency & holding periods","Crypto market regime & strategy performance","Crypto market regime filter comparison","Automated strategy research","Virtual trading arena","Virtual arena performance","Challenger strategy research","Autonomous research controller","Intelligent strategy discovery","Prospective family trials","Unified strategy intelligence","Strategy evidence & qualification","Strategy lifecycle & review management")
+STREAM160_VIEWS=("ETF operations","Full trading desk / diagnostics","Cross-asset strategy research","Crypto volatility research","Multi-asset portfolio research","Market opportunity scanner","Opportunity dashboard","Multi-timeframe crypto scanner","Multi-timeframe crypto backtesting","Crypto entry and exit research","Crypto trading cost intelligence","Crypto liquidity & data intelligence","Crypto spread & execution quality","Historical crypto spread calibration","Asset-specific cost stress backtesting","Crypto trade frequency & holding periods","Crypto market regime & strategy performance","Crypto market regime filter comparison","Automated strategy research","Virtual trading arena","Virtual arena performance","Challenger strategy research","Autonomous research controller","Intelligent strategy discovery","Prospective family trials","Unified strategy intelligence","Strategy evidence & qualification","Strategy lifecycle & review management","Multi-asset research expansion")
 
 
 def stream160_capture_status(saved,*,now):
@@ -54661,6 +54662,95 @@ def show_stream192(credentials):
 
 
 
+# Phase 11 Step 197 — isolated, bounded multi-asset data readiness.
+STREAM197_VIEW="Multi-asset research expansion"
+STREAM197_STATE="_alpaca_stream197_expansion"
+
+
+def stream197_read(credentials, *, market=None, clock=None):
+    import strategy_multi_asset_research_expansion as x
+    binding=account_binding(credentials)
+    def access():return journal_access(credentials) and fill_audit_flags_off() and account_binding(credentials)==binding
+    if not access():raise PaperReadError("Research access blocked")
+    if market is None:market=x.Market(*credentials,access=access)
+    r=x.inspect(market,clock=clock or x.utc_now,access=access)
+    return {"binding":binding,"report":r}
+
+
+def show_stream197(credentials):
+    st.subheader("Step 197 · Multi-asset research expansion")
+    st.caption("READ ONLY · 12 additional assets · Daily bars · Fixed research universe · NO BROKER ORDERS")
+    if not journal_access(credentials) or not fill_audit_flags_off():
+        st.session_state.pop(STREAM197_STATE,None)
+        st.warning("Desk access and both legacy execution flags must permit research.");return
+    try:
+        import strategy_multi_asset_research_expansion as x
+    except Exception:
+        st.error("Deploy the Step 197 root module.");return
+    binding=account_binding(credentials)
+    def access():return journal_access(credentials) and fill_audit_flags_off() and account_binding(credentials)==binding
+    if st.button("Inspect daily data readiness",key="stream197_inspect",use_container_width=True):
+        st.session_state.pop(STREAM197_STATE,None)
+        try:
+            with st.spinner("Checking the fixed market-data universe and completed daily bars…"):
+                st.session_state[STREAM197_STATE]=stream197_read(credentials)
+        except Exception:
+            st.error("Readiness inspection unavailable or access changed. No writes attempted.");return
+    if not access():
+        st.session_state.pop(STREAM197_STATE,None);st.warning("Research access changed.");return
+    saved=st.session_state.get(STREAM197_STATE)
+    r=None
+    if isinstance(saved,dict) and saved.get("binding")==binding and x.valid_report(saved.get("report")):
+        r=saved["report"]
+    else:
+        st.session_state.pop(STREAM197_STATE,None)
+    cols=st.columns(4)
+    card(cols[0],"Expansion universe","12","#2563eb","4 stocks · 4 ETFs · 4 crypto")
+    card(cols[1],"Daily data-ready",f"{r['data_ready']}/12" if r else "—", "#059669" if r and r["data_ready"]==12 else "#2563eb","120 exact completed bars per asset")
+    card(cols[2],"Planned hypotheses","72","#2563eb","Six families per asset · none registered")
+    card(cols[3],"Actual strategy execution","DISABLED","#be123c","0 registrations · 0 broker orders")
+    if r is None:
+        st.info("READY TO INSPECT · The frozen candidate universe below is available. No automatic history reads occur on page load.")
+    elif r["status"]=="COMPLETE":
+        st.success("DATA PREFLIGHT COMPLETE · All 12 assets have complete daily coverage for this inspection. No strategy has been evaluated.")
+    else:
+        st.warning(f"REVIEW REQUIRED · {r['withheld']} assets withheld, {r['unavailable']} unavailable. Unavailable data is not counted as a failed strategy.")
+    if r:
+        st.caption(f"Snapshot {history27_display_time(x.bar_stamp(r['finished']),local=True)} · {r['market_history_gets']}/{x.MAX_HISTORY_GETS} history GETs · calendar {r['calendar'].lower()} · 30-minute session cache · 0 database writes.")
+        st.markdown("**Data readiness by asset class**")
+        fig=go.Figure()
+        groups=list(x.GROUPS)
+        labels={"DATA_READY":("Data ready","#059669"),"WITHHELD":("Withheld","#d97706"),"UNAVAILABLE":("Unavailable","#94a3b8")}
+        for key,(name,color) in labels.items():
+            counts=[sum(a["class"]==g and a["state"]==key for a in r["assets"]) for g in groups]
+            fig.add_trace(go.Bar(name=name,y=groups,x=counts,orientation="h",marker_color=color,
+                          text=[str(n) if n else "" for n in counts],textposition="inside"))
+        fig.update_layout(barmode="stack",height=230,margin=dict(l=10,r=10,t=10,b=10),
+                          legend=dict(orientation="h",y=-.25),xaxis=dict(range=[0,4],dtick=1,title="Assets"),yaxis=dict(autorange="reversed"))
+        st.plotly_chart(fig,use_container_width=True,key="stream197_class_chart")
+        st.markdown("**Completed daily history coverage**")
+        st.caption("Each stock/ETF is compared with the same provider exchange calendar; crypto uses 120 UTC calendar days. Session counts and calendar-day durations are not interchangeable.")
+        stream181_table([{"Asset":a["asset"],"Class":a["class"],"State":labels[a["state"]][0],
+                          "Verified bars":a["valid"],"Expected":a["expected"],
+                          "First expected":a["first_expected"],"Last expected":a["last_expected"],"Last valid":a["latest_valid"],
+                          "Missing":a["missing"],"Duplicate":a["duplicates"],"Unexpected":a["unexpected"],
+                          "Invalid":a["invalid"],"Reason":a["reason"]} for a in r["assets"]])
+        if r["calendar_reason"]:st.warning("Exchange calendar was not verified; stock and ETF history was withheld.")
+        st.download_button("Download data-readiness receipt (JSON)",data=json.dumps(r,indent=2),
+                           file_name="step197_multi_asset_readiness.json",mime="application/json",key="stream197_receipt",use_container_width=True)
+    st.markdown("**Frozen expansion universe**")
+    stream181_table([{"Asset class":g,"Assets":", ".join(assets),"Timeframe":"Daily","Planned hypotheses":len(assets)*len(x.FAMILIES),
+                     "Data source":"US crypto · UTC" if g=="Crypto" else "Delayed SIP · adjusted"}
+                      for g,assets in x.GROUPS.items()])
+    st.markdown("**Proposed research families**")
+    stream181_table([{"Family":name,"Hypothesis":hypothesis,"Planned asset scopes":len(x.ASSETS)} for name,hypothesis in x.FAMILIES])
+    st.caption("Five transferable Step 190 hypotheses plus one daily breakout hypothesis. This is a proposed research catalog only: rules and cost assumptions for new asset classes must be fixed before evaluating performance. No return, risk or qualification metrics are inferred from data readiness.")
+    with st.expander("Research budget and data boundaries"):
+        st.write(f"At most {x.MAX_GETS} GETs per inspection: 24 daily-history requests, one exchange-calendar request and two paper identity checks. No retries, no alternate feed, no incomplete bars. Both feeds use a conservative 16-minute buffer after midnight in their respective time zones.")
+        st.write("120 distinct expected daily timestamps, positive finite OHLCV, consistent high/low, no missing, duplicate, unexpected or malformed records. Calendar verification is structural against the provider calendar, not an independent exchange calendar audit. Adjusted SIP availability depends on account data entitlement; US crypto coverage can vary by asset.")
+        st.write("One manual inspection at a time per session. No scheduled capture, SQL migration, database writes, market-data storage or strategy registrations. The original 80 and prospective 36 virtual portfolios continue under their existing rules and schedules.")
+
+
 # Phase 11 Step 196 — explicit, bounded human research review management.
 STREAM196_VIEW="Strategy lifecycle & review management"
 STREAM196_STATE="_alpaca_stream196_research_lifecycle"
@@ -58129,6 +58219,9 @@ def show_snapshot(snapshot, credentials=None):
         if view==STREAM167_VIEW:
             show_stream167(credentials)
             return
+        if view==STREAM197_VIEW:
+            show_stream197(credentials)
+            return
         if view==STREAM196_VIEW:
             show_stream196(credentials)
             return
@@ -58577,6 +58670,7 @@ def main():
         st.session_state.pop(STREAM190_STATE, None)
         st.session_state.pop(STREAM191_STATE, None)
         st.session_state.pop(STREAM192_STATE, None)
+        st.session_state.pop(STREAM197_STATE, None)
         st.session_state.pop(STREAM196_STATE, None)
         st.session_state.pop(STREAM162_CONFIRM, None)
         st.session_state.pop(COMPAT67_STATE, None)
