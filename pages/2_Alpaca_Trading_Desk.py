@@ -53042,6 +53042,11 @@ def show_stream181(credentials):
         st.info("No complete matched pairs. No return, cost or activity comparisons inferred.")
     else:
         labels=[r["Strategy"] for r in summary]
+        # Keep legends above the plot and tick labels below it, including the half-width charts.
+        short_labels=dict(zip(STREAM181_NAMES,("Baseline<br>20 bars","Shorter<br>10 bars","Longer<br>40 bars",
+            "Time-only<br>20 bars","Cooldown<br>5 bars","Volume<br>breakout","Buy & hold","Cash")))
+        ticks=dict(tickmode="array",tickvals=labels,ticktext=[short_labels[n] for n in labels],tickangle=0,automargin=True)
+        top_legend=dict(orientation="h",yanchor="bottom",y=1.03,xanchor="left",x=0,font=dict(size=11))
         st.markdown("**Activity vs. modeled net return · individual active trials**")
         fig=go.Figure()
         colors=("#2563eb","#e11d48","#0f9d79","#d97706","#8b5cf6","#0891b2")
@@ -53053,14 +53058,14 @@ def show_stream181(credentials):
                 customdata=[[r["Asset"],r["Year"],float(r["Gross return %"]),float(r["Cost drag pp"]),r["Closed trades"],r["Diagnosis"]] for r in rr],
                 hovertemplate="%{customdata[0]} · %{customdata[1]}<br>Actions/30 days: %{x:.2f}<br>Net: %{y:.2f}%<br>Gross: %{customdata[2]:.2f}%<br>Cost drag: %{customdata[3]:.2f} pp<br>Closes: %{customdata[4]}<br>%{customdata[5]}<extra>%{fullData.name}</extra>"))
         fig.add_hline(y=0,line_dash="dash",line_color="#64748b")
-        fig.update_layout(height=405,margin=dict(l=15,r=15,t=15,b=10),xaxis_title="Model buy/sell actions per 30 days",yaxis_title=f"{STREAM174_CONFIG[frame][0]}-day net return (%)",legend=dict(orientation="h"))
+        fig.update_layout(height=445,margin=dict(l=15,r=15,t=100,b=66),xaxis=dict(title=dict(text="Model buy/sell actions per 30 days",standoff=14),automargin=True),yaxis_title=f"{STREAM174_CONFIG[frame][0]}-day net return (%)",legend=top_legend)
         st.plotly_chart(fig,use_container_width=True)
         st.caption("Each point is one independent asset/variant/window, not a trade or portfolio. Open diamonds flag quote-volume proxies. Frequency is normalized for description; returns are not annualized. The pattern is not a causal estimate.")
         st.markdown("**Gross reference return, modeled cost drag and net return**")
         fig=go.Figure()
         for k,label,color,sign in (("Mean gross return %","Gross reference","#2563eb",1),("Mean cost drag pp","Cost drag","#be2448",-1),("Mean net return %","Net after costs","#0f9d79",1)):
             fig.add_trace(go.Bar(name=label,x=labels,y=[float(r[k])*sign for r in summary],marker_color=color))
-        fig.update_layout(height=365,barmode="group",margin=dict(l=15,r=15,t=10,b=65),yaxis_title="Mean window return (%) / cost drag (pp)",xaxis_tickangle=-20,legend=dict(orientation="h"))
+        fig.update_layout(height=405,barmode="group",margin=dict(l=15,r=15,t=75,b=65),yaxis_title="Mean window return (%) / cost drag (pp)",xaxis=ticks,legend=top_legend)
         st.plotly_chart(fig,use_container_width=True)
         st.caption("Gross reference P&L uses the same cost-constrained holdings, including open positions net-marked at the last close; it is not a zero-friction rerun. Means weight matched asset-windows equally.")
         left,right=st.columns(2)
@@ -53069,14 +53074,14 @@ def show_stream181(credentials):
             fig=go.Figure()
             for k,label,color in (("Mean actions / 30 days","Buy/sell actions","#2563eb"),("Mean closes / 30 days","Closed trades","#0f9d79")):
                 fig.add_trace(go.Bar(name=label,x=labels,y=[float(r[k]) for r in summary],marker_color=color))
-            fig.update_layout(height=335,barmode="group",margin=dict(l=10,r=10,t=10,b=70),yaxis_title="Count / 30 calendar days",xaxis_tickangle=-30,legend=dict(orientation="h"))
+            fig.update_layout(height=375,barmode="group",margin=dict(l=10,r=10,t=75,b=85),yaxis_title="Count / 30 calendar days",xaxis={**ticks,"tickangle":-25,"tickfont":dict(size=10)},legend=top_legend)
             st.plotly_chart(fig,use_container_width=True)
         with right:
             st.markdown("**Closed-trade holding duration**")
             fig=go.Figure(go.Bar(x=labels,y=[float(r["Trade-weighted mean closed hold hours"]) if r["Trade-weighted mean closed hold hours"] is not None else None for r in summary],
                 marker_color="#0f9d79",customdata=[r["Closed trades"] for r in summary],
                 hovertemplate="%{x}<br>Mean: %{y:.2f} hours<br>%{customdata} closed trades<extra></extra>"))
-            fig.update_layout(height=335,margin=dict(l=10,r=10,t=10,b=70),yaxis_title="Trade-weighted mean hours",xaxis_tickangle=-30)
+            fig.update_layout(height=375,margin=dict(l=10,r=10,t=75,b=85),yaxis_title="Trade-weighted mean hours",xaxis={**ticks,"tickangle":-25,"tickfont":dict(size=10)},showlegend=False)
             st.plotly_chart(fig,use_container_width=True)
             st.caption("No closed trades = unavailable, not zero hours. Open-at-end positions are excluded from holding-duration means.")
         st.markdown("**Why did the trial finish positive or negative?**")
@@ -53084,7 +53089,7 @@ def show_stream181(credentials):
         for k,label,color in (("Positive net windows","Positive net","#0f9d79"),("Gross erased by costs windows","Positive gross erased by costs","#d97706"),
             ("Non-positive gross windows","Non-positive gross with entry","#be2448"),("No entry windows","No entry / cash","#94a3b8")):
             fig.add_trace(go.Bar(name=label,x=labels,y=[r[k] for r in summary],marker_color=color))
-        fig.update_layout(height=330,barmode="stack",margin=dict(l=15,r=15,t=10,b=60),yaxis_title="Matched trial windows",xaxis_tickangle=-20,legend=dict(orientation="h"))
+        fig.update_layout(height=380,barmode="stack",margin=dict(l=15,r=15,t=75,b=65),yaxis_title="Matched trial windows",xaxis=ticks,legend=top_legend)
         st.plotly_chart(fig,use_container_width=True)
         st.caption("These mutually exclusive sign-based categories describe the selected replay; a positive gross erased by costs is not evidence of a tradable edge without costs.")
         with st.expander("Activity, holding exposure, cost and exit attribution",expanded=True):
