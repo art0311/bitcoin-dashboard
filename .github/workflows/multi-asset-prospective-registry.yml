@@ -1,0 +1,48 @@
+name: Multi-Asset Prospective Cohort Registration - Step 199
+on:
+  workflow_dispatch:
+    inputs:
+      mode:
+        description: Read registration state or explicitly save one frozen prospective cohort
+        required: true
+        type: choice
+        default: dry_run
+        options: [dry_run, save]
+      source_evaluation_digest:
+        description: Exact 64-character Evaluation digest from Step 198 evaluate summary (required for save only)
+        required: false
+        type: string
+        default: ''
+permissions:
+  contents: read
+concurrency:
+  group: multi-asset-prospective-registry-step199
+  cancel-in-progress: false
+jobs:
+  registry:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 6
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - name: Compile isolated cohort registration modules
+        run: python -m py_compile strategy_multi_asset_research_expansion.py strategy_multi_asset_historical_pilot.py strategy_multi_asset_prospective_registry.py
+      - name: Preview or explicitly register immutable prospective cohort
+        env:
+          SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
+          SUPABASE_KEY: ${{ secrets.SUPABASE_KEY }}
+          STRATEGY_SHADOW_SUPABASE_KEY: ${{ secrets.STRATEGY_SHADOW_SUPABASE_KEY }}
+          ALPACA_PAPER_API_KEY: ${{ secrets.ALPACA_PAPER_API_KEY }}
+          ALPACA_PAPER_SECRET_KEY: ${{ secrets.ALPACA_PAPER_SECRET_KEY }}
+          ALPACA_PAPER_MANUAL_EXECUTION: 'OFF'
+          ALPACA_PAPER_SUPERVISED_EXECUTION: 'OFF'
+          MODE: ${{ inputs.mode }}
+          SOURCE_DIGEST: ${{ inputs.source_evaluation_digest }}
+        run: |
+          case "$MODE" in dry_run|save) ;; *) exit 1 ;; esac
+          python strategy_multi_asset_prospective_registry.py --mode "$MODE" --source-evaluation-digest "$SOURCE_DIGEST"
