@@ -473,6 +473,7 @@ def clear_desk():
     st.session_state.pop(STREAM190_STATE, None)
     st.session_state.pop(STREAM191_STATE, None)
     st.session_state.pop(STREAM192_STATE, None)
+    st.session_state.pop(STREAM196_STATE, None)
     st.session_state.pop(STREAM162_CONFIRM, None)
     st.session_state.pop(COMPAT67_STATE, None)
     st.session_state.pop(LIFE41_STATE, None)
@@ -47488,7 +47489,7 @@ def show_stream159(credentials):
 
 
 # Phase 11 Step 160 — compact read-only operational view of the frozen ETF model.
-STREAM160_VIEWS=("ETF operations","Full trading desk / diagnostics","Cross-asset strategy research","Crypto volatility research","Multi-asset portfolio research","Market opportunity scanner","Opportunity dashboard","Multi-timeframe crypto scanner","Multi-timeframe crypto backtesting","Crypto entry and exit research","Crypto trading cost intelligence","Crypto liquidity & data intelligence","Crypto spread & execution quality","Historical crypto spread calibration","Asset-specific cost stress backtesting","Crypto trade frequency & holding periods","Crypto market regime & strategy performance","Crypto market regime filter comparison","Automated strategy research","Virtual trading arena","Virtual arena performance","Challenger strategy research","Autonomous research controller","Intelligent strategy discovery","Prospective family trials","Unified strategy intelligence","Strategy evidence & qualification")
+STREAM160_VIEWS=("ETF operations","Full trading desk / diagnostics","Cross-asset strategy research","Crypto volatility research","Multi-asset portfolio research","Market opportunity scanner","Opportunity dashboard","Multi-timeframe crypto scanner","Multi-timeframe crypto backtesting","Crypto entry and exit research","Crypto trading cost intelligence","Crypto liquidity & data intelligence","Crypto spread & execution quality","Historical crypto spread calibration","Asset-specific cost stress backtesting","Crypto trade frequency & holding periods","Crypto market regime & strategy performance","Crypto market regime filter comparison","Automated strategy research","Virtual trading arena","Virtual arena performance","Challenger strategy research","Autonomous research controller","Intelligent strategy discovery","Prospective family trials","Unified strategy intelligence","Strategy evidence & qualification","Strategy lifecycle & review management")
 
 
 def stream160_capture_status(saved,*,now):
@@ -54658,6 +54659,183 @@ def show_stream192(credentials):
 
 
 
+
+
+# Phase 11 Step 196 — explicit, bounded human research review management.
+STREAM196_VIEW="Strategy lifecycle & review management"
+STREAM196_STATE="_alpaca_stream196_research_lifecycle"
+
+
+def stream196_clients(credentials):
+    import strategy_virtual_research_lifecycle as l
+    class Identity:
+        def account_ref(self):return read_paper("journal_identity",*credentials)
+    url=journal_secret("SUPABASE_URL")
+    key=journal_secret("STRATEGY_SHADOW_SUPABASE_KEY") or journal_secret("SUPABASE_KEY")
+    return l.i.ResearchReader(url,key),l.ReviewStore(url,key),Identity()
+
+
+def stream196_read(credentials,*,reader=None,store=None,identity=None,clock=None):
+    import strategy_virtual_research_lifecycle as l
+    binding=account_binding(credentials)
+    def access():return journal_access(credentials) and fill_audit_flags_off() and account_binding(credentials)==binding
+    if not access():raise PaperReadError("Research access blocked")
+    if reader is None or store is None or identity is None:
+        db,ledger,ident=stream196_clients(credentials)
+        reader=reader or db;store=store or ledger;identity=identity or ident
+    saved=l.collect(reader,store,identity,clock=clock or l.i.now_utc,access=access)
+    return {"binding":binding,"saved":saved}
+
+
+def show_stream196(credentials):
+    st.subheader("Step 196 · Strategy lifecycle and review management")
+    st.caption("RESEARCH REVIEW ONLY · 96 experimental lanes · append-only explicit review records · NO PAPER QUALIFICATION OR BROKER ORDERS")
+    if not journal_access(credentials) or not fill_audit_flags_off():
+        st.session_state.pop(STREAM196_STATE,None)
+        st.warning("Desk access and both legacy execution flags must permit research.");return
+    try:
+        import strategy_virtual_research_lifecycle as l
+    except Exception:
+        st.error("Deploy the Step 196 root module and existing Step 195 dependencies.");return
+    binding=account_binding(credentials)
+    def access():return journal_access(credentials) and fill_audit_flags_off() and account_binding(credentials)==binding
+    if st.button("Refresh lifecycle and review register",key="stream196_refresh",use_container_width=True):
+        st.session_state.pop(STREAM196_STATE,None)
+        try:
+            with st.spinner("Verifying existing research and the review ledger…"):
+                st.session_state[STREAM196_STATE]=stream196_read(credentials)
+        except Exception:
+            st.error("Lifecycle read unavailable or research access changed. No writes attempted.");return
+    if not access():
+        st.session_state.pop(STREAM196_STATE,None);st.warning("Research access changed.");return
+    cached=st.session_state.get(STREAM196_STATE)
+    if not isinstance(cached,dict) or cached.get("binding")!=binding:
+        st.session_state.pop(STREAM196_STATE,None)
+        st.info("Refresh to inspect current lifecycle evidence and the bounded review register. No automatic reads or writes on page load.");return
+    try:
+        saved=cached["saved"]
+        r=l.report(saved,saved["ref"],now=l.i.now_utc())
+    except Exception:
+        st.session_state.pop(STREAM196_STATE,None)
+        st.warning("Lifecycle snapshot expired or could not be verified. Refresh the register.");return
+
+    def display(n,den=None):return "—" if n is None else f"{n:,}/{den:,}" if den is not None else f"{n:,}"
+    def local(s):return history27_display_time(l.a.parse_stamp(s),True) if s else None
+    def label(s):return s.replace("_"," ").title()
+    cols=st.columns(4)
+    card(cols[0],"Review-ready evidence",display(r["evidence_review_ready"],96),BLUE,"Existing Step195 criteria")
+    card(cols[1],"Reviews to document",display(r["actionable_reviews"],96),GREEN if r["actionable_reviews"] else BLUE,
+         "Current verified checkpoint only")
+    card(cols[2],"Saved review records",display(r["saved_records"],r["max_records"]),BLUE,
+         "Up to three per experimental lane")
+    card(cols[3],"Actual strategy execution","DISABLED",RED,"0 paper-qualified · no broker orders")
+    if r["review_ledger"]!="VERIFIED":
+        st.warning("Review register "+label(r["review_ledger"])+". Apply the Step196 SQL migration if missing; no decision can be recorded.")
+    elif r["actionable_reviews"] is None:
+        st.warning("PARTIAL / UNVERIFIED EVIDENCE · refresh all sources before recording a decision. Unknown is not zero.")
+    elif r["actionable_reviews"]:
+        st.info("Current research review candidates are available below. Recording a decision does not modify or stop a strategy.")
+    else:
+        st.success("No new research reviews to record at the verified checkpoints. Collection and daily Step195 screening continue.")
+    st.caption(f"Verified {r['sources_verified']}/4 existing research sources · review register {label(r['review_ledger'])} · read finished {local(r['read_finished'])} · 30-minute session cache. Separate reads; refresh for new revisions.")
+
+    st.markdown("**Strategy lifecycle status**")
+    fig=go.Figure()
+    colors={"NOT_YET_ELIGIBLE":"#94a3b8","REVIEW_PENDING":"#2563eb","NEW_CHECKPOINT_REVIEW_AVAILABLE":"#7c3aed",
+        "RECORDED_CURRENT":"#15803d","HISTORICAL_REVIEW_ONLY":"#64748b","REVIEW_LIMIT_REACHED":"#d97706",
+        "PROVENANCE_WITHHELD":"#be123c","SNAPSHOT_BEHIND_REVIEW":"#ea580c"}
+    for state,text in l.STATES.items():
+        counts=[sum(x["cohort"]==k and x["state"]==state for x in r["lanes"]) for k in l.z.NAMES]
+        if any(counts):
+            fig.add_trace(go.Bar(name=text,x=counts,y=list(l.z.NAMES.values()),orientation="h",marker_color=colors[state],
+                text=[str(x) if x else "" for x in counts],textposition="inside"))
+    counts=[l.i.COHORTS[k][0]-sum(x["cohort"]==k for x in r["lanes"]) for k in l.z.NAMES]
+    if any(counts):
+        fig.add_trace(go.Bar(name="Not verified / not initialized",x=counts,y=list(l.z.NAMES.values()),
+            orientation="h",marker_color="#475569",text=[str(x) if x else "" for x in counts],textposition="inside"))
+    fig.update_layout(barmode="stack",height=245,margin=dict(l=10,r=18,t=8,b=60),
+        yaxis=dict(autorange="reversed",automargin=True),xaxis=dict(title="Experimental lanes",range=[0,72]),
+        legend=dict(orientation="h",yanchor="top",y=-.23))
+    st.plotly_chart(fig,use_container_width=True)
+    st.caption("Lifecycle status is research-only. A documented decision belongs to one exact checkpoint, not a permanent screen pass or a permission to trade.")
+
+    which=st.radio("Research cohort",tuple(l.z.NAMES),horizontal=True,format_func=lambda k:l.z.NAMES[k],key="stream196_cohort")
+    asset=st.radio("Asset",l.a.ASSETS,horizontal=True,key="stream196_asset")
+    frame=st.radio("Timeframe",tuple(l.a.FRAMES),horizontal=True,key="stream196_frame")
+    scope=[x for x in r["lanes"] if (x["cohort"],x["asset"],x["frame"])==(which,asset,frame)]
+    if scope:
+        stream181_table([{"Strategy":x["strategy"],"Policy":x["policy"],"Evidence":l.z.STAGES[x["stage"]],
+            "Days":round(x["observed_days"],3),"Closed trades":x["closed_trades"],"Research review state":l.STATES[x["state"]],
+            "Recorded reviews":x["record_count"],"Current revision":x["revision"],
+            "Reviewed revision":x["latest_revision"],"Last decision":l.DECISIONS.get(x["latest_decision"]),
+            "Reviewed local":local(x["latest_recorded_at"])} for x in scope])
+    else:st.info("No verified strategy lanes available for this scope.")
+
+    st.markdown("**Human research review queue**")
+    if r["queue"]:
+        stream181_table([{"Cohort":l.z.NAMES[x["cohort"]],"Asset":x["asset"],"Frame":x["frame"],"Strategy":x["strategy"],
+            "Policy":x["policy"],"Days":round(x["observed_days"],3),"Closed trades":x["closed_trades"],
+            "Net %":x["net_pct"],"Vs buy & hold pp":x["vs_passive_pp"],"Drawdown %":x["drawdown_pct"],
+            "Revision":x["revision"],"Reviews remaining":l.MAX_PER_LANE-x["record_count"]} for x in r["queue"]])
+    else:st.info("No current checkpoint is eligible for a new documented human review.")
+    if r["actionable_reviews"] is not None and r["queue"]:
+        options={x["cohort"]+":"+x["lane_id"]:x for x in r["queue"]}
+        chosen=st.selectbox("Select verified checkpoint",tuple(options),
+            format_func=lambda k:l.z.NAMES[options[k]["cohort"]]+" · "+options[k]["asset"]+" · "+options[k]["frame"]+
+            " · "+options[k]["strategy"]+" · "+options[k]["policy"],key="stream196_review_lane")
+        x=options[chosen]
+        # Bind the form/checkbox widget identity to the exact checkpoint so a
+        # confirmation cannot silently carry over to a different revision.
+        form_key="stream196_"+x["checkpoint_identity"]+"_"+x["lane_id"]
+        with st.form(form_key):
+            decision=st.selectbox("Research decision",tuple(l.DECISIONS),format_func=lambda k:l.DECISIONS[k],key=form_key+"_decision")
+            reason=st.selectbox("Reason",tuple(l.REASONS),format_func=lambda k:l.REASONS[k],key=form_key+"_reason")
+            confirmed=st.checkbox("I authorize one append-only research review record for this checkpoint. This does not qualify, promote, retire, stop or execute any strategy.",
+                key=form_key+"_confirm")
+            submit=st.form_submit_button("Record research decision")
+        if submit:
+            if not confirmed or not access():
+                st.warning("Explicit confirmation and current desk access are required.")
+            else:
+                # Invalidate before the write; a lost response never leaves
+                # a stale form eligible for an automatic or blind retry.
+                st.session_state.pop(STREAM196_STATE,None)
+                try:
+                    reader,store,identity=stream196_clients(credentials)
+                    with st.spinner("Rechecking the exact live checkpoint and recording one review…"):
+                        outcome=l.record_review(reader,store,identity,expected_ref=saved["ref"],
+                            expected_checkpoint=x["checkpoint_identity"],cohort=x["cohort"],lane_id=x["lane_id"],
+                            decision=decision,reason=reason,confirmed=True,access=access)
+                    if outcome["saved"] is not None and access():
+                        st.session_state[STREAM196_STATE]={"binding":binding,"saved":outcome["saved"]}
+                    if outcome["code"] in ("RECORDED","ALREADY_RECORDED"):
+                        st.success("Research review independently recorded and verified. Refresh or switch view to inspect the updated register.")
+                    else:
+                        st.warning("No new review confirmed ("+label(outcome["code"])+"). Refresh before considering another request.")
+                except Exception:
+                    st.warning("Review outcome unavailable or access changed. Refresh the ledger to check whether a record exists before any retry.")
+                return
+    else:
+        st.caption("Review creation remains unavailable until the existing screen and cohort-specific horizon gates are met, with all sources verified.")
+
+    st.markdown("**Append-only review history**")
+    if r["history"]:
+        stream181_table([{"Cohort":l.z.NAMES[y["cohort"]],"Lane":y["lane_id"],"Slot":y["slot"],"Reviewed revision":y["revision"],
+            "Decision":l.DECISIONS[y["decision"]],"Reason":l.REASONS[y["reason"]],"Recorded local":local(y["recorded_at"]),
+            "Checkpoint linkage":label(y["link"]),"Closed trades":y["metrics"]["closed_trades"],
+            "Modeled net USD":float(l.f.money(y["metrics"]["net"])),"Drawdown %":float(l.f.money(y["metrics"]["drawdown"]))} for y in r["history"]])
+    elif r["review_ledger"]=="VERIFIED":
+        st.info("No human research decisions have been recorded.")
+    else:st.info("Review history is unavailable.")
+    st.caption("No writes occur on refresh. One decision per exact checkpoint; a new eligible checkpoint may be reviewed separately, up to three records per lane. A completed family trial has one final checkpoint, so it can receive one final record. Earlier decisions are history; a checkpoint outside the retained receipt window is not independently reverified by this read.")
+    with st.expander("Research authority and evidence provenance"):
+        st.caption("Original screen passes and final 180-day family screen passes only. No actual paper/live approval, strategy modification, stopping of captures, or automatic promotion. Closing a review closes only that documented human review, not a strategy or trial.")
+        st.caption("Step195's daily screening continues separately. This register has no scheduled writes; the SQL function validates current checkpoint identity, screen conditions and volume quality under the existing worker lock before an explicit review is appended.")
+        st.code("Evidence policy: "+r["policy_id"]+"\nEvidence fingerprint: "+r["evidence_id"])
+        st.download_button("Download lifecycle review report (JSON)",data=json.dumps(r,indent=2,allow_nan=False),
+            file_name="strategy_lifecycle_review_report.json",mime="application/json",key="stream196_download")
+
+
 # Phase 11 Step 195 — read-only evidence and qualification intelligence.
 STREAM195_VIEW="Strategy evidence & qualification"
 
@@ -57951,6 +58129,9 @@ def show_snapshot(snapshot, credentials=None):
         if view==STREAM167_VIEW:
             show_stream167(credentials)
             return
+        if view==STREAM196_VIEW:
+            show_stream196(credentials)
+            return
         if view==STREAM195_VIEW:
             show_stream195(credentials)
             return
@@ -58396,6 +58577,7 @@ def main():
         st.session_state.pop(STREAM190_STATE, None)
         st.session_state.pop(STREAM191_STATE, None)
         st.session_state.pop(STREAM192_STATE, None)
+        st.session_state.pop(STREAM196_STATE, None)
         st.session_state.pop(STREAM162_CONFIRM, None)
         st.session_state.pop(COMPAT67_STATE, None)
         st.session_state.pop(LIFE41_STATE, None)
