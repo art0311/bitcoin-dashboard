@@ -463,6 +463,7 @@ def clear_desk():
     st.session_state.pop(STREAM179_STATE, None)
     st.session_state.pop(STREAM180_STATE, None)
     st.session_state.pop(STREAM181_STATE, None)
+    st.session_state.pop(STREAM182_STATE, None)
     st.session_state.pop(STREAM162_CONFIRM, None)
     st.session_state.pop(COMPAT67_STATE, None)
     st.session_state.pop(LIFE41_STATE, None)
@@ -47478,7 +47479,7 @@ def show_stream159(credentials):
 
 
 # Phase 11 Step 160 — compact read-only operational view of the frozen ETF model.
-STREAM160_VIEWS=("ETF operations","Full trading desk / diagnostics","Cross-asset strategy research","Crypto volatility research","Multi-asset portfolio research","Market opportunity scanner","Opportunity dashboard","Multi-timeframe crypto scanner","Multi-timeframe crypto backtesting","Crypto entry and exit research","Crypto trading cost intelligence","Crypto liquidity & data intelligence","Crypto spread & execution quality","Historical crypto spread calibration","Asset-specific cost stress backtesting","Crypto trade frequency & holding periods")
+STREAM160_VIEWS=("ETF operations","Full trading desk / diagnostics","Cross-asset strategy research","Crypto volatility research","Multi-asset portfolio research","Market opportunity scanner","Opportunity dashboard","Multi-timeframe crypto scanner","Multi-timeframe crypto backtesting","Crypto entry and exit research","Crypto trading cost intelligence","Crypto liquidity & data intelligence","Crypto spread & execution quality","Historical crypto spread calibration","Asset-specific cost stress backtesting","Crypto trade frequency & holding periods","Crypto market regime & strategy performance")
 
 
 def stream160_capture_status(saved,*,now):
@@ -50865,7 +50866,7 @@ def stream175_fetch(stage,scope,frame,asset,lo,hi,token,credentials):
                          "Fixed entry/exit historical bars")
 
 
-def stream175_decisions(frame,data,w,guard):
+def stream175_decisions(frame,data,w,guard,*,_include_regime=False):
     step=stream174_step(frame);lag=STREAM173_FRAMES[frame][2]*STREAM173_NS
     lo,hi=w["base"]
     if len(data)!=(hi-lo)//step or any(t not in data for t in range(lo,hi,step)):
@@ -50880,10 +50881,11 @@ def stream175_decisions(frame,data,w,guard):
         flags=feat["Setups"].split(", ")
         out.append({"open":t,"source_close":source_close,"decision":decision,"watch":feat["Watch"],
                     "volume_breakout":"Volume breakout" in flags})
+        if _include_regime:out[-1]["regime"]=feat["Regime"]
     return out
 
 
-def stream175_evaluate(frame,asset,data,w,decisions,cost,guard):
+def stream175_evaluate(frame,asset,data,w,decisions,cost,guard,*,_observer=None):
     fee,slip,half=cost;step=stream174_step(frame)
     names=tuple(STREAM175_VARIANTS)+(STREAM174_PASSIVE,STREAM174_CASH)
     lanes={n:Stream153Ledger(n,assets=(asset,),capital=STREAM142_CAPITAL,fee=fee,slip=slip,half_spread=half) for n in names}
@@ -50930,6 +50932,7 @@ def stream175_evaluate(frame,asset,data,w,decisions,cost,guard):
                             elif exit_reason=="downside":by_down[name]+=1
                         elif lane.held:entered[name]=t
                 lane.mark({asset:c})
+                if _observer is not None:_observer(name,lane,t,d,b,was)
         reports=[]
         for name,lane in lanes.items():
             final=data[w["end"]-step]
@@ -53119,6 +53122,325 @@ def show_stream181(credentials):
     with st.expander("Replay coverage and limitations"):
         stream181_table(saved["profiles"]);stream181_table(saved["coverage"])
         st.caption("Only duration means are available from the existing ledgers; no fabricated per-trade medians, quantiles, or distributions. Costs use Step 179 recent spread samples counterfactually, not prices or liquidity at historical fills. Positive-volume bars do not establish actual execution. Distinct timeframe windows and asset universes are not pooled. No new trade rules or revised historical screens. Session-only, no storage or order changes.")
+
+
+# Phase 11 Step 182 — causal completed-bar regime attribution, no strategy tuning.
+STREAM182_VIEW="Crypto market regime & strategy performance"
+STREAM182_STATE="_alpaca_stream182_regime_replays"
+STREAM182_VERSION="STEP182_CRYPTO_REGIME_ATTRIBUTION_V1"
+STREAM182_REGIMES=("Bullish","Bearish","Mixed")
+STREAM182_REGIME_COLORS={"Bullish":"#0f9d79","Bearish":"#be2448","Mixed":"#64748b"}
+STREAM182_NAMES=tuple(STREAM175_VARIANTS)+(STREAM174_PASSIVE,STREAM174_CASH)
+
+
+class Stream182Attribution:
+    """Observe the existing Step 175 ledger after each mark, never control its decisions."""
+    def __init__(self):
+        self.rows={(name,regime):{"Strategy":name,"Regime":regime,"Bars":0,"Invested bars":0,"Segments":0,
+            "Buys":0,"Closed trades":0,"Zero-volume action bars":0,"Final mark zero volume":False,
+            "Gross USD":Decimal(0),"Cost change USD":Decimal(0),"Net USD":Decimal(0),"Max segment drawdown %":None}
+            for name in STREAM182_NAMES for regime in STREAM182_REGIMES}
+        self.last={name:(None,Decimal(0),Decimal(0),Decimal(0),STREAM142_CAPITAL,STREAM142_CAPITAL) for name in STREAM182_NAMES}
+
+    def observe(self,name,lane,t,d,b,was):
+        regime=d.get("regime")
+        if regime not in STREAM182_REGIMES or name not in self.last:
+            raise PaperReadError("Unknown causal regime or strategy")
+        prev,prev_gross,prev_cost,prev_net,prev_equity,peak=self.last[name]
+        r=self.rows[name,regime]
+        gross=lane.closed_gross;cost=lane.closed_cost
+        if lane.held:
+            _,exit_cost=lane.liquidation(b[4])
+            gross+=lane.qty*(b[4]-lane.entry_mid);cost+=lane.entry_cost+exit_cost
+        net=lane.equity-lane.capital
+        if net!=gross-cost:raise PaperReadError("Intermediate regime ledger differs")
+        delta_gross=gross-prev_gross;delta_cost=cost-prev_cost;delta_net=net-prev_net
+        if delta_net!=delta_gross-delta_cost:raise PaperReadError("Regime mark delta differs")
+        if prev!=regime:
+            # Include prior completed mark as segment starting equity (capital at first bar).
+            peak=prev_equity;r["Segments"]+=1
+        peak=max(peak,lane.equity)
+        dd=(peak-lane.equity)/peak*100
+        r["Max segment drawdown %"]=max(r["Max segment drawdown %"] or Decimal(0),dd)
+        r["Bars"]+=1;r["Invested bars"]+=int(lane.held is not None)
+        buy=int(was is None and lane.held is not None);sell=int(was is not None and lane.held is None)
+        r["Buys"]+=buy;r["Closed trades"]+=sell;r["Zero-volume action bars"]+=(buy+sell)*int(b[5]==0)
+        r["Gross USD"]+=delta_gross;r["Cost change USD"]+=delta_cost;r["Net USD"]+=delta_net
+        self.last[name]=(regime,gross,cost,net,lane.equity,peak)
+
+    def finish(self,reports,expected):
+        indexed={r["Strategy"]:r for r in reports}
+        if len(reports)!=len(STREAM182_NAMES) or set(indexed)!=set(STREAM182_NAMES):
+            raise PaperReadError("Unexpected regime replay strategy set")
+        with localcontext() as ctx:
+            ctx.prec=80;grid=None
+            for name in STREAM182_NAMES:
+                rr=[self.rows[name,g] for g in STREAM182_REGIMES];r=indexed[name]
+                if r["Final mark zero volume"]:self.rows[name,self.last[name][0]]["Final mark zero volume"]=True
+                bars=tuple(x["Bars"] for x in rr)
+                if grid is None:grid=bars
+                if (bars!=grid or sum(bars)!=expected or r["Ledger reconciled"] is not True
+                    or sum(x["Buys"] for x in rr)!=r["Buys"] or sum(x["Closed trades"] for x in rr)!=r["Closed trades"]
+                    or sum(x["Zero-volume action bars"] for x in rr)!=r["Zero-volume action bars"]
+                    or Decimal(sum(x["Invested bars"] for x in rr))*100/expected!=r["Invested bars %"]
+                    or sum(x["Gross USD"] for x in rr)/10!=r["Gross return %"]
+                    or sum(x["Cost change USD"] for x in rr)/10!=r["Cost drag pp"]
+                    or sum(x["Net USD"] for x in rr)/10!=r["Net return %"]
+                    or any(x["Gross USD"]-x["Cost change USD"]!=x["Net USD"] for x in rr)
+                    or any(x["Max segment drawdown %"] is not None and x["Max segment drawdown %"]>r["Drawdown %"] for x in rr)):
+                    raise PaperReadError("Regime attribution did not reconcile with unchanged full-window replay")
+        return list(self.rows.values())
+
+
+def stream182_evaluate(frame,asset,data,w,decisions,cost,guard):
+    attribution=Stream182Attribution()
+    reports=stream175_evaluate(frame,asset,data,w,decisions,cost,guard,_observer=attribution.observe)
+    return {"reports":reports,"regimes":attribution.finish(reports,(w["end"]-w["start"])//stream174_step(frame))}
+
+
+def stream182_run(credentials,*,frame,stage,source,confirmed=False,fetch_page=None,progress=None,clock=None):
+    if not confirmed or frame not in STREAM174_CONFIG or stage not in STREAM175_STAGES:
+        raise PaperReadError("Explicit valid fixed regime scope required")
+    clock=clock or (lambda:datetime.now(timezone.utc));started=clock();binding=account_binding(credentials);t0=time.monotonic()
+    def authorized():
+        return journal_access(credentials) and fill_audit_flags_off() and account_binding(credentials)==binding
+    if not authorized() or not stream179_cached(source,binding,started):
+        raise PaperReadError("Fresh Step 179 calibration and desk access required")
+    token=stream180_source_token(source);profiles,profile_rows=stream180_profiles(source,frame)
+    windows=stream175_windows(frame,stage);planned=len(profiles)*len(windows)
+    requests=0;coverage=[];trials=[];done=0
+    def guard():
+        if not authorized() or not stream179_cached(source,binding,clock()):
+            raise PaperReadError("Desk access or source calibration expired")
+        if time.monotonic()-t0>=STREAM175_TIME_LIMIT:raise PaperReadError("Regime replay time budget reached")
+    def reserve():
+        nonlocal requests
+        if requests>=STREAM175_REQUEST_LIMIT:raise PaperReadError("Regime replay request budget reached")
+        requests+=1
+    fetch=fetch_page or (lambda sc,f,a,l,h,t:stream175_fetch(stage,sc,f,a,l,h,t,credentials))
+    for a,costs in profiles.items():
+        for w in windows:
+            lo,hi=w["base"];before=requests
+            c={"Asset":a,"Window":str(w["year"]),"Timeframe":frame,"Complete":False,
+               "Start UTC":stream109_stamp(lo),"End UTC exclusive":stream109_stamp(hi)}
+            try:
+                guard()
+                data,info=stream174_read(frame,frame,a,lo,hi,fetch,guard,reserve);c.update(info)
+                if data is not None:
+                    ds=stream175_decisions(frame,data,w,guard,_include_regime=True);cache={};cases={}
+                    for name,cost in zip(STREAM180_CASES,costs):
+                        guard()
+                        if cost not in cache:cache[cost]=stream182_evaluate(frame,a,data,w,ds,cost,guard)
+                        cases[name]=cache[cost]
+                    trials.append({"asset":a,"year":w["year"],"cases":cases})
+            except (PaperReadError,Stream102Blocked,Stream103Blocked,DecimalException) as exc:
+                c.update(Complete=False,Issue=str(exc))
+            except Exception:
+                c.update(Complete=False,Issue="History or regime ledger unavailable or invalid")
+            c["GET requests"]=requests-before;coverage.append(c);done+=1
+            if progress:progress(done/planned,f"{a} · {w['year']} · four regime-attributed cost cases")
+    if not authorized() or not stream179_cached(source,binding,clock()) or stream180_source_token(source)!=token:
+        raise PaperReadError("Desk access or calibration changed; replay withheld")
+    return {"version":STREAM182_VERSION,"authority":"DISABLED","binding":binding,"source":token,"frame":frame,"stage":stage,
+            "started":started,"finished":clock(),"profiles":profile_rows,"requests":requests,"planned":planned,
+            "trials":trials,"coverage":coverage,"status":"COMPLETE" if planned and len(trials)==planned else "PARTIAL" if trials else "WITHHELD"}
+
+
+def stream182_cached(saved,binding,now,frame,stage,source):
+    return (stream179_cached(source,binding,now) and isinstance(saved,dict) and saved.get("version")==STREAM182_VERSION
+            and saved.get("authority")=="DISABLED" and saved.get("binding")==binding
+            and saved.get("frame")==frame and saved.get("stage")==stage and saved.get("source")==stream180_source_token(source)
+            and isinstance(saved.get("finished"),datetime) and saved["finished"].tzinfo is not None
+            and 0<=(now-saved["finished"]).total_seconds()<=STREAM180_CACHE_SEC)
+
+
+def stream182_summary(saved,case,*,assets=None):
+    if saved.get("frame") not in STREAM174_CONFIG or saved.get("stage") not in STREAM175_STAGES or case not in STREAM180_CASES:
+        raise PaperReadError("Invalid regime summary scope")
+    frame=saved["frame"];years=STREAM175_STAGES[saved["stage"]]
+    eligible={r["Asset"] for r in saved["profiles"] if r.get("Eligible") is True};index={}
+    expect={(n,g) for n in STREAM182_NAMES for g in STREAM182_REGIMES}
+    expected=STREAM174_CONFIG[frame][0]*86400*STREAM173_NS//stream174_step(frame)
+    for t in saved["trials"]:
+        key=(t["asset"],t["year"])
+        if key in index or key[0] not in eligible or key[0] not in stream174_assets(frame) or key[1] not in years or set(t["cases"])!=set(STREAM180_CASES):
+            raise PaperReadError("Unexpected or incomplete regime trial")
+        rr=t["cases"][case]["regimes"]
+        if len(rr)!=len(expect) or {(r["Strategy"],r["Regime"]) for r in rr}!=expect:
+            raise PaperReadError("Invalid regime attribution grid")
+        coverage=tuple(next(r["Bars"] for r in rr if r["Strategy"]==STREAM174_CASH and r["Regime"]==g) for g in STREAM182_REGIMES)
+        if sum(coverage)!=expected or any(tuple(next(r["Bars"] for r in rr if r["Strategy"]==n and r["Regime"]==g) for g in STREAM182_REGIMES)!=coverage for n in STREAM182_NAMES):
+            raise PaperReadError("Invalid regime bar counts")
+        index[key]=rr
+    paired=[a for a in stream174_assets(frame) if a in eligible and (assets is None or a in assets) and all((a,y) in index for y in years)]
+    details=[{"Asset":a,"Year":y,**r} for a in paired for y in years for r in index[a,y]]
+    if not paired:return paired,[],[],[]
+    market=[r for r in details if r["Strategy"]==STREAM174_CASH]
+    n=len(paired)*len(years);total=n*expected
+    coverage=[];groups=[]
+    with localcontext() as ctx:
+        ctx.prec=80
+        for g in STREAM182_REGIMES:
+            rr=[r for r in market if r["Regime"]==g];bars=sum(r["Bars"] for r in rr)
+            coverage.append({"Regime":g,"Matched windows":n,"Windows with regime":sum(r["Bars"]>0 for r in rr),
+                "Bars":bars,"Share of classified bars %":Decimal(bars)*100/total,"Contiguous segments":sum(r["Segments"] for r in rr)})
+            for name in STREAM182_NAMES:
+                model=[r for r in details if r["Strategy"]==name and r["Regime"]==g]
+                passive=[r for r in details if r["Strategy"]==STREAM174_PASSIVE and r["Regime"]==g]
+                peak=max((r["Max segment drawdown %"] for r in model if r["Max segment drawdown %"] is not None),default=None)
+                # Absent regime has genuine zero additive P&L, but no conditional exposure or drawdown.
+                mean=lambda k:sum((r[k] for r in model),Decimal(0))/(Decimal(n)*10)
+                groups.append({"Strategy":name,"Regime":g,"Matched windows":n,"Windows with regime":sum(r["Bars"]>0 for r in model),
+                    "Bars":bars,"Mean gross contribution pp":mean("Gross USD"),"Mean cost contribution pp":mean("Cost change USD"),
+                    "Mean net contribution pp":mean("Net USD"),"Mean net vs passive contribution pp":mean("Net USD")-sum((r["Net USD"] for r in passive),Decimal(0))/(Decimal(n)*10),
+                    "Invested bars in regime %":Decimal(sum(r["Invested bars"] for r in model))*100/bars if bars else None,
+                    "Buys":sum(r["Buys"] for r in model),"Closed trades":sum(r["Closed trades"] for r in model),
+                    "Worst contiguous segment drawdown %":peak,"Quote-volume proxy windows":sum(bool(r["Zero-volume action bars"] or r["Final mark zero volume"]) for r in model)})
+    return paired,coverage,groups,details
+
+
+def stream182_joint(explore,reserved,case):
+    if (explore["frame"]!=reserved["frame"] or explore["source"]!=reserved["source"] or explore["binding"]!=reserved["binding"]
+        or explore["stage"]!=STREAM175_EXPLORE or reserved["stage"]!=STREAM175_RESERVED):
+        raise PaperReadError("Nonmatching regime stages")
+    a,_,_,_=stream182_summary(explore,case);b,_,_,_=stream182_summary(reserved,case);shared=[v for v in a if v in b]
+    _,_,x,_=stream182_summary(explore,case,assets=shared);_,_,y,_=stream182_summary(reserved,case,assets=shared)
+    look={(r["Strategy"],r["Regime"]):r for r in y}
+    return shared,[{"Strategy":r["Strategy"],"Regime":r["Regime"],
+        "Exploratory windows with regime":r["Windows with regime"],"Reserved windows with regime":look[r["Strategy"],r["Regime"]]["Windows with regime"],
+        "Exploratory net contribution pp":r["Mean net contribution pp"],"Reserved net contribution pp":look[r["Strategy"],r["Regime"]]["Mean net contribution pp"],
+        "Exploratory cost contribution pp":r["Mean cost contribution pp"],"Reserved cost contribution pp":look[r["Strategy"],r["Regime"]]["Mean cost contribution pp"]} for r in x]
+
+
+def show_stream182(credentials):
+    st.subheader("Step 182 · Crypto market regime & strategy performance")
+    st.caption("READ ONLY · NO ORDERS · Existing completed-bar regime labels and frozen strategy rules · Mark-to-market attribution, not regime-specific simulations")
+    def access():return journal_access(credentials) and fill_audit_flags_off()
+    if not access():
+        st.session_state.pop(STREAM182_STATE,None);st.warning("Desk access and both execution flags must permit read-only research.");return
+    binding=account_binding(credentials);now=datetime.now(timezone.utc);source=st.session_state.get(STREAM179_STATE)
+    if not stream179_cached(source,binding,now):
+        st.session_state.pop(STREAM182_STATE,None);st.info("A fresh Step 179 calibration is required. No automatic requests.")
+        if st.button("Refresh Step 179 calibration",key="stream182_calibrate",use_container_width=True):
+            p=None
+            try:
+                p=st.progress(0.,text="Reading fixed quote calibration…")
+                st.session_state[STREAM179_STATE]=stream179_run(credentials,confirmed=True,progress=lambda f,msg:p.progress(f,text=msg))
+            except Exception:st.warning("Calibration unavailable; no stale spread assumptions substituted.")
+            finally:
+                if p is not None:p.empty()
+        source=st.session_state.get(STREAM179_STATE);now=datetime.now(timezone.utc)
+    if not access() or account_binding(credentials)!=binding:
+        st.session_state.pop(STREAM182_STATE,None);st.warning("Desk access changed. Results withheld.");return
+    if not stream179_cached(source,binding,now):return
+    frame=st.radio("Regime timeframe",("Daily","4H","1H","15m"),horizontal=True,key="stream182_frame")
+    stage=st.radio("Historical comparison",tuple(STREAM175_STAGES),horizontal=True,key="stream182_stage")
+    case=st.radio("Modeled cost case",STREAM181_CASES,horizontal=True,key="stream182_case")
+    profiles,profile_rows=stream180_profiles(source,frame);key=(frame,stage)
+    stored=st.session_state.get(STREAM182_STATE,{})
+    if not isinstance(stored,dict):stored={}
+    stored={k:v for k,v in stored.items() if isinstance(k,tuple) and len(k)==2 and k[0] in STREAM174_CONFIG and k[1] in STREAM175_STAGES
+            and stream182_cached(v,binding,now,k[0],k[1],source)}
+    st.session_state[STREAM182_STATE]=stored
+    st.caption(f"{len(profiles)}/{len(profile_rows)} coverage-qualified scope assets · {STREAM174_CONFIG[frame][0]}-day windows · {STREAM175_STAGES[stage][0]} / {STREAM175_STAGES[stage][1]} · source {history27_display_time(source['finished'],True)} · ≤{STREAM175_REQUEST_LIMIT} bar GETs per explicit replay.")
+    if not profiles:st.warning("No eligible scope assets. No historical bars requested.");return
+    if st.button("Run selected regime replay" if key not in stored else "Refresh selected regime replay",key="stream182_run",use_container_width=True):
+        stored.pop(key,None);p=None
+        try:
+            p=st.progress(0.,text="Classifying completed-bar regimes and attributing unchanged ledgers…")
+            stored[key]=stream182_run(credentials,frame=frame,stage=stage,source=source,confirmed=True,progress=lambda f,msg:p.progress(f,text=msg))
+        except Exception:st.warning("Regime replay unavailable. No previous selected result reused.");return
+        finally:
+            if p is not None:p.empty()
+    now=datetime.now(timezone.utc);saved=stored.get(key)
+    if not access() or account_binding(credentials)!=binding:
+        st.session_state.pop(STREAM182_STATE,None);st.warning("Desk access changed. Results withheld.");return
+    if not stream182_cached(saved,binding,now,frame,stage,source):
+        stored.pop(key,None);st.info("Run this selected scope once. Earlier replays don't contain bar-level regime attribution. Cost and regime selectors reuse this session read.");return
+    try:paired,coverage,groups,details=stream182_summary(saved,case)
+    except (PaperReadError,KeyError,TypeError,ValueError,DecimalException):
+        st.warning("Regime attribution could not be reconciled. No diagnostic results displayed.");return
+    bars=sum(r["Bars"] for r in coverage);present=sum(r["Bars"]>0 for r in coverage)
+    cols=st.columns(4)
+    card(cols[0],"Paired eligible assets",f"{len(paired)}/{len(profiles)}",GREEN if len(paired)==len(profiles) else AMBER,f"{len(saved['trials'])}/{saved['planned']} verified windows")
+    card(cols[1],"Classified evaluation bars",f"{bars:,}",BLUE,"Each matched bar counted once")
+    card(cols[2],"Regimes observed",f"{present}/3",BLUE,"Bullish · bearish · mixed")
+    card(cols[3],"Actual strategy execution","DISABLED",RED,"No orders, jobs or database writes")
+    msg=f"{saved['status']} · {saved['requests']} bar GETs · {len(saved['trials'])}/{saved['planned']} verified windows · all attributed ledgers reconciled."
+    if saved["status"]=="COMPLETE":st.success(msg)
+    else:st.warning(msg+" Incomplete pairs excluded.")
+    st.caption(f"Run finished {history27_display_time(saved['finished'],True)} · {case} · 30-minute/source expiry. No new requests when changing cost or regime.")
+    if not paired:st.info("No complete matched pairs; no market regime or performance comparisons inferred.")
+    else:
+        lookup={(r["Strategy"],r["Regime"]):r for r in groups};names=list(STREAM182_NAMES)
+        ticks=dict(tickmode="array",tickvals=names,ticktext=["Baseline<br>20 bars","Shorter<br>10 bars","Longer<br>40 bars","Time-only<br>20 bars","Cooldown<br>5 bars","Volume<br>breakout","Buy & hold","Cash"],tickangle=0,automargin=True)
+        legend=dict(orientation="h",yanchor="bottom",y=1.03,xanchor="left",x=0,font=dict(size=11))
+        st.markdown("**Market regime mix · matched history**")
+        fig=go.Figure()
+        for g in STREAM182_REGIMES:
+            values=[]
+            for a in paired:
+                rr=[r for r in details if r["Asset"]==a and r["Strategy"]==STREAM174_CASH]
+                values.append(float(Decimal(sum(r["Bars"] for r in rr if r["Regime"]==g))*100/sum(r["Bars"] for r in rr)))
+            fig.add_trace(go.Bar(name=g,x=paired,y=values,marker_color=STREAM182_REGIME_COLORS[g]))
+        fig.update_layout(height=300,barmode="stack",margin=dict(l=15,r=15,t=65,b=45),yaxis=dict(title="Share of completed bars (%)",range=[0,100]),legend=legend)
+        st.plotly_chart(fig,use_container_width=True)
+        stream181_table(coverage)
+        st.markdown("**Net return contribution by known regime**")
+        fig=go.Figure()
+        for g in STREAM182_REGIMES:
+            fig.add_trace(go.Bar(name=g,x=names,y=[float(lookup[n,g]["Mean net contribution pp"]) for n in names],marker_color=STREAM182_REGIME_COLORS[g]))
+        fig.update_layout(height=405,barmode="relative",margin=dict(l=15,r=15,t=75,b=65),yaxis_title="Mean window net contribution (pp)",xaxis=ticks,legend=legend)
+        st.plotly_chart(fig,use_container_width=True)
+        st.caption("Each regime receives changes in the actual continuous model ledger while that label was known. Contributions add to full-window net return, not independent or compounded regime returns. All matched windows weighted equally; absent regimes contribute exactly zero P&L.")
+        regime=st.radio("Inspect regime",STREAM182_REGIMES,horizontal=True,key="stream182_regime")
+        selected=[lookup[n,regime] for n in names]
+        observed=next(r for r in coverage if r["Regime"]==regime)
+        if not observed["Bars"]:
+            st.info("No evaluation bars had this regime. Conditional exposure and segment drawdown are unavailable.")
+        else:
+            st.markdown(f"**{regime} · gross contribution, change in modeled cost and net contribution**")
+            fig=go.Figure()
+            for k,label,color,sign in (("Mean gross contribution pp","Gross reference","#2563eb",1),("Mean cost contribution pp","Less cost change","#be2448",-1),("Mean net contribution pp","Net after costs","#0f9d79",1)):
+                fig.add_trace(go.Bar(name=label,x=names,y=[sign*float(r[k]) for r in selected],marker_color=color))
+            fig.update_layout(height=390,barmode="group",margin=dict(l=15,r=15,t=75,b=65),xaxis=ticks,yaxis_title="Mean window contribution (pp)",legend=legend)
+            st.plotly_chart(fig,use_container_width=True)
+            st.caption("Cost contribution is the change in cumulative modeled costs, including revaluation of the estimated exit friction of open holdings. It can be negative in a segment and is not a cash fee receipt.")
+            left,right=st.columns(2)
+            small_ticks={**ticks,"tickangle":-25,"tickfont":dict(size=10)}
+            with left:
+                st.markdown(f"**{regime} · invested share**")
+                fig=go.Figure(go.Bar(x=names,y=[float(r["Invested bars in regime %"]) for r in selected],marker_color="#2563eb"))
+                fig.update_layout(height=330,margin=dict(l=10,r=10,t=25,b=85),xaxis=small_ticks,yaxis=dict(title="Invested bars in regime (%)",range=[0,100]),showlegend=False)
+                st.plotly_chart(fig,use_container_width=True)
+            with right:
+                st.markdown(f"**{regime} · worst segment drawdown**")
+                fig=go.Figure(go.Bar(x=names,y=[float(r["Worst contiguous segment drawdown %"]) for r in selected],marker_color="#be2448"))
+                fig.update_layout(height=330,margin=dict(l=10,r=10,t=25,b=85),xaxis=small_ticks,yaxis_title="Peak-to-trough at completed marks (%)",showlegend=False)
+                st.plotly_chart(fig,use_container_width=True)
+            st.caption("Drawdown resets the local peak at each contiguous regime segment, starting at the preceding completed equity mark. It is the worst observed segment drop, not whole-window risk or intrabar drawdown.")
+        with st.expander("Regime attribution, passive comparison, actions and risk",expanded=True):
+            stream181_table(selected)
+            st.caption("Buys and closed trades are assigned to their action-bar regime; a trade can span several regimes, so these are not regime-specific trade win rates.")
+        with st.expander("All regime summaries and individual window attribution"):
+            stream181_table(groups)
+            asset=st.selectbox("Inspect matched asset",paired,key="stream182_asset")
+            strategy=st.selectbox("Inspect strategy",names,key="stream182_variant")
+            stream181_table([r for r in details if r["Asset"]==asset and r["Strategy"]==strategy])
+    ex=stored.get((frame,STREAM175_EXPLORE));rv=stored.get((frame,STREAM175_RESERVED))
+    if all(stream182_cached(v,binding,now,frame,s,source) for v,s in ((ex,STREAM175_EXPLORE),(rv,STREAM175_RESERVED))):
+        try:
+            shared,joint=stream182_joint(ex,rv,case)
+            with st.expander("Both-stage regime comparison · shared complete assets"):
+                st.caption(f"{len(shared)} shared assets · same timeframe and cost case, separate historical stages.")
+                if joint:stream181_table(joint)
+                else:st.info("No common complete asset pairs.")
+        except (PaperReadError,KeyError,TypeError,ValueError,DecimalException):st.warning("Both-stage regime comparison withheld.")
+    else:st.caption("Run both historical comparisons on the same calibration to inspect shared-asset regime results.")
+    with st.expander("Regime definitions, coverage and limitations"):
+        st.caption("Uses the frozen scanner feature from the same 45 completed bars as each delayed action. Bullish: close above SMA30, SMA12 above SMA30 and SMA30 above its six-bar-prior value. Bearish: all three comparisons reversed. Otherwise mixed. No future bar, ex-post window trend or forced liquidation at regime changes.")
+        stream181_table(saved["profiles"]);stream181_table(saved["coverage"])
+        st.caption("Regimes may be persistent and correlated; unequal exposure and sparse periods are not independent observations. Quote-volume proxies and counterfactual Step 179 costs remain limitations. No statistical validation, tuning or promotion; timeframes are not pooled. Session summaries only; prior research and scheduled jobs unchanged.")
 
 
 # Phase 11 Step 41 — deterministic, synthetic-only position lifecycle.
@@ -55767,6 +56089,9 @@ def show_snapshot(snapshot, credentials=None):
         if view==STREAM167_VIEW:
             show_stream167(credentials)
             return
+        if view==STREAM182_VIEW:
+            show_stream182(credentials)
+            return
         if view==STREAM181_VIEW:
             show_stream181(credentials)
             return
@@ -56169,6 +56494,7 @@ def main():
         st.session_state.pop(STREAM179_STATE, None)
         st.session_state.pop(STREAM180_STATE, None)
         st.session_state.pop(STREAM181_STATE, None)
+        st.session_state.pop(STREAM182_STATE, None)
         st.session_state.pop(STREAM162_CONFIRM, None)
         st.session_state.pop(COMPAT67_STATE, None)
         st.session_state.pop(LIFE41_STATE, None)
