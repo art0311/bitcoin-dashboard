@@ -51738,7 +51738,7 @@ def stream177_map(rows,cov,scope,frame):
         textfont=dict(size=12,color="white"),customdata=hover,
         hovertemplate="%{y} · %{x}<br>%{text}<br>%{customdata}<extra></extra>",xgap=3,ygap=3))
     fig.update_layout(height=max(275,50*len(assets)+65),margin=dict(l=15,r=20,t=10,b=15),
-                      yaxis=dict(autorange="reversed"),xaxis=dict(side="top"))
+                      yaxis=dict(autorange="reversed",type="category"),xaxis=dict(side="top",type="category",categoryorder="array",categoryarray=columns))
     st.plotly_chart(fig,use_container_width=True)
 
 
