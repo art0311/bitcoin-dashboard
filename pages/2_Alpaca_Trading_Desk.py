@@ -467,6 +467,7 @@ def clear_desk():
     st.session_state.pop(STREAM183_STATE, None)
     st.session_state.pop(STREAM184_STATE, None)
     st.session_state.pop(STREAM185_STATE, None)
+    st.session_state.pop(STREAM186_STATE, None)
     st.session_state.pop(STREAM162_CONFIRM, None)
     st.session_state.pop(COMPAT67_STATE, None)
     st.session_state.pop(LIFE41_STATE, None)
@@ -54198,6 +54199,129 @@ def show_stream185(credentials):
         st.caption("One immutable registry and 80 genesis rows per stable paper-account hash. No raw bars, credentials, scores, broker inventory, arbitrary writes, resets or deletions. Next phase: bounded atomic checkpoint advancement and scheduling. The standalone virtual ledger has no broker adapter.")
 
 
+# Phase 11 Step 186 — read-only scheduled virtual arena dashboard.
+STREAM186_STATE="_alpaca_stream186_virtual_forward"
+STREAM186_CACHE_SEC=1800
+
+
+def stream186_read(credentials,*,store=None,identity=None):
+    from strategy_virtual_arena_forward import ForwardStore,validate_forward
+    if not journal_access(credentials) or not fill_audit_flags_off():raise PaperReadError("Arena access blocked")
+    binding=account_binding(credentials);identity=identity or (lambda:read_paper("journal_identity",*credentials))
+    ref=identity()
+    if not isinstance(ref,str) or not JOURNAL_REF.fullmatch(ref):raise PaperReadError("Paper identity unavailable")
+    db=store or ForwardStore(journal_secret("SUPABASE_URL"),journal_secret("STRATEGY_SHADOW_SUPABASE_KEY") or journal_secret("SUPABASE_KEY"))
+    raw=validate_forward(db.read(ref),ref)
+    if identity()!=ref or not journal_access(credentials) or not fill_audit_flags_off() or account_binding(credentials)!=binding:
+        raise PaperReadError("Arena access changed")
+    return {"binding":binding,"ref":ref,"finished":datetime.now(timezone.utc),"snapshot":raw}
+
+
+def stream186_cached(saved,binding,now):
+    from strategy_virtual_arena_forward import validate_forward
+    try:
+        return (isinstance(saved,dict) and saved.get("binding")==binding and isinstance(saved.get("finished"),datetime)
+            and saved["finished"].tzinfo is not None and 0<=(now-saved["finished"]).total_seconds()<=STREAM186_CACHE_SEC
+            and validate_forward(saved["snapshot"],saved["ref"]) is not None)
+    except (KeyError,TypeError,ValueError,DecimalException):return False
+
+
+def show_stream186(credentials):
+    st.subheader("Step 186 · Automated virtual trading arena")
+    st.caption("SCHEDULED VIRTUAL MODEL · 80 independent portfolios · Completed-bar references · NO ALPACA ORDERS")
+    if not journal_access(credentials) or not fill_audit_flags_off():
+        st.session_state.pop(STREAM186_STATE,None);st.warning("Desk access and legacy execution flags must permit virtual research.");return
+    try:
+        import strategy_virtual_arena_forward as f
+        import strategy_virtual_arena_core as a
+        if tuple(a.ASSETS)!=STREAM184_ASSETS or tuple(a.FRAMES)!=STREAM184_FRAMES or a.PLAN_DIGEST!=f.PLAN_DIGEST:
+            raise ValueError("Forward registry mismatch")
+    except Exception:
+        st.error("Forward worker or arena core unavailable. Deploy the root Python modules.");return
+    binding=account_binding(credentials);saved=st.session_state.get(STREAM186_STATE)
+    if st.button("Read latest virtual trading results from Supabase",key="stream186_read",use_container_width=True):
+        st.session_state.pop(STREAM186_STATE,None)
+        try:
+            saved=stream186_read(credentials);st.session_state[STREAM186_STATE]=saved
+        except Exception:
+            st.error("Virtual forward read unavailable or invalid. Apply Step 186 migration and verify service access. No writes attempted.");return
+    if not journal_access(credentials) or not fill_audit_flags_off() or account_binding(credentials)!=binding:
+        st.session_state.pop(STREAM186_STATE,None);st.warning("Arena access changed.");return
+    now=datetime.now(timezone.utc)
+    if not stream186_cached(saved,binding,now):
+        st.session_state.pop(STREAM186_STATE,None)
+        st.info("Read persisted arena results. No market or database requests are made automatically by the dashboard.");return
+    raw=saved["snapshot"]
+    if raw["genesis"]["code"]!="READY":
+        st.info("The arena is not initialized for this paper account. Use the original Step 185 initialization below.")
+        show_stream185(credentials);return
+    groups=f.groups_from(raw);receipts=raw["recent"]
+    bars=sum(p["revision"] for p in groups.values())
+    processed=sum(p["revision"]>0 for p in groups.values())
+    model_actions=sum(s["buys"]+s["sells"] for p in groups.values() for s in p["states"].values())
+    cols=st.columns(4)
+    card(cols[0],"Registered portfolios","80/80",GREEN,"72 experimental · 8 benchmarks")
+    card(cols[1],"Processed market scopes",f"{processed}/4",GREEN if processed==4 else BLUE,f"{bars} committed scope-bars")
+    card(cols[2],"Modeled buy/sell actions",str(model_actions),BLUE,"Across independent trials, not broker orders")
+    card(cols[3],"Actual strategy execution","DISABLED",RED,"No Alpaca orders · no promotion")
+    if bars:st.success("FORWARD CHECKPOINTS VERIFIED · contiguous scope cursors and independent virtual ledgers")
+    else:st.info("GENESIS VERIFIED · awaiting the first completed eligible bars and scheduled worker capture.")
+    st.caption(f"Read {history27_display_time(saved['finished'],True)} · 30-minute session cache · Refresh to see new commits.")
+    st.markdown("**Data progression · four independent scopes**")
+    coverage=[]
+    for (asset,frame),p in groups.items():
+        step,lag=a.FRAMES[frame];next_at=datetime.fromtimestamp(p["next_open"],timezone.utc);eligible=datetime.fromtimestamp(p["next_open"]+step+lag,timezone.utc)
+        due=max(0,(int(now.timestamp())-lag-p["next_open"])//step)
+        latest=next((r for r in receipts if (r["asset"],r["frame"],r["revision"])==(asset,frame,p["revision"])),None)
+        comm=a.parse_stamp(latest["committed_at"]) if latest else None
+        late=bool(latest and int(comm.timestamp())>latest["bar_open"]+step+lag+3600)
+        coverage.append({"Asset":asset,"Timeframe":frame,"Processed bars":p["revision"],
+            "Next bar open UTC":next_at.isoformat(),"Eligible after local":history27_display_time(eligible,True),
+            "Due completed bars":due,"Last commit local":history27_display_time(comm,True) if comm else None,
+            "Last receipt":("Catch-up" if late else "Within 1h of eligibility") if comm else "None",
+            "Status":"Awaiting processor" if due else "Awaiting next completed bar"})
+    stream181_table(coverage)
+    st.caption("Bar eligibility uses the frozen 2-minute (4H) or 16-minute (Daily) publication buffer. Delayed runs catch up in order. Every checkpoint, even timely, models the open and close from completed bars; no actual pre-open signal issuance or fills are claimed.")
+    asset=st.radio("Asset",tuple(a.ASSETS),horizontal=True,key="stream186_asset")
+    frame=st.radio("Timeframe",tuple(a.FRAMES),horizontal=True,key="stream186_frame")
+    group=groups[asset,frame];specs=[a.SPEC_BY_ID[l] for l in group["states"]]
+    scope_receipts=sorted((r for r in receipts if (r["asset"],r["frame"])==(asset,frame)),key=lambda x:x["revision"])
+    if scope_receipts:
+        names=tuple(STREAM175_VARIANTS)
+        name=st.selectbox("Strategy comparison",names,key="stream186_strategy")
+        selected=[s for s in specs if s["strategy"] in (name,a.SPEC_BY_ID[next(l for l in group["states"] if l.endswith("-passive"))]["strategy"],"Cash")]
+        colors={"Bullish only":"#2563eb","Exclude mixed":"#0f9d79","Unfiltered":"#64748b","Buy and hold":"#d97706","Cash":"#94a3b8"}
+        fig=go.Figure()
+        first=scope_receipts[0]["revision"]==1
+        x=([datetime.fromtimestamp(group["first_open"],timezone.utc)] if first else [])+[datetime.fromtimestamp(r["bar_open"]+a.FRAMES[frame][0],timezone.utc) for r in scope_receipts]
+        for s in selected:
+            label=s["policy"] if s["kind"]=="EXPERIMENTAL" else s["strategy"]
+            y=([float(a.CAPITAL)] if first else [])+[float(Decimal(r["payload"]["marks"][s["lane_id"]][0])) for r in scope_receipts]
+            fig.add_trace(go.Scatter(name=label,x=x,y=y,mode="lines+markers",line=dict(color=colors[label],width=2.5),marker=dict(size=4)))
+        fig.update_layout(height=380,margin=dict(l=15,r=15,t=70,b=40),legend=dict(orientation="h",yanchor="bottom",y=1.03,x=0),yaxis_title="Modeled equity (USD)",xaxis_title="Completed UTC marks")
+        st.markdown("**Virtual equity · selected parent and independent benchmarks**")
+        st.plotly_chart(fig,use_container_width=True)
+        st.caption("Newest 24 saved marks per scope; if genesis is outside this window the chart begins at the first displayed mark. Full cumulative results below use the durable current checkpoint.")
+    else:st.info("No recorded bars for this scope yet; portfolios remain flat at $1,000 each.")
+    st.markdown("**Cumulative portfolio results · selected scope**")
+    rows=[]
+    for s in specs:
+        m=group["states"][s["lane_id"]];n=Decimal(m["net"])
+        rows.append({"Strategy":s["strategy"],"Entry policy":s["policy"],"Classification":s["kind"],"Virtual equity USD":Decimal(m["equity"]),
+            "Net return %":n/10,"Max drawdown %":Decimal(m["drawdown"]),"Cash USD":Decimal(m["cash"]),"Model quantity":Decimal(m["qty"]),
+            "Closed trades":m["sells"],"Buy/sell actions":m["buys"]+m["sells"],"Cost drag USD":Decimal(m["total_cost"]),
+            "Invested bars %":Decimal(m["invested_bars"])*100/m["bars"] if m["bars"] else None,"Processed bars":m["bars"],"Execution":"DISABLED"})
+    stream181_table(rows)
+    with st.expander("Recent compact virtual receipts"):
+        if scope_receipts:
+            stream181_table([{"Bar open UTC":f.stamp(r["bar_open"]),"Commit local":history27_display_time(a.parse_stamp(r["committed_at"]),True),
+                "Watch":r["payload"]["watch"],"Regime":r["payload"]["regime"],"Model open":Decimal(r["payload"]["reference_open"]),
+                "Model close":Decimal(r["payload"]["reference_close"]),"Model actions":sum(abs(m[1]) for m in r["payload"]["marks"].values()),
+                "Receipt ID":r["receipt_id"]} for r in reversed(scope_receipts)])
+        else:st.info("No committed receipts for this scope.")
+    st.caption("Fixed original stress 60 nominal bp/side; all active configurations remain experimental. No pooled capital, qualification, automatic live trading or Alpaca paper orders. Cash earns no interest; model marks include estimated liquidation costs.")
+
+
 # Phase 11 Step 41 — deterministic, synthetic-only position lifecycle.
 LIFE41_STATE="_alpaca_lifecycle_rehearsal"
 LIFE41_VERSION="STEP41_SYNTHETIC_LIFECYCLE_V1"
@@ -56845,7 +56969,7 @@ def show_snapshot(snapshot, credentials=None):
             show_stream167(credentials)
             return
         if view==STREAM185_VIEW:
-            show_stream185(credentials)
+            show_stream186(credentials)
             return
         if view==STREAM184_VIEW:
             show_stream184(credentials)
@@ -57262,6 +57386,7 @@ def main():
         st.session_state.pop(STREAM183_STATE, None)
         st.session_state.pop(STREAM184_STATE, None)
         st.session_state.pop(STREAM185_STATE, None)
+        st.session_state.pop(STREAM186_STATE, None)
         st.session_state.pop(STREAM162_CONFIRM, None)
         st.session_state.pop(COMPAT67_STATE, None)
         st.session_state.pop(LIFE41_STATE, None)
