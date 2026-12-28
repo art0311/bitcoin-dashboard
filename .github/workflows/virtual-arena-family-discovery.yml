@@ -1,0 +1,43 @@
+name: Virtual Arena Family Discovery - Step 190
+on:
+  workflow_dispatch:
+    inputs:
+      mode:
+        description: Preview fixed manifest or reserve and run the single discovery batch
+        type: choice
+        options: [dry_run, save]
+        default: dry_run
+        required: true
+permissions:
+  contents: read
+concurrency:
+  group: virtual-arena-family-discovery-step190
+  cancel-in-progress: false
+jobs:
+  discovery:
+    if: github.ref == 'refs/heads/main' && (inputs.mode == 'dry_run' || vars.STRATEGY_VIRTUAL_RESEARCH_CAPTURE == '1')
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - name: Compile fixed isolated discovery engine
+        run: python -m py_compile strategy_virtual_arena_core.py strategy_virtual_arena_forward.py strategy_virtual_arena_evaluation.py strategy_virtual_arena_challengers.py strategy_virtual_family_discovery.py
+      - name: Preview or run one bounded family discovery batch
+        env:
+          SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
+          SUPABASE_KEY: ${{ secrets.SUPABASE_KEY }}
+          STRATEGY_SHADOW_SUPABASE_KEY: ${{ secrets.STRATEGY_SHADOW_SUPABASE_KEY }}
+          ALPACA_PAPER_API_KEY: ${{ secrets.ALPACA_PAPER_API_KEY }}
+          ALPACA_PAPER_SECRET_KEY: ${{ secrets.ALPACA_PAPER_SECRET_KEY }}
+          ALPACA_PAPER_MANUAL_EXECUTION: 'OFF'
+          ALPACA_PAPER_SUPERVISED_EXECUTION: 'OFF'
+          STRATEGY_VIRTUAL_RESEARCH_CAPTURE: ${{ vars.STRATEGY_VIRTUAL_RESEARCH_CAPTURE }}
+          MODE: ${{ inputs.mode }}
+        run: |
+          case "$MODE" in dry_run|save) ;; *) exit 1 ;; esac
+          python strategy_virtual_family_discovery.py --mode "$MODE"
