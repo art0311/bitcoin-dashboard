@@ -466,6 +466,7 @@ def clear_desk():
     st.session_state.pop(STREAM182_STATE, None)
     st.session_state.pop(STREAM183_STATE, None)
     st.session_state.pop(STREAM184_STATE, None)
+    st.session_state.pop(STREAM185_STATE, None)
     st.session_state.pop(STREAM162_CONFIRM, None)
     st.session_state.pop(COMPAT67_STATE, None)
     st.session_state.pop(LIFE41_STATE, None)
@@ -47481,7 +47482,7 @@ def show_stream159(credentials):
 
 
 # Phase 11 Step 160 — compact read-only operational view of the frozen ETF model.
-STREAM160_VIEWS=("ETF operations","Full trading desk / diagnostics","Cross-asset strategy research","Crypto volatility research","Multi-asset portfolio research","Market opportunity scanner","Opportunity dashboard","Multi-timeframe crypto scanner","Multi-timeframe crypto backtesting","Crypto entry and exit research","Crypto trading cost intelligence","Crypto liquidity & data intelligence","Crypto spread & execution quality","Historical crypto spread calibration","Asset-specific cost stress backtesting","Crypto trade frequency & holding periods","Crypto market regime & strategy performance","Crypto market regime filter comparison","Automated strategy research")
+STREAM160_VIEWS=("ETF operations","Full trading desk / diagnostics","Cross-asset strategy research","Crypto volatility research","Multi-asset portfolio research","Market opportunity scanner","Opportunity dashboard","Multi-timeframe crypto scanner","Multi-timeframe crypto backtesting","Crypto entry and exit research","Crypto trading cost intelligence","Crypto liquidity & data intelligence","Crypto spread & execution quality","Historical crypto spread calibration","Asset-specific cost stress backtesting","Crypto trade frequency & holding periods","Crypto market regime & strategy performance","Crypto market regime filter comparison","Automated strategy research","Virtual trading arena")
 
 
 def stream160_capture_status(saved,*,now):
@@ -54061,6 +54062,142 @@ def show_stream184(credentials):
     st.caption("Session cache expires with the Step 179 calibration (maximum 30 minutes). Save the compact receipt to retain evidence. Next phase: persistent independent virtual portfolios and a bounded research scheduler; this batch is not a scheduler or an adaptive AI model.")
 
 
+# Phase 11 Step 185 — account-scoped isolated virtual portfolio genesis.
+STREAM185_VIEW="Virtual trading arena"
+STREAM185_STATE="_alpaca_stream185_virtual_arena"
+STREAM185_CACHE_SEC=1800
+
+
+def stream185_store():
+    from strategy_virtual_arena_core import ArenaStore
+    return ArenaStore(journal_secret("SUPABASE_URL"),journal_secret("STRATEGY_SHADOW_SUPABASE_KEY") or journal_secret("SUPABASE_KEY"))
+
+
+def stream185_read(credentials,*,store=None,identity=None):
+    from strategy_virtual_arena_core import validate_snapshot
+    if not journal_access(credentials) or not fill_audit_flags_off():raise PaperReadError("Arena access blocked")
+    binding=account_binding(credentials)
+    identity=identity or (lambda:read_paper("journal_identity",*credentials))
+    ref=identity()
+    if not isinstance(ref,str) or not JOURNAL_REF.fullmatch(ref):raise PaperReadError("Arena paper account identity unavailable")
+    db=store or stream185_store();raw=validate_snapshot(db.read(ref),ref)
+    if identity()!=ref or not journal_access(credentials) or not fill_audit_flags_off() or account_binding(credentials)!=binding:
+        raise PaperReadError("Arena account or access changed")
+    return {"binding":binding,"ref":ref,"finished":datetime.now(timezone.utc),"snapshot":raw}
+
+
+def stream185_cached(saved,binding,now):
+    from strategy_virtual_arena_core import validate_snapshot
+    try:
+        return (isinstance(saved,dict) and saved.get("binding")==binding and isinstance(saved.get("finished"),datetime)
+            and saved["finished"].tzinfo is not None and 0<=(now-saved["finished"]).total_seconds()<=STREAM185_CACHE_SEC
+            and validate_snapshot(saved["snapshot"],saved["ref"]) is not None)
+    except (KeyError,TypeError,ValueError):return False
+
+
+def stream185_initialize(credentials,*,preview,confirmed=False,store=None,identity=None):
+    from strategy_virtual_arena_core import validate_snapshot
+    binding=account_binding(credentials)
+    if not confirmed or not journal_access(credentials) or not fill_audit_flags_off() or not stream185_cached(preview,binding,datetime.now(timezone.utc)):
+        raise PaperReadError("Explicit fresh arena initialization confirmation required")
+    if preview["snapshot"]["code"]!="NOT_INITIALIZED":raise PaperReadError("Existing arena is immutable")
+    identity=identity or (lambda:read_paper("journal_identity",*credentials))
+    ref=identity()
+    if ref!=preview["ref"] or account_binding(credentials)!=binding:raise PaperReadError("Arena account identity changed")
+    db=store or stream185_store();prior=validate_snapshot(db.read(ref),ref)
+    if not journal_access(credentials) or not fill_audit_flags_off() or identity()!=ref or account_binding(credentials)!=binding:
+        raise PaperReadError("Arena access changed before initialization")
+    if prior["code"]=="READY":
+        code="ALREADY_INITIALIZED";raw=prior
+    else:
+        code,raw=db.initialize(ref)
+        if code not in ("CREATED","ALREADY_INITIALIZED"):raise PaperReadError("Arena creation response invalid")
+    # Separate read through the same account-scoped read-only endpoint.
+    check=validate_snapshot(db.read(ref),ref)
+    if raw!=check or check["code"]!="READY":raise PaperReadError("Arena independent readback differs")
+    if identity()!=ref or not journal_access(credentials) or not fill_audit_flags_off() or account_binding(credentials)!=binding:
+        raise PaperReadError("Arena account or access changed; reload before relying on result")
+    return code,{"binding":binding,"ref":ref,"finished":datetime.now(timezone.utc),"snapshot":check}
+
+
+def show_stream185(credentials):
+    st.subheader("Step 185 · Virtual trading arena")
+    st.caption("PERSISTENT VIRTUAL GENESIS · NO PAPER OR LIVE ORDERS · No market advancement or background scheduler in this release")
+    if not journal_access(credentials) or not fill_audit_flags_off():
+        st.session_state.pop(STREAM185_STATE,None);st.warning("Desk access and legacy execution flags must permit virtual research.");return
+    try:
+        import strategy_virtual_arena_core as arena
+        planned=arena.specs()
+        # Prevent a silent divergence from the historical strategy definitions.
+        if (tuple(arena.ASSETS)!=STREAM184_ASSETS or tuple(arena.FRAMES)!=STREAM184_FRAMES
+            or {v[0]:tuple(v[1:]) for v in arena.VARIANTS.values()}!=STREAM175_VARIANTS
+            or {p:frozenset(r) for p,r in arena.POLICIES.values()}!=STREAM183_POLICIES
+            or (arena.FEE,arena.SLIP,arena.HALF)!=STREAM180_COSTS[1] or arena.CAPITAL!=STREAM142_CAPITAL):
+            raise ValueError("Virtual arena rule version differs")
+    except Exception:
+        st.error("Virtual arena core missing or incompatible. Deploy strategy_virtual_arena_core.py to the repository root.");return
+    binding=account_binding(credentials);saved=st.session_state.get(STREAM185_STATE)
+    st.caption("BTC and ETH · Daily and 4H · 72 experimental lanes + 8 independent benchmarks. Each begins with fictional $1,000. No strategy is qualified or authorized.")
+    st.caption("Frozen original stress: 60 nominal bp/side, including fee, slippage and half spread. Models do not share capital; no real balances, orders or holdings are used.")
+    if st.button("Read virtual arena status from Supabase",key="stream185_read",use_container_width=True):
+        st.session_state.pop(STREAM185_STATE,None)
+        try:
+            saved=stream185_read(credentials);st.session_state[STREAM185_STATE]=saved
+        except Exception:
+            st.error("Arena read unavailable or invalid. Apply the Step 185 SQL migration and verify existing private Supabase access. No write attempted.");return
+    if not journal_access(credentials) or not fill_audit_flags_off() or account_binding(credentials)!=binding:
+        st.session_state.pop(STREAM185_STATE,None);st.warning("Arena access changed.");return
+    if not stream185_cached(saved,binding,datetime.now(timezone.utc)):
+        st.session_state.pop(STREAM185_STATE,None)
+        st.info("Read arena status once after applying the SQL migration. No automatic database calls on page load.")
+        return
+    raw=saved["snapshot"];status=raw["code"]
+    if status=="NOT_INITIALIZED":
+        st.info("No arena registered for this paper account. Initialize the fixed plan once; the database sets prospective UTC start boundaries at the next Daily and 4H opens.")
+        confirmed=st.checkbox("I confirm initializing 80 independent fictional portfolios with no execution authority.",key="stream185_confirm")
+        if st.button("Initialize fixed virtual arena",key="stream185_initialize",disabled=not confirmed,use_container_width=True):
+            try:
+                code,saved=stream185_initialize(credentials,preview=saved,confirmed=confirmed)
+                st.session_state[STREAM185_STATE]=saved;raw=saved["snapshot"];status=raw["code"]
+                st.success("Created and independently verified all 80 virtual portfolios." if code=="CREATED" else "Existing immutable genesis located and verified. No duplicate initialization.")
+            except Exception:
+                st.session_state.pop(STREAM185_STATE,None)
+                st.warning("Initialization outcome unconfirmed or blocked. Read Supabase status again before retrying; no broker order sent.");return
+    if not journal_access(credentials) or not fill_audit_flags_off() or account_binding(credentials)!=binding:
+        st.session_state.pop(STREAM185_STATE,None);st.warning("Arena access changed.");return
+    cols=st.columns(4);ready=status=="READY"
+    card(cols[0],"Registered portfolios","80/80" if ready else "0/80",GREEN if ready else BLUE,"Persistent isolated virtual ledgers")
+    card(cols[1],"Experimental strategies","72" if ready else "0",BLUE,"No historically qualified strategy")
+    card(cols[2],"Independent benchmarks","8" if ready else "0",GREEN if ready else BLUE,"Buy and hold + cash per asset/timeframe")
+    card(cols[3],"Actual strategy execution","DISABLED",RED,"No Alpaca orders, live or paper")
+    if ready:
+        r=raw["registry"]
+        st.success("GENESIS VERIFIED · 80 independent flat portfolios · awaiting scheduled forward processor")
+        st.caption(f"Registered {history27_display_time(arena.parse_stamp(r['created_at']),True)} · last independent read {history27_display_time(saved['finished'],True)} · expires after 30 minutes")
+        st.markdown("**Frozen prospective start boundaries**")
+        stream181_table([{"Timeframe":f,"First eligible open UTC":arena.parse_stamp(r[k]).isoformat(),"First eligible open local":history27_display_time(arena.parse_stamp(r[k]),True),
+            "Status":"Waiting for forward processor"} for f,k in (("Daily","start_daily"),("4H","start_4h"))])
+        st.caption("Start boundaries are registered by the database before the opens. No pre-registration performance is counted. Step 185 does not process completed bars; all balances remain at genesis even after the first eligible open.")
+    st.markdown("**Independent portfolio registry**")
+    asset=st.radio("Asset",arena.ASSETS,horizontal=True,key="stream185_asset")
+    frame=st.radio("Timeframe",tuple(arena.FRAMES),horizontal=True,key="stream185_frame")
+    states={x["lane_id"]:x for x in raw["lanes"]}
+    rows=[]
+    for s in planned:
+        if s["asset"]!=asset or s["frame"]!=frame:continue
+        q=states.get(s["lane_id"]);m=q["state"] if q else None
+        rows.append({"Strategy":s["strategy"],"Entry policy":s["policy"],"Classification":s["kind"],"Registry ID":s["lane_id"],
+            "Starting USD":Decimal(s["capital_usd"]),"Virtual cash USD":Decimal(m["cash"]) if m else None,
+            "Virtual equity USD":Decimal(m["equity"]) if m else None,"Open modeled qty":Decimal(m["qty"]) if m else None,
+            "Processed bars":m["bars"] if m else None,"Closed modeled trades":m["sells"] if m else None,
+            "State":"GENESIS" if q else "PLANNED · not saved","Execution":"DISABLED"})
+    stream181_table(rows)
+    st.caption("Buy-and-hold starts flat and may buy only after the registered start using the future processor. Cash stays flat. Equal fictional starting balances are separate research trials, not an $80,000 portfolio.")
+    with st.expander("Plan identity and storage controls"):
+        st.caption(f"Manifest fingerprint: {arena.PLAN_DIGEST}")
+        st.caption("One immutable registry and 80 genesis rows per stable paper-account hash. No raw bars, credentials, scores, broker inventory, arbitrary writes, resets or deletions. Next phase: bounded atomic checkpoint advancement and scheduling. The standalone virtual ledger has no broker adapter.")
+
+
 # Phase 11 Step 41 — deterministic, synthetic-only position lifecycle.
 LIFE41_STATE="_alpaca_lifecycle_rehearsal"
 LIFE41_VERSION="STEP41_SYNTHETIC_LIFECYCLE_V1"
@@ -56707,6 +56844,9 @@ def show_snapshot(snapshot, credentials=None):
         if view==STREAM167_VIEW:
             show_stream167(credentials)
             return
+        if view==STREAM185_VIEW:
+            show_stream185(credentials)
+            return
         if view==STREAM184_VIEW:
             show_stream184(credentials)
             return
@@ -57121,6 +57261,7 @@ def main():
         st.session_state.pop(STREAM182_STATE, None)
         st.session_state.pop(STREAM183_STATE, None)
         st.session_state.pop(STREAM184_STATE, None)
+        st.session_state.pop(STREAM185_STATE, None)
         st.session_state.pop(STREAM162_CONFIRM, None)
         st.session_state.pop(COMPAT67_STATE, None)
         st.session_state.pop(LIFE41_STATE, None)
