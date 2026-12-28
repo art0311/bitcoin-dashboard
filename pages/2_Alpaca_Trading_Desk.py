@@ -468,6 +468,7 @@ def clear_desk():
     st.session_state.pop(STREAM184_STATE, None)
     st.session_state.pop(STREAM185_STATE, None)
     st.session_state.pop(STREAM186_STATE, None)
+    st.session_state.pop(STREAM188_STATE, None)
     st.session_state.pop(STREAM162_CONFIRM, None)
     st.session_state.pop(COMPAT67_STATE, None)
     st.session_state.pop(LIFE41_STATE, None)
@@ -47483,7 +47484,7 @@ def show_stream159(credentials):
 
 
 # Phase 11 Step 160 — compact read-only operational view of the frozen ETF model.
-STREAM160_VIEWS=("ETF operations","Full trading desk / diagnostics","Cross-asset strategy research","Crypto volatility research","Multi-asset portfolio research","Market opportunity scanner","Opportunity dashboard","Multi-timeframe crypto scanner","Multi-timeframe crypto backtesting","Crypto entry and exit research","Crypto trading cost intelligence","Crypto liquidity & data intelligence","Crypto spread & execution quality","Historical crypto spread calibration","Asset-specific cost stress backtesting","Crypto trade frequency & holding periods","Crypto market regime & strategy performance","Crypto market regime filter comparison","Automated strategy research","Virtual trading arena","Virtual arena performance")
+STREAM160_VIEWS=("ETF operations","Full trading desk / diagnostics","Cross-asset strategy research","Crypto volatility research","Multi-asset portfolio research","Market opportunity scanner","Opportunity dashboard","Multi-timeframe crypto scanner","Multi-timeframe crypto backtesting","Crypto entry and exit research","Crypto trading cost intelligence","Crypto liquidity & data intelligence","Crypto spread & execution quality","Historical crypto spread calibration","Asset-specific cost stress backtesting","Crypto trade frequency & holding periods","Crypto market regime & strategy performance","Crypto market regime filter comparison","Automated strategy research","Virtual trading arena","Virtual arena performance","Challenger strategy research")
 
 
 def stream160_capture_status(saved,*,now):
@@ -54460,6 +54461,148 @@ def show_stream187(credentials):
         st.code(f"Policy: {r['policy_id']}\nEvidence fingerprint: {r['evidence_id']}")
 
 
+# Phase 11 Step 188 — bounded deterministic challenger experimentation.
+STREAM188_VIEW="Challenger strategy research"
+STREAM188_STATE="_alpaca_stream188_challenger_research"
+STREAM188_CACHE_SEC=1800
+
+
+def stream188_cached(saved,binding,now):
+    try:
+        import strategy_virtual_arena_challengers as h
+        return (isinstance(saved,dict) and saved.get("binding")==binding and isinstance(saved.get("finished"),datetime)
+            and saved["finished"].tzinfo is not None and 0<=(now-saved["finished"]).total_seconds()<=STREAM188_CACHE_SEC
+            and h.validate_receipt(saved["receipt"]) is not None)
+    except (KeyError,TypeError,ValueError,DecimalException):return False
+
+
+def stream188_run(credentials,*,confirmed=False,store=None,market=None,progress=None,clock=None,monotonic=None):
+    import strategy_virtual_arena_challengers as h
+    import strategy_virtual_arena_evaluation as e
+    if not confirmed:raise PaperReadError("Explicit bounded challenger round required")
+    clock=clock or (lambda:datetime.now(timezone.utc));binding=account_binding(credentials)
+    def access():return journal_access(credentials) and fill_audit_flags_off() and account_binding(credentials)==binding
+    if not access():raise PaperReadError("Research access blocked")
+    db=store or e.EvaluationStore(journal_secret("SUPABASE_URL"),journal_secret("STRATEGY_SHADOW_SUPABASE_KEY") or journal_secret("SUPABASE_KEY"))
+    data=market or h.HistoryMarket(*credentials)
+    receipt=h.run(db,data,clock=clock,monotonic=monotonic or time.monotonic,progress=progress,access=access)
+    if not access():raise PaperReadError("Research access changed")
+    h.validate_receipt(receipt)
+    return {"binding":binding,"finished":clock(),"receipt":receipt}
+
+
+def show_stream188(credentials):
+    st.subheader("Step 188 · Automated challenger strategy research")
+    st.caption("READ ONLY · Bounded deterministic learning round · No changes to the 80 registered portfolios · No broker orders")
+    if not journal_access(credentials) or not fill_audit_flags_off():
+        st.session_state.pop(STREAM188_STATE,None);st.warning("Desk access and legacy execution flags must permit research.");return
+    try:
+        import strategy_virtual_arena_challengers as h
+        import strategy_virtual_arena_core as a
+        if h.POLICY["arena_plan_digest"]!=a.PLAN_DIGEST:raise ValueError("Research scope mismatch")
+    except Exception:
+        st.error("Challenger engine unavailable. Deploy the Step 188 root Python module.");return
+    binding=account_binding(credentials)
+    st.caption(f"Diagnose the 72 fixed experimental lanes; up to {h.MAX_CANDIDATES} one-rule challengers. 16 matched BTC/ETH Daily/4H windows · up to {h.MAX_GETS} bar GETs · {h.TIME_BUDGET}s research budget. Fixed original stress costs.")
+    st.caption("Discovery: 2024 / 2026. Freeze the hypothesis manifest before fetching comparison: 2023 / 2025. Both cohorts were previously examined. Mature current Step 187 evidence may inform the diagnosis; early virtual returns never drive adaptation.")
+    if st.button("Generate and test one challenger round",key="stream188_run",use_container_width=True):
+        st.session_state.pop(STREAM188_STATE,None);p=None
+        try:
+            p=st.progress(0.,text="Reading verified forward evidence…")
+            st.session_state[STREAM188_STATE]=stream188_run(credentials,confirmed=True,progress=lambda f,msg:p.progress(f,text=msg))
+        except Exception:
+            st.warning("Challenger round unavailable or unverified. No old round substituted, no portfolio or database writes.");return
+        finally:
+            if p is not None:p.empty()
+    if not journal_access(credentials) or not fill_audit_flags_off() or account_binding(credentials)!=binding:
+        st.session_state.pop(STREAM188_STATE,None);st.warning("Research access changed.");return
+    now=datetime.now(timezone.utc);saved=st.session_state.get(STREAM188_STATE)
+    if not stream188_cached(saved,binding,now):
+        st.session_state.pop(STREAM188_STATE,None)
+        st.info("Run one bounded round to diagnose and compare challengers. No history requests on page load or filter changes.");return
+    r=h.validate_receipt(saved["receipt"]);rows=r["candidates"];diag=r["diagnostics"]
+    cols=st.columns(4)
+    card(cols[0],"Verified historical windows",f"{r['verified_windows']}/16",GREEN if r["status"]=="COMPLETE" else AMBER,f"{r['bar_gets']} bar GETs")
+    card(cols[1],"Generated challengers",f"{len(rows)}/{h.MAX_CANDIDATES}",BLUE,"Frozen before comparison")
+    card(cols[2],"Reused-history screen met",f"{r['research_screen_met']}/{len(rows)}",GREEN if r["research_screen_met"] else BLUE,"No independent validation")
+    card(cols[3],"Actual strategy execution","DISABLED",RED,"0 new portfolios · 0 paper-qualified")
+    if r["status"]!="COMPLETE":st.warning("PARTIAL / WITHHELD · incomplete research cannot pass the screen. No fallback selection or additional search.")
+    elif r["research_screen_met"]:st.info("COMPLETE · historical research hypotheses only. No challenger is registered or authorized for paper/live orders.")
+    else:st.info("COMPLETE · no challenger met the full reused-history screen. Close this round without loosening thresholds.")
+    forward=r["forward_context"]
+    forward_used=sum(d["diagnosis_source"]=="MATURE_FORWARD_EVIDENCE" for d in diag)
+    st.caption(f"Step 187 source: {forward['current_scopes']}/4 current observed scopes · {forward_used}/72 diagnoses used eligible mature forward evidence · finished {history27_display_time(a.parse_stamp(r['finished_at']),True)}. No automatic promotion.")
+    label=lambda x:x.replace("_"," ").title()
+    st.markdown("**Why existing strategies need further research**")
+    summary=[]
+    for code in h.DIAG_RULES:
+        n=sum(d["diagnosis"]==code for d in diag)
+        if n:summary.append((label(code),n))
+    fig=go.Figure(go.Bar(y=[n for n,c in summary],x=[c for n,c in summary],orientation="h",
+        marker_color=["#64748b" if n in ("No Actionable Defect","Incomplete Discovery") else "#bd2149" for n,c in summary],
+        text=[c for n,c in summary],textposition="auto"))
+    fig.update_layout(height=max(260,45*len(summary)+95),margin=dict(l=15,r=20,t=20,b=40),
+        yaxis=dict(autorange="reversed",automargin=True),xaxis_title="Existing experimental lanes")
+    st.plotly_chart(fig,use_container_width=True)
+    st.caption("Each original lane gets one primary diagnosis. Discovery and mature-current forward evidence are distinguished. No raw return ranking across assets/timeframes.")
+
+    if rows:
+        st.markdown("**Generated challenger disposition**")
+        outcome=[(label(code),sum(x["disposition"]==code for x in rows)) for code in h.DISPOSITIONS]
+        outcome=[(name,n) for name,n in outcome if n]
+        fig=go.Figure(go.Bar(y=[name for name,n in outcome],x=[n for name,n in outcome],orientation="h",
+            marker_color=["#0f9d79" if name=="Reused History Screen Met" else "#d97706" if name=="Withheld Incomplete" else "#bd2149" for name,n in outcome],
+            text=[n for name,n in outcome],textposition="auto"))
+        fig.update_layout(height=max(250,45*len(outcome)+95),margin=dict(l=15,r=20,t=20,b=40),
+            yaxis=dict(autorange="reversed",automargin=True),xaxis_title="Frozen challenger hypotheses")
+        st.plotly_chart(fig,use_container_width=True)
+        st.markdown("**Paired challenger results · same bars and frozen stress costs**")
+        stream181_table([{"Asset":x["asset"],"Timeframe":x["frame"],"Parent":a.SPEC_BY_ID[x["parent_id"]]["strategy"],
+            "Entry policy":a.SPEC_BY_ID[x["parent_id"]]["policy"],"Diagnosis":label(x["diagnosis"]),"Hypothesis":label(x["rule"]),
+            "Verified / 4":x["verified_windows"],"Beat parent / 4":x["parent_wins"],"Beat benchmarks / 4":x["benchmark_wins"],
+            "Mean parent delta pp":x["mean_parent_delta_pp"],"Worst drawdown %":x["worst_drawdown_pct"],"Disposition":label(x["disposition"])} for x in rows])
+        st.caption("Mean differences use equal-weight matched windows within each scope only. A matching action path against any original lane or earlier challenger is rejected as equivalent, not counted as new evidence.")
+
+        idmap={x["candidate_id"]:x for x in rows}
+        candidate=st.selectbox("Inspect challenger and parent",tuple(idmap),format_func=lambda cid:(
+            f"{idmap[cid]['asset']} · {idmap[cid]['frame']} · {a.SPEC_BY_ID[idmap[cid]['parent_id']]['strategy']} · {label(idmap[cid]['rule'])}"),key="stream188_select")
+        x=idmap[candidate]
+        st.markdown("**"+label(x["rule"])+"**")
+        st.caption(h.RULES[x["rule"]])
+        if x["windows"]:
+            fig=go.Figure()
+            years=[str(w["year"])+" · "+w["cohort"] for w in x["windows"]]
+            for name,col,field in (("Matched parent","#64748b","parent_net_pct"),("Challenger","#2563eb","challenger_net_pct"),("Buy and hold","#d97706","passive_net_pct")):
+                fig.add_trace(go.Bar(name=name,x=years,y=[w[field] for w in x["windows"]],marker_color=col))
+            fig.update_layout(barmode="group",height=330,margin=dict(l=15,r=15,t=55,b=40),yaxis_title="Modeled window net return (%)",
+                legend=dict(orientation="h",yanchor="bottom",y=1.03,x=0))
+            st.plotly_chart(fig,use_container_width=True)
+            stream181_table([{"Year":w["year"],"Cohort":w["cohort"],"Parent net %":w["parent_net_pct"],
+                "Challenger net %":w["challenger_net_pct"],"Buy & hold net %":w["passive_net_pct"],"Vs parent pp":w["parent_delta_pp"],
+                "Gross %":w["gross_pct"],"Cost drag pp":w["cost_drag_pp"],"Drawdown %":w["drawdown_pct"],
+                "Closed trades":w["closed"],"Volume-quality flag":w["dirty"]} for w in x["windows"]])
+            st.caption("Cash benchmark is zero. Comparison windows are reused historical data, not independent validation.")
+        else:st.info("No verified matched challenger windows yet.")
+        st.caption("Checks not met: "+("; ".join(label(s) for s in x["failed_checks"]) or "None (reused history only)"))
+        if x["equivalent_to"]:st.caption("Equivalent model action path: "+x["equivalent_to"])
+    else:st.info("No actionable distinct hypotheses from the frozen parent slots. No candidate is forced into the round.")
+
+    with st.expander("All original strategies · diagnosis"):
+        stream181_table([{"Asset":d["asset"],"Timeframe":d["frame"],"Strategy":d["strategy"],"Entry policy":d["policy"],
+            "Discovery diagnosis":label(d["historical_diagnosis"]),"Forward status":label(d["forward_status"]),
+            "Chosen diagnosis":label(d["diagnosis"]),"Diagnosis source":label(d["diagnosis_source"])} for d in diag])
+    with st.expander("Data coverage and research controls"):
+        stream181_table([{"Asset":c["asset"],"Timeframe":c["frame"],"Year":c["year"],"Cohort":c["cohort"],
+            "Start UTC":datetime.fromtimestamp(c["start"],timezone.utc).isoformat(),
+            "Verified":c["complete"],"Bar GETs":c["bar_gets"],"Issue":c["issue"]} for c in r["coverage"]])
+        st.caption("Up to one hypothesis for each predeclared baseline, longer and volume-breakout parent family per scope. Fixed policy priority, no highest-return parent selection. Each challenger changes one decision condition and uses the same audited original-stress ledger. Step 188 is a deterministic hypothesis engine, not an LLM or retrained ML model.")
+        st.caption("Research screen: distinct actions; entries, clean modeled volumes, positive gross and net, strict outperformance of exact parent, cash and buy-and-hold in all four matched windows; at least five closed trades in each two-window cohort and worst completed-mark drawdown at most 25%. All 16 windows must verify. No statistical multiplicity correction, new untouched holdout, paper qualification, or actual fills.")
+        st.caption(f"Frozen policy: {r['policy_id']} · Frozen plan: {r['plan_digest']} · Experiment key: {r['experiment_key']} · Receipt: {saved['receipt']['report_digest']}")
+    st.download_button("Download challenger research receipt (JSON)",data=json.dumps(saved["receipt"],indent=2,sort_keys=True,allow_nan=False),
+        file_name="strategy_challenger_research_receipt.json",mime="application/json",use_container_width=True,key="stream188_export")
+    st.caption("The receipt contains compact results, evidence fingerprints and frozen challenger definitions, not raw bars or credentials. Existing scheduled virtual capture continues independently. No automatic repeated research rounds yet.")
+
+
 # Phase 11 Step 41 — deterministic, synthetic-only position lifecycle.
 LIFE41_STATE="_alpaca_lifecycle_rehearsal"
 LIFE41_VERSION="STEP41_SYNTHETIC_LIFECYCLE_V1"
@@ -57106,6 +57249,9 @@ def show_snapshot(snapshot, credentials=None):
         if view==STREAM167_VIEW:
             show_stream167(credentials)
             return
+        if view==STREAM188_VIEW:
+            show_stream188(credentials)
+            return
         if view==STREAM187_VIEW:
             show_stream187(credentials)
             return
@@ -57528,6 +57674,7 @@ def main():
         st.session_state.pop(STREAM184_STATE, None)
         st.session_state.pop(STREAM185_STATE, None)
         st.session_state.pop(STREAM186_STATE, None)
+        st.session_state.pop(STREAM188_STATE, None)
         st.session_state.pop(STREAM162_CONFIRM, None)
         st.session_state.pop(COMPAT67_STATE, None)
         st.session_state.pop(LIFE41_STATE, None)
