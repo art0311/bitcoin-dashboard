@@ -472,6 +472,7 @@ def clear_desk():
     st.session_state.pop(STREAM189_STATE, None)
     st.session_state.pop(STREAM190_STATE, None)
     st.session_state.pop(STREAM191_STATE, None)
+    st.session_state.pop(STREAM192_STATE, None)
     st.session_state.pop(STREAM162_CONFIRM, None)
     st.session_state.pop(COMPAT67_STATE, None)
     st.session_state.pop(LIFE41_STATE, None)
@@ -47487,7 +47488,7 @@ def show_stream159(credentials):
 
 
 # Phase 11 Step 160 — compact read-only operational view of the frozen ETF model.
-STREAM160_VIEWS=("ETF operations","Full trading desk / diagnostics","Cross-asset strategy research","Crypto volatility research","Multi-asset portfolio research","Market opportunity scanner","Opportunity dashboard","Multi-timeframe crypto scanner","Multi-timeframe crypto backtesting","Crypto entry and exit research","Crypto trading cost intelligence","Crypto liquidity & data intelligence","Crypto spread & execution quality","Historical crypto spread calibration","Asset-specific cost stress backtesting","Crypto trade frequency & holding periods","Crypto market regime & strategy performance","Crypto market regime filter comparison","Automated strategy research","Virtual trading arena","Virtual arena performance","Challenger strategy research","Autonomous research controller","Intelligent strategy discovery","Prospective family trials")
+STREAM160_VIEWS=("ETF operations","Full trading desk / diagnostics","Cross-asset strategy research","Crypto volatility research","Multi-asset portfolio research","Market opportunity scanner","Opportunity dashboard","Multi-timeframe crypto scanner","Multi-timeframe crypto backtesting","Crypto entry and exit research","Crypto trading cost intelligence","Crypto liquidity & data intelligence","Crypto spread & execution quality","Historical crypto spread calibration","Asset-specific cost stress backtesting","Crypto trade frequency & holding periods","Crypto market regime & strategy performance","Crypto market regime filter comparison","Automated strategy research","Virtual trading arena","Virtual arena performance","Challenger strategy research","Autonomous research controller","Intelligent strategy discovery","Prospective family trials","Unified strategy intelligence")
 
 
 def stream160_capture_status(saved,*,now):
@@ -54464,6 +54465,197 @@ def show_stream187(credentials):
         st.code(f"Policy: {r['policy_id']}\nEvidence fingerprint: {r['evidence_id']}")
 
 
+# Phase 11 Step 192 — unified, read-only strategy intelligence.
+STREAM192_VIEW="Unified strategy intelligence"
+STREAM192_STATE="_alpaca_stream192_intelligence"
+
+
+def stream192_read(credentials,*,reader=None,identity=None,clock=None):
+    import strategy_virtual_research_intelligence as i
+    clock=clock or i.now_utc
+    binding=account_binding(credentials)
+    def access():return journal_access(credentials) and fill_audit_flags_off() and account_binding(credentials)==binding
+    if not access():raise PaperReadError("Research access blocked")
+    identity=identity or (lambda:read_paper("journal_identity",*credentials))
+    ref=identity()
+    if not isinstance(ref,str) or not JOURNAL_REF.fullmatch(ref):raise PaperReadError("Paper identity unavailable")
+    db=reader or i.ResearchReader(journal_secret("SUPABASE_URL"),journal_secret("STRATEGY_SHADOW_SUPABASE_KEY") or journal_secret("SUPABASE_KEY"))
+    snap=i.collect(db,ref,clock=clock,access=access)
+    if identity()!=ref or not access():raise PaperReadError("Research access changed")
+    return {"binding":binding,"ref":ref,"snapshot":snap}
+
+
+def show_stream192(credentials):
+    st.subheader("Step 192 · Unified strategy intelligence")
+    st.caption("READ ONLY · 96 independent experimental strategies · 20 controls · BTC / ETH Daily and 4H · NO BROKER ORDERS")
+    if not journal_access(credentials) or not fill_audit_flags_off():
+        st.session_state.pop(STREAM192_STATE,None)
+        st.warning("Desk access and both legacy execution flags must permit read-only research.");return
+    try:
+        import strategy_virtual_research_intelligence as i
+    except Exception:
+        st.error("Deploy the Step 192 root module and existing Step 186–191 dependencies.");return
+    binding=account_binding(credentials)
+    if st.button("Refresh unified research intelligence",key="stream192_refresh",use_container_width=True):
+        st.session_state.pop(STREAM192_STATE,None)
+        try:
+            with st.spinner("Reading four existing research sources…"):
+                st.session_state[STREAM192_STATE]=stream192_read(credentials)
+        except Exception:
+            st.error("Research read unavailable or access changed. Verify desk authorization and database access.");return
+    if not journal_access(credentials) or not fill_audit_flags_off() or account_binding(credentials)!=binding:
+        st.session_state.pop(STREAM192_STATE,None);st.warning("Research access changed.");return
+    saved=st.session_state.get(STREAM192_STATE)
+    if not isinstance(saved,dict) or saved.get("binding")!=binding:
+        st.session_state.pop(STREAM192_STATE,None)
+        st.info("Refresh to read the existing verified research records. No automatic database reads, historical downloads or writes on page load.");return
+    try:
+        r=i.report(saved["snapshot"],saved["ref"],now=i.now_utc())
+    except Exception:
+        st.session_state.pop(STREAM192_STATE,None)
+        st.info("Research snapshot expired or could not be verified. Refresh the unified read.");return
+
+    def local(ts):
+        return history27_display_time(i.a.parse_stamp(ts),True) if ts else None
+    def display(n,den=None):
+        return "—" if n is None else f"{n:,}/{den:,}" if den is not None else f"{n:,}"
+    def title(s):
+        return s.replace("_"," ").title()
+    t=r["totals"];coh=r["cohorts"];names={"arena":"Original virtual arena","family":"Prospective family trials"}
+    health=[q for c in coh.values() if c is not None for q in c["health"]]
+    verified=sum(q["state"]=="VERIFIED" for q in r["sources"].values())
+    delayed=sum(q["health"]=="DELAYED" for q in health)
+    waiting=sum(q["health"]=="WAITING_FOR_CAPTURE" for q in health)
+    pending=sum(q["due"]>0 for q in health)
+    cols=st.columns(4)
+    card(cols[0],"Registered virtual portfolios",display(t["registered"],116),
+        GREEN if t["registered"]==116 else BLUE,"80 original + 36 prospective · separate ledgers")
+    card(cols[1],"Evidence-ready strategies",display(t["evidence_ready"],96),
+        BLUE if not t["evidence_ready"] else GREEN,"At least 90 days, 5 closed trades, caught up")
+    card(cols[2],"Research screen met",display(t["screen_met"],96),
+        BLUE if not t["screen_met"] else GREEN,"Cohort-specific screens · not paper-qualified")
+    card(cols[3],"Actual strategy execution","DISABLED",RED,"0 paper-qualified · no broker orders")
+
+    unavailable=[i.LABEL[k] for k,z in r["sources"].items() if z["state"]!="VERIFIED"]
+    if unavailable:
+        st.warning("PARTIAL READ · "+", ".join(unavailable)+". Unavailable evidence is not treated as zero. Refresh to verify again.")
+    if r["source_link"]=="SOURCE_MISMATCH":
+        st.error("Step 191 source digest does not match the independently verified Step 190 receipt. Prospective results withheld.")
+    elif r["source_link"]=="SOURCE_READ_UNAVAILABLE":
+        st.warning("Step 191 ledger verified locally; its source digest could not be independently cross-checked against Step 190 on this read.")
+    if delayed:
+        st.warning(f"DELAYED CAPTURE · {delayed} scope(s) remain due an hour or more past the nominal schedule. Check the relevant existing workflow; no bar skipping or automatic repair.")
+    elif waiting:
+        st.info(f"WAITING FOR CAPTURE · {waiting} scope(s) have eligible bars awaiting the scheduled worker or its grace period.")
+    elif len(health)==6 and all(q["revision"]==0 for q in health):
+        st.info("GENESIS VERIFIED · all registered trials await their first completed eligible bars.")
+    elif len(health)==6 and not pending:
+        st.success("NO DUE BARS in the verified checkpoints · current observations or completed horizons.")
+    elif health and not pending:
+        st.info("No due bars in the available registered scopes.")
+    if t["risk_flagged"]:
+        st.warning(f"{t['risk_flagged']} experimental strategies have model drawdown or volume-quality flags. See matched-scope details.")
+    st.caption(f"Read finished {local(r['read_finished'])} · {verified}/4 sources verified · 30-minute session cache. Due bars are recalculated against the display clock; refresh for new commits. Separate reads, not one database transaction.")
+
+    st.markdown("**Forward research evidence**")
+    fig=go.Figure()
+    keys=list(names)
+    cats=(
+        ("Awaiting first bar",("AWAITING_FIRST_BAR",),"#94a3b8"),
+        ("Data pending",("DATA_PENDING",),"#d97706"),
+        ("Early evidence",("EARLY_EVIDENCE",),"#2563eb"),
+        ("Insufficient trades",("INSUFFICIENT_TRADES","REVIEW_INSUFFICIENT_TRADES","REVIEW_INSUFFICIENT_EVIDENCE"),"#7c3aed"),
+        ("Screen not met",("SCREEN_NOT_MET",),"#be123c"),
+        ("Screen met",("SCREEN_MET",),"#0f9d79"),
+    )
+    for label,ss,color in cats:
+        values=[sum(coh[k]["status_counts"].get(s,0) for s in ss) if coh[k] is not None else 0 for k in keys]
+        if any(values):
+            fig.add_trace(go.Bar(name=label,x=values,y=[names[k] for k in keys],orientation="h",marker_color=color,
+                text=[str(x) if x else "" for x in values],textposition="inside"))
+    for label,color,check in (("Unavailable","#64748b",lambda c:c is None),
+                              ("Not initialized","#cbd5e1",lambda c:c is not None and not c["registered"])):
+        values=[i.COHORTS[k][0] if check(coh[k]) else 0 for k in keys]
+        if any(values):
+            fig.add_trace(go.Bar(name=label,x=values,y=[names[k] for k in keys],orientation="h",marker_color=color,
+                text=[str(x) if x else "" for x in values],textposition="inside"))
+    fig.update_layout(barmode="stack",height=245,margin=dict(l=14,r=20,t=10,b=35),
+        yaxis=dict(autorange="reversed",automargin=True),xaxis=dict(title="Experimental strategy lanes",range=[0,72]),
+        legend=dict(orientation="h",yanchor="top",y=-.22))
+    st.plotly_chart(fig,use_container_width=True)
+    st.caption("Readiness counts combine statuses, not returns or statistical significance. Each cohort retains its own frozen research rules.")
+
+    st.markdown("**Data freshness and risk monitoring**")
+    cols=st.columns(3)
+    card(cols[0],"Verified research sources",f"{verified}/4",GREEN if verified==4 else RED,"Existing read RPCs only")
+    card(cols[1],"Scopes with due bars",f"{pending}/{len(health)}" if len(health)==6 else f"{pending} known",RED if delayed else BLUE,
+         f"{delayed} delayed · {waiting} waiting for capture")
+    card(cols[2],"Model risk flags",display(t["risk_flagged"],96),RED if t["risk_flagged"] else BLUE,"Drawdown or volume quality · all evidence ages")
+    health_labels={"CURRENT":"Current","AWAITING_FIRST_BAR":"Awaiting first bar","WAITING_FOR_CAPTURE":"Waiting for capture",
+                   "DELAYED":"Delayed","TRIAL_COMPLETE":"Trial complete"}
+    if health:
+        stream181_table([{"Cohort":names[q["cohort"]],"Asset":q["asset"],"Timeframe":q["frame"],
+            "Status":health_labels[q["health"]],"Processed bars":q["revision"],"Completed days":round(q["completed_days"],3),
+            "Due bars":q["due"],"Latest close UTC":q["latest_close"],"Next eligible local":local(q["next_eligible"]),
+            "Nominal capture local":local(q["nominal_capture"]),"Last commit local":local(q["last_commit"])} for q in health])
+    else:st.info("No verified registered scopes available.")
+    st.caption("Original arena: four independent asset/timeframe scopes (UTC :23). Family arena: two paired timeframe scopes (UTC :37). Delayed = a due bar remains at least 60 minutes past nominal capture, an advisory based on stored checkpoints—not GitHub job telemetry. Completed 180-day family scopes are never marked overdue.")
+
+    st.markdown("**Historical research and autonomous discovery**")
+    mem=r["memory"];dis=r["discovery"]
+    cols=st.columns(3)
+    card(cols[0],"Challenger rounds reserved",display(mem["claims_used"],mem["max_rounds"]) if mem is not None else "—",BLUE,
+         title(mem["status"]) if mem is not None else "Source unavailable")
+    card(cols[1],"Challenger configurations tested",display(mem["complete_configs"]) if mem is not None else "—",BLUE,
+         f"{mem['reserved_configs']} unique reserved · {mem['historical_passes']} reused-history screen met" if mem is not None else "Source unavailable")
+    card(cols[2],"Family discovery screen",display(dis["historical_passes"],dis["planned"]) if dis is not None else "—",BLUE,
+         (f"{display(dis['verified_windows'],dis['planned_windows'])} verified windows · {title(dis['status'])}" if dis is not None else "Source unavailable"))
+    hist=[]
+    if mem is not None:
+        hist.extend({"Research":x["round"],"Status":title(x["status"]),"Configurations":x["reserved"],"Verified windows":x["verified_windows"],
+                    "Historical screen met":x["screen_met"],"Finished local":local(x["finished"])} for x in mem["rows"])
+    if dis is not None:
+        hist.append({"Research":"Step 190 · Family discovery","Status":title(dis["status"]),"Configurations":dis["generated"],
+                     "Verified windows":dis["verified_windows"],"Historical screen met":dis["historical_passes"],"Finished local":local(dis["finished"])})
+    if hist:stream181_table(hist)
+    st.caption("Challenger counts include the original imported Step 188 receipt and completed additional Step 189 rounds. Step 190 is a distinct historical batch. Reused historical outcomes are not independent forward evidence; no historical result promotes a strategy or changes the forward rosters.")
+
+    st.markdown("**Matched strategy performance**")
+    which=st.radio("Research cohort",tuple(names),horizontal=True,format_func=lambda k:names[k],key="stream192_cohort")
+    c=coh[which]
+    if c is None:st.info("Selected cohort is unavailable; no assumed performance.")
+    elif not c["registered"]:st.info("Selected cohort has not been registered.")
+    else:
+        asset=st.radio("Asset",i.a.ASSETS,horizontal=True,key="stream192_asset")
+        frame=st.radio("Timeframe",tuple(i.a.FRAMES),horizontal=True,key="stream192_frame")
+        q=next(z for z in c["health"] if z["frame"]==frame and (which=="family" or z["asset"]==asset))
+        subset=[x for x in c["lanes"] if (x["asset"],x["frame"])==(asset,frame)]
+        subset=sorted(subset,key=lambda x:(x["kind"]!="EXPERIMENTAL",x["strategy"],x["policy"]))
+        if not q["revision"]:st.info("No observed bars for this scope. Returns and drawdown are not yet measured.")
+        else:
+            if q["due"]:st.warning("Data pending: shown metrics end at the last verified checkpoint. Current research screen passes are withheld.")
+            st.caption(f"Matched scope · {q['completed_days']:.2f} observation days · latest closed bar {local(q['latest_close'])}. No cross-cohort, cross-asset or cross-timeframe ranking.")
+            actual=[x for x in subset if x["kind"]=="EXPERIMENTAL"]
+            labels=[x["strategy"]+(" · "+x["policy"] if which=="arena" else "") for x in actual]
+            fig=go.Figure()
+            fig.add_trace(go.Bar(name="Net return %",x=labels,y=[x["net_pct"] for x in actual],marker_color="#2563eb"))
+            fig.add_trace(go.Bar(name="Vs buy & hold (pp)",x=labels,y=[x["vs_passive_pp"] for x in actual],marker_color="#0f9d79"))
+            fig.update_layout(barmode="group",height=390,margin=dict(l=10,r=15,t=35,b=100),
+                legend=dict(orientation="h"),yaxis_title="Modeled return / matched difference",xaxis=dict(tickangle=-30,automargin=True))
+            st.plotly_chart(fig,use_container_width=True)
+        stream181_table([{"Strategy":x["strategy"],"Entry policy":x["policy"],"Type":title(x["kind"]),
+            "Evidence":i.STATUS[x["status"]],"Net %":x["net_pct"],"Vs buy & hold pp":x["vs_passive_pp"],
+            "Vs cash pp":x["vs_cash_pp"],**({"Vs baseline pp":x["vs_baseline_pp"]} if which=="family" else {}),
+            "Drawdown %":x["drawdown_pct"],"Closed trades":x["closed_trades"],"Invested %":x["invested_pct"],
+            "Risk flag":", ".join(x["risk_reasons"]) or None,
+            "Unmet checks":", ".join(x["failed_checks"]) or None} for x in subset])
+        st.caption("Original screen: at least 90 days / five closed trades; positive net above matched cash and buy-and-hold; drawdown ≤20%; clean modeled volume; current data. Family screen additionally requires positive gross, beat original baseline, clean controls and drawdown ≤25%; fixed 180-day horizon. Both are descriptive research screens.")
+    with st.expander("Source verification and research authority"):
+        stream181_table([{"Source":i.LABEL[k],"Read status":title(z["state"]),"Read local":local(z["read_at"])} for k,z in r["sources"].items()])
+        st.caption("Step 190 → Step 191 receipt linkage: "+title(r["source_link"])+". Read-only validation of existing source receipts and checkpoint ledgers; sampled historical receipt chains, not an independent exchange execution audit.")
+        st.caption("All portfolios have separate fictional $1,000 balances. No pooled capital, cross-cohort return comparison, database writes, order submission, automatic promotion, history requests or AI API calls. The existing scheduled workers remain responsible for collecting observations. This monitor is refreshed on demand.")
+
+
 # Phase 11 Step 191 — prospective family arena, isolated from Step185-189.
 STREAM191_VIEW="Prospective family trials"
 STREAM191_STATE="_alpaca_stream191_family_forward"
@@ -57606,6 +57798,9 @@ def show_snapshot(snapshot, credentials=None):
         if view==STREAM167_VIEW:
             show_stream167(credentials)
             return
+        if view==STREAM192_VIEW:
+            show_stream192(credentials)
+            return
         if view==STREAM191_VIEW:
             show_stream191(credentials)
             return
@@ -58044,6 +58239,7 @@ def main():
         st.session_state.pop(STREAM189_STATE, None)
         st.session_state.pop(STREAM190_STATE, None)
         st.session_state.pop(STREAM191_STATE, None)
+        st.session_state.pop(STREAM192_STATE, None)
         st.session_state.pop(STREAM162_CONFIRM, None)
         st.session_state.pop(COMPAT67_STATE, None)
         st.session_state.pop(LIFE41_STATE, None)
