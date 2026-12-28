@@ -470,6 +470,7 @@ def clear_desk():
     st.session_state.pop(STREAM186_STATE, None)
     st.session_state.pop(STREAM188_STATE, None)
     st.session_state.pop(STREAM189_STATE, None)
+    st.session_state.pop(STREAM190_STATE, None)
     st.session_state.pop(STREAM162_CONFIRM, None)
     st.session_state.pop(COMPAT67_STATE, None)
     st.session_state.pop(LIFE41_STATE, None)
@@ -47485,7 +47486,7 @@ def show_stream159(credentials):
 
 
 # Phase 11 Step 160 — compact read-only operational view of the frozen ETF model.
-STREAM160_VIEWS=("ETF operations","Full trading desk / diagnostics","Cross-asset strategy research","Crypto volatility research","Multi-asset portfolio research","Market opportunity scanner","Opportunity dashboard","Multi-timeframe crypto scanner","Multi-timeframe crypto backtesting","Crypto entry and exit research","Crypto trading cost intelligence","Crypto liquidity & data intelligence","Crypto spread & execution quality","Historical crypto spread calibration","Asset-specific cost stress backtesting","Crypto trade frequency & holding periods","Crypto market regime & strategy performance","Crypto market regime filter comparison","Automated strategy research","Virtual trading arena","Virtual arena performance","Challenger strategy research","Autonomous research controller")
+STREAM160_VIEWS=("ETF operations","Full trading desk / diagnostics","Cross-asset strategy research","Crypto volatility research","Multi-asset portfolio research","Market opportunity scanner","Opportunity dashboard","Multi-timeframe crypto scanner","Multi-timeframe crypto backtesting","Crypto entry and exit research","Crypto trading cost intelligence","Crypto liquidity & data intelligence","Crypto spread & execution quality","Historical crypto spread calibration","Asset-specific cost stress backtesting","Crypto trade frequency & holding periods","Crypto market regime & strategy performance","Crypto market regime filter comparison","Automated strategy research","Virtual trading arena","Virtual arena performance","Challenger strategy research","Autonomous research controller","Intelligent strategy discovery")
 
 
 def stream160_capture_status(saved,*,now):
@@ -54462,6 +54463,130 @@ def show_stream187(credentials):
         st.code(f"Policy: {r['policy_id']}\nEvidence fingerprint: {r['evidence_id']}")
 
 
+# Phase 11 Step 190 — frozen multi-family strategy discovery.
+STREAM190_VIEW="Intelligent strategy discovery"
+STREAM190_STATE="_alpaca_stream190_family_discovery"
+STREAM190_CACHE_SEC=1800
+
+def stream190_read(credentials,*,store=None,identity=None,clock=None):
+    import strategy_virtual_family_discovery as d
+    clock=clock or (lambda:datetime.now(timezone.utc));binding=account_binding(credentials)
+    def access():return journal_access(credentials) and fill_audit_flags_off() and account_binding(credentials)==binding
+    if not access():raise PaperReadError("Discovery access blocked")
+    identity=identity or (lambda:read_paper("journal_identity",*credentials))
+    ref=identity()
+    if not isinstance(ref,str) or not JOURNAL_REF.fullmatch(ref):raise PaperReadError("Paper identity unavailable")
+    db=store or d.DiscoveryStore(journal_secret("SUPABASE_URL"),journal_secret("STRATEGY_SHADOW_SUPABASE_KEY") or journal_secret("SUPABASE_KEY"))
+    raw=d.validate_memory(db.read(ref),ref)
+    if identity()!=ref or not access():raise PaperReadError("Discovery access changed")
+    return {"binding":binding,"ref":ref,"finished":clock(),"memory":raw}
+
+def stream190_cached(saved,binding,now):
+    try:
+        import strategy_virtual_family_discovery as d
+        return (isinstance(saved,dict) and saved.get("binding")==binding and isinstance(saved.get("finished"),datetime)
+            and saved["finished"].tzinfo is not None and 0<=(now-saved["finished"]).total_seconds()<=STREAM190_CACHE_SEC
+            and d.validate_memory(saved["memory"],saved["ref"]) is not None)
+    except (KeyError,TypeError,ValueError,DecimalException):return False
+
+def show_stream190(credentials):
+    st.subheader("Step 190 · Intelligent strategy discovery")
+    st.caption("ONE FROZEN HISTORICAL BATCH · Six distinct signal families · Read-only dashboard · No broker paper/live orders")
+    if not journal_access(credentials) or not fill_audit_flags_off():
+        st.session_state.pop(STREAM190_STATE,None);st.warning("Desk access and legacy execution flags must permit research.");return
+    try:
+        import strategy_virtual_family_discovery as d
+        import strategy_virtual_arena_core as a
+    except Exception:
+        st.error("Deploy the Step 190 discovery engine and Supabase migration.");return
+    binding=account_binding(credentials)
+    if st.button("Read latest family discovery results",key="stream190_read",use_container_width=True):
+        st.session_state.pop(STREAM190_STATE,None)
+        try:st.session_state[STREAM190_STATE]=stream190_read(credentials)
+        except Exception:st.warning("Discovery memory unavailable or unverified. Check the SQL migration and access.");return
+    if not journal_access(credentials) or not fill_audit_flags_off() or account_binding(credentials)!=binding:
+        st.session_state.pop(STREAM190_STATE,None);st.warning("Discovery access changed.");return
+    saved=st.session_state.get(STREAM190_STATE);now=datetime.now(timezone.utc)
+    if not stream190_cached(saved,binding,now):
+        st.session_state.pop(STREAM190_STATE,None);st.info("Read the persisted discovery state. No market history or database writes on page load.");return
+    mem=saved["memory"];p=d.preview(mem);row=mem["row"];r=d.read_receipt(row["receipt_text"])[1] if row and row["receipt_text"] else None
+    cols=st.columns(4)
+    card(cols[0],"Frozen strategy families","6",BLUE,"24 scope-specific configurations")
+    card(cols[1],"Verified historical windows",f"{r['verified_windows'] if r else 0}/16",GREEN if r and r["status"]=="COMPLETE" else BLUE,"Paired BTC / ETH histories")
+    card(cols[2],"Historical screen met",f"{r['historical_screen_met'] if r else 0}/24",GREEN if r and r["historical_screen_met"] else BLUE,"Research only · not paper qualified")
+    card(cols[3],"Actual strategy execution","DISABLED",RED,"0 registrations · 0 broker orders")
+    messages={"READY":"READY · frozen manifest available for the one-time workflow save run.",
+        "ARENA_NOT_REGISTERED":"ARENA UNAVAILABLE · initialize the existing virtual arena first.",
+        "RESERVED":"RESERVED · the discovery worker holds the single batch lease.",
+        "RESERVATION_EXPIRED":"EXPIRED · batch reservation remained incomplete. No automatic replay.",
+        "FAILED":"FAILED · result could not be independently verified. Inspect the workflow; no automatic replay.",
+        "COMPLETE":"COMPLETE · historical discovery closed. No further search or promotion.",
+        "PARTIAL":"PARTIAL · incomplete paired coverage; all qualification screen results withheld.",
+        "WITHHELD":"WITHHELD · no verified pairs; no qualification or retry."}
+    if p["status"] in ("FAILED","PARTIAL","WITHHELD","RESERVATION_EXPIRED","ARENA_NOT_REGISTERED"):st.warning(messages[p["status"]])
+    else:st.info(messages[p["status"]])
+    st.caption(f"Snapshot {history27_display_time(a.parse_stamp(mem['server_at']),True)} · {p['batches_reserved']}/1 batch reservations · refresh to see independently verified results.")
+    if r:
+        st.caption(f"{r['generated']} fixed configurations · {r['bar_gets']} historical bar GETs · {r['next_action'].replace('_',' ').lower()} · completed {history27_display_time(a.parse_stamp(r['finished_at']),True)}")
+        st.markdown("**Historical screening outcomes**")
+        counts={}
+        for c in r["candidates"]:counts[c["status"]]=counts.get(c["status"],0)+1
+        labels=list(counts)
+        fig=go.Figure(go.Bar(y=[x.replace("_"," ").title() for x in labels],x=[counts[x] for x in labels],orientation="h",
+            marker_color=["#0f9d79" if x=="HISTORICAL_SCREEN_MET" else "#d97706" if x=="WITHHELD_INCOMPLETE" else "#bd2149" for x in labels],
+            text=[counts[x] for x in labels],textposition="auto"))
+        fig.update_layout(height=315,margin=dict(l=10,r=15,t=10,b=35),yaxis=dict(autorange="reversed",automargin=True),xaxis_title="Fixed configurations")
+        st.plotly_chart(fig,use_container_width=True)
+        st.markdown("**Matched scope · six separate hypotheses**")
+        asset=st.radio("Asset",a.ASSETS,horizontal=True,key="stream190_asset")
+        frame=st.radio("Timeframe",tuple(a.FRAMES),horizontal=True,key="stream190_frame")
+        subset=[c for c in r["candidates"] if (c["asset"],c["frame"])==(asset,frame)]
+        valid=[c for c in subset if c["mean_net_pct"] is not None]
+        if valid:
+            names=[d.FAMILIES[c["family"]]["name"] for c in valid]
+            fig=go.Figure()
+            fig.add_trace(go.Bar(name="Mean net return %",x=names,y=[c["mean_net_pct"] for c in valid],marker_color="#2463eb"))
+            fig.add_trace(go.Bar(name="Vs buy & hold (pp)",x=names,y=[c["mean_vs_passive_pp"] for c in valid],marker_color="#0f9d79"))
+            fig.add_trace(go.Bar(name="Vs original baseline (pp)",x=names,y=[c["mean_vs_baseline_pp"] for c in valid],marker_color="#64748b"))
+            fig.update_layout(barmode="group",height=380,margin=dict(l=10,r=15,t=35,b=70),legend=dict(orientation="h"),yaxis_title="Return / matched difference")
+            st.plotly_chart(fig,use_container_width=True)
+            st.caption("Four matched windows, equal descriptive weight. Averages are not compounded returns or independent validation; do not rank raw returns across scopes.")
+        stream181_table([{"Strategy":d.FAMILIES[c["family"]]["name"],"Status":c["status"].replace("_"," ").title(),
+            "Verified / 4":c["verified_windows"],"Mean net %":c["mean_net_pct"],"Vs buy & hold pp":c["mean_vs_passive_pp"],
+            "Vs baseline pp":c["mean_vs_baseline_pp"],"Max drawdown %":c["worst_drawdown_pct"],
+            "Discovery closed":c["closed_trades"]["discovery"] if c["closed_trades"] else None,
+            "Comparison closed":c["closed_trades"]["comparison"] if c["closed_trades"] else None,
+            "Benchmark wins / 4":c["benchmark_wins"],"All failed checks":", ".join(c["failed_checks"])} for c in subset])
+        if subset:
+            c_id=st.selectbox("Inspect one family's matched windows",[c["candidate_id"] for c in subset],
+                format_func=lambda x:next(d.FAMILIES[c["family"]]["name"] for c in subset if c["candidate_id"]==x),key="stream190_candidate")
+            selected=next((c for c in subset if c["candidate_id"]==c_id),None)
+            if selected:
+                st.caption(d.FAMILIES[selected["family"]]["idea"])
+                if selected["equivalent_to"]:st.caption("Equivalent complete action sequence: "+selected["equivalent_to"])
+                detail=[]
+                for w in r["coverage"]:
+                    if not w["complete"] or c_id not in w["trials"]:continue
+                    z=w["trials"][c_id];baseline=w["controls"]["baseline-unfiltered"];passive=w["controls"]["passive"]
+                    detail.append({"Year":w["year"],"Cohort":w["cohort"],"Net %":d._pct(z["net"]),"Baseline %":d._pct(baseline["net"]),
+                        "Buy & hold %":d._pct(passive["net"]),"Gross %":d._pct(z["gross"]),"Cost drag pp":d._pct(z["cost"]),
+                        "Drawdown %":float(d.f.money(z["drawdown"])),"Closed trades":z["closed"],"Volume quality flag":z["dirty"]})
+                if detail:stream181_table(detail)
+        with st.expander("Paired historical coverage"):
+            stream181_table([{"Asset":w["asset"],"Timeframe":w["frame"],"Year":w["year"],"Cohort":w["cohort"],
+                "Evaluation start UTC":datetime.fromtimestamp(w["start"],timezone.utc).isoformat(),"End exclusive UTC":datetime.fromtimestamp(w["hi"],timezone.utc).isoformat(),
+                "Verified":w["complete"],"Bar GETs":w["bar_gets"],"Issue":w["issue"]} for w in r["coverage"]])
+        st.download_button("Download verified discovery receipt (JSON)",data=row["receipt_text"],file_name="strategy_virtual_family_discovery_receipt.json",mime="application/json",use_container_width=True,key="stream190_export")
+    st.markdown("**Frozen strategy catalog**")
+    stream181_table([{"Family":v["name"],"Hypothesis":v["hypothesis"],"Entry / exit":v["idea"]} for v in d.FAMILIES.values()])
+    with st.expander("Research design and execution boundary"):
+        st.caption("24 fixed configurations (6 families × BTC/ETH × Daily/4H); all rules frozen before reading any market data. Daily 120-day and 4H 42-day periods end May 31 UTC in 2023–2026. These evaluation windows are separate from Step 188/189's December-ending periods, not guaranteed unseen elsewhere, and not prospective validation. A comparison cohort is descriptive historical evidence, not independent proof.")
+        st.caption("Exact original-stress Step 185 long-unfiltered execution shell, 40-bar cap, separate $1,000 initial cash, long-only, modeled 60 nominal bp per side. All features use 45 known bars with the same one-bar lag; paired relative strength uses aligned known data from both assets. No use of target bar in decisions.")
+        st.caption("Fixed screen: distinct full action paths vs original lanes and earlier new family; entries, clean modeled action volume, positive gross/net, strict beat cash, buy-and-hold and original baseline in each four matched windows; at least five completed trades per two-window cohort and maximum completed-mark drawdown 25%. All 16 windows required. No LLM, no training, no automatic promotion, no additional virtual portfolio registration or broker orders.")
+        st.caption("One explicit workflow save; up to 96 history GETs and 180-second replay budget; at most one compact research receipt stored. Step 186/187/189 continue independently.")
+        st.code(f"Frozen policy: {d.POLICY_ID}\nFrozen plan: {d.PLAN_ID}")
+
+
 # Phase 11 Step 189 — durable bounded autonomous research orchestration.
 STREAM189_VIEW="Autonomous research controller"
 STREAM189_STATE="_alpaca_stream189_controller"
@@ -57364,6 +57489,9 @@ def show_snapshot(snapshot, credentials=None):
         if view==STREAM167_VIEW:
             show_stream167(credentials)
             return
+        if view==STREAM190_VIEW:
+            show_stream190(credentials)
+            return
         if view==STREAM189_VIEW:
             show_stream189(credentials)
             return
@@ -57794,6 +57922,7 @@ def main():
         st.session_state.pop(STREAM186_STATE, None)
         st.session_state.pop(STREAM188_STATE, None)
         st.session_state.pop(STREAM189_STATE, None)
+        st.session_state.pop(STREAM190_STATE, None)
         st.session_state.pop(STREAM162_CONFIRM, None)
         st.session_state.pop(COMPAT67_STATE, None)
         st.session_state.pop(LIFE41_STATE, None)
