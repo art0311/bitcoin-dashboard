@@ -57,3 +57,16 @@ jobs:
             echo 'Unknown virtual mode; no write.'
             exit 1
           fi
+      - name: Evaluate persisted virtual portfolios (Step 187, read only)
+        # Runs after a successful forward step (including a manual dry run).
+        # No hypothetical dry-run changes are read or saved by the evaluator.
+        timeout-minutes: 1
+        env:
+          SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
+          SUPABASE_KEY: ${{ secrets.SUPABASE_KEY }}
+          STRATEGY_SHADOW_SUPABASE_KEY: ${{ secrets.STRATEGY_SHADOW_SUPABASE_KEY }}
+          ALPACA_PAPER_API_KEY: ${{ secrets.ALPACA_PAPER_API_KEY }}
+          ALPACA_PAPER_SECRET_KEY: ${{ secrets.ALPACA_PAPER_SECRET_KEY }}
+          ALPACA_PAPER_MANUAL_EXECUTION: 'OFF'
+          ALPACA_PAPER_SUPERVISED_EXECUTION: 'OFF'
+        run: python strategy_virtual_arena_evaluation.py --mode read_only
