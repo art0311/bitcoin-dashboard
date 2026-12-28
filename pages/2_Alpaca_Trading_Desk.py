@@ -460,6 +460,7 @@ def clear_desk():
     st.session_state.pop(STREAM176_STATE, None)
     st.session_state.pop(STREAM177_STATE, None)
     st.session_state.pop(STREAM178_STATE, None)
+    st.session_state.pop(STREAM179_STATE, None)
     st.session_state.pop(STREAM162_CONFIRM, None)
     st.session_state.pop(COMPAT67_STATE, None)
     st.session_state.pop(LIFE41_STATE, None)
@@ -47475,7 +47476,7 @@ def show_stream159(credentials):
 
 
 # Phase 11 Step 160 — compact read-only operational view of the frozen ETF model.
-STREAM160_VIEWS=("ETF operations","Full trading desk / diagnostics","Cross-asset strategy research","Crypto volatility research","Multi-asset portfolio research","Market opportunity scanner","Opportunity dashboard","Multi-timeframe crypto scanner","Multi-timeframe crypto backtesting","Crypto entry and exit research","Crypto trading cost intelligence","Crypto liquidity & data intelligence","Crypto spread & execution quality")
+STREAM160_VIEWS=("ETF operations","Full trading desk / diagnostics","Cross-asset strategy research","Crypto volatility research","Multi-asset portfolio research","Market opportunity scanner","Opportunity dashboard","Multi-timeframe crypto scanner","Multi-timeframe crypto backtesting","Crypto entry and exit research","Crypto trading cost intelligence","Crypto liquidity & data intelligence","Crypto spread & execution quality","Historical crypto spread calibration")
 
 
 def stream160_capture_status(saved,*,now):
@@ -52192,6 +52193,392 @@ def show_stream178(credentials):
         st.caption("No previous backtest is recalculated from these point-in-time quotes. Step 177 bar-volume observations and this current book diagnostic are distinct. No broker trading endpoints, order construction, jobs, Supabase changes or modifications to the independent ETF trial.")
 
 
+# Phase 11 Step 179 — bounded historical crypto quote spread calibration.
+STREAM179_VIEW="Historical crypto spread calibration"
+STREAM179_STATE="_alpaca_stream179_spread_calibration"
+STREAM179_VERSION="STEP179_CRYPTO_SPREAD_CALIBRATION_V1"
+STREAM179_COHORTS=("Calibration","Later comparison")
+# Matched weekdays separated by one week; no choosing dates from outcomes.
+STREAM179_OFFSETS={"Calibration":(14,10),"Later comparison":(7,3)}
+STREAM179_HOURS=(0,6,12,18)
+STREAM179_MINUTE=15
+STREAM179_WINDOW_NS=120*STREAM173_NS
+STREAM179_BIN_NS=10*STREAM173_NS
+STREAM179_BINS=STREAM179_WINDOW_NS//STREAM179_BIN_NS
+STREAM179_WIN_N=len(STREAM179_HOURS)*2
+STREAM179_MIN_BIN_PER_WINDOW=6
+STREAM179_MIN_COHORT_BINS=72  # 75% of 96 attempted bins
+STREAM179_PAGE_SIZE=5000
+STREAM179_WINDOW_PAGES=8
+STREAM179_MAX_GETS=144
+STREAM179_TIME_SEC=120
+STREAM179_CACHE_SEC=1800
+
+
+def stream179_plan(anchor):
+    if not isinstance(anchor,date) or isinstance(anchor,datetime):raise PaperReadError("Invalid study anchor")
+    windows=[]
+    for group,offsets in STREAM179_OFFSETS.items():
+        for offset in offsets:
+            d=anchor-timedelta(days=offset)
+            for hour in STREAM179_HOURS:
+                dt=datetime(d.year,d.month,d.day,hour,STREAM179_MINUTE,tzinfo=timezone.utc)
+                lo=stream102_timestamp_ns(dt.isoformat())
+                windows.append((group,d.isoformat(),hour,lo,lo+STREAM179_WINDOW_NS))
+    return tuple(windows)
+
+
+def stream179_fetch(window,token,credentials,anchor):
+    if not journal_access(credentials) or not fill_audit_flags_off():
+        raise PaperReadError("Desk access or execution flags block historical quote read")
+    today=datetime.now(timezone.utc).date()
+    if anchor not in (today,today-timedelta(days=1)) or window not in stream179_plan(anchor):
+        raise PaperReadError("Historical quote window outside frozen study")
+    if token is not None and (not isinstance(token,str) or not 0<len(token)<=2048):
+        raise PaperReadError("Historical quote continuation token invalid")
+    _,_,_,lo,hi=window
+    params={"symbols":",".join(STREAM173_ASSETS),"start":stream109_stamp(lo),"end":stream109_stamp(hi-1),
+            "limit":STREAM179_PAGE_SIZE,"sort":"asc"}
+    if token is not None:params["page_token"]=token
+    url=MARKET_DATA_ORIGIN+"/v1beta3/crypto/us/quotes?"+urlencode(params)
+    def pairs(items):
+        result={}
+        for k,v in items:
+            if k in result:raise ValueError("Repeated JSON field")
+            result[k]=v
+        return result
+    def constant(_):raise ValueError("Nonfinite JSON")
+    try:
+        req=Request(url,headers={"APCA-API-KEY-ID":credentials[0],"APCA-API-SECRET-KEY":credentials[1],
+                                "Accept":"application/json"},method="GET")
+        with build_opener(NoRedirect()).open(req,timeout=TIMEOUT_SEC) as response:
+            if response.geturl()!=url:raise PaperReadError("Unexpected historical quote destination")
+            raw=response.read(MAX_RESPONSE_BYTES+1)
+        if len(raw)>MAX_RESPONSE_BYTES:raise PaperReadError("Historical quote response size bound reached")
+        return json.loads(raw,parse_float=Decimal,parse_constant=constant,object_pairs_hook=pairs)
+    except PaperReadError:raise
+    except HTTPError as exc:raise PaperReadError(f"Historical quote GET failed (HTTP {exc.code}); no fallback feed") from None
+    except Exception:raise PaperReadError("Historical quote response unavailable or invalid") from None
+
+
+class Stream179Bins:
+    """Chronological per-symbol timestamp groups, then last group per bin.
+    No raw quote retention. A latest invalid/conflicting group withholds its
+    bin instead of reverting to an earlier, possibly more favorable quote.
+    Empty bins are never filled from earlier bins or from future observations.
+    """
+    def __init__(self,lo,hi):
+        self.lo=lo;self.hi=hi;self.t=None;self.values=None;self.bad=False
+        self.bins={};self.raw=0;self.groups=0;self.invalid_groups=0
+        self.conflicts=0;self.duplicates=0;self.invalid_rows=0;self.conflict=False
+        self.issue=None
+
+    def flush(self):
+        if self.t is None:return
+        i=(self.t-self.lo)//STREAM179_BIN_NS
+        self.groups+=1
+        if self.bad or self.conflict or self.values is None:
+            self.bins[i]=None;self.invalid_groups+=1
+            if self.conflict:self.conflicts+=1
+        else:
+            b,a,_,_=self.values
+            self.bins[i]=stream178_top(b,a)[1]
+        self.t=None;self.values=None;self.bad=False;self.conflict=False
+
+    def add(self,row):
+        self.raw+=1
+        if self.issue:return
+        if not isinstance(row,dict):
+            self.issue="Invalid quote row shape";return
+        try:t=stream178_stamp(row)
+        except PaperReadError:
+            self.issue="Invalid quote timestamp; chronology withheld";return
+        if not self.lo<=t<self.hi or (self.t is not None and t<self.t):
+            self.issue="Timestamp outside ordered historical window";return
+        if self.t is not None and t!=self.t:self.flush()
+        self.t=t
+        try:
+            b,a=(stream178_number(row.get(k),Decimal("1e9")) for k in ("bp","ap"))
+            bs,az=(stream178_number(row.get(k),Decimal("1e18")) for k in ("bs","as"))
+            stream178_top(b,a);v=(b,a,bs,az)
+        except (PaperReadError,DecimalException,ValueError,TypeError):
+            self.bad=True;self.invalid_rows+=1;return
+        if self.values is None:self.values=v
+        elif v==self.values:self.duplicates+=1
+        else:self.conflict=True
+
+    def finish(self):
+        if not self.issue:self.flush()
+        return [v for _,v in sorted(self.bins.items()) if v is not None] if not self.issue else []
+
+
+def stream179_window(window,fetch,guard,reserve):
+    group,d,hour,lo,hi=window
+    accum={a:Stream179Bins(lo,hi) for a in STREAM173_ASSETS}
+    token=None;seen=set();pages=0;issue=None
+    try:
+        for _ in range(STREAM179_WINDOW_PAGES):
+            guard();reserve();pages+=1
+            page=fetch(window,token);guard()
+            if not isinstance(page,dict) or "quotes" not in page or "next_page_token" not in page:
+                raise PaperReadError("Historical quote page shape differs")
+            payload=page["quotes"] if page["quotes"] is not None else {}
+            if not isinstance(payload,dict) or set(payload)-set(accum):
+                raise PaperReadError("Historical quote symbol scope differs")
+            if any(not isinstance(v,list) for v in payload.values()) or sum(len(v) for v in payload.values())>STREAM179_PAGE_SIZE:
+                raise PaperReadError("Historical quote page row bound")
+            # Provider can return one symbol per page; only per-symbol
+            # chronology matters, including repeats crossing pages.
+            for a,rows in payload.items():
+                for i,row in enumerate(rows):
+                    if i%256==0:guard()
+                    accum[a].add(row)
+            token=page["next_page_token"]
+            if token is None:break
+            if not isinstance(token,str) or not 0<len(token)<=2048 or token in seen:
+                raise PaperReadError("Invalid or repeated historical quote continuation")
+            seen.add(token)
+        if token is not None:raise PaperReadError("Per-window pagination budget reached")
+        guard()
+    except (PaperReadError,Stream102Blocked,DecimalException) as exc:issue=str(exc)
+    except Exception:issue="Historical quote window unavailable or invalid"
+    observations=[];coverage=[]
+    for a,state in accum.items():
+        v=state.finish() if issue is None else []
+        why=issue or state.issue
+        complete=why is None
+        if complete:observations.append({"Asset":a,"Cohort":group,"Date UTC":d,"Hour UTC":hour,"values":v})
+        coverage.append({"Asset":a,"Cohort":group,"Date UTC":d,"Hour UTC":hour,
+                         "Start UTC":stream109_stamp(lo),"End UTC exclusive":stream109_stamp(hi),
+                         "Fully read":complete,"Expected bins":STREAM179_BINS,"Usable bins":len(v) if complete else None,
+                         "Empty bins":STREAM179_BINS-len(state.bins) if complete else None,
+                         "Invalid latest-group bins":sum(x is None for x in state.bins.values()) if complete else None,
+                         "Raw returned rows":state.raw,"Invalid rows":state.invalid_rows,
+                         "Identical repeated rows":state.duplicates,"Conflicting timestamp groups":state.conflicts,
+                         "Invalid or conflicting timestamp groups":state.invalid_groups,"Shared window GETs":pages,"Issue":why})
+    return observations,coverage,issue
+
+
+def stream179_stats(values):
+    if not values:return {"Samples":0,"Median bp":None,"p95 bp":None,"Maximum bp":None,
+                          "Above old base spread %":None,"Above old stress spread %":None}
+    a=sorted(values);n=len(a)
+    with localcontext() as ctx:
+        ctx.prec=80
+        # Standard even-N median, nearest-rank empirical 95th percentile.
+        base,stress=STREAM164_COSTS["Crypto"]
+        base_full=base[2]*20000;stress_full=stress[2]*20000
+        return {"Samples":n,"Median bp":(a[(n-1)//2]+a[n//2])/2,
+                "p95 bp":a[(95*n+99)//100-1],"Maximum bp":a[-1],
+                "Above old base spread %":Decimal(sum(x>base_full for x in a))*100/n,
+                "Above old stress spread %":Decimal(sum(x>stress_full for x in a))*100/n}
+
+
+def stream179_group(observations,asset,group,hour=None):
+    w=[r for r in observations if r["Asset"]==asset and r["Cohort"]==group and (hour is None or r["Hour UTC"]==hour)]
+    vals=[v for r in w for v in r["values"]]
+    nwin=STREAM179_WIN_N if hour is None else 2
+    expected=nwin*STREAM179_BINS
+    return {"Asset":asset,"Cohort":group,**({"Hour UTC":hour} if hour is not None else {}),
+            "Fully read windows":len(w),"Expected windows":nwin,"Expected bins":expected,
+            "Sample coverage %":Decimal(len(vals))*100/expected,
+            "Sufficient":hour is None and len(w)==nwin and len(vals)>=STREAM179_MIN_COHORT_BINS
+                and all(len(r["values"])>=STREAM179_MIN_BIN_PER_WINDOW for r in w),
+            **stream179_stats(vals)},vals
+
+
+def stream179_summary(observations):
+    aggregate=[];daypart=[];calibration=[]
+    old_base,old_stress=STREAM164_COSTS["Crypto"]
+    with localcontext() as ctx:
+        ctx.prec=80
+        for a in STREAM173_ASSETS:
+            early,ev=stream179_group(observations,a,STREAM179_COHORTS[0])
+            late,lv=stream179_group(observations,a,STREAM179_COHORTS[1])
+            aggregate.extend((early,late))
+            for group in STREAM179_COHORTS:
+                for h in STREAM179_HOURS:daypart.append(stream179_group(observations,a,group,h)[0])
+            # Calibration-only spread floors: keep old fee and slippage
+            # untouched. No reduction to an existing spread assumption.
+            b=s=None;cmp50=cmp95=within_base=within_stress=None
+            if early["Sufficient"]:
+                b=max(old_base[2]*20000,early["Median bp"])
+                s=max(old_stress[2]*20000,early["p95 bp"],b)
+                if late["Sufficient"]:
+                    cmp50=late["Median bp"]<=b;cmp95=late["p95 bp"]<=s
+                    within_base=Decimal(sum(x<=b for x in lv))*100/len(lv)
+                    within_stress=Decimal(sum(x<=s for x in lv))*100/len(lv)
+            calibration.append({"Asset":a,"Calibration sufficient":early["Sufficient"],"Later comparison sufficient":late["Sufficient"],
+                "Calibration median full spread bp":early["Median bp"],"Calibration p95 full spread bp":early["p95 bp"],
+                "Later median full spread bp":late["Median bp"],"Later p95 full spread bp":late["p95 bp"],
+                "Candidate base full spread bp":b,"Candidate stress full spread bp":s,
+                "Candidate base nominal cost / side bp":None if b is None else (old_base[0]+old_base[1])*10000+b/2,
+                "Candidate stress nominal cost / side bp":None if s is None else (old_stress[0]+old_stress[1])*10000+s/2,
+                "Later median within candidate base":cmp50,"Later p95 within candidate stress":cmp95,
+                "Later samples within base spread %":within_base,"Later samples within stress spread %":within_stress})
+    return aggregate,daypart,calibration
+
+
+def stream179_run(credentials,*,confirmed=False,clock=None,fetch_page=None,progress=None):
+    if not confirmed:raise PaperReadError("Explicit historical spread study required")
+    clock=clock or (lambda:datetime.now(timezone.utc));started=clock()
+    if not isinstance(started,datetime) or started.tzinfo is None:raise PaperReadError("Invalid study clock")
+    anchor=started.astimezone(timezone.utc).date();plan=stream179_plan(anchor);binding=account_binding(credentials)
+    t0=time.monotonic();requests=0;obs=[];cov=[];reason=None
+    def access():
+        return journal_access(credentials) and fill_audit_flags_off() and account_binding(credentials)==binding
+    def guard():
+        if not access():raise PaperReadError("Desk access, binding or execution flags changed")
+        if time.monotonic()-t0>=STREAM179_TIME_SEC:raise PaperReadError("Historical spread time budget reached")
+    def reserve():
+        nonlocal requests
+        if requests>=STREAM179_MAX_GETS:raise PaperReadError("Historical spread request budget reached")
+        requests+=1
+    if not access():raise PaperReadError("Desk access or execution flags block spread study")
+    fetch=fetch_page or (lambda w,t:stream179_fetch(w,t,credentials,anchor))
+    for i,w in enumerate(plan):
+        try:
+            guard();o,c,issue=stream179_window(w,fetch,guard,reserve);obs.extend(o);cov.extend(c)
+            if issue and (issue in ("Historical spread time budget reached","Historical spread request budget reached") or any(f"HTTP {code}" in issue for code in (401,403,429))):
+                reason=issue
+            if progress:progress((i+1)/len(plan),f"Historical spreads · {w[0]} · {w[1]} {w[2]:02d}:15 UTC")
+            if reason:break
+        except (PaperReadError,Stream102Blocked,DecimalException) as exc:reason=str(exc);break
+        except Exception:reason="Historical spread research interrupted";break
+    if not access():raise PaperReadError("Desk access, binding or execution flags changed")
+    # Never let skipped windows vanish from the coverage denominator.
+    done={(r["Cohort"],r["Date UTC"],r["Hour UTC"],r["Asset"]) for r in cov}
+    for group,d,hour,lo,hi in plan:
+        for a in STREAM173_ASSETS:
+            if (group,d,hour,a) not in done:
+                cov.append({"Asset":a,"Cohort":group,"Date UTC":d,"Hour UTC":hour,
+                            "Start UTC":stream109_stamp(lo),"End UTC exclusive":stream109_stamp(hi),
+                            "Fully read":False,"Expected bins":STREAM179_BINS,"Usable bins":None,
+                            "Issue":reason or "Window not read"})
+    aggregate,daypart,calibration=stream179_summary(obs)
+    # Store only compact summaries and coverage; discard raw quotes and bin lists.
+    return {"version":STREAM179_VERSION,"authority":"DISABLED","binding":binding,"anchor":anchor,
+            "started":started,"finished":clock(),"requests":requests,"reason":reason,"coverage":cov,
+            "aggregate":aggregate,"daypart":daypart,"calibration":calibration}
+
+
+def stream179_cached(saved,binding,now):
+    return (isinstance(saved,dict) and saved.get("version")==STREAM179_VERSION and saved.get("binding")==binding
+            and saved.get("authority")=="DISABLED" and isinstance(saved.get("finished"),datetime)
+            and saved["finished"].tzinfo is not None and isinstance(now,datetime) and now.tzinfo is not None
+            and 0<=(now-saved["finished"]).total_seconds()<=STREAM179_CACHE_SEC
+            and saved.get("anchor")==now.astimezone(timezone.utc).date())
+
+
+def show_stream179(credentials):
+    st.subheader("Step 179 · Historical crypto spread & cost calibration")
+    st.caption("READ ONLY · NO ORDERS · Alpaca US historical quotes · Fixed matched-weekday samples · Separate earlier calibration and later comparison · No strategy retuning")
+    if not journal_access(credentials) or not fill_audit_flags_off():
+        st.session_state.pop(STREAM179_STATE,None);st.warning("Desk access and both legacy execution flags must permit read-only research.");return
+    binding=account_binding(credentials);anchor=datetime.now(timezone.utc).date()
+    dates={g:[(anchor-timedelta(days=o)).isoformat() for o in STREAM179_OFFSETS[g]] for g in STREAM179_COHORTS}
+    st.caption(f"Calibration: {', '.join(dates['Calibration'])} UTC · Later comparison: {', '.join(dates['Later comparison'])} UTC. "
+               "00:15 / 06:15 / 12:15 / 18:15 UTC · two minutes per window · one last quote per observed 10-second bin.")
+    st.caption("Nine pairs · 16 shared windows · ≤144 historical GETs · no automatic run · only session summaries retained.")
+    if st.button("Run historical spread calibration",key="stream179_run",use_container_width=True):
+        st.session_state.pop(STREAM179_STATE,None);progress=None
+        try:
+            progress=st.progress(0.0,text="Reading fixed historical quote windows…")
+            st.session_state[STREAM179_STATE]=stream179_run(credentials,confirmed=True,
+                progress=lambda p,msg:progress.progress(p,text=msg))
+        except Exception:st.warning("Historical spread study unavailable or access changed. No previous result reused.")
+        finally:
+            if progress is not None:progress.empty()
+    if not journal_access(credentials) or not fill_audit_flags_off() or account_binding(credentials)!=binding:
+        st.session_state.pop(STREAM179_STATE,None);st.warning("Desk access, binding or execution flags changed. Results withheld.");return
+    saved=st.session_state.get(STREAM179_STATE);now=datetime.now(timezone.utc)
+    if not stream179_cached(saved,binding,now):
+        st.session_state.pop(STREAM179_STATE,None)
+        st.info("Run once to inspect the fixed historical study. Results expire after 30 minutes or at the next UTC date on rerender.")
+        return
+    aggregate=saved["aggregate"];dayparts=saved["daypart"];candidates=saved["calibration"];cov=saved["coverage"]
+    full=sum(c["Fully read"] for c in cov);planned=len(cov);samples=sum(r["Samples"] for r in aggregate)
+    expected=sum(r["Expected bins"] for r in aggregate)
+    ready=sum(r["Calibration sufficient"] for r in candidates)
+    paired=sum(r["Calibration sufficient"] and r["Later comparison sufficient"] for r in candidates)
+    cols=st.columns(4)
+    card(cols[0],"Verified asset windows",f"{full}/{planned}",GREEN if full==planned else AMBER,f"{samples:,}/{expected:,} observed usable bins")
+    card(cols[1],"Calibration coverage sufficient",f"{ready}/{len(STREAM173_ASSETS)}",BLUE,"Coverage screen only · no strategy pass")
+    card(cols[2],"Later comparison available",f"{paired}/{len(STREAM173_ASSETS)}",BLUE,"Both cohorts sufficient")
+    card(cols[3],"Actual strategy execution","DISABLED",RED,"No orders, jobs or database writes")
+    msg=f"{'COMPLETE' if full==planned else 'PARTIAL' if full else 'WITHHELD'} · {saved['requests']} historical GETs · {full}/{planned} fully read asset windows."
+    if full==planned:st.success(msg)
+    else:st.warning(msg+(" "+saved["reason"] if saved["reason"] else "")+" Unfinished or invalid windows excluded.")
+    st.caption(f"Run {history27_display_time(saved['started'],True)} – {history27_display_time(saved['finished'],True)}. Fully read does not mean continuous observed quotes. Empty and invalid bins are never filled.")
+    if samples:
+        st.markdown("**Historical full spreads · median and 95th percentile**")
+        fig=go.Figure()
+        lookup={(r["Asset"],r["Cohort"]):r for r in aggregate}
+        for group,k,color in (("Calibration","Median bp","#2563eb"),("Calibration","p95 bp","#7797ea"),
+                              ("Later comparison","Median bp","#0f9d79"),("Later comparison","p95 bp","#79c6b7")):
+            fig.add_trace(go.Bar(name=f"{group} · {k}",x=list(STREAM173_ASSETS),marker_color=color,
+                y=[float(lookup[a,group][k]) if lookup[a,group][k] is not None else None for a in STREAM173_ASSETS]))
+        for i,cost in enumerate(STREAM164_COSTS["Crypto"]):
+            fig.add_hline(y=float(cost[2]*20000),line_dash="dash",line_color="#d97706" if i==0 else "#be2448",
+                annotation_text="Old base spread" if i==0 else "Old stress spread",annotation_position="top left")
+        fig.update_layout(height=360,barmode="group",margin=dict(l=20,r=20,t=20,b=15),yaxis_title="Full spread (bp)",legend=dict(orientation="h"))
+        st.plotly_chart(fig,use_container_width=True)
+        st.caption("Descriptive measured-bin percentiles may be shown even when sample coverage is insufficient. They are not estimates of the entire day or a strategy's fills.")
+        group=st.radio("UTC daypart cohort",STREAM179_COHORTS,horizontal=True,key="stream179_daypart")
+        lookup={(r["Asset"],r["Hour UTC"]):r for r in dayparts if r["Cohort"]==group}
+        # No arbitrary cap or category mixing; gray marks unavailable cells.
+        maxval=max((float(r["Median bp"]) for r in lookup.values() if r["Median bp"] is not None),default=0)
+        top=max(10.0,maxval);missing=-max(1.0,top/20)
+        z=[];labels=[];hover=[]
+        for a in STREAM173_ASSETS:
+            zr=[];lr=[];hr=[]
+            for h in STREAM179_HOURS:
+                r=lookup[a,h];v=r["Median bp"];n=r["Samples"]
+                zr.append(missing if v is None else float(v));lr.append(f"{float(v):.1f} bp<br>{n}/24 bins" if v is not None else "Unavailable<br>0/24 bins")
+                hr.append(f"{r['Fully read windows']}/2 windows · p95 {float(r['p95 bp']):.2f} bp" if n else f"{r['Fully read windows']}/2 windows")
+            z.append(zr);labels.append(lr);hover.append(hr)
+        frac=-missing/(top-missing)
+        fig=go.Figure(go.Heatmap(x=[f"{h:02d}:15 UTC" for h in STREAM179_HOURS],y=list(STREAM173_ASSETS),z=z,zmin=missing,zmax=top,
+            colorscale=[[0,"#64748b"],[frac*.5,"#64748b"],[frac,"#087f62"],[frac+(1-frac)*.5,"#a76e17"],[1,"#be2448"]],
+            text=labels,texttemplate="%{text}",textfont=dict(size=12,color="white"),customdata=hover,
+            colorbar=dict(title="Median bp",tickvals=[0,top/2,top]),hovertemplate="%{y} · %{x}<br>%{text}<br>%{customdata}<extra></extra>",xgap=3,ygap=3))
+        fig.update_layout(height=510,margin=dict(l=15,r=20,t=12,b=15),yaxis=dict(autorange="reversed",type="category"),xaxis=dict(side="top",type="category"))
+        st.markdown("**Sampled time-of-day median spread · full spread bp**")
+        st.plotly_chart(fig,use_container_width=True)
+        st.caption("Four two-minute samples per date, not full six-hour blocks. Gray means no valid sampled quotes. Coverage denominators are shown in each cell.")
+    else:st.info("No usable historical quote bins. No spread percentiles or calibration inferred.")
+    st.markdown("**Candidate asset-specific friction · calibration dates only**")
+    st.caption("Candidate base half-spread = max(old 2.5 bp, half calibration median). Candidate stress half-spread = max(old 5 bp, half calibration p95, candidate base). "
+               "Prior nominal fee (25 bp) and slippage (10/30 bp) are unchanged; no new depth or fill estimate.")
+    if ready:
+        fig=go.Figure()
+        for key,name,color in (("Candidate base nominal cost / side bp","Candidate base","#2563eb"),
+                               ("Candidate stress nominal cost / side bp","Candidate stress","#be2448")):
+            fig.add_trace(go.Bar(name=name,x=[r["Asset"] for r in candidates],
+                y=[float(r[key]) if r[key] is not None else None for r in candidates],marker_color=color))
+        for i,cost in enumerate(STREAM164_COSTS["Crypto"]):
+            old=sum(cost,Decimal(0))*10000
+            fig.add_hline(y=float(old),line_dash="dash",line_color="#d97706" if i==0 else "#64748b",
+                annotation_text=f"{'Old base' if i==0 else 'Old stress'} {old:g} bp",annotation_position="top left")
+        fig.update_layout(height=340,barmode="group",margin=dict(l=20,r=20,t=20,b=15),yaxis_title="Nominal cost per side (bp)",legend=dict(orientation="h"))
+        st.plotly_chart(fig,use_container_width=True)
+    else:st.info("Calibration coverage is insufficient for every asset. Candidate costs withheld; previous assumptions unchanged.")
+    fmt=lambda v:round(float(v),4) if isinstance(v,Decimal) else v
+    analytics_table([{k:fmt(v) for k,v in r.items()} for r in candidates])
+    st.caption("A candidate requires all 8 calibration windows fully read, at least 72/96 usable bins overall and at least 6/12 usable bins in each window. Same independent coverage rule for the later comparison. Comparison is descriptive; no retuning from later data, no trading approval and no previous backtest modification.")
+    with st.expander("Cohort distribution and daypart detail",expanded=False):
+        analytics_table([{k:fmt(v) for k,v in r.items()} for r in aggregate])
+        analytics_table([{k:fmt(v) for k,v in r.items() if k!="Sufficient"} for r in dayparts])
+    with st.expander("Historical quote pagination and coverage",expanded=False):
+        analytics_table(cov)
+        st.caption("Each GET covers a shared time window across all nine pairs, not one request per row. Identical repeats ignored, conflicting/invalid latest timestamp groups withhold a bin. Unfinished pagination invalidates the shared window. Complete pagination cannot prove provider completeness. Missing bins and results are not zeros.")
+    with st.expander("Fixed research design and source",expanded=False):
+        st.caption("Dates are frozen from the run's UTC date: offsets 14 and 10 days form calibration; offsets 7 and 3 days form later comparison, matching weekdays. "
+                   "One last observed two-sided quote in each nonempty 10-second bin, no carry-forward, no future samples. Quoted size must be positive; crossed quotes invalid. Median is the usual median; p95 uses nearest rank.")
+        st.markdown("[Alpaca historical crypto quotes documentation](https://docs.alpaca.markets/us/reference/cryptoquotes-1)")
+        st.caption("Only eight small windows per cohort, at fixed UTC times, not a continuous or independent validation data set. Adjacent samples are correlated and event availability can bias measured bins. No historical transaction prices, market depth, latency, actual fees or slippage measured. No auto changes to existing strategy fees, friction, orders, jobs, Supabase or the independent ETF trial.")
+
+
 # Phase 11 Step 41 — deterministic, synthetic-only position lifecycle.
 LIFE41_STATE="_alpaca_lifecycle_rehearsal"
 LIFE41_VERSION="STEP41_SYNTHETIC_LIFECYCLE_V1"
@@ -54838,6 +55225,9 @@ def show_snapshot(snapshot, credentials=None):
         if view==STREAM167_VIEW:
             show_stream167(credentials)
             return
+        if view==STREAM179_VIEW:
+            show_stream179(credentials)
+            return
         if view==STREAM178_VIEW:
             show_stream178(credentials)
             return
@@ -55228,6 +55618,7 @@ def main():
         st.session_state.pop(STREAM176_STATE, None)
         st.session_state.pop(STREAM177_STATE, None)
         st.session_state.pop(STREAM178_STATE, None)
+        st.session_state.pop(STREAM179_STATE, None)
         st.session_state.pop(STREAM162_CONFIRM, None)
         st.session_state.pop(COMPAT67_STATE, None)
         st.session_state.pop(LIFE41_STATE, None)
