@@ -1,0 +1,54 @@
+name: Virtual Arena Family Forward - Step 191
+on:
+  workflow_dispatch:
+    inputs:
+      mode:
+        description: Preview or explicitly initialize/capture prospective family trials
+        type: choice
+        required: true
+        default: dry_run
+        options: [dry_run, save]
+  schedule:
+    # Offset from Step186 at :23. Completed bars use the same UTC grid.
+    - cron: '37 0,4,8,12,16,20 * * *'
+permissions:
+  contents: read
+concurrency:
+  group: virtual-arena-family-forward-step191
+  cancel-in-progress: false
+jobs:
+  forward:
+    if: github.ref == 'refs/heads/main' && ((github.event_name == 'workflow_dispatch' && inputs.mode == 'dry_run') || vars.STRATEGY_VIRTUAL_FAMILY_CAPTURE == '1')
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - name: Compile isolated family trial worker
+        run: python -m py_compile strategy_virtual_arena_core.py strategy_virtual_arena_forward.py strategy_virtual_arena_evaluation.py strategy_virtual_arena_challengers.py strategy_virtual_family_discovery.py strategy_virtual_family_forward.py
+      - name: Register or process paired completed bars (virtual only)
+        env:
+          SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
+          SUPABASE_KEY: ${{ secrets.SUPABASE_KEY }}
+          STRATEGY_SHADOW_SUPABASE_KEY: ${{ secrets.STRATEGY_SHADOW_SUPABASE_KEY }}
+          ALPACA_PAPER_API_KEY: ${{ secrets.ALPACA_PAPER_API_KEY }}
+          ALPACA_PAPER_SECRET_KEY: ${{ secrets.ALPACA_PAPER_SECRET_KEY }}
+          ALPACA_PAPER_MANUAL_EXECUTION: 'OFF'
+          ALPACA_PAPER_SUPERVISED_EXECUTION: 'OFF'
+          STRATEGY_VIRTUAL_FAMILY_CAPTURE: ${{ vars.STRATEGY_VIRTUAL_FAMILY_CAPTURE }}
+          MODE: ${{ inputs.mode }}
+          EVENT: ${{ github.event_name }}
+        run: |
+          if [ "$EVENT" = schedule ]; then
+            python strategy_virtual_family_forward.py --mode save
+          elif [ "$MODE" = save ]; then
+            python strategy_virtual_family_forward.py --mode save --initialize
+          elif [ "$MODE" = dry_run ]; then
+            python strategy_virtual_family_forward.py --mode dry_run
+          else
+            exit 1
+          fi
