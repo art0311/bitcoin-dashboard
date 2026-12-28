@@ -47483,7 +47483,7 @@ def show_stream159(credentials):
 
 
 # Phase 11 Step 160 — compact read-only operational view of the frozen ETF model.
-STREAM160_VIEWS=("ETF operations","Full trading desk / diagnostics","Cross-asset strategy research","Crypto volatility research","Multi-asset portfolio research","Market opportunity scanner","Opportunity dashboard","Multi-timeframe crypto scanner","Multi-timeframe crypto backtesting","Crypto entry and exit research","Crypto trading cost intelligence","Crypto liquidity & data intelligence","Crypto spread & execution quality","Historical crypto spread calibration","Asset-specific cost stress backtesting","Crypto trade frequency & holding periods","Crypto market regime & strategy performance","Crypto market regime filter comparison","Automated strategy research","Virtual trading arena")
+STREAM160_VIEWS=("ETF operations","Full trading desk / diagnostics","Cross-asset strategy research","Crypto volatility research","Multi-asset portfolio research","Market opportunity scanner","Opportunity dashboard","Multi-timeframe crypto scanner","Multi-timeframe crypto backtesting","Crypto entry and exit research","Crypto trading cost intelligence","Crypto liquidity & data intelligence","Crypto spread & execution quality","Historical crypto spread calibration","Asset-specific cost stress backtesting","Crypto trade frequency & holding periods","Crypto market regime & strategy performance","Crypto market regime filter comparison","Automated strategy research","Virtual trading arena","Virtual arena performance")
 
 
 def stream160_capture_status(saved,*,now):
@@ -54322,6 +54322,144 @@ def show_stream186(credentials):
     st.caption("Fixed original stress 60 nominal bp/side; all active configurations remain experimental. No pooled capital, qualification, automatic live trading or Alpaca paper orders. Cash earns no interest; model marks include estimated liquidation costs.")
 
 
+# Phase 11 Step 187 — read-only evaluation of persisted virtual research.
+STREAM187_VIEW="Virtual arena performance"
+
+
+def show_stream187(credentials):
+    st.subheader("Step 187 · Automated virtual strategy evaluation")
+    st.caption("READ ONLY · 72 experimental strategies · 8 matched benchmarks · Scheduled evaluation after Step 186 · No strategy promotion or Alpaca orders")
+    if not journal_access(credentials) or not fill_audit_flags_off():
+        st.session_state.pop(STREAM186_STATE,None);st.warning("Desk access and legacy execution flags must permit virtual research.");return
+    try:
+        import strategy_virtual_arena_evaluation as e
+        import strategy_virtual_arena_core as a
+        if e.POLICY["plan_digest"]!=a.PLAN_DIGEST:raise ValueError("Evaluation policy differs")
+    except Exception:
+        st.error("Virtual evaluator unavailable. Deploy the Step 187 root Python module.");return
+    binding=account_binding(credentials);saved=st.session_state.get(STREAM186_STATE)
+    if st.button("Read latest virtual performance",key="stream187_read",use_container_width=True):
+        st.session_state.pop(STREAM186_STATE,None)
+        try:
+            db=e.EvaluationStore(journal_secret("SUPABASE_URL"),journal_secret("STRATEGY_SHADOW_SUPABASE_KEY") or journal_secret("SUPABASE_KEY"))
+            saved=stream186_read(credentials,store=db);st.session_state[STREAM186_STATE]=saved
+        except Exception:
+            st.error("Verified virtual performance unavailable. Check the Step 186 read access. No writes attempted.");return
+    if not journal_access(credentials) or not fill_audit_flags_off() or account_binding(credentials)!=binding:
+        st.session_state.pop(STREAM186_STATE,None);st.warning("Virtual research access changed.");return
+    now=datetime.now(timezone.utc)
+    if not stream186_cached(saved,binding,now):
+        st.session_state.pop(STREAM186_STATE,None)
+        st.info("Read the persisted virtual arena. The dashboard makes no automatic market or database requests.");return
+    if saved["snapshot"]["genesis"]["code"]!="READY":
+        st.info("Initialize the fixed virtual arena in Step 185/186 before evaluating.");return
+    try:r=e.evaluate(saved["snapshot"],saved["ref"],now=now)
+    except Exception:
+        st.session_state.pop(STREAM186_STATE,None);st.error("The virtual evidence could not be independently verified. Refresh the read.");return
+
+    C={"AWAITING_FIRST_BAR":"#94a3b8","DATA_PENDING":"#b78103","EARLY_EVIDENCE":"#2563eb",
+        "INSUFFICIENT_TRADES":"#64748b","REVIEW_INSUFFICIENT_EVIDENCE":"#a16207",
+        "SCREEN_NOT_MET":"#be123c","SCREEN_MET":"#0f9d79","BENCHMARK":"#64748b"}
+    counts=r["status_counts"];mature=counts["SCREEN_MET"]+counts["SCREEN_NOT_MET"]
+    cols=st.columns(4)
+    card(cols[0],"Current observed scopes",f"{r['current_scopes']}/4",GREEN if r["current_scopes"]==4 else BLUE,
+        f"{sum(q['revision'] for q in r['scopes'])} committed scope-bars")
+    card(cols[1],"Evidence-ready candidates",f"{mature}/72",GREEN if mature else BLUE,
+        "90+ completed days · 5+ closed trades · caught up")
+    card(cols[2],"Research screen met",f"{counts['SCREEN_MET']}/72",GREEN if counts["SCREEN_MET"] else BLUE,
+        "Descriptive screen only · not paper qualified")
+    card(cols[3],"Actual strategy execution","DISABLED",RED,"0 paper-qualified · no broker orders")
+    if r["due_scopes"]:
+        st.warning(f"DATA PENDING · {r['due_scopes']}/4 scope(s) have due bars not yet captured in this snapshot. Refresh after the scheduled worker catches up. No screen pass in pending scopes.")
+    elif not any(q["revision"] for q in r["scopes"]):
+        st.info("GENESIS VERIFIED · all 72 experimental strategies are awaiting their first completed bars. No observed performance or strategy qualification yet.")
+    elif not mature:
+        st.info("EVIDENCE ACCUMULATING · no candidate yet meets the minimum duration, closed-trade and current-data requirements.")
+    else:
+        st.info("RESEARCH SCREEN ONLY · observed matched performance is not independent statistical validation. No candidate is authorized for paper or live orders.")
+    if r["risk_flagged"]:
+        st.warning(f"{r['risk_flagged']} experimental lane(s) have drawdown or zero-volume quality flags, including immature candidates.")
+    st.caption(f"Snapshot read {history27_display_time(saved['finished'],True)} · 30-minute session cache · scheduled workflow evaluates persisted data after successful forward processing; refresh here to see new commits.")
+
+    st.markdown("**Research evidence by matched market scope**")
+    fig=go.Figure()
+    scopes=r["scopes"];scope_names=[f"{q['asset']} · {q['frame']}" for q in scopes]
+    for code in e.STATUS_ORDER:
+        if counts[code]:
+            fig.add_trace(go.Bar(name=e.LABELS[code],x=scope_names,y=[q["status_counts"][code] for q in scopes],marker_color=C[code]))
+    fig.update_layout(barmode="stack",height=280,margin=dict(l=15,r=15,t=65,b=30),yaxis=dict(title="Experimental lanes",range=[0,19],dtick=6),
+        legend=dict(orientation="h",yanchor="bottom",y=1.03,x=0))
+    st.plotly_chart(fig,use_container_width=True)
+    stream181_table([{"Asset":q["asset"],"Timeframe":q["frame"],"Completed bars":q["revision"],"Completed days":round(q["completed_days"],2),
+        "Due bars":q["due_bars"],"Data status":q["data_status"].replace("_"," ").title(),
+        "Research screen met":q["status_counts"]["SCREEN_MET"],"Risk flagged":q["risk_flagged"],
+        "Latest close UTC":q["latest_close"],"Last commit local":history27_display_time(a.parse_stamp(q["last_commit"]),True) if q["last_commit"] else None} for q in scopes])
+    st.caption("Each scope has 18 experimental portfolios plus matched cash and buy-and-hold controls. Do not compare raw returns or rank strategies across timeframes or different assets.")
+
+    asset=st.radio("Asset",tuple(a.ASSETS),horizontal=True,key="stream187_asset")
+    frame=st.radio("Timeframe",tuple(a.FRAMES),horizontal=True,key="stream187_frame")
+    q=next(q for q in scopes if (q["asset"],q["frame"])==(asset,frame))
+    active=q["active"];bench=q["benchmarks"];rows=active+bench
+    policy_short={"Bullish only":"Bullish","Exclude mixed":"No mixed","Unfiltered":"Unfiltered","Not applicable":""}
+    def label(row):
+        return row["strategy"]+(" · "+policy_short[row["policy"]] if row["kind"]=="EXPERIMENTAL" else "")
+    if q["revision"]:
+        st.markdown("**Cumulative modeled net return · matched scope**")
+        shown=list(reversed(rows))
+        colors=["#64748b" if z["kind"]=="BENCHMARK" else "#0f9d79" if z["net_pct"]>0 else "#be123c" if z["net_pct"]<0 else "#94a3b8" for z in shown]
+        fig=go.Figure(go.Bar(y=[label(z) for z in shown],x=[z["net_pct"] for z in shown],orientation="h",marker_color=colors,
+            customdata=[[z["drawdown_pct"],z["closed_trades"],e.LABELS.get(z["status"],"Benchmark")] for z in shown],
+            hovertemplate="%{y}<br>Net: %{x:.3f}%<br>Drawdown: %{customdata[0]:.3f}%<br>Closed trades: %{customdata[1]}<br>%{customdata[2]}<extra></extra>"))
+        fig.update_layout(height=560,margin=dict(l=15,r=20,t=10,b=35),xaxis_title="Cumulative net return (%)",yaxis=dict(automargin=True),showlegend=False)
+        st.plotly_chart(fig,use_container_width=True)
+        st.caption("Green/red = modeled net sign, not qualification. Sorted descriptively within the same scope only. Gray = benchmark or flat result.")
+        st.markdown("**Risk versus return · matched scope**")
+        fig=go.Figure()
+        for code in (*e.STATUS_ORDER,"BENCHMARK"):
+            z=[row for row in rows if row["status"]==code]
+            if z:
+                fig.add_trace(go.Scatter(x=[row["drawdown_pct"] for row in z],y=[row["net_pct"] for row in z],
+                    text=[label(row) for row in z],name=e.LABELS.get(code,"Benchmarks"),mode="markers",
+                    marker=dict(color=C[code],size=10,symbol="diamond" if code=="BENCHMARK" else "circle"),
+                    hovertemplate="%{text}<br>Drawdown: %{x:.3f}%<br>Net: %{y:.3f}%<extra></extra>"))
+        fig.update_layout(height=330,margin=dict(l=15,r=15,t=60,b=35),xaxis_title="Max completed-mark drawdown (%)",
+            yaxis_title="Modeled net return (%)",legend=dict(orientation="h",yanchor="bottom",y=1.03,x=0))
+        st.plotly_chart(fig,use_container_width=True)
+    else:
+        st.info("No observed bars for this scope. The 20 portfolios remain at their independent $1,000 genesis balances; returns and drawdowns are not yet measured.")
+
+    st.markdown("**Strategy evaluation · matched scope**")
+    stream181_table([{"Strategy":z["strategy"],"Entry policy":z["policy"],"Evidence status":e.LABELS.get(z["status"],"Benchmark"),
+        "Net return %":z["net_pct"],"Vs buy & hold pp":z["excess_passive_pp"],"Vs cash pp":z["excess_cash_pp"],
+        "Vs unfiltered parent pp":z["excess_unfiltered_pp"],"Drawdown %":z["drawdown_pct"],
+        "Return / drawdown":z["return_to_drawdown"],"Closed trades":z["closed_trades"],"Closed win rate %":z["closed_win_pct"],
+        "Risk flag":", ".join(e.REASONS[k] for k in z["risk_flags"]) or "—"} for z in rows])
+    st.caption("Return/drawdown is a descriptive nonannualized ratio (unavailable below 0.01% drawdown). Win rate is unavailable without closed model trades. Open positions are net-marked with estimated liquidation cost.")
+
+    recent=q["recent_regimes"]
+    with st.expander("Recent known regime attribution · bounded receipt window"):
+        if recent["attributed_intervals"]:
+            stream181_table([{"Known lagged regime":reg,"Matched mark intervals":recent["counts"][reg]} for reg in ("Bullish","Bearish","Mixed")])
+            stream181_table([{"Strategy":z["strategy"],"Entry policy":z["policy"],**{
+                reg+" contribution pp":recent["net_contribution_pp"][z["lane_id"]][reg] for reg in ("Bullish","Bearish","Mixed")}} for z in rows])
+            st.caption(f"{recent['attributed_intervals']} attributable intervals from {recent['receipt_count']} retained receipts, max 24 receipts per scope. Uses the known decision regime and differences between rounded liquidation-equity marks over starting capital. If genesis is outside the window, the first retained interval is excluded. Not full-history regime results or independent returns; absent regimes are unavailable.")
+        else:st.info("No attributable mark intervals yet.")
+
+    with st.expander("Detailed research gate checks and modeled ledger"):
+        stream181_table([{"Strategy":z["strategy"],"Entry policy":z["policy"],"Gate status":e.LABELS[z["status"]],
+            "Checks not met / not yet observed":"; ".join(e.REASONS[k] for k in z["failed_checks"]) or "None",
+            "Equity USD":z["equity_usd"],"Gross %":z["gross_pct"],"Cost drag pp":z["cost_drag_pp"],
+            "Realized USD":z["realized_usd"],"Wins":z["wins"],"Losses":z["losses"],"Even trades":z["even"],
+            "Model buys":z["buys"],"Closed trades":z["closed_trades"],"Open position":z["open_position"],"Invested bars %":z["invested_pct"],
+            "Cap exits":z["cap_exits"],"Downside exits":z["downside_exits"],"Zero-volume actions":z["zero_volume_actions"],
+            "Current zero-volume open mark":z["open_zero_volume_mark"]} for z in active])
+    with st.expander("Frozen research screen · objectives and limitations"):
+        st.markdown(" • ".join(e.REASONS[k] for k in ("duration","trades","net","cash","passive","drawdown","volume","fresh")))
+        st.caption("At 180 completed days, insufficient closed-trade evidence becomes a research-review status, not an automatic retirement. Risk flags appear immediately. Thresholds are fixed research design choices, not validated statistical confidence levels. All 72 original strategies failed historical qualification; none advances to broker paper trading here. No AI adaptation, rule changes, statistical multiplicity correction, or independent confirmation is implied.")
+        st.caption("One frozen original-stress cost case (60 nominal bp/side). Each portfolio is an isolated virtual trial, not pooled capital. Delayed captures model completed bars with lagged features, not actual pre-open signals or fills. No additional database writes or market history downloads.")
+        st.code(f"Policy: {r['policy_id']}\nEvidence fingerprint: {r['evidence_id']}")
+
+
 # Phase 11 Step 41 — deterministic, synthetic-only position lifecycle.
 LIFE41_STATE="_alpaca_lifecycle_rehearsal"
 LIFE41_VERSION="STEP41_SYNTHETIC_LIFECYCLE_V1"
@@ -56967,6 +57105,9 @@ def show_snapshot(snapshot, credentials=None):
             return
         if view==STREAM167_VIEW:
             show_stream167(credentials)
+            return
+        if view==STREAM187_VIEW:
+            show_stream187(credentials)
             return
         if view==STREAM185_VIEW:
             show_stream186(credentials)
