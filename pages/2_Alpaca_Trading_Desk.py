@@ -465,6 +465,7 @@ def clear_desk():
     st.session_state.pop(STREAM181_STATE, None)
     st.session_state.pop(STREAM182_STATE, None)
     st.session_state.pop(STREAM183_STATE, None)
+    st.session_state.pop(STREAM184_STATE, None)
     st.session_state.pop(STREAM162_CONFIRM, None)
     st.session_state.pop(COMPAT67_STATE, None)
     st.session_state.pop(LIFE41_STATE, None)
@@ -47480,7 +47481,7 @@ def show_stream159(credentials):
 
 
 # Phase 11 Step 160 — compact read-only operational view of the frozen ETF model.
-STREAM160_VIEWS=("ETF operations","Full trading desk / diagnostics","Cross-asset strategy research","Crypto volatility research","Multi-asset portfolio research","Market opportunity scanner","Opportunity dashboard","Multi-timeframe crypto scanner","Multi-timeframe crypto backtesting","Crypto entry and exit research","Crypto trading cost intelligence","Crypto liquidity & data intelligence","Crypto spread & execution quality","Historical crypto spread calibration","Asset-specific cost stress backtesting","Crypto trade frequency & holding periods","Crypto market regime & strategy performance","Crypto market regime filter comparison")
+STREAM160_VIEWS=("ETF operations","Full trading desk / diagnostics","Cross-asset strategy research","Crypto volatility research","Multi-asset portfolio research","Market opportunity scanner","Opportunity dashboard","Multi-timeframe crypto scanner","Multi-timeframe crypto backtesting","Crypto entry and exit research","Crypto trading cost intelligence","Crypto liquidity & data intelligence","Crypto spread & execution quality","Historical crypto spread calibration","Asset-specific cost stress backtesting","Crypto trade frequency & holding periods","Crypto market regime & strategy performance","Crypto market regime filter comparison","Automated strategy research")
 
 
 def stream160_capture_status(saved,*,now):
@@ -53799,6 +53800,267 @@ def show_stream183(credentials):
         st.caption("This hypothesis follows Step 182's observed exploratory and reserved results; both historical stages have already informed research and are not untouched out-of-sample evidence. Multiple correlated assets, variants and possibly identical gate paths are not independent tests. Adjusted historical costs are counterfactual, not realized fills. No shorting, new exit policy, sizing adjustment, threshold fitting, scheduled capture, database write or actual execution.")
 
 
+# Phase 11 Step 184 — bounded automated historical research batch.
+STREAM184_VIEW="Automated strategy research"
+STREAM184_STATE="_alpaca_stream184_research"
+STREAM184_VERSION="STEP184_BOUNDED_RESEARCH_V1"
+STREAM184_ASSETS=("BTC/USD","ETH/USD")
+STREAM184_FRAMES=("Daily","4H")
+STREAM184_MAX_GETS=144
+STREAM184_SECONDS=120
+STREAM184_MAX_DRAWDOWN=Decimal("25")
+STREAM184_MAX_SHORTLIST=2
+STREAM184_TOTAL=len(STREAM184_ASSETS)*len(STREAM184_FRAMES)*len(STREAM175_VARIANTS)*len(STREAM183_POLICIES)
+STREAM184_WINDOWS=len(STREAM184_ASSETS)*len(STREAM184_FRAMES)*sum(len(y) for y in STREAM175_STAGES.values())
+STREAM184_REASONS=("WITHHELD · incomplete coverage","REJECTED · no entry","REJECTED · volume proxy",
+    "REJECTED · non-positive gross","REJECTED · costs erase gross","REJECTED · insufficient closed trades",
+    "REJECTED · parent not beaten","REJECTED · passive not beaten","REJECTED · drawdown limit",
+    "QUALIFIED · historical only")
+
+
+def stream184_digest(value):
+    return hashlib.sha256(json.dumps(value,sort_keys=True,separators=(",",":"),default=str,allow_nan=False).encode()).hexdigest()
+
+
+def stream184_plan():
+    # Research limits are fixed before reading data; no return-based parameter search.
+    return {"version":STREAM184_VERSION,"assets":list(STREAM184_ASSETS),"frames":list(STREAM184_FRAMES),
+        "stages":{s:list(y) for s,y in STREAM175_STAGES.items()},"variants":{n:list(v) for n,v in STREAM175_VARIANTS.items()},
+        "policies":{p:sorted(a) for p,a in STREAM183_POLICIES.items()},"cost_cases":list(STREAM180_CASES),
+        "windows":STREAM184_WINDOWS,"candidate_count":STREAM184_TOTAL,"maximum_bar_gets":STREAM184_MAX_GETS,
+        "replay_budget_seconds":STREAM184_SECONDS,"initial_capital_usd":str(STREAM142_CAPITAL),
+        "min_closed_trades_per_stage_each_base":STREAM174_MIN_CLOSED,"max_drawdown_pct_all_tests":str(STREAM184_MAX_DRAWDOWN),
+        "positive_net_tests_required":16,"beat_passive_cash_tests_required":16,"filtered_beat_parent_tests_required":16,
+        "max_forward_trial_candidates":STREAM184_MAX_SHORTLIST,"shortlist_priority":"asset, timeframe, frozen variant order, policy order; at most one per asset",
+        "engine_version":STREAM175_VERSION,"entry_gate_version":STREAM183_VERSION,
+        "forward_trial_authority":"DISABLED","historical_cohorts":"previously examined; not independent validation"}
+
+
+def stream184_plan_windows():
+    return [(a,f,s,w) for a in STREAM184_ASSETS for f in STREAM184_FRAMES for s in STREAM175_STAGES for w in stream175_windows(f,s)]
+
+
+def stream184_candidates(trials):
+    """Apply a fixed screen to every declared candidate, with no tuning after inspection."""
+    index={}
+    for t in trials:
+        k=(t["asset"],t["frame"],t["year"])
+        if (k in index or k[0] not in STREAM184_ASSETS or k[1] not in STREAM184_FRAMES
+            or t["stage"] not in STREAM175_STAGES or k[2] not in STREAM175_STAGES[t["stage"]]
+            or set(t["cases"])!=set(STREAM180_CASES)):
+            raise PaperReadError("Unexpected research trial scope")
+        for rr in t["cases"].values():
+            if set(rr)!=set(STREAM183_POLICIES):raise PaperReadError("Missing policy lane")
+            for reports in rr.values():stream183_validate_reports(reports)
+        index[k]=t
+    rows=[];shortlist=[];selected=set()
+    with localcontext() as ctx:
+        ctx.prec=80
+        for a in STREAM184_ASSETS:
+            for f in STREAM184_FRAMES:
+                years=tuple(y for stage in STREAM175_STAGES.values() for y in stage)
+                present=[index[a,f,y] for y in years if (a,f,y) in index]
+                full=len(present)==len(years)
+                look={(t["year"],c,p,r["Strategy"]):r for t in present for c,ps in t["cases"].items() for p,rs in ps.items() for r in rs}
+                keys=[(t["year"],c) for t in present for c in STREAM180_CASES]
+                for n,variant in STREAM175_VARIANTS.items():
+                    for p in STREAM183_POLICIES:
+                        spec={"asset":a,"timeframe":f,"strategy":n,"variant_settings":list(variant),
+                            "entry_policy":p,"allowed_regimes":sorted(STREAM183_POLICIES[p]),
+                            "engine_version":STREAM175_VERSION,"gate_version":STREAM183_VERSION}
+                        candidate=stream184_digest(spec)
+                        r={"Asset":a,"Timeframe":f,"Strategy":n,"Entry policy":p,"Candidate ID":candidate,
+                           "Verified windows / 4":len(present),"Verified tests / 16":len(keys),"Positive net tests":None,
+                           "Tests with no entry":None,"Tests with non-positive gross":None,"Tests gross erased by costs":None,
+                           "Volume proxy tests":None,"Minimum closed trades per stage/base":None,
+                           "Beat parent tests":None,"Beat passive and cash tests":None,"Worst adjusted stress net %":None,
+                           "Worst drawdown %":None,"Mean adjusted stress net %":None,"Raw gate equivalent":None,
+                           "Outcome":STREAM184_REASONS[0],"Shortlisted":False,"Failed checks":"Incomplete history; not scored"}
+                        if full:
+                            rr=[look[y,c,p,n] for y,c in keys];parent=[look[y,c,STREAM183_UNFILTERED,n] for y,c in keys]
+                            passive=[look[y,c,STREAM183_UNFILTERED,STREAM174_PASSIVE] for y,c in keys]
+                            no_entry=sum(x["Buys"]==0 for x in rr)
+                            bad_gross=sum(x["Buys"]>0 and x["Gross return %"]<=0 for x in rr)
+                            erased=sum(x["Buys"]>0 and x["Gross return %"]>0 and x["Net return %"]<=0 for x in rr)
+                            positive=sum(x["Buys"]>0 and x["Net return %"]>0 for x in rr)
+                            dirty=lambda x:bool(x["Zero-volume action bars"] or x["Final mark zero volume"])
+                            volume=sum(dirty(x) or dirty(b) or (p!=STREAM183_UNFILTERED and dirty(o)) for x,b,o in zip(rr,passive,parent))
+                            minclosed=min(sum(look[y,c,p,n]["Closed trades"] for y in yy) for yy in STREAM175_STAGES.values() for c in ("Original base","Adjusted base"))
+                            beats_parent=sum(x["Net return %"]>o["Net return %"] for x,o in zip(rr,parent))
+                            beats_passive=sum(x["Net return %"]>0 and x["Net return %"]>b["Net return %"] for x,b in zip(rr,passive))
+                            dd=max(x["Drawdown %"] for x in rr)
+                            stress=[look[y,"Adjusted stress",p,n]["Net return %"] for y in years]
+                            checks=[(no_entry>0,STREAM184_REASONS[1]),(volume>0,STREAM184_REASONS[2]),
+                                (bad_gross>0,STREAM184_REASONS[3]),(erased>0 or positive!=16,STREAM184_REASONS[4]),
+                                (minclosed<STREAM174_MIN_CLOSED,STREAM184_REASONS[5]),
+                                (p!=STREAM183_UNFILTERED and beats_parent!=16,STREAM184_REASONS[6]),
+                                (beats_passive!=16,STREAM184_REASONS[7]),(dd>STREAM184_MAX_DRAWDOWN,STREAM184_REASONS[8])]
+                            failed=[reason for cond,reason in checks if cond]
+                            outcome=failed[0] if failed else STREAM184_REASONS[-1]
+                            equivalent=(all(t["watch_counts"]["Mixed"]==0 for t in present) if p=="Exclude mixed" else
+                                all(t["watch_counts"]["Mixed"]+t["watch_counts"]["Bearish"]==0 for t in present) if p=="Bullish only" else None)
+                            # Same raw gate as the unfiltered policy cannot create a second independent candidate.
+                            if p=="Bullish only" and all(t["filters_identical"] for t in present):
+                                equivalent="Same as exclude mixed" if not equivalent else "Same as unfiltered"
+                            elif equivalent is True:equivalent="Same as unfiltered"
+                            elif p=="Exclude mixed" and all(t["filters_identical"] for t in present):equivalent="Same as bullish only"
+                            elif equivalent is False:equivalent="Distinct from unfiltered"
+                            r.update({"Positive net tests":positive,"Tests with no entry":no_entry,
+                                "Tests with non-positive gross":bad_gross,"Tests gross erased by costs":erased,
+                                "Volume proxy tests":volume,"Minimum closed trades per stage/base":minclosed,
+                                "Beat parent tests":beats_parent if p!=STREAM183_UNFILTERED else None,
+                                "Beat passive and cash tests":beats_passive,"Worst adjusted stress net %":min(stress),
+                                "Mean adjusted stress net %":sum(stress)/len(stress),"Worst drawdown %":dd,
+                                "Raw gate equivalent":equivalent,"Outcome":outcome,"Failed checks":"; ".join(failed) if failed else "None"})
+                            if not failed and a not in selected and len(shortlist)<STREAM184_MAX_SHORTLIST:
+                                r["Shortlisted"]=True;selected.add(a)
+                                shortlist.append({"candidate_id":candidate,"configuration":spec,"historical_checks":dict(r),
+                                    "authority":"RESEARCH_ONLY","next":"Independent virtual forward trial, not enabled",
+                                    "source_windows":[{"year":t["year"],"history_digest":t["history_digest"],
+                                        "decision_digest":t["decision_digest"],"costs":t["costs"]} for t in present]})
+                        rows.append(r)
+    if len(rows)!=STREAM184_TOTAL:raise PaperReadError("Research candidate count differs")
+    return rows,shortlist
+
+
+def stream184_run(credentials,*,source,confirmed=False,fetch_page=None,progress=None,clock=None,monotonic=None):
+    if not confirmed:raise PaperReadError("Explicit bounded research confirmation required")
+    clock=clock or (lambda:datetime.now(timezone.utc));monotonic=monotonic or time.monotonic
+    started=clock();t0=monotonic();binding=account_binding(credentials)
+    def access():return journal_access(credentials) and fill_audit_flags_off() and account_binding(credentials)==binding
+    if not access() or not stream179_cached(source,binding,started):raise PaperReadError("Fresh calibration and desk access required")
+    token=stream180_source_token(source);plan=stream184_plan();jobs=stream184_plan_windows()
+    if len(jobs)!=STREAM184_WINDOWS:raise PaperReadError("Research plan window count differs")
+    profiles={f:stream180_profiles(source,f)[0] for f in STREAM184_FRAMES}
+    trials=[];coverage=[];requests=0;reason=None
+    def guard():
+        if not access() or not stream179_cached(source,binding,clock()):raise PaperReadError("Research access or calibration expired")
+        if monotonic()-t0>=STREAM184_SECONDS:raise PaperReadError("Research replay time budget reached")
+    def reserve():
+        nonlocal requests
+        if requests>=STREAM184_MAX_GETS:raise PaperReadError("Research bar GET budget reached")
+        requests+=1
+    for i,(a,f,s,w) in enumerate(jobs):
+        before=requests;lo,hi=w["base"]
+        c={"Asset":a,"Timeframe":f,"Stage":s,"Year":w["year"],"Start UTC":stream109_stamp(lo),
+           "End UTC exclusive":stream109_stamp(hi),"Complete":False,"Issue":None}
+        if reason:c["Issue"]=reason
+        elif a not in profiles[f]:c["Issue"]="Insufficient cost calibration coverage"
+        else:
+            try:
+                guard()
+                fetch=(lambda sc,fr,asset,l,h,t:stream175_fetch(s,sc,fr,asset,l,h,t,credentials)) if fetch_page is None else fetch_page
+                data,info=stream174_read(f,f,a,lo,hi,fetch,guard,reserve);c.update(info)
+                if data is not None:
+                    ds=stream175_decisions(f,data,w,guard,_include_regime=True)
+                    costs=profiles[f][a]
+                    evaluation=stream183_evaluate(f,a,data,w,ds,costs,guard)
+                    guard()
+                    trials.append({"asset":a,"frame":f,"stage":s,"year":w["year"],"history_digest":stream184_digest([data[t] for t in sorted(data)]),
+                        "decision_digest":stream184_digest(ds),"costs":{k:[str(x) for x in v] for k,v in zip(STREAM180_CASES,costs)},**evaluation})
+            except (PaperReadError,Stream102Blocked,Stream103Blocked,DecimalException) as exc:
+                c.update(Complete=False,Issue=str(exc))
+            except Exception:c.update(Complete=False,Issue="History or research ledger unavailable or invalid")
+        c["Bar GETs"]=requests-before;coverage.append(c)
+        if requests>=STREAM184_MAX_GETS:reason="Research bar GET budget reached"
+        elif monotonic()-t0>=STREAM184_SECONDS:reason="Research replay time budget reached"
+        if progress:progress((i+1)/len(jobs),f"{a} · {f} · {w['year']} · fixed candidate batch")
+    finished=clock()
+    if not access() or not stream179_cached(source,binding,finished) or stream180_source_token(source)!=token:
+        raise PaperReadError("Research access or source changed; results withheld")
+    rows,shortlist=stream184_candidates(trials)
+    status="COMPLETE" if len(trials)==len(jobs) else "PARTIAL" if trials else "WITHHELD"
+    # Incomplete batches retain valid diagnoses but do not create any shortlist.
+    if status!="COMPLETE":
+        shortlist=[]
+        for row in rows:row["Shortlisted"]=False
+    report={"version":STREAM184_VERSION,"authority":"DISABLED","plan":plan,"plan_digest":stream184_digest(plan),
+        "calibration_digest":token,"calibration_finished":source["finished"].isoformat(),"started":started.isoformat(),"finished":finished.isoformat(),
+        "status":status,"bar_gets":requests,"verified_windows":len(trials),"planned_windows":len(jobs),"stop_reason":reason,
+        "coverage":coverage,"candidates":rows,"shortlist":shortlist,
+        "next_action":("REPAIR_COVERAGE" if status!="COMPLETE" else "PREPARE_VIRTUAL_FORWARD_TRIAL" if shortlist else "CLOSE_RESEARCH_ROUND_NO_QUALIFIED_CANDIDATE"),
+        "limitations":["Previously examined historical cohorts; no untouched validation.","Correlated trials and overlapping variants are not independent.",
+            "Cost estimates not realized fills; no strategy optimization, new hypotheses, scheduled research or orders.","Shortlist is not investment advice, a paper order, or strategy authority."]}
+    return {"version":STREAM184_VERSION,"authority":"DISABLED","binding":binding,"source":token,"finished":finished,"report":report,"report_digest":stream184_digest(report)}
+
+
+def stream184_cached(saved,binding,now,source):
+    return (stream179_cached(source,binding,now) and isinstance(saved,dict) and saved.get("version")==STREAM184_VERSION
+        and saved.get("authority")=="DISABLED" and saved.get("binding")==binding and saved.get("source")==stream180_source_token(source)
+        and isinstance(saved.get("finished"),datetime) and saved["finished"].tzinfo is not None
+        and 0<=(now-saved["finished"]).total_seconds()<=STREAM180_CACHE_SEC
+        and isinstance(saved.get("report"),dict) and saved.get("report_digest")==stream184_digest(saved["report"])
+        and saved["report"].get("plan_digest")==stream184_digest(stream184_plan()))
+
+
+def stream184_export(saved):
+    # No keys, account binding, raw bars, or authorization material in the portable research receipt.
+    return json.dumps({"report":saved["report"],"report_digest":saved["report_digest"]},indent=2,sort_keys=True,default=str,allow_nan=False)
+
+
+def show_stream184(credentials):
+    st.subheader("Step 184 · Automated strategy research")
+    st.caption("READ ONLY · Fixed candidate universe · One bounded batch · No paper or live orders · No automatic background job")
+    if not journal_access(credentials) or not fill_audit_flags_off():
+        st.session_state.pop(STREAM184_STATE,None);st.warning("Desk access and both execution flags must permit read-only research.");return
+    binding=account_binding(credentials);now=datetime.now(timezone.utc);source=st.session_state.get(STREAM179_STATE)
+    st.caption(f"BTC and ETH · Daily and 4H · {STREAM184_TOTAL} candidates · {STREAM184_WINDOWS} historical windows · all four cost cases. Up to {STREAM184_MAX_GETS} bar GETs and {STREAM184_SECONDS}s replay budget.")
+    st.caption("One explicit run refreshes Step 179 calibration if needed (separate existing quote/time cap), then reads every fixed window once and runs the frozen rules. No manual selection of timeframes or costs.")
+    if st.button("Run automated research batch",key="stream184_run",use_container_width=True):
+        st.session_state.pop(STREAM184_STATE,None);p=None
+        try:
+            p=st.progress(0.,text="Checking spread calibration…")
+            if not stream179_cached(source,binding,datetime.now(timezone.utc)):
+                source=stream179_run(credentials,confirmed=True,progress=lambda f,msg:p.progress(f,text=msg))
+                st.session_state[STREAM179_STATE]=source
+            st.session_state[STREAM184_STATE]=stream184_run(credentials,source=source,confirmed=True,progress=lambda f,msg:p.progress(f,text=msg))
+        except Exception:st.warning("Research batch unavailable or source changed. No previous batch substituted.");return
+        finally:
+            if p is not None:p.empty()
+    now=datetime.now(timezone.utc);source=st.session_state.get(STREAM179_STATE)
+    if not journal_access(credentials) or not fill_audit_flags_off() or account_binding(credentials)!=binding:
+        st.session_state.pop(STREAM184_STATE,None);st.warning("Desk access changed. Results withheld.");return
+    saved=st.session_state.get(STREAM184_STATE)
+    if not stream184_cached(saved,binding,now,source):
+        st.session_state.pop(STREAM184_STATE,None)
+        st.info("Run the batch once to evaluate all fixed candidates and generate the research receipt. No requests on page load.")
+        return
+    r=saved["report"];rows=r["candidates"];short=r["shortlist"];qualified=sum(x["Outcome"]==STREAM184_REASONS[-1] for x in rows)
+    cols=st.columns(4)
+    card(cols[0],"Verified historical windows",f"{r['verified_windows']}/{r['planned_windows']}",GREEN if r["status"]=="COMPLETE" else AMBER,f"{r['bar_gets']} bar GETs")
+    card(cols[1],"Historically qualified candidates",f"{qualified}/{STREAM184_TOTAL}",GREEN if qualified else BLUE,"All 16 tests and fixed risk checks")
+    card(cols[2],"Forward-trial shortlist",f"{len(short)}/{STREAM184_MAX_SHORTLIST}",GREEN if short else BLUE,"Research only · no automatic promotion")
+    card(cols[3],"Actual strategy execution","DISABLED",RED,"No orders, schedules or database writes")
+    msg=f"{r['status']} · {r['next_action'].replace('_',' ').title()} · {r['finished']} UTC"
+    if r["status"]!="COMPLETE":st.warning(msg+". Incomplete batch cannot shortlist.")
+    elif short:st.success(msg+". Forward trial is not active.")
+    else:st.info(msg+". No rule changes, fallback selection or additional search.")
+    counts=[sum(x["Outcome"]==reason for x in rows) for reason in STREAM184_REASONS]
+    shown=[(reason,count) for reason,count in zip(STREAM184_REASONS,counts) if count]
+    st.markdown("**Candidate disposition · primary reason**")
+    fig=go.Figure(go.Bar(x=[count for reason,count in shown],y=[reason for reason,count in shown],orientation="h",
+        marker_color=["#0f9d79" if reason==STREAM184_REASONS[-1] else "#d97706" if reason==STREAM184_REASONS[0] else "#bd2149" for reason,count in shown],
+        text=[count for reason,count in shown],textposition="auto"))
+    fig.update_layout(height=max(250,46*len(shown)+105),margin=dict(l=15,r=25,t=25,b=45),
+        yaxis=dict(autorange="reversed",automargin=True),xaxis=dict(title="Declared candidates",rangemode="tozero"))
+    st.plotly_chart(fig,use_container_width=True)
+    st.caption("Every candidate has one primary disposition; all failed requirements remain visible in the detail table. No comparison of raw returns across different window lengths.")
+    if short:
+        st.markdown("**Frozen configurations for future independent virtual trials**")
+        stream181_table([x["historical_checks"] for x in short])
+        st.caption("At most one per asset, fixed enumeration order, never highest-return selection. Research receipt does not authorize execution.")
+    with st.expander("All candidates · checks and diagnostics",expanded=True):
+        stream181_table(rows)
+    with st.expander("Data coverage and frozen research plan"):
+        stream181_table(r["coverage"])
+        st.caption("Screen: positive net with entries, clean action/mark volume, beats passive and cash in all 16 tests, at least five closed trades per stage under each base cost, and no drawdown above 25% in the 16 tests. Filtered policies must also beat their unfiltered parent in all 16.")
+        st.caption("Both historical cohorts already informed prior research. The 25% historical drawdown limit is a fixed research convention, not a live risk budget. No claim of independent confirmation.")
+        st.caption(f"Plan fingerprint: {r['plan_digest']} · receipt fingerprint: {saved['report_digest']}")
+    st.download_button("Download compact research receipt (JSON)",data=stream184_export(saved),file_name="strategy_research_receipt.json",
+        mime="application/json",key="stream184_export",use_container_width=True)
+    st.caption("Session cache expires with the Step 179 calibration (maximum 30 minutes). Save the compact receipt to retain evidence. Next phase: persistent independent virtual portfolios and a bounded research scheduler; this batch is not a scheduler or an adaptive AI model.")
+
+
 # Phase 11 Step 41 — deterministic, synthetic-only position lifecycle.
 LIFE41_STATE="_alpaca_lifecycle_rehearsal"
 LIFE41_VERSION="STEP41_SYNTHETIC_LIFECYCLE_V1"
@@ -56445,6 +56707,9 @@ def show_snapshot(snapshot, credentials=None):
         if view==STREAM167_VIEW:
             show_stream167(credentials)
             return
+        if view==STREAM184_VIEW:
+            show_stream184(credentials)
+            return
         if view==STREAM183_VIEW:
             show_stream183(credentials)
             return
@@ -56855,6 +57120,7 @@ def main():
         st.session_state.pop(STREAM181_STATE, None)
         st.session_state.pop(STREAM182_STATE, None)
         st.session_state.pop(STREAM183_STATE, None)
+        st.session_state.pop(STREAM184_STATE, None)
         st.session_state.pop(STREAM162_CONFIRM, None)
         st.session_state.pop(COMPAT67_STATE, None)
         st.session_state.pop(LIFE41_STATE, None)
