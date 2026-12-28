@@ -1,0 +1,53 @@
+name: Virtual Arena Research Watchdog - Step 193
+on:
+  workflow_dispatch:
+    inputs:
+      mode:
+        description: Inspect without failing for findings, or run the read-only health monitor
+        type: choice
+        required: true
+        default: dry_run
+        options: [dry_run, monitor]
+  schedule:
+    # 89 minutes after Step186 :23; 75 minutes after Step191 :37.
+    - cron: '52 1,5,9,13,17,21 * * *'
+permissions:
+  contents: read
+  actions: read
+concurrency:
+  group: virtual-arena-research-watchdog-step193
+  cancel-in-progress: false
+jobs:
+  monitor:
+    if: github.ref == 'refs/heads/main' && ((github.event_name == 'workflow_dispatch' && inputs.mode == 'dry_run') || vars.STRATEGY_VIRTUAL_WATCHDOG_ENABLED == '1')
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - name: Compile read-only research monitor
+        run: python -m py_compile strategy_virtual_arena_core.py strategy_virtual_arena_forward.py strategy_virtual_arena_evaluation.py strategy_virtual_arena_challengers.py strategy_virtual_arena_orchestration.py strategy_virtual_family_discovery.py strategy_virtual_family_forward.py strategy_virtual_research_intelligence.py strategy_virtual_research_watchdog.py
+      - name: Verify research checkpoints and scheduled worker health
+        env:
+          SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
+          SUPABASE_KEY: ${{ secrets.SUPABASE_KEY }}
+          STRATEGY_SHADOW_SUPABASE_KEY: ${{ secrets.STRATEGY_SHADOW_SUPABASE_KEY }}
+          ALPACA_PAPER_API_KEY: ${{ secrets.ALPACA_PAPER_API_KEY }}
+          ALPACA_PAPER_SECRET_KEY: ${{ secrets.ALPACA_PAPER_SECRET_KEY }}
+          ALPACA_PAPER_MANUAL_EXECUTION: 'OFF'
+          ALPACA_PAPER_SUPERVISED_EXECUTION: 'OFF'
+          STRATEGY_VIRTUAL_ARENA_CAPTURE: ${{ vars.STRATEGY_VIRTUAL_ARENA_CAPTURE }}
+          STRATEGY_VIRTUAL_FAMILY_CAPTURE: ${{ vars.STRATEGY_VIRTUAL_FAMILY_CAPTURE }}
+          STRATEGY_VIRTUAL_RESEARCH_CAPTURE: ${{ vars.STRATEGY_VIRTUAL_RESEARCH_CAPTURE }}
+          STRATEGY_VIRTUAL_WATCHDOG_ENABLED: ${{ vars.STRATEGY_VIRTUAL_WATCHDOG_ENABLED }}
+          WATCHDOG_GITHUB_TOKEN: ${{ github.token }}
+          MODE: ${{ inputs.mode }}
+          EVENT: ${{ github.event_name }}
+        run: |
+          if [ "$EVENT" = schedule ]; then MODE=monitor; fi
+          case "$MODE" in dry_run|monitor) ;; *) exit 1 ;; esac
+          python strategy_virtual_research_watchdog.py --mode "$MODE"
