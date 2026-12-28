@@ -1,0 +1,47 @@
+name: Virtual Arena Research Controller - Step 189
+on:
+  workflow_dispatch:
+    inputs:
+      mode:
+        description: Dry run previews only; save reserves one bounded research round
+        type: choice
+        options: [dry_run, save]
+        default: dry_run
+        required: true
+  schedule:
+    - cron: '43 9 * * *'
+permissions:
+  contents: read
+concurrency:
+  group: virtual-arena-research-controller-step189
+  cancel-in-progress: false
+jobs:
+  research:
+    if: github.ref == 'refs/heads/main' && ((github.event_name == 'workflow_dispatch' && inputs.mode == 'dry_run') || vars.STRATEGY_VIRTUAL_RESEARCH_CAPTURE == '1')
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - name: Compile research controller and frozen engines
+        run: python -m py_compile strategy_virtual_arena_core.py strategy_virtual_arena_forward.py strategy_virtual_arena_evaluation.py strategy_virtual_arena_challengers.py strategy_virtual_arena_orchestration.py
+      - name: Inspect memory or reserve and evaluate one round
+        env:
+          SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
+          SUPABASE_KEY: ${{ secrets.SUPABASE_KEY }}
+          STRATEGY_SHADOW_SUPABASE_KEY: ${{ secrets.STRATEGY_SHADOW_SUPABASE_KEY }}
+          ALPACA_PAPER_API_KEY: ${{ secrets.ALPACA_PAPER_API_KEY }}
+          ALPACA_PAPER_SECRET_KEY: ${{ secrets.ALPACA_PAPER_SECRET_KEY }}
+          ALPACA_PAPER_MANUAL_EXECUTION: 'OFF'
+          ALPACA_PAPER_SUPERVISED_EXECUTION: 'OFF'
+          STRATEGY_VIRTUAL_RESEARCH_CAPTURE: ${{ vars.STRATEGY_VIRTUAL_RESEARCH_CAPTURE }}
+          EVENT: ${{ github.event_name }}
+          MODE: ${{ inputs.mode }}
+        run: |
+          if [ "$EVENT" = schedule ]; then MODE=save; fi
+          case "$MODE" in dry_run|save) ;; *) exit 1 ;; esac
+          python strategy_virtual_arena_orchestration.py --mode "$MODE"
