@@ -1,0 +1,39 @@
+name: Multi-Asset Research Expansion - Step 197
+on:
+  workflow_dispatch:
+    inputs:
+      mode:
+        description: Preview frozen manifest or inspect bounded daily data (read-only)
+        required: true
+        type: choice
+        default: dry_run
+        options: [dry_run, inspect]
+permissions:
+  contents: read
+concurrency:
+  group: multi-asset-research-expansion-step197
+  cancel-in-progress: false
+jobs:
+  preflight:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - name: Compile isolated read-only preflight
+        run: python -m py_compile strategy_multi_asset_research_expansion.py
+      - name: Preview or inspect fixed research universe
+        env:
+          ALPACA_PAPER_API_KEY: ${{ secrets.ALPACA_PAPER_API_KEY }}
+          ALPACA_PAPER_SECRET_KEY: ${{ secrets.ALPACA_PAPER_SECRET_KEY }}
+          ALPACA_PAPER_MANUAL_EXECUTION: 'OFF'
+          ALPACA_PAPER_SUPERVISED_EXECUTION: 'OFF'
+          MODE: ${{ inputs.mode }}
+        run: |
+          case "$MODE" in dry_run|inspect) ;; *) exit 1 ;; esac
+          python strategy_multi_asset_research_expansion.py --mode "$MODE"
