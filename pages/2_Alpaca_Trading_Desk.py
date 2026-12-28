@@ -473,6 +473,7 @@ def clear_desk():
     st.session_state.pop(STREAM190_STATE, None)
     st.session_state.pop(STREAM191_STATE, None)
     st.session_state.pop(STREAM192_STATE, None)
+    st.session_state.pop(STREAM198_STATE, None)
     st.session_state.pop(STREAM197_STATE, None)
     st.session_state.pop(STREAM196_STATE, None)
     st.session_state.pop(STREAM162_CONFIRM, None)
@@ -47490,7 +47491,7 @@ def show_stream159(credentials):
 
 
 # Phase 11 Step 160 — compact read-only operational view of the frozen ETF model.
-STREAM160_VIEWS=("ETF operations","Full trading desk / diagnostics","Cross-asset strategy research","Crypto volatility research","Multi-asset portfolio research","Market opportunity scanner","Opportunity dashboard","Multi-timeframe crypto scanner","Multi-timeframe crypto backtesting","Crypto entry and exit research","Crypto trading cost intelligence","Crypto liquidity & data intelligence","Crypto spread & execution quality","Historical crypto spread calibration","Asset-specific cost stress backtesting","Crypto trade frequency & holding periods","Crypto market regime & strategy performance","Crypto market regime filter comparison","Automated strategy research","Virtual trading arena","Virtual arena performance","Challenger strategy research","Autonomous research controller","Intelligent strategy discovery","Prospective family trials","Unified strategy intelligence","Strategy evidence & qualification","Strategy lifecycle & review management","Multi-asset research expansion")
+STREAM160_VIEWS=("ETF operations","Full trading desk / diagnostics","Cross-asset strategy research","Crypto volatility research","Multi-asset portfolio research","Market opportunity scanner","Opportunity dashboard","Multi-timeframe crypto scanner","Multi-timeframe crypto backtesting","Crypto entry and exit research","Crypto trading cost intelligence","Crypto liquidity & data intelligence","Crypto spread & execution quality","Historical crypto spread calibration","Asset-specific cost stress backtesting","Crypto trade frequency & holding periods","Crypto market regime & strategy performance","Crypto market regime filter comparison","Automated strategy research","Virtual trading arena","Virtual arena performance","Challenger strategy research","Autonomous research controller","Intelligent strategy discovery","Prospective family trials","Unified strategy intelligence","Strategy evidence & qualification","Strategy lifecycle & review management","Multi-asset research expansion","Multi-asset historical research")
 
 
 def stream160_capture_status(saved,*,now):
@@ -54662,6 +54663,119 @@ def show_stream192(credentials):
 
 
 
+# Phase 11 Step 198 — frozen multi-asset historical diagnostic replay.
+STREAM198_VIEW="Multi-asset historical research"
+STREAM198_STATE="_alpaca_stream198_historical_pilot"
+
+
+def stream198_read(credentials, *, market=None, clock=None):
+    import strategy_multi_asset_historical_pilot as p
+    binding=account_binding(credentials)
+    def access():return journal_access(credentials) and fill_audit_flags_off() and account_binding(credentials)==binding
+    if not access():raise PaperReadError("Research access blocked")
+    if market is None:market=p.x.Market(*credentials,access=access)
+    r=p.run(market,clock=clock or p.x.utc_now,access=access)
+    return {"binding":binding,"report":r}
+
+
+def show_stream198(credentials):
+    st.subheader("Step 198 · Multi-asset historical research pilot")
+    st.caption("READ ONLY · Fixed 12-asset universe · Six fixed hypotheses per asset · Daily · NO BROKER ORDERS")
+    if not journal_access(credentials) or not fill_audit_flags_off():
+        st.session_state.pop(STREAM198_STATE,None)
+        st.warning("Desk access and both legacy execution flags must permit research.");return
+    try:
+        import strategy_multi_asset_historical_pilot as p
+    except Exception:
+        st.error("Deploy the Step 198 and existing Step 197 root modules.");return
+    binding=account_binding(credentials)
+    def access():return journal_access(credentials) and fill_audit_flags_off() and account_binding(credentials)==binding
+    if st.button("Evaluate frozen historical pilot",key="stream198_evaluate",use_container_width=True):
+        st.session_state.pop(STREAM198_STATE,None)
+        try:
+            with st.spinner("Verifying frozen daily windows and replaying matched portfolios…"):
+                st.session_state[STREAM198_STATE]=stream198_read(credentials)
+        except Exception:
+            st.error("Historical pilot unavailable or access changed. No writes attempted.");return
+    if not access():
+        st.session_state.pop(STREAM198_STATE,None);st.warning("Research access changed.");return
+    cached=st.session_state.get(STREAM198_STATE)
+    r=None
+    if isinstance(cached,dict) and cached.get("binding")==binding and p.valid_report(cached.get("report")):
+        r=cached["report"]
+    else:
+        st.session_state.pop(STREAM198_STATE,None)
+    cols=st.columns(4)
+    card(cols[0],"Evaluated assets",f"{r['evaluated_assets']}/12" if r else "—","#059669" if r and r["evaluated_assets"]==12 else "#2563eb","120 verified daily bars per scope")
+    card(cols[1],"Historical hypotheses",f"{r['evaluated_hypotheses']}/72" if r else "—","#2563eb","Six fixed families · descriptive only")
+    card(cols[2],"Matched control models",f"{r['evaluated_controls']}/24" if r else "—","#2563eb","Cash and buy-and-hold per asset")
+    card(cols[3],"Actual strategy execution","DISABLED","#be123c","0 registrations · 0 broker orders")
+    if r is None:
+        st.info("READY TO EVALUATE · Explicit manual run only. The frozen plan does not qualify or register strategies.")
+    elif r["status"]=="COMPLETE":
+        st.success("HISTORICAL PILOT COMPLETE · All 12 scopes evaluated. Results are descriptive reused-history evidence only.")
+    else:
+        st.warning(f"REVIEW REQUIRED · {r['withheld_assets']} scopes withheld, {r['unavailable_assets']} unavailable. Only fully verified scopes were replayed.")
+    if r:
+        st.caption(f"Snapshot {history27_display_time(p.x.bar_stamp(r['finished']),local=True)} · {r['market_history_gets']}/{p.x.MAX_HISTORY_GETS} history GETs · calendar {r['calendar'].lower()} · 30-minute session cache · 0 database writes.")
+        st.markdown("**Historical evaluation coverage**")
+        groups=list(p.x.GROUPS)
+        fig=go.Figure()
+        display_states=(("EVALUATED","Evaluated","#059669"),("WITHHELD","Data withheld","#d97706"),("REPLAY_WITHHELD","Replay withheld","#b45309"),("UNAVAILABLE","Unavailable","#94a3b8"))
+        for state,title,color in display_states:
+            counts=[sum(s["class"]==g and s["state"]==state for s in r["scopes"]) for g in groups]
+            if any(counts):
+                fig.add_trace(go.Bar(name=title,x=counts,y=groups,orientation="h",marker_color=color,text=[str(n) if n else "" for n in counts],textposition="inside"))
+        fig.update_layout(height=220,barmode="stack",margin=dict(l=10,r=10,t=10,b=10),xaxis=dict(range=[0,4],dtick=1,title="Assets"),yaxis=dict(autorange="reversed"),legend=dict(orientation="h",y=-.24))
+        st.plotly_chart(fig,use_container_width=True,key="stream198_coverage")
+        stream181_table([{"Class":s["class"],"Asset":s["asset"],"State":s["state"].replace("_"," ").title(),"Verified bars":s["coverage"]["valid"],
+                          "Expected":s["coverage"]["expected"],"Evaluation first":s.get("evaluation_first"),"Evaluation last":s.get("evaluation_last"),
+                          "Hypotheses":len(p.FAMILIES) if s["results"] else 0,"Reason":s.get("reason") or s["coverage"]["reason"]} for s in r["scopes"]])
+        st.markdown("**Matched asset performance · historical only**")
+        group=st.radio("Asset class",list(p.x.GROUPS),horizontal=True,key="stream198_group")
+        asset=st.selectbox("Asset",p.x.GROUPS[group],key="stream198_asset_"+group)
+        scope=next(s for s in r["scopes"] if s["asset"]==asset)
+        if not scope["results"]:
+            st.warning("No modeled performance for this asset. Its historical window was withheld or unavailable.")
+        else:
+            rows=scope["results"]
+            names=[z["name"] for z in rows]
+            st.caption(f"{asset} · {scope['evaluation_first']} – {scope['evaluation_last']} · {p.EVALUATION} daily observations after {p.WARMUP} warmup bars · costs {p.COST_BPS[group][0]} / {p.COST_BPS[group][1]} bps per side.")
+            fig=go.Figure()
+            for name,k,color in (("Gross (no costs)","gross","#94a3b8"),("Base net","base","#2563eb"),("Stress net","stress","#0d9488")):
+                v=[z["gross_pct"] if k=="gross" else z[k]["return_pct"] for z in rows]
+                fig.add_trace(go.Bar(name=name,x=names,y=v,marker_color=color))
+            fig.update_layout(height=390,barmode="group",margin=dict(l=10,r=10,t=10,b=70),xaxis=dict(tickangle=-25),yaxis_title="Modeled return %",legend=dict(orientation="h",y=1.12))
+            st.plotly_chart(fig,use_container_width=True,key="stream198_returns")
+            stream181_table([{"Family":z["name"],"Type":z["type"].title(),"Gross %":round(z["gross_pct"],3),
+                              "Base net %":round(z["base"]["return_pct"],3),"Stress net %":round(z["stress"]["return_pct"],3),
+                              "Stress vs hold pp":round(z["stress_vs_hold_pp"],3),"Stress drawdown %":round(z["stress"]["drawdown_pct"],3),
+                              "Entries":z["stress"]["entries"],"Closed trades":z["stress"]["closed_trades"],"Invested %":round(z["stress"]["invested_pct"],2),
+                              "Open at end":z["stress"]["open_position"]} for z in rows])
+            st.markdown("**Inspect modeled equity path**")
+            name=st.selectbox("Research family",list(p.LABELS[k] for k in p.FAMILY_KEYS),key="stream198_family")
+            scenario=st.radio("Cost assumption",("Base","Stress"),index=1,horizontal=True,key="stream198_cost").lower()
+            family=next(z for z in rows if z["name"]==name)
+            fig=go.Figure()
+            for z,color in ((family,"#2563eb"),(next(z for z in rows if z["family"]=="BUY_HOLD"),"#0d9488"),(next(z for z in rows if z["family"]=="CASH"),"#94a3b8")):
+                vals=z[scenario+"_path"]
+                fig.add_trace(go.Scatter(name=z["name"],x=[t for t,v in vals],y=[v for t,v in vals],mode="lines",line=dict(color=color,width=2)))
+            fig.update_layout(height=330,margin=dict(l=10,r=10,t=12,b=10),yaxis_title="Modeled liquidation equity (USD)",legend=dict(orientation="h",y=1.12))
+            st.plotly_chart(fig,use_container_width=True,key="stream198_equity")
+            st.caption("Modeled marks include hypothetical liquidation friction. No forced final sale or synthetic closed trade. Gross, base and stress use identical decisions; drawdown is measured only at initial capital and completed daily marks.")
+        st.download_button("Download historical pilot receipt (JSON)",data=json.dumps(r,indent=2),file_name="step198_multi_asset_historical_pilot.json",mime="application/json",key="stream198_receipt",use_container_width=True)
+    st.markdown("**Frozen historical windows and cost assumptions**")
+    stream181_table([{"Asset class":g,"Assets":", ".join(assets),"Window":f"{p.CRYPTO_FIRST} – {p.CRYPTO_LAST}" if g=="Crypto" else f"{p.EQUITY_FIRST} – {p.EQUITY_LAST}",
+                      "Warmup / evaluation":f"{p.WARMUP} / {p.EVALUATION}","Base bps / side":p.COST_BPS[g][0],"Stress bps / side":p.COST_BPS[g][1]}
+                     for g,assets in p.x.GROUPS.items()])
+    st.markdown("**Frozen signal rules**")
+    stream181_table([{"Family":name,"Entry":entry,"Exit":exit_} for _,name,entry,exit_ in p.FAMILIES])
+    with st.expander("Historical model and research authority"):
+        st.write("Fixed historical windows from the verified Step 197 inspection date; the underlying provider data is fetched again and can be revised by the provider. Each scope must pass all Step 197 quality checks. Receipt contains an input tape digest and deterministic evaluation digest. No expanding windows, replacement assets, parameter tuning or backfilling.")
+        st.write("Each hypothesis and control has a separate fictional USD1,000 balance. Signals at execution bar i open use only observations through i−2, with one full bar lag. Fractional all-in long or cash, no leverage, no shorts, no position cap and no entry and exit at the same open. Five signal definitions follow Step 190; the breakout definition is new. Costs are illustrative combined friction from Step 164, not a fee quote. Adjusted SIP bars are historical modeled prices, not executable marks; daily drawdown omits intraday variation. Cash earns zero.")
+        st.write("80 evaluation bars are sessions for equities and UTC days for crypto, so the windows are not directly comparable in calendar duration. Do not rank across assets. Shared market exposures, selection bias, short reused history, and multiple testing prevent interpreting any result as independent evidence or a research screen pass. No paper qualification, no new virtual ledgers, no database writes. Existing 116 virtual portfolios unchanged.")
+
+
 # Phase 11 Step 197 — isolated, bounded multi-asset data readiness.
 STREAM197_VIEW="Multi-asset research expansion"
 STREAM197_STATE="_alpaca_stream197_expansion"
@@ -58219,6 +58333,9 @@ def show_snapshot(snapshot, credentials=None):
         if view==STREAM167_VIEW:
             show_stream167(credentials)
             return
+        if view==STREAM198_VIEW:
+            show_stream198(credentials)
+            return
         if view==STREAM197_VIEW:
             show_stream197(credentials)
             return
@@ -58670,6 +58787,7 @@ def main():
         st.session_state.pop(STREAM190_STATE, None)
         st.session_state.pop(STREAM191_STATE, None)
         st.session_state.pop(STREAM192_STATE, None)
+        st.session_state.pop(STREAM198_STATE, None)
         st.session_state.pop(STREAM197_STATE, None)
         st.session_state.pop(STREAM196_STATE, None)
         st.session_state.pop(STREAM162_CONFIRM, None)
