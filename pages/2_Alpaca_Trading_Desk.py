@@ -47494,7 +47494,7 @@ def show_stream159(credentials):
 
 
 # Phase 11 Step 160 — compact read-only operational view of the frozen ETF model.
-STREAM160_VIEWS=("ETF operations","Full trading desk / diagnostics","Cross-asset strategy research","Crypto volatility research","Multi-asset portfolio research","Market opportunity scanner","Opportunity dashboard","Multi-timeframe crypto scanner","Multi-timeframe crypto backtesting","Crypto entry and exit research","Crypto trading cost intelligence","Crypto liquidity & data intelligence","Crypto spread & execution quality","Historical crypto spread calibration","Asset-specific cost stress backtesting","Crypto trade frequency & holding periods","Crypto market regime & strategy performance","Crypto market regime filter comparison","Automated strategy research","Virtual trading arena","Virtual arena performance","Challenger strategy research","Autonomous research controller","Intelligent strategy discovery","Prospective family trials","Unified strategy intelligence","Strategy evidence & qualification","Strategy lifecycle & review management","Multi-asset research expansion","Multi-asset historical research","Multi-asset prospective cohort","Multi-asset prospective performance")
+STREAM160_VIEWS=("ETF operations","Full trading desk / diagnostics","Cross-asset strategy research","Crypto volatility research","Multi-asset portfolio research","Market opportunity scanner","Opportunity dashboard","Multi-timeframe crypto scanner","Multi-timeframe crypto backtesting","Crypto entry and exit research","Crypto trading cost intelligence","Crypto liquidity & data intelligence","Crypto spread & execution quality","Historical crypto spread calibration","Asset-specific cost stress backtesting","Crypto trade frequency & holding periods","Crypto market regime & strategy performance","Crypto market regime filter comparison","Automated strategy research","Virtual trading arena","Virtual arena performance","Challenger strategy research","Autonomous research controller","Intelligent strategy discovery","Prospective family trials","Unified strategy intelligence","Research operations","Strategy evidence & qualification","Strategy lifecycle & review management","Multi-asset research expansion","Multi-asset historical research","Multi-asset prospective cohort","Multi-asset prospective performance")
 
 
 def stream160_capture_status(saved,*,now):
@@ -55497,6 +55497,116 @@ def show_stream196(credentials):
 
 
 
+
+
+# Phase 11 Step 206 — read-only research operations.
+STREAM206_VIEW="Research operations"
+
+
+def show_stream206(credentials):
+    st.subheader("Step 206 · Unified research operations")
+    st.caption("READ ONLY · three cohorts · capture, evidence and review integrity · NO BROKER ORDERS")
+    # The Step205 cache contains exactly the five sources and both review registers.
+    # Share it rather than fetch another copy. This panel never records a decision.
+    if not journal_access(credentials) or not fill_audit_flags_off():
+        st.session_state.pop(STREAM196_STATE,None)
+        st.warning("Desk access and both legacy execution flags must permit research.");return
+    try:
+        import strategy_virtual_research_operations as ops
+    except Exception:
+        st.error("Deploy the Step 206 root module and existing watchdog and lifecycle dependencies.");return
+    binding=account_binding(credentials)
+    def access():return journal_access(credentials) and fill_audit_flags_off() and account_binding(credentials)==binding
+    if st.button("Refresh research operations",key="stream206_refresh",use_container_width=True):
+        st.session_state.pop(STREAM196_STATE,None)
+        try:
+            with st.spinner("Verifying research checkpoints and both review registers…"):
+                st.session_state[STREAM196_STATE]=stream196_read(credentials)
+        except Exception:
+            st.error("Research operations read unavailable or access changed. No writes attempted.");return
+    if not access():
+        st.session_state.pop(STREAM196_STATE,None);st.warning("Research access changed.");return
+    cached=st.session_state.get(STREAM196_STATE)
+    if not isinstance(cached,dict) or cached.get("binding")!=binding:
+        st.session_state.pop(STREAM196_STATE,None)
+        st.info("Refresh to inspect research operations. No automatic network reads or writes on page load.");return
+    try:
+        saved=cached["saved"]
+        r=ops.dashboard_report(saved,saved["ref"],now=ops.z.now_utc())
+    except Exception:
+        st.session_state.pop(STREAM196_STATE,None)
+        st.warning("Research operations snapshot expired or could not be verified. Refresh to inspect it again.");return
+    t=r["totals"];l=r["lifecycle"]
+    def display(n,den=None):return "—" if n is None else f"{n:,}/{den:,}" if den is not None else f"{n:,}"
+    def label(s):return s.replace("_"," ").title()
+    def local(s):return history27_display_time(ops.z.a.parse_stamp(s),True) if s else None
+    cols=st.columns(4)
+    card(cols[0],"Virtual portfolios",display(t["registered"],204),GREEN if t["registered"]==204 else BLUE,"162 experimental · 42 controls")
+    card(cols[1],"Verified capture scopes",display(r["verified_scopes"],17),GREEN if r["verified_scopes"]==17 else BLUE,
+         f"{r['delayed_scopes']} delayed · {r['held_scopes']} held · {r['unknown_due_scopes']} due unknown")
+    card(cols[2],"Verified review registers",display(l["verified_registers"],2),GREEN if l["verified_registers"]==2 else RED,
+         f"{display(l['saved_records'],306)} saved records")
+    card(cols[3],"Actual strategy execution","DISABLED",RED,"0 paper-qualified · no broker orders")
+    if r["status"]=="ACTION_REQUIRED":
+        st.error("ACTION REQUIRED · Inspect the findings below. This overview does not repair, dispatch, or write.")
+    elif r["status"]=="REVIEW":
+        st.warning("REVIEW · Advisory findings require attention; unknown evidence is not a pass.")
+    else:
+        st.success("No actionable or review findings in the verified persisted checkpoints and review registers.")
+    st.caption(f"Read finished {local(r['read_finished'])} · {r['verified_sources']}/5 research sources · 30-minute shared Step205 session cache. Separate reads; due counts use the display clock. GitHub run telemetry is checked by the Step206 watchdog, not this dashboard.")
+
+    st.markdown("**Operator attention**")
+    if r["issues"]:
+        priority={"ACTION":0,"REVIEW":1,"INFO":2}
+        stream181_table([{"Severity":x["level"],"Scope":x["scope"],"Finding":label(x["code"]),"Guidance":x["detail"]}
+                         for x in sorted(r["issues"],key=lambda x:priority[x["level"]])])
+    else:
+        st.info("No persisted-checkpoint or lifecycle findings in this snapshot.")
+    st.markdown("**Capture health by cohort**")
+    health_palette={"CURRENT":"#059669","TRIAL_COMPLETE":"#0d9488","AWAITING_FIRST_BAR":"#94a3b8",
+                    "WAITING_FOR_CAPTURE":"#d97706","DELAYED":"#be123c","QUALITY_HOLD":"#dc2626",
+                    "CALENDAR_UNVERIFIED":"#a855f7"}
+    names=ops.z.NAMES
+    fig=go.Figure()
+    for state,color in health_palette.items():
+        values=[sum(q["cohort"]==k and q["health"]==state for q in r["scopes"]) for k in names]
+        if any(values):
+            fig.add_trace(go.Bar(name=label(state),y=[names[k] for k in names],x=values,orientation="h",
+                                 marker_color=color,text=[str(v) if v else "" for v in values],textposition="inside"))
+    if r["scopes"]:
+        fig.update_layout(barmode="stack",height=250,margin=dict(l=5,r=10,t=10,b=10),xaxis_title="Verified capture scopes",
+                          yaxis=dict(autorange="reversed"),legend=dict(orientation="h",y=-0.25))
+        st.plotly_chart(fig,use_container_width=True,key="stream206_health")
+    else:st.info("No verified capture scopes available.")
+    st.caption("Unavailable or unregistered scopes are not shown as healthy. Health describes capture, not profitability or execution readiness.")
+    stream181_table([{"Cohort":names[k],"Registered":None if c is None else c["registered"],
+                      "Experimental":ops.z.COHORTS[k][0],"Controls":ops.z.COHORTS[k][1],
+                      "Observed scopes":None if c is None else c["observed_scopes"],
+                      "Evidence ready":None if c is None else c["evidence_ready"],
+                      "Screen met":None if c is None else c["screen_met"],
+                      "Model risk flags":None if c is None else c["risk_flagged"]}
+                     for k,c in r["cohorts"].items()])
+    st.markdown("**Research review pipeline**")
+    cols=st.columns(3)
+    card(cols[0],"Evidence ready",display(t["evidence_ready"],162),BLUE,"Frozen duration and trade gates")
+    card(cols[1],"Review-ready evidence",display(l["evidence_review_ready"],162),GREEN if l["evidence_review_ready"] else BLUE,"Existing Step204 exact criteria")
+    card(cols[2],"Reviews to document",display(l["actionable_reviews"],162),GREEN if l["actionable_reviews"] else BLUE,"Manual decisions in Step205 only")
+    stream181_table([{"Register":label(k),"State":label(v)} for k,v in l["register_states"].items()])
+    if l["retained_links"]:
+        stream181_table([{"Retained linkage":label(k),"Records":v} for k,v in sorted(l["retained_links"].items())])
+    elif l["saved_records"]==0:st.info("No saved human research review records.")
+    else:st.warning("Review record count unavailable or withheld.")
+    with st.expander("Verified scope checkpoints"):
+        stream181_table([{"Cohort":names[q["cohort"]],"Scope":q["asset"]+" "+q["frame"],
+                          "Health":label(q["health"]),"Committed":q["revision"],"Due":q["due"],
+                          "Next nominal local":local(q["nominal_capture"]),"Last commit local":local(q["last_commit"]),
+                          "Hold reason":q.get("quality_hold")} for q in r["scopes"]])
+        st.caption(f"{r['unavailable_scopes']} scope(s) unavailable/unregistered. Unknown due counts remain blank.")
+    with st.expander("Source verification and operational boundaries"):
+        stream181_table([{"Source":ops.z.LABEL[k],"State":label(v)} for k,v in r["sources"].items()])
+        st.caption("Step 206 reuses Step 200 capture, Step 203 bounded recovery, Step 204 research gates and Step 205 append-only reviews. It never changes a roster, gate, record or trading flag. The existing scheduled watchdog checks capture flags and GitHub telemetry separately. A successful scheduled run alone is not proof of persisted capture, and a missed watchdog schedule cannot report itself.")
+
+
 # Phase 11 Step 204 — unified read-only evidence and qualification intelligence.
 STREAM195_VIEW="Strategy evidence & qualification"
 
@@ -58819,6 +58929,9 @@ def show_snapshot(snapshot, credentials=None):
             return
         if view==STREAM197_VIEW:
             show_stream197(credentials)
+            return
+        if view==STREAM206_VIEW:
+            show_stream206(credentials)
             return
         if view==STREAM196_VIEW:
             show_stream196(credentials)
