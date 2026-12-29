@@ -3,7 +3,7 @@
 Preserve Step195 gates/identities for both legacy cohorts. Expansion reuses
 Step201's exact Decimal stress gates and the Step200 immutable calendar/ledger.
 No new research rules, historical downloads, writes, paper qualification,
-broker orders, or promotion. Step196's decision register is not expanded here.
+broker orders, or promotion. Review documentation is handled separately by Step205.
 """
 from __future__ import annotations
 
@@ -48,6 +48,7 @@ POLICY = {
     "expansion_gate_labels": GATES["expansion"], "expansion_gate_mapping": EXPANSION_FAILURES,
     "expansion_horizon": p.HORIZON, "expansion_min_closed": 5, "cost_basis": "stress",
     "expansion_calendar": "Frozen provider exchange-session grid; UTC days for crypto. No inferred stock/ETF dates.",
+    # Preserve the immutable Step204 policy fingerprint; Step205 is a separate review authority.
     "authority": "HUMAN_RESEARCH_REVIEW_ONLY", "lifecycle_register": "Step196 legacy cohorts only",
 }
 POLICY_ID = i.a.digest(POLICY)
@@ -214,7 +215,7 @@ def report(snapshot, ref, *, now=None):
     queue = [{**{k: x[k] for k in ("cohort", "lane_id", "asset", "frame", "strategy", "policy",
                 "observed_days", "observed_units", "observation_unit", "closed_trades", "metrics_basis",
                 "net_pct", "vs_passive_pp", "vs_baseline_pp", "drawdown_pct", "checkpoint_identity")},
-                "lifecycle_scope": "Expansion register not implemented" if x["cohort"] == "expansion" else "Step196 existing cohort"}
+                "lifecycle_scope": "Step205 final expansion review" if x["cohort"] == "expansion" else "Step205 / existing Step196 register"}
              for x in rows if x["review_ready"]]
     status = ("PARTIAL_EVIDENCE" if partial else "AWAITING_INITIALIZATION" if uninitialized
               else "QUALITY_REVIEW_REQUIRED" if any(x["quality_hold"] for x in rows)
@@ -288,7 +289,7 @@ def summary(r):
     lines += ["", f"Family source receipt linkage: {r['source_link']}.", "",
               "Original and family gates retain the existing 90-calendar-day/five-trade criteria; final family review requires 180 completed calendar days. Expansion requires 180 exchange sessions for stocks/ETFs or 180 UTC days for crypto, five trades, exact stress gates and no unresolved hold.",
               "Unseeded equities/ETFs have no inferred completion dates. Dates are earliest eligibility based on verified calendars, not predictions of trades or performance. A quality hold remains a review finding, not an automatic reset.",
-              "Step196's append-only lifecycle register still covers only the original 96 experimental lanes. Expansion candidates here are read-only. Related models share markets; a screen pass is not statistical proof of an edge or qualification.",
+              "Step205 manages the separate append-only research review registers for all 162 lanes. The evidence queue remains read-only. Related models share markets; a screen pass is not statistical proof of an edge or qualification.",
               "", "Evidence fingerprint: "+r["evidence_id"], ""]
     return "\n".join(lines)
 
