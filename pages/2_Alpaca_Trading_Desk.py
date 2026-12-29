@@ -479,6 +479,7 @@ def clear_desk():
     st.session_state.pop(STREAM198_STATE, None)
     st.session_state.pop(STREAM197_STATE, None)
     st.session_state.pop(STREAM196_STATE, None)
+    st.session_state.pop(STREAM209_STATE, None)
     st.session_state.pop(STREAM162_CONFIRM, None)
     st.session_state.pop(COMPAT67_STATE, None)
     st.session_state.pop(LIFE41_STATE, None)
@@ -47494,7 +47495,7 @@ def show_stream159(credentials):
 
 
 # Phase 11 Step 160 — compact read-only operational view of the frozen ETF model.
-STREAM160_VIEWS=("ETF operations","Full trading desk / diagnostics","Cross-asset strategy research","Crypto volatility research","Multi-asset portfolio research","Market opportunity scanner","Opportunity dashboard","Multi-timeframe crypto scanner","Multi-timeframe crypto backtesting","Crypto entry and exit research","Crypto trading cost intelligence","Crypto liquidity & data intelligence","Crypto spread & execution quality","Historical crypto spread calibration","Asset-specific cost stress backtesting","Crypto trade frequency & holding periods","Crypto market regime & strategy performance","Crypto market regime filter comparison","Automated strategy research","Virtual trading arena","Virtual arena performance","Challenger strategy research","Autonomous research controller","Intelligent strategy discovery","Prospective family trials","Unified strategy intelligence","Research operations","Strategy evidence & qualification","Strategy lifecycle & review management","Multi-asset research expansion","Multi-asset historical research","Multi-asset prospective cohort","Multi-asset prospective performance")
+STREAM160_VIEWS=("ETF operations","Full trading desk / diagnostics","Cross-asset strategy research","Crypto volatility research","Multi-asset portfolio research","Market opportunity scanner","Opportunity dashboard","Multi-timeframe crypto scanner","Multi-timeframe crypto backtesting","Crypto entry and exit research","Crypto trading cost intelligence","Crypto liquidity & data intelligence","Crypto spread & execution quality","Historical crypto spread calibration","Asset-specific cost stress backtesting","Crypto trade frequency & holding periods","Crypto market regime & strategy performance","Crypto market regime filter comparison","Automated strategy research","Virtual trading arena","Virtual arena performance","Challenger strategy research","Autonomous research controller","Intelligent strategy discovery","Prospective family trials","Unified strategy intelligence","Research operations","Automation health","Strategy evidence & qualification","Strategy lifecycle & review management","Multi-asset research expansion","Multi-asset historical research","Multi-asset prospective cohort","Multi-asset prospective performance")
 
 
 def stream160_capture_status(saved,*,now):
@@ -55499,6 +55500,142 @@ def show_stream196(credentials):
 
 
 
+
+# Phase 11 Step 209 — read-only production research automation observability.
+STREAM209_VIEW="Automation health"
+STREAM209_STATE="_alpaca_stream209_automation_health"
+
+
+def show_stream209(credentials):
+    st.subheader("Step 209 · Research automation health")
+    st.caption("READ ONLY · MAIN-branch scheduled run metadata · independent heartbeat monitoring · persisted research checkpoints · NO BROKER ORDERS")
+    def clear():
+        st.session_state.pop(STREAM209_STATE,None)
+        st.session_state.pop(STREAM196_STATE,None)
+    if not journal_access(credentials) or not fill_audit_flags_off():
+        clear()
+        st.warning("Desk access and both legacy execution flags must permit research.");return
+    try:
+        import strategy_virtual_research_automation_health as auto
+        import strategy_virtual_research_operations as ops
+    except Exception:
+        st.error("Deploy the Step209 root module and existing Step206/207 dependencies.");return
+    binding=account_binding(credentials)
+    def access():return journal_access(credentials) and fill_audit_flags_off() and account_binding(credentials)==binding
+
+    if st.button("Refresh research automation health",key="stream209_refresh",use_container_width=True):
+        clear()
+        with st.spinner("Reading existing research checkpoints, GitHub run metadata and external heartbeat status…"):
+            try:
+                saved=stream196_read(credentials)
+                if access():st.session_state[STREAM196_STATE]=saved
+            except Exception:
+                st.warning("Persisted capture and lifecycle read unavailable. Other sources may still be inspected.")
+            if not access():
+                clear();st.warning("Research access changed.");return
+            try:
+                saved_auto=auto.collect(journal_secret(auto.GITHUB_SECRET),journal_secret(auto.HEALTHCHECKS_SECRET))
+                if access():st.session_state[STREAM209_STATE]={"binding":binding,"saved":saved_auto}
+            except Exception:
+                st.warning("Automation metadata unavailable. No writes, dispatch or pings attempted.")
+    if not access():
+        clear();st.warning("Research access changed.");return
+
+    r=None; telemetry=None
+    cached=st.session_state.get(STREAM196_STATE)
+    if isinstance(cached,dict) and cached.get("binding")==binding:
+        try:r=ops.dashboard_report(cached["saved"],cached["saved"]["ref"],now=ops.z.now_utc())
+        except Exception:st.session_state.pop(STREAM196_STATE,None)
+    elif cached is not None:st.session_state.pop(STREAM196_STATE,None)
+    cached_auto=st.session_state.get(STREAM209_STATE)
+    if isinstance(cached_auto,dict) and cached_auto.get("binding")==binding:
+        try:telemetry=auto.report(cached_auto["saved"])
+        except Exception:st.session_state.pop(STREAM209_STATE,None)
+    elif cached_auto is not None:st.session_state.pop(STREAM209_STATE,None)
+
+    def label(s):return s.replace("_"," ").title() if s else "—"
+    def display(n,den):return "—" if n is None else f"{n:,}/{den:,}"
+    def local(s):return history27_display_time(auto.audit.utc(s),True) if s else None
+    cols=st.columns(4)
+    card(cols[0],"Verified capture scopes",display(r["verified_scopes"] if r else None,17),
+         RED if r and (r["delayed_scopes"] or r["held_scopes"]) else GREEN if r and r["status"]=="HEALTHY" and r["verified_scopes"]==17 else BLUE,
+         f"{r['delayed_scopes']} delayed · {r['held_scopes']} held · {r['unknown_due_scopes']} due unknown" if r else "Capture status not verified")
+    card(cols[1],"Recent scheduled successes",display(telemetry["github_recent_success"] if telemetry and telemetry["github_metadata_verified"] else None,8),
+         GREEN if telemetry and telemetry["github_recent_success"]==8 else BLUE,
+         f"{telemetry['github_metadata_verified']}/8 GitHub metadata reads verified" if telemetry else "Latest MAIN scheduled runs only")
+    card(cols[2],"External heartbeats up",display(telemetry["heartbeat_up"] if telemetry and telemetry["heartbeat_verified"] else None,3),
+         GREEN if telemetry and telemetry["heartbeat_up"]==3 else RED if telemetry and any(x["health"] in ("DOWN","CONFIG_MISMATCH") for x in telemetry["healthchecks"]) else BLUE,
+         f"{telemetry['heartbeat_verified']}/3 monitor configurations verified" if telemetry else "Independent Healthchecks status")
+    card(cols[3],"Actual strategy execution","DISABLED",RED,"0 paper-qualified · no broker orders")
+
+    # No aggregate green flag: each source answers a distinct question.
+    if r is None and telemetry is None:
+        st.info("Refresh to read the three sources. No automatic network reads, writes or heartbeat pings from this panel.")
+    elif r is None or telemetry is None:
+        st.warning("PARTIAL SNAPSHOT · one or more source groups are unavailable or expired.")
+    if r and r["status"]=="ACTION_REQUIRED":
+        st.error("CAPTURE / REVIEW ACTION REQUIRED · inspect the persisted findings below. Step203 is the existing bounded recovery path.")
+    if telemetry:
+        gh_action={"WORKFLOW_NOT_ACTIVE","LAST_RUN_NOT_SUCCESS","RUN_STALLED","NO_SCHEDULED_RUN_OBSERVED","SCHEDULED_RUN_STALE"}
+        hc_action={"DOWN","CONFIG_MISMATCH","PAUSED"}
+        if any(x["health"] in gh_action for x in telemetry["github"]) or any(x["health"] in hc_action for x in telemetry["healthchecks"]):
+            st.warning("AUTOMATION ATTENTION · inspect the scheduled-run or external-check rows. A red workflow can be an intentional operational finding; a missing heartbeat can also be a delivery failure.")
+        elif telemetry["github_metadata_verified"]<8 or telemetry["heartbeat_verified"]<3:
+            st.info("Some automation sources are not verified. Unknown is not healthy.")
+
+    st.markdown("**External heartbeat monitoring · Step208**")
+    if telemetry:
+        stream181_table([{"Check":x["label"],"Health":label(x["health"]),
+            "Provider status":label(x["external_status"]),"Configuration":label(x["metadata"]),
+            "Last ping local":local(x["last_ping"]),"Next expected local":local(x["next_ping"]),
+            "Provider ping count":x["n_pings"],"Expected UTC cron":x["cron_utc"],
+            "Expected grace":"120 minutes"} for x in telemetry["healthchecks"]])
+        st.caption(f"Read-only provider status collected by {local(telemetry['healthchecks_read_by_utc'])}. UP means the external monitor reports up, not proof of capture or scheduled-run identity. Initial setup pings and later successful pings can conceal earlier gaps. The API does not expose notification-channel settings with a read-only key.")
+        st.markdown("[Open Healthchecks.io](https://healthchecks.io/)")
+    else:st.info("External heartbeat data not read.")
+
+    st.markdown("**Scheduled workflow health · GitHub MAIN**")
+    if telemetry:
+        stream181_table([{"Workflow":x["label"],"Health":label(x["health"]),
+            "Workflow state":label(x["workflow_state"]),"Metadata":label(x["metadata"]),
+            "Latest scheduled creation local":local(v.get("created_at")),
+            "Run / attempt":f"{v['run_number']} / {v['run_attempt']}" if v else None,
+            "Conclusion":label(v.get("conclusion")) if v else None,
+            "Status":label(v.get("status")) if v else None,
+            "Next nominal local":local(x["next_nominal_utc"]),
+            "Expected UTC cron":x["cron_utc"]} for x in telemetry["github"] for v in [x["run"] or {}]])
+        st.caption(f"Refresh finished {local(telemetry['read_finished'])} · latest MAIN schedule events as observed at refresh · nominal 90-minute scheduler grace / 60-minute pending-run limit. Run creation is a recency heuristic, not proof of each expected run or persisted checkpoint. Repository variable flags and actual MAIN cron files are not read here; Step207 remains the schedule-contract audit.")
+        st.markdown("[Open repository Actions](https://github.com/art0311/bitcoin-dashboard/actions)")
+    else:st.info("GitHub metadata not read.")
+
+    st.markdown("**Persisted research checkpoint integrity · Step206**")
+    if r:
+        t=r["totals"];l=r["lifecycle"]
+        cols=st.columns(3)
+        card(cols[0],"Virtual portfolios",display(t["registered"],204),GREEN if t["registered"]==204 else BLUE,"162 experimental · 42 controls")
+        card(cols[1],"Verified research sources",display(r["verified_sources"],5),GREEN if r["verified_sources"]==5 else BLUE,"Existing source reads")
+        card(cols[2],"Verified review registers",display(l["verified_registers"],2),GREEN if l["verified_registers"]==2 else RED,"No review records written here")
+        if r["issues"]:
+            priority={"ACTION":0,"REVIEW":1,"INFO":2}
+            stream181_table([{"Severity":x["level"],"Scope":x["scope"],"Finding":label(x["code"]),"Guidance":x["detail"]}
+                for x in sorted(r["issues"],key=lambda x:priority[x["level"]])])
+        else:st.success("No actionable or advisory persisted-checkpoint findings in this verified snapshot.")
+        st.caption(f"Research read finished {local(r['read_finished'])}. Shared Step205/206 30-minute session cache; due counts use display clock.")
+        with st.expander("Verified capture scopes"):
+            stream181_table([{"Cohort":ops.z.NAMES[q["cohort"]],"Scope":q["asset"]+" "+q["frame"],
+                "Health":label(q["health"]),"Committed":q["revision"],"Due":q["due"],
+                "Next nominal local":local(q["nominal_capture"]),"Last commit local":local(q["last_commit"])}
+                for q in r["scopes"]])
+            st.caption(f"{r['unavailable_scopes']} unavailable/unregistered scopes; unknown due counts remain blank.")
+    else:st.info("No fresh verified persisted research snapshot. Refresh to inspect.")
+
+    with st.expander("Read-only connections and operating boundaries",expanded=telemetry is None or telemetry["github_metadata_verified"]<8 or telemetry["heartbeat_verified"]<3):
+        st.write("Optional server-side Streamlit secrets for both DEV and PROD. Never use broker credentials, GitHub write tokens or the secret Healthchecks ping URLs here.")
+        st.code(auto.GITHUB_SECRET+' = "your fine-grained GitHub read-only token"\n'+auto.HEALTHCHECKS_SECRET+' = "your Healthchecks project read-only API key"',language="toml")
+        st.write("GitHub: select only art0311/bitcoin-dashboard, Actions read-only (Metadata read-only is implicit). Healthchecks: project Settings, read-only API key. Existing capture and review access is unchanged. The three production monitor names/tags, exact UTC crons and 120-minute grace are checked against the read-only provider response; alert delivery itself is not tested.")
+        st.caption("At most 16 GitHub GETs plus one filtered Healthchecks GET per explicit refresh, no retries or automatic polling. Only sanitized metadata is retained in the 30-minute session cache; sources are separate reads, not an atomic snapshot. No new workflow, schedule, SQL, database writes, orders, repair, dispatch or heartbeat submission. Existing external email alerts continue even while this page is closed.")
+
+
 # Phase 11 Step 206 — read-only research operations.
 STREAM206_VIEW="Research operations"
 
@@ -58933,6 +59070,9 @@ def show_snapshot(snapshot, credentials=None):
         if view==STREAM206_VIEW:
             show_stream206(credentials)
             return
+        if view==STREAM209_VIEW:
+            show_stream209(credentials)
+            return
         if view==STREAM196_VIEW:
             show_stream196(credentials)
             return
@@ -59387,6 +59527,7 @@ def main():
         st.session_state.pop(STREAM198_STATE, None)
         st.session_state.pop(STREAM197_STATE, None)
         st.session_state.pop(STREAM196_STATE, None)
+        st.session_state.pop(STREAM209_STATE, None)
         st.session_state.pop(STREAM162_CONFIRM, None)
         st.session_state.pop(COMPAT67_STATE, None)
         st.session_state.pop(LIFE41_STATE, None)
