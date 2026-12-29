@@ -47495,7 +47495,7 @@ def show_stream159(credentials):
 
 
 # Phase 11 Step 160 — compact read-only operational view of the frozen ETF model.
-STREAM160_VIEWS=("ETF operations","Full trading desk / diagnostics","Cross-asset strategy research","Crypto volatility research","Multi-asset portfolio research","Market opportunity scanner","Opportunity dashboard","Multi-timeframe crypto scanner","Multi-timeframe crypto backtesting","Crypto entry and exit research","Crypto trading cost intelligence","Crypto liquidity & data intelligence","Crypto spread & execution quality","Historical crypto spread calibration","Asset-specific cost stress backtesting","Crypto trade frequency & holding periods","Crypto market regime & strategy performance","Crypto market regime filter comparison","Automated strategy research","Virtual trading arena","Virtual arena performance","Challenger strategy research","Autonomous research controller","Intelligent strategy discovery","Prospective family trials","Unified strategy intelligence","Research operations","Automation health","Strategy evidence & qualification","Strategy lifecycle & review management","Multi-asset research expansion","Multi-asset historical research","Multi-asset prospective cohort","Multi-asset prospective performance")
+STREAM160_VIEWS=("ETF operations","Full trading desk / diagnostics","Cross-asset strategy research","Crypto volatility research","Multi-asset portfolio research","Market opportunity scanner","Opportunity dashboard","Multi-timeframe crypto scanner","Multi-timeframe crypto backtesting","Crypto entry and exit research","Crypto trading cost intelligence","Crypto liquidity & data intelligence","Crypto spread & execution quality","Historical crypto spread calibration","Asset-specific cost stress backtesting","Crypto trade frequency & holding periods","Crypto market regime & strategy performance","Crypto market regime filter comparison","Automated strategy research","Virtual trading arena","Virtual arena performance","Challenger strategy research","Autonomous research controller","Intelligent strategy discovery","Prospective family trials","Unified strategy intelligence","Research operations","Automation health","Strategy robustness","Strategy evidence & qualification","Strategy lifecycle & review management","Multi-asset research expansion","Multi-asset historical research","Multi-asset prospective cohort","Multi-asset prospective performance")
 
 
 def stream160_capture_status(saved,*,now):
@@ -55501,6 +55501,149 @@ def show_stream196(credentials):
 
 
 
+# Phase 11 Step 210 — descriptive matched-benchmark coverage, no new reads or state.
+STREAM210_VIEW="Strategy robustness"
+
+
+def show_stream210(credentials):
+    st.subheader("Step 210 · Cross-market strategy robustness")
+    st.caption("RESEARCH ONLY · frozen strategy configurations · matched benchmarks · actual strategy execution DISABLED · no broker orders")
+    binding=account_binding(credentials)
+    def access():
+        return journal_access(credentials) and fill_audit_flags_off() and account_binding(credentials)==binding
+    if not access():
+        st.session_state.pop(STREAM201_STATE,None)
+        st.warning("Desk access and both legacy execution flags must permit research.");return
+    try:
+        import strategy_virtual_research_robustness as rob
+    except Exception:
+        st.error("Deploy the Step 210 root module and existing Step 204 dependencies.");return
+    if st.button("Refresh strategy robustness",key="stream210_refresh",use_container_width=True):
+        st.session_state.pop(STREAM201_STATE,None)
+        try:
+            with st.spinner("Verifying five existing research sources…"):
+                saved=stream201_read(credentials)
+                if not access():raise PaperReadError("Research access changed")
+                st.session_state[STREAM201_STATE]=saved
+        except Exception:
+            st.error("Research read unavailable or access changed. Verify desk authorization and database access.");return
+    if not access():
+        st.session_state.pop(STREAM201_STATE,None);st.warning("Research access changed.");return
+    saved=st.session_state.get(STREAM201_STATE)
+    if not isinstance(saved,dict) or saved.get("binding")!=binding:
+        st.session_state.pop(STREAM201_STATE,None)
+        st.info("Refresh to inspect matched benchmark evidence. Shares the Step 201/204 session cache; no automatic reads or writes.");return
+    try:
+        r=rob.report(saved["snapshot"],saved["ref"],now=rob.z.now_utc())
+        if not access():raise PaperReadError("Research access changed")
+    except Exception:
+        st.session_state.pop(STREAM201_STATE,None)
+        st.warning("Research snapshot expired or could not be verified. Refresh to inspect it again.");return
+
+    def display(n,den=None):
+        return "—" if n is None else f"{n:,}/{den:,}" if den is not None else f"{n:,}"
+    def title(s):return s.replace("_"," ").title()
+    def local(ts):return history27_display_time(rob.a.parse_stamp(ts),True) if ts else None
+    def gates(s):return rob.ev.LABELS[s] if s is not None else None
+    def scope_name(x):return x["asset"]+" · "+x["frame"]
+    t=r["totals"];coh=r["cohorts"];n=r["planned_lanes"]
+    cols=st.columns(4)
+    card(cols[0],"Verified research lanes",display(r["known_lanes"],n),GREEN if r["known_lanes"]==n else RED,
+        f"{display(t['observed'])} lanes have observations")
+    card(cols[1],"Comparable observations",display(t["compared"],n),BLUE,
+        f"{display(t['withheld_observed'])} observed lanes withheld")
+    card(cols[2],"Strictly above both benchmarks",display(t["both"],t["compared"]) if t["compared"] else "—",BLUE,
+        "Cash and matched buy & hold · descriptive only")
+    card(cols[3],"Research review ready",display(t["review_ready"],n),BLUE,
+        f"{display(t['evidence_ready'],n)} evidence ready · 0 paper-qualified")
+    if r["source_status"]=="PARTIAL_EVIDENCE" or r["known_lanes"]!=n or r["verified_sources"]!=r["planned_sources"]:
+        st.warning("PARTIAL EVIDENCE · Global totals withheld if any cohort is unavailable. Unverified or uninitialized cohorts are not counted as failures.")
+    elif not t["compared"]:
+        st.info("No current, quality-eligible benchmark comparisons yet. Collection continues.")
+    elif not t["evidence_ready"]:
+        st.info("EARLY EVIDENCE · Comparisons are available, but no lane has met the frozen duration and trade requirements.")
+    else:
+        st.info("Matched outcomes are descriptive; a lane can exceed both benchmarks without meeting its full Step204 research screen.")
+    st.caption(f"Verified {r['verified_sources']}/{r['planned_sources']} research sources · read finished {local(r['read_finished'])} · shared 30-minute cache. Scope due counts are evaluated at display time. Separate, non-atomic source reads.")
+
+    stream181_table([{"Cohort":rob.NAMES[k],"Source":title(c["state"]),"Planned":c["planned"],
+        "Observed":(c["counts"] or {}).get("observed"),"Compared":(c["counts"] or {}).get("compared"),
+        "Both exceeded":(c["counts"] or {}).get("both"),"Observed withheld":(c["counts"] or {}).get("withheld_observed"),
+        "Evidence ready":(c["counts"] or {}).get("evidence_ready"),
+        "Both among evidence ready":(c["counts"] or {}).get("both_evidence_ready"),
+        "Screen met":(c["counts"] or {}).get("screen_met"),"Review ready":(c["counts"] or {}).get("review_ready"),
+        "Risk flagged":(c["counts"] or {}).get("risk_flagged")} for k,c in coh.items()])
+
+    which=st.radio("Research cohort",tuple(rob.NAMES),horizontal=True,format_func=lambda k:rob.NAMES[k],key="stream210_cohort")
+    c=coh[which]
+    if c["counts"] is None:
+        st.warning("Selected cohort is not verified or initialized; no matrix or assumed comparison is displayed.")
+    else:
+        st.markdown("**Matched-benchmark matrix**")
+        configs=c["configurations"]
+        names=[x["strategy"]+(" · "+x["policy"] if which=="arena" else "") for x in configs]
+        states=list(rob.STATES);colorscale=[]
+        for j,s in enumerate(states):
+            colorscale.extend([[j/len(states),rob.STATES[s][1]],[(j+1)/len(states),rob.STATES[s][1]]])
+        maturity={"COLLECTING":"Early*","SCREEN_NOT_MET":"Ready","INTERIM":"Interim","REVIEW_READY":"Review"}
+        def cell(x):
+            # Text and hover identify states without depending solely on color.
+            base=rob.STATES[x["comparison"]][0]
+            if which=="expansion":
+                base=base.replace("Calendar unknown","Calendar<br>unknown").replace("Quality withheld","Quality<br>withheld")
+            return base+("<br>"+maturity[x["maturity"]] if x["compared"] else "")+(" !" if x["risk_flag"] else "")
+        zvals=[[states.index(x["comparison"]) for x in cfg["cells"]] for cfg in configs]
+        labels=[[cell(x) for x in cfg["cells"]] for cfg in configs]
+        hover=[[f"{x['completed']:.3f} {x['unit']} · {x['closed_trades']} closed trades<br>"
+                f"{rob.ev.STAGES[x['stage']]}<br>Capture: {title(x['capture_health'])}<br>"
+                f"Cash: {gates(x['cash_gate']) or '—'} · Buy/hold: {gates(x['passive_gate']) or '—'}<br>"
+                f"Risk flag: {'Yes' if x['risk_flag'] else 'No'}" for x in cfg["cells"]] for cfg in configs]
+        # Short expansion asset labels keep all eleven columns legible.
+        axis=[x["asset"] if which=="expansion" else scope_name(x) for x in c["columns"]]
+        fig=go.Figure(go.Heatmap(x=axis,y=names,z=zvals,zmin=-.5,zmax=len(states)-.5,
+            colorscale=colorscale,text=labels,texttemplate="%{text}",textfont=dict(size=10 if which=="expansion" else 12,color="white"),
+            customdata=hover,hovertemplate="%{y} · %{x}<br>%{text}<br>%{customdata}<extra></extra>",
+            showscale=False,xgap=3,ygap=3))
+        fig.update_layout(height=max(330,len(names)*38+115),margin=dict(l=12,r=15,t=40,b=12),
+            yaxis=dict(autorange="reversed",automargin=True,type="category",categoryorder="array",categoryarray=names),
+            xaxis=dict(side="top",automargin=True,type="category",categoryorder="array",categoryarray=axis))
+        st.plotly_chart(fig,use_container_width=True)
+        st.caption("Both = strictly above matched cash and buy & hold; Cash only / Passive only = exactly one; Neither = neither (ties do not exceed). ! = existing model risk flag. Early* includes all not-yet-evidence-ready outcomes, including fixed trials with insufficient trades. Ready = evidence ready but screen not met; Interim and Review retain Step204 meanings.")
+        st.caption("Colors describe an observation, not a strategy rating. Excluded or unobserved cells are not benchmark losses. No return pooling, ranking or assumption of independent samples.")
+
+        st.markdown("**Coverage by frozen configuration**")
+        stream181_table([{"Strategy":cfg["strategy"],"Policy":cfg["policy"],"Planned cells":len(cfg["cells"]),
+            "Observed":cfg["counts"]["observed"],"Compared":cfg["counts"]["compared"],
+            "Both exceeded":cfg["counts"]["both"],"Observed withheld":cfg["counts"]["withheld_observed"],
+            "Evidence ready":cfg["counts"]["evidence_ready"],"Both among evidence ready":cfg["counts"]["both_evidence_ready"],
+            "Screen met":cfg["counts"]["screen_met"],"Review ready":cfg["counts"]["review_ready"],
+            "Risk flagged":cfg["counts"]["risk_flagged"]} for cfg in configs])
+        selected=st.selectbox("Inspect a frozen configuration",tuple(range(len(configs))),
+                              format_func=lambda j:names[j],key="stream210_config_"+which)
+        cfg=configs[selected]
+        st.markdown("**Matched checkpoint detail**")
+        stream181_table([{"Asset":x["asset"],"Frame":x["frame"],"Comparison":rob.STATES[x["comparison"]][0],
+            "Evidence":rob.ev.STAGES[x["stage"]],"Capture":title(x["capture_health"]),
+            "Completed":round(x["completed"],3),"Units":x["unit"],"Revision":x["revision"],
+            "Closed trades":x["closed_trades"],"Due bars":x["due"],"Last observed date":x["last_observation"],
+            "Latest close local":local(x["latest_close"]),"Modeled net %":x["net_pct"],
+            "Vs cash pp":x["vs_cash_pp"],"Vs buy & hold pp":x["vs_passive_pp"],
+            **({"Vs original baseline pp":x["vs_baseline_pp"],"Baseline gate":gates(x["baseline_gate"])} if which=="family" else {}),
+            "Drawdown %":x["drawdown_pct"],"Cash gate":gates(x["cash_gate"]),
+            "Passive gate":gates(x["passive_gate"]),"Drawdown gate":gates(x["drawdown_gate"]),
+            "Risk findings":", ".join(x["risk_reasons"]) or None} for x in cfg["cells"]])
+        st.caption("Exact benchmark results reuse Step204 gates before display rounding. Family cash uses its frozen positive-net gate (zero-yield cash). Family baseline, gross, risk and final horizon gates remain separate. Expansion uses stress costs only. Percentages are blank for any unobserved or withheld comparison.")
+
+    with st.expander("Method, provenance and boundaries"):
+        st.caption("All configurations come from the immutable original arena, prospective families and multi-asset registration plans. The original and family matrices are BTC/ETH × Daily/4H; expansion is 11 assets × Daily. Each cell uses that lane's own matched controls at the exact verified checkpoint. Observation lengths, models and markets differ; related lanes are not independent trials.")
+        st.caption("Comparisons require an observed current or completed scope, verified due count of zero, measured exact benchmark gates, and the existing applicable volume or quality gate. A drawdown flag is displayed, not silently filtered out. This comparison availability rule is not a new qualification criterion.")
+        st.caption("Existing Step204 frozen screens and Step205 explicit review authority are unchanged. No database writes, historical downloads, new strategies, schedules, automatic promotion, paper qualification or orders.")
+        st.caption("Family source linkage: "+title(r["source_link"]))
+        st.code("Step204 policy: "+r["policy_id"]+"\nEvidence fingerprint: "+r["evidence_id"])
+        st.download_button("Download matched benchmark report (JSON)",data=json.dumps(r,indent=2,allow_nan=False),
+            file_name="strategy_robustness_report.json",mime="application/json",key="stream210_download")
+
+
 # Phase 11 Step 209 — read-only production research automation observability.
 STREAM209_VIEW="Automation health"
 STREAM209_STATE="_alpaca_stream209_automation_health"
@@ -59072,6 +59215,9 @@ def show_snapshot(snapshot, credentials=None):
             return
         if view==STREAM209_VIEW:
             show_stream209(credentials)
+            return
+        if view==STREAM210_VIEW:
+            show_stream210(credentials)
             return
         if view==STREAM196_VIEW:
             show_stream196(credentials)
