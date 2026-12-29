@@ -212,7 +212,7 @@ def summary(r):
     d = r["historical_discovery"]
     lines.append("Step 190: unavailable." if d is None else
                  f"Step 190: {d['status']} · {cell(d['verified_windows'])}/16 verified windows · {cell(d['historical_passes'])}/24 historical screen met.")
-    lines += ["", "A successful worker run is not proof of a persisted checkpoint. No capture, repair or dispatch occurs here. Step 194 recovery remains limited to the original two cohorts.",
+    lines += ["", "A successful worker run is not proof of a persisted checkpoint. No capture, repair or dispatch occurs here. Recovery is a separate workflow; inspect Step 203 for bounded recovery results.",
               "Dry run reports findings without failing for them; monitor mode exits nonzero on ACTION findings. REVIEW and INFO are advisory. A missed watchdog schedule cannot report itself.", ""]
     return "\n".join(lines)
 
