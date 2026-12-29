@@ -1,4 +1,4 @@
-name: Virtual Arena Research Evidence - Step 195
+name: Virtual Arena Research Evidence - Step 204
 on:
   workflow_dispatch:
     inputs:
@@ -9,8 +9,9 @@ on:
         default: dry_run
         options: [dry_run, review]
   schedule:
-    # Once daily, 73 minutes after nominal Step194 recovery at 02:12 UTC.
-    - cron: '25 3 * * *'
+    # Once daily, 73 minutes after nominal Step203 recovery at 10:12 UTC.
+    # Review all cohorts after the Step200 06:43 UTC nominal capture.
+    - cron: '25 11 * * *'
 permissions:
   contents: read
 concurrency:
@@ -23,7 +24,7 @@ jobs:
       ((github.event_name == 'workflow_dispatch' && inputs.mode == 'dry_run') ||
       vars.STRATEGY_VIRTUAL_EVIDENCE_ENABLED == '1')
     runs-on: ubuntu-latest
-    timeout-minutes: 5
+    timeout-minutes: 6
     steps:
       - uses: actions/checkout@v4
         with:
@@ -32,7 +33,7 @@ jobs:
         with:
           python-version: '3.11'
       - name: Compile isolated read-only evidence evaluator
-        run: python -m py_compile strategy_virtual_arena_core.py strategy_virtual_arena_forward.py strategy_virtual_arena_evaluation.py strategy_virtual_arena_challengers.py strategy_virtual_arena_orchestration.py strategy_virtual_family_discovery.py strategy_virtual_family_forward.py strategy_virtual_research_intelligence.py strategy_virtual_research_evidence.py
+        run: python -m py_compile strategy_virtual_arena_core.py strategy_virtual_arena_forward.py strategy_virtual_arena_evaluation.py strategy_virtual_arena_challengers.py strategy_virtual_arena_orchestration.py strategy_virtual_family_discovery.py strategy_virtual_family_forward.py strategy_virtual_research_intelligence.py strategy_virtual_research_evidence.py strategy_multi_asset_research_expansion.py strategy_multi_asset_historical_pilot.py strategy_multi_asset_prospective_registry.py strategy_multi_asset_prospective_forward.py strategy_virtual_research_intelligence_multi_asset.py strategy_virtual_research_evidence_multi_asset.py
       - name: Review verified prospective evidence and frozen gates
         env:
           SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
@@ -48,4 +49,4 @@ jobs:
         run: |
           if [ "$EVENT" = schedule ]; then MODE=review; fi
           case "$MODE" in dry_run|review) ;; *) exit 1 ;; esac
-          python strategy_virtual_research_evidence.py --mode "$MODE"
+          python strategy_virtual_research_evidence_multi_asset.py --mode "$MODE"
