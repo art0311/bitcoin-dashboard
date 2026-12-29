@@ -1,0 +1,51 @@
+name: Virtual Arena Research Schedule Audit - Step 207
+on:
+  workflow_dispatch:
+    inputs:
+      mode:
+        description: Inspect schedule health without failing, or audit and fail on actionable findings
+        type: choice
+        required: true
+        default: dry_run
+        options: [dry_run, audit]
+  schedule:
+    # Daily, >90 minutes after the nominal Step204 evidence run at 11:25 UTC.
+    # Opt in only after the manual dry run and audit have been inspected.
+    - cron: '17 13 * * *'
+permissions:
+  contents: read
+  actions: read
+concurrency:
+  group: virtual-arena-research-schedule-audit-step207
+  cancel-in-progress: false
+jobs:
+  audit:
+    if: github.ref == 'refs/heads/main' && (github.event_name == 'workflow_dispatch' || vars.STRATEGY_VIRTUAL_SCHEDULE_AUDIT_ENABLED == '1')
+    runs-on: ubuntu-latest
+    timeout-minutes: 6
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - name: Compile standalone read-only scheduler audit
+        run: python -m py_compile strategy_virtual_research_schedule_audit.py
+      - name: Verify seven research workflow schedules and latest scheduled runs
+        env:
+          SCHEDULE_AUDIT_GITHUB_TOKEN: ${{ github.token }}
+          STRATEGY_VIRTUAL_ARENA_CAPTURE: ${{ vars.STRATEGY_VIRTUAL_ARENA_CAPTURE }}
+          STRATEGY_VIRTUAL_FAMILY_CAPTURE: ${{ vars.STRATEGY_VIRTUAL_FAMILY_CAPTURE }}
+          STRATEGY_VIRTUAL_RESEARCH_CAPTURE: ${{ vars.STRATEGY_VIRTUAL_RESEARCH_CAPTURE }}
+          STRATEGY_VIRTUAL_MULTI_ASSET_CAPTURE: ${{ vars.STRATEGY_VIRTUAL_MULTI_ASSET_CAPTURE }}
+          STRATEGY_VIRTUAL_WATCHDOG_ENABLED: ${{ vars.STRATEGY_VIRTUAL_WATCHDOG_ENABLED }}
+          STRATEGY_VIRTUAL_RECOVERY_ENABLED: ${{ vars.STRATEGY_VIRTUAL_RECOVERY_ENABLED }}
+          STRATEGY_VIRTUAL_EVIDENCE_ENABLED: ${{ vars.STRATEGY_VIRTUAL_EVIDENCE_ENABLED }}
+          STRATEGY_VIRTUAL_SCHEDULE_AUDIT_ENABLED: ${{ vars.STRATEGY_VIRTUAL_SCHEDULE_AUDIT_ENABLED }}
+          MODE: ${{ inputs.mode }}
+          EVENT: ${{ github.event_name }}
+        run: |
+          if [ "$EVENT" = schedule ]; then MODE=audit; fi
+          case "$MODE" in dry_run|audit) ;; *) exit 1 ;; esac
+          python strategy_virtual_research_schedule_audit.py --mode "$MODE"
