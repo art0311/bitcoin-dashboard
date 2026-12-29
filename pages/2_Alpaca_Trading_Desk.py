@@ -55488,155 +55488,173 @@ def show_stream196(credentials):
             file_name="strategy_lifecycle_review_report.json",mime="application/json",key="stream196_download")
 
 
-# Phase 11 Step 195 — read-only evidence and qualification intelligence.
+# Phase 11 Step 204 — unified read-only evidence and qualification intelligence.
 STREAM195_VIEW="Strategy evidence & qualification"
 
 
 def show_stream195(credentials):
-    st.subheader("Step 195 · Strategy evidence and qualification intelligence")
-    st.caption("READ ONLY · 96 experimental lanes · exact frozen research gates · no paper qualification or broker orders")
+    st.subheader("Step 204 · Unified multi-asset evidence and qualification intelligence")
+    st.caption("READ ONLY · 162 experimental lanes · three frozen research cohorts · no paper qualification or broker orders")
     if not journal_access(credentials) or not fill_audit_flags_off():
-        st.session_state.pop(STREAM192_STATE,None)
+        st.session_state.pop(STREAM201_STATE,None)
         st.warning("Desk access and both legacy execution flags must permit research.");return
     try:
-        import strategy_virtual_research_evidence as z
-        i=z.i
+        import strategy_virtual_research_evidence_multi_asset as ev
+        i=ev.i
     except Exception:
-        st.error("Deploy the Step 195 root module and the existing Step 192 dependencies.");return
+        st.error("Deploy the Step 204 root module and existing Step 195/201 dependencies.");return
     binding=account_binding(credentials)
-    if st.button("Refresh strategy evidence",key="stream195_refresh",use_container_width=True):
-        st.session_state.pop(STREAM192_STATE,None)
+    if st.button("Refresh unified strategy evidence",key="stream204_refresh",use_container_width=True):
+        st.session_state.pop(STREAM201_STATE,None)
         try:
-            with st.spinner("Verifying the existing research records…"):
-                st.session_state[STREAM192_STATE]=stream192_read(credentials)
+            with st.spinner("Verifying all five research sources…"):
+                st.session_state[STREAM201_STATE]=stream201_read(credentials)
         except Exception:
             st.error("Research read unavailable or access changed. Verify desk authorization and database access.");return
     if not journal_access(credentials) or not fill_audit_flags_off() or account_binding(credentials)!=binding:
-        st.session_state.pop(STREAM192_STATE,None);st.warning("Research access changed.");return
-    saved=st.session_state.get(STREAM192_STATE)
+        st.session_state.pop(STREAM201_STATE,None);st.warning("Research access changed.");return
+    saved=st.session_state.get(STREAM201_STATE)
     if not isinstance(saved,dict) or saved.get("binding")!=binding:
-        st.session_state.pop(STREAM192_STATE,None)
-        st.info("Refresh to inspect the existing evidence. Shares the Step 192 session cache; no read or write occurs on page load.");return
+        st.session_state.pop(STREAM201_STATE,None)
+        st.info("Refresh to inspect evidence. Shares the Step 201 session cache; no read or write occurs on page load.");return
     try:
-        r=z.report(saved["snapshot"],saved["ref"],now=i.now_utc())
+        r=ev.report(saved["snapshot"],saved["ref"],now=ev.z.now_utc())
     except Exception:
-        st.session_state.pop(STREAM192_STATE,None)
+        st.session_state.pop(STREAM201_STATE,None)
         st.warning("Evidence snapshot expired or could not be verified. Refresh to inspect it again.");return
 
-    def display(n,den=96):return "—" if n is None else f"{n:,}/{den:,}"
+    def display(n,den=162):return "—" if n is None else f"{n:,}/{den:,}"
     def local(ts):return history27_display_time(i.a.parse_stamp(ts),True) if ts else None
     def label(s):return s.replace("_"," ").title()
     t=r["totals"];coh=r["cohorts"]
     cols=st.columns(4)
     card(cols[0],"Observation started",display(t["observed"]),BLUE,
-         f"{r['known_lanes']}/96 verified experimental lanes")
-    card(cols[1],"Evidence ready",display(t["evidence_ready"]),BLUE if not t["evidence_ready"] else GREEN,
-         "90 completed days + five closed trades + current data")
+         f"{r['known_lanes']}/162 verified experimental lanes")
+    card(cols[1],"Evidence ready",display(t["evidence_ready"]),GREEN if t["evidence_ready"] else BLUE,
+         "Cohort-specific duration, five trades, current data")
     card(cols[2],"Human research review",display(t["review_ready"]),GREEN if t["review_ready"] else BLUE,
          f"{display(t['screen_met'])} screen met · {display(t['interim_met'],24)} interim")
-    card(cols[3],"Paper qualification","0/96",RED,"Actual strategy execution DISABLED")
+    card(cols[3],"Paper qualification","0/162",RED,"Actual strategy execution DISABLED")
 
     if r["status"]=="PARTIAL_EVIDENCE":
-        st.warning("PARTIAL EVIDENCE · Missing sources or unverified family provenance. Unknown totals are not shown as zero. Only verified cohort rows are displayed.")
+        st.warning("PARTIAL EVIDENCE · Missing sources or unverified family provenance. Unknown totals are not zero. Only verified cohort rows are shown.")
     elif r["status"]=="AWAITING_INITIALIZATION":
         st.warning("A research cohort has not been initialized. This page cannot register portfolios.")
+    elif r["status"]=="QUALITY_REVIEW_REQUIRED":
+        st.warning("QUALITY REVIEW REQUIRED · Persisted data-quality holds require separate review. No hold is cleared here.")
     elif r["review_queue"]:
         st.info("Research review available. A screen pass is descriptive, not proof of profitability or paper qualification.")
     else:
         st.info("No research-review candidates in verified cohorts. The fixed observation and screen requirements still apply.")
-    st.caption(f"Verified {r['verified_sources']}/4 existing sources · read finished {local(r['read_finished'])} · 30-minute shared session cache. Due bars are recomputed against the display clock. No automatic refresh.")
+    st.caption(f"Verified {r['verified_sources']}/5 existing sources · read finished {local(r['read_finished'])} · 30-minute shared session cache. Due bars recomputed against the display clock. No automatic refresh.")
+    stream181_table([{"Cohort":ev.NAMES[k],"Source":label(c["state"]),"Experimental":c["planned"],
+        "Observed":(c["counts"] or {}).get("observed"),"Duration met":(c["counts"] or {}).get("duration_met"),
+        "Five trades met":(c["counts"] or {}).get("trades_met"),"Ready":(c["counts"] or {}).get("evidence_ready"),
+        "Screen met":(c["counts"] or {}).get("screen_met"),"Review ready":(c["counts"] or {}).get("review_ready"),
+        "Quality held":(c["counts"] or {}).get("held")} for k,c in coh.items()])
 
     st.markdown("**Research evidence stages**")
-    colors={"AWAITING_FIRST_BAR":"#94a3b8","CAPTURE_PENDING":"#d97706",
-            "ACCUMULATING_DURATION":"#2563eb","ACCUMULATING_TRADES":"#7c3aed",
+    colors={"AWAITING_FIRST_BAR":"#94a3b8","CAPTURE_PENDING":"#d97706","CALENDAR_UNVERIFIED":"#f59e0b",
+            "QUALITY_HOLD":"#9f1239","ACCUMULATING_DURATION":"#2563eb","ACCUMULATING_TRADES":"#7c3aed",
             "LONG_RUNNING_INSUFFICIENT_TRADES":"#9333ea","FINAL_INSUFFICIENT_TRADES":"#be185d",
             "SCREEN_NOT_MET":"#be123c","INTERIM_SCREEN_MET":"#0d9488","RESEARCH_REVIEW_READY":"#15803d"}
     fig=go.Figure()
-    for stage,text in z.STAGES.items():
-        counts=[coh[k]["stages"].get(stage,0) if coh[k]["stages"] is not None else 0 for k in z.NAMES]
+    for stage,stage_label in ev.STAGES.items():
+        counts=[coh[k]["stages"].get(stage,0) if coh[k]["stages"] is not None else 0 for k in ev.NAMES]
         if any(counts):
-            fig.add_trace(go.Bar(name=text,x=counts,y=list(z.NAMES.values()),orientation="h",
+            fig.add_trace(go.Bar(name=stage_label,x=counts,y=list(ev.NAMES.values()),orientation="h",
                 marker_color=colors[stage],text=[str(x) if x else "" for x in counts],textposition="inside"))
-    for state,text,color in (("NOT_INITIALIZED","Not initialized","#cbd5e1"),
+    for state,state_label,color in (("NOT_INITIALIZED","Not initialized","#cbd5e1"),
                              ("SOURCE_UNAVAILABLE","Unavailable","#64748b"),
                              ("SOURCE_LINK_UNVERIFIED","Unverified source link","#475569")):
-        counts=[coh[k]["planned"] if coh[k]["state"]==state else 0 for k in z.NAMES]
+        counts=[coh[k]["planned"] if coh[k]["state"]==state else 0 for k in ev.NAMES]
         if any(counts):
-            fig.add_trace(go.Bar(name=text,x=counts,y=list(z.NAMES.values()),orientation="h",
+            fig.add_trace(go.Bar(name=state_label,x=counts,y=list(ev.NAMES.values()),orientation="h",
                 marker_color=color,text=[str(x) if x else "" for x in counts],textposition="inside"))
-    fig.update_layout(barmode="stack",height=235,margin=dict(l=10,r=18,t=8,b=65),
+    fig.update_layout(barmode="stack",height=275,margin=dict(l=10,r=18,t=8,b=70),
         yaxis=dict(autorange="reversed",automargin=True),xaxis=dict(title="Experimental lanes",range=[0,72]),
-        legend=dict(orientation="h",yanchor="top",y=-.25))
+        legend=dict(orientation="h",yanchor="top",y=-.2))
     st.plotly_chart(fig,use_container_width=True)
-    st.caption("Stage counts are descriptive, not a strategy ranking, probability, confidence score or prediction.")
+    st.caption("Stages are descriptive, not strategy rankings, probabilities or confidence scores.")
 
     st.markdown("**Observation milestones**")
     scopes=[q for c in coh.values() for q in c["scopes"]]
     if scopes:
-        labels=[z.NAMES[q["cohort"]]+" · "+q["asset"]+" · "+q["frame"] for q in scopes]
-        observed=[min(q["observed_days"],90) for q in scopes]
+        labels=[ev.NAMES[q["cohort"]]+" · "+q["asset"]+" · "+q["frame"] for q in scopes]
+        progress=[min(100,100*q["observed_units"]/q["duration_units_required"]) for q in scopes]
         fig=go.Figure()
-        fig.add_trace(go.Bar(name="Completed days (capped at 90)",x=observed,y=labels,orientation="h",marker_color="#2563eb",
-            text=[f"{x:.2f}" if x else "" for x in observed],textposition="inside"))
-        fig.add_trace(go.Bar(name="Days remaining to duration gate",x=[max(0,90-x) for x in observed],y=labels,
+        fig.add_trace(go.Bar(name="Duration gate completed",x=progress,y=labels,orientation="h",marker_color="#2563eb",
+            text=[f"{x:.1f}%" if x>=1 else "" for x in progress],textposition="inside"))
+        fig.add_trace(go.Bar(name="Duration gate remaining",x=[100-x for x in progress],y=labels,
             orientation="h",marker_color="#dbe4f0"))
-        fig.update_layout(barmode="stack",height=310,margin=dict(l=10,r=18,t=8,b=45),
-            yaxis=dict(autorange="reversed",automargin=True),xaxis=dict(title="Completed observation days toward the 90-day gate",range=[0,90]),
-            legend=dict(orientation="h",yanchor="top",y=-.2))
+        fig.update_layout(barmode="stack",height=max(300,30*len(scopes)+100),margin=dict(l=10,r=18,t=8,b=65),
+            yaxis=dict(autorange="reversed",automargin=True),xaxis=dict(title="Progress toward each cohort’s duration gate (%)",range=[0,100]),
+            legend=dict(orientation="h",yanchor="top",y=-.12))
         st.plotly_chart(fig,use_container_width=True)
-        stream181_table([{"Cohort":z.NAMES[q["cohort"]],"Scope":q["asset"]+" "+q["frame"],
-            "Completed days":round(q["observed_days"],3),"Bars remaining to 90 days":q["duration_bars_remaining"],
-            "Earliest 90-day duration eligibility":local(q["minimum_duration_eligible_utc"]),
-            "Family horizon eligibility":local(q["horizon_eligible_utc"]),
-            "Due bars":q["due"],"Health":label(q["health"])} for q in scopes])
+        stream181_table([{"Cohort":ev.NAMES[q["cohort"]],"Scope":q["asset"]+" "+q["frame"],
+            "Completed":round(q["observed_units"],3),"Unit":q["observation_unit"],
+            "Required":q["duration_units_required"],"Bars remaining":q["duration_bars_remaining"],
+            "Earliest duration eligibility":local(q["minimum_duration_eligible_utc"]),
+            "Final horizon eligibility":local(q["horizon_eligible_utc"]),
+            "Due bars":q["due"],"Health":label(q["health"]),"Quality hold":q["quality_hold"]} for q in scopes])
     else:st.info("No verified initialized scopes available.")
-    st.caption("Milestones assume contiguous captured bars. They are fixed calendar eligibility dates, not forecasts of trades, returns or qualification. The original arena remains ongoing; the family trial ends after 180 completed days.")
+    st.caption("Original: 90 calendar days minimum; families: 90-day screen / 180-day final review; expansion: 180 completed daily observations (exchange sessions for stocks/ETFs; UTC days for crypto). Unseeded equity/ETF dates are unknown. Dates assume contiguous verified observations and are not performance forecasts.")
 
     st.markdown("**Frozen research criteria · selected cohort**")
-    which=st.radio("Research cohort",tuple(z.NAMES),horizontal=True,format_func=lambda k:z.NAMES[k],key="stream195_cohort")
+    which=st.radio("Research cohort",tuple(ev.NAMES),horizontal=True,format_func=lambda k:ev.NAMES[k],key="stream204_cohort")
     c=coh[which]
     if c["state"]!="VERIFIED":
         st.warning("Selected cohort: "+label(c["state"])+". No gate results or review candidates inferred.")
     else:
-        gc=c["gate_counts"];keys=list(z.GATES[which])
-        titles=[z.GATES[which][key] for key in keys]
+        gc=c["gate_counts"];keys=list(ev.GATES[which])
+        titles=[ev.GATES[which][key] for key in keys]
         fig=go.Figure()
         for state,color in (("PASS","#0f9d79"),("NOT_MET","#be123c"),("UNOBSERVED","#94a3b8")):
             counts=[gc[key].get(state,0) for key in keys]
-            fig.add_trace(go.Bar(name=z.LABELS[state],x=counts,y=titles,orientation="h",marker_color=color,
+            fig.add_trace(go.Bar(name=ev.LABELS[state],x=counts,y=titles,orientation="h",marker_color=color,
                 text=[str(x) if x else "" for x in counts],textposition="inside"))
         fig.update_layout(barmode="stack",height=365,margin=dict(l=10,r=18,t=8,b=45),yaxis=dict(autorange="reversed",automargin=True),
             xaxis=dict(title="Experimental lanes",range=[0,c["planned"]]),legend=dict(orientation="h",yanchor="top",y=-.16))
         st.plotly_chart(fig,use_container_width=True)
-        st.caption("Exact existing gate results, not deductions from rounded return percentages. Unobserved performance is gray, not a pass. Family volume gate includes matched controls, so it may fail without an individual lane risk flag.")
-        asset=st.radio("Asset",i.a.ASSETS,horizontal=True,key="stream195_asset")
-        frame=st.radio("Timeframe",tuple(i.a.FRAMES),horizontal=True,key="stream195_frame")
+        st.caption("Exact existing gate results, not deductions from rounded returns. Unobserved values are not passes. Expansion uses stress-cost results; family volume gates include matched controls.")
+        if which=="expansion":
+            asset=st.selectbox("Asset",tuple(ev.p.r.ASSETS),key="stream204_expansion_asset")
+            frame="Daily"
+            st.caption("Daily · modeled stress friction (10 bps/side for stocks/ETFs, 60 bps/side for crypto).")
+        else:
+            asset=st.radio("Asset",i.a.ASSETS,horizontal=True,key="stream204_legacy_asset")
+            frame=st.radio("Timeframe",tuple(i.a.FRAMES),horizontal=True,key="stream204_frame")
         subset=[x for x in c["lanes"] if (x["asset"],x["frame"])==(asset,frame)]
-        stream181_table([{"Strategy":x["strategy"],"Policy":x["policy"],"Evidence stage":z.STAGES[x["stage"]],
-            "Days":round(x["observed_days"],3),"Closed trades":x["closed_trades"],"Trades remaining":x["trades_remaining"],
-            "Screen met":x["screen_met"],"Research review ready":x["review_ready"],
-            "Net %":x["net_pct"],"Vs buy & hold pp":x["vs_passive_pp"],"Drawdown %":x["drawdown_pct"],
-            "Not met":", ".join(x["failed_checks"]) or None,"Unobserved":", ".join(x["unobserved_checks"]) or None,
-            "Risk flag":", ".join(x["risk_reasons"]) or None} for x in subset])
-        by_id={x["lane_id"]:x for x in subset}
-        selected=st.selectbox("Inspect exact criteria for one strategy",tuple(by_id),
-            format_func=lambda lane:by_id[lane]["strategy"]+" · "+by_id[lane]["policy"],key="stream195_inspect_"+which+"_"+asset+"_"+frame)
-        stream181_table([{"Existing screen criterion":z.GATES[which][key],"Result":z.LABELS[value]} for key,value in by_id[selected]["gates"].items()])
+        if subset:
+            st.caption(f"{subset[0]['observation_unit']} · {subset[0]['metrics_basis']} · exact lane gate outcomes")
+            stream181_table([{"Strategy":x["strategy"],"Policy":x["policy"],"Evidence stage":ev.STAGES[x["stage"]],
+                "Completed":round(x["observed_units"],3),"Closed trades":x["closed_trades"],"Trades remaining":x["trades_remaining"],
+                "Screen met":x["screen_met"],"Research review ready":x["review_ready"],
+                "Net %":x["net_pct"],"Vs buy & hold pp":x["vs_passive_pp"],"Drawdown %":x["drawdown_pct"],
+                "Not met":", ".join(x["failed_checks"]) or None,"Unobserved":", ".join(x["unobserved_checks"]) or None,
+                "Risk flag":", ".join(x["risk_reasons"]) or None} for x in subset])
+            by_id={x["lane_id"]:x for x in subset}
+            selected=st.selectbox("Inspect exact criteria for one strategy",tuple(by_id),
+                format_func=lambda lane:by_id[lane]["strategy"]+" · "+by_id[lane]["policy"],key="stream204_inspect_"+which+"_"+asset+"_"+frame)
+            stream181_table([{"Existing screen criterion":ev.GATES[which][key],"Result":ev.LABELS[value]} for key,value in by_id[selected]["gates"].items()])
+        else:st.info("No verified experimental lanes for the selected scope.")
 
     st.markdown("**Human research review queue**")
     if r["review_queue"]:
-        stream181_table([{"Cohort":z.NAMES[x["cohort"]],"Asset":x["asset"],"Frame":x["frame"],"Strategy":x["strategy"],
-            "Policy":x["policy"],"Days":round(x["observed_days"],3),"Closed trades":x["closed_trades"],
-            "Net %":x["net_pct"],"Vs buy & hold pp":x["vs_passive_pp"],"Drawdown %":x["drawdown_pct"]} for x in r["review_queue"]])
+        stream181_table([{"Cohort":ev.NAMES[x["cohort"]],"Asset":x["asset"],"Frame":x["frame"],"Strategy":x["strategy"],
+            "Policy":x["policy"],"Completed":round(x["observed_units"],3),"Unit":x["observation_unit"],
+            "Closed trades":x["closed_trades"],"Metrics":x["metrics_basis"],
+            "Net %":x["net_pct"],"Vs buy & hold pp":x["vs_passive_pp"],"Drawdown %":x["drawdown_pct"],
+            "Review register":x["lifecycle_scope"]} for x in r["review_queue"]])
     else:st.info("No review-ready lanes in verified cohorts.")
-    st.caption("Only original screen passes and final 180-day family screen passes enter this read-only research queue. Interim family screen passes stay experimental. No paper approval, registration, orders, strategy retirement or promotion follows.")
+    st.caption("Original screen passes, final family passes and final expansion passes may enter this read-only queue. Interim family passes remain experimental. Step 196's append-only review register still covers the original 96 lanes; expansion review records are not implemented here. No approval, registration, orders or automatic promotion follows.")
     with st.expander("Evidence provenance and research limitations"):
-        stream181_table([{"Source":i.LABEL[k],"Status":label(q["state"]),"Read local":local(q["read_at"])} for k,q in r["sources"].items()])
+        stream181_table([{"Source":ev.z.LABEL[k],"Status":label(q["state"]),"Read local":local(q["read_at"])} for k,q in r["sources"].items()])
         st.caption("Step 190 → 191 source receipt linkage: "+label(r["source_link"])+".")
-        st.caption("Related strategy lanes share assets and observations. Reused historical search, multiple testing and model/cost assumptions prevent interpreting a research screen pass as statistical proof or an execution audit. No additional independent holdout has been established here.")
+        st.caption("Related lanes share assets and observations; historical search, multiple testing and model/cost assumptions prevent treating a screen pass as statistical proof or an execution audit. No new independent holdout has been established here.")
         st.code("Evidence policy: "+r["policy_id"]+"\nEvidence fingerprint: "+r["evidence_id"])
-        st.download_button("Download evidence review (JSON)",data=json.dumps(r,indent=2,allow_nan=False),
-            file_name="strategy_research_evidence_review.json",mime="application/json",key="stream195_download")
+        st.download_button("Download unified evidence review (JSON)",data=json.dumps(r,indent=2,allow_nan=False),
+            file_name="strategy_research_evidence_review.json",mime="application/json",key="stream204_download")
 
 
 # Phase 11 Step 191 — prospective family arena, isolated from Step185-189.
