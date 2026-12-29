@@ -1,4 +1,4 @@
-name: Virtual Arena Research Watchdog - Step 202
+name: Virtual Arena Research Watchdog - Step 206
 on:
   workflow_dispatch:
     inputs:
@@ -30,8 +30,8 @@ jobs:
         with:
           python-version: '3.11'
       - name: Compile read-only research monitor
-        run: python -m py_compile strategy_virtual_arena_core.py strategy_virtual_arena_forward.py strategy_virtual_arena_evaluation.py strategy_virtual_arena_challengers.py strategy_virtual_arena_orchestration.py strategy_virtual_family_discovery.py strategy_virtual_family_forward.py strategy_virtual_research_intelligence.py strategy_virtual_research_watchdog.py strategy_multi_asset_research_expansion.py strategy_multi_asset_historical_pilot.py strategy_multi_asset_prospective_registry.py strategy_multi_asset_prospective_forward.py strategy_virtual_research_intelligence_multi_asset.py strategy_virtual_research_watchdog_multi_asset.py
-      - name: Verify research checkpoints and scheduled worker health
+        run: python -m py_compile strategy_virtual_arena_core.py strategy_virtual_arena_forward.py strategy_virtual_arena_evaluation.py strategy_virtual_arena_challengers.py strategy_virtual_arena_orchestration.py strategy_virtual_family_discovery.py strategy_virtual_family_forward.py strategy_virtual_research_intelligence.py strategy_virtual_research_watchdog.py strategy_multi_asset_research_expansion.py strategy_multi_asset_historical_pilot.py strategy_multi_asset_prospective_registry.py strategy_multi_asset_prospective_forward.py strategy_virtual_research_intelligence_multi_asset.py strategy_virtual_research_watchdog_multi_asset.py strategy_virtual_research_evidence.py strategy_virtual_research_evidence_multi_asset.py strategy_virtual_research_lifecycle.py strategy_virtual_research_lifecycle_multi_asset.py strategy_virtual_research_operations.py
+      - name: Verify research checkpoints, scheduled worker health and review integrity
         env:
           SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
           SUPABASE_KEY: ${{ secrets.SUPABASE_KEY }}
@@ -51,4 +51,4 @@ jobs:
         run: |
           if [ "$EVENT" = schedule ]; then MODE=monitor; fi
           case "$MODE" in dry_run|monitor) ;; *) exit 1 ;; esac
-          python strategy_virtual_research_watchdog_multi_asset.py --mode "$MODE"
+          python strategy_virtual_research_operations.py --mode "$MODE"
