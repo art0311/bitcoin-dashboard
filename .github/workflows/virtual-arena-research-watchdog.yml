@@ -1,4 +1,4 @@
-name: Virtual Arena Research Watchdog - Step 193
+name: Virtual Arena Research Watchdog - Step 202
 on:
   workflow_dispatch:
     inputs:
@@ -9,7 +9,7 @@ on:
         default: dry_run
         options: [dry_run, monitor]
   schedule:
-    # 89 minutes after Step186 :23; 75 minutes after Step191 :37.
+    # Preserve existing six daily checks; 09:52 UTC follows Step200 at 06:43 UTC.
     - cron: '52 1,5,9,13,17,21 * * *'
 permissions:
   contents: read
@@ -21,7 +21,7 @@ jobs:
   monitor:
     if: github.ref == 'refs/heads/main' && ((github.event_name == 'workflow_dispatch' && inputs.mode == 'dry_run') || vars.STRATEGY_VIRTUAL_WATCHDOG_ENABLED == '1')
     runs-on: ubuntu-latest
-    timeout-minutes: 5
+    timeout-minutes: 6
     steps:
       - uses: actions/checkout@v4
         with:
@@ -30,7 +30,7 @@ jobs:
         with:
           python-version: '3.11'
       - name: Compile read-only research monitor
-        run: python -m py_compile strategy_virtual_arena_core.py strategy_virtual_arena_forward.py strategy_virtual_arena_evaluation.py strategy_virtual_arena_challengers.py strategy_virtual_arena_orchestration.py strategy_virtual_family_discovery.py strategy_virtual_family_forward.py strategy_virtual_research_intelligence.py strategy_virtual_research_watchdog.py
+        run: python -m py_compile strategy_virtual_arena_core.py strategy_virtual_arena_forward.py strategy_virtual_arena_evaluation.py strategy_virtual_arena_challengers.py strategy_virtual_arena_orchestration.py strategy_virtual_family_discovery.py strategy_virtual_family_forward.py strategy_virtual_research_intelligence.py strategy_virtual_research_watchdog.py strategy_multi_asset_research_expansion.py strategy_multi_asset_historical_pilot.py strategy_multi_asset_prospective_registry.py strategy_multi_asset_prospective_forward.py strategy_virtual_research_intelligence_multi_asset.py strategy_virtual_research_watchdog_multi_asset.py
       - name: Verify research checkpoints and scheduled worker health
         env:
           SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
@@ -43,6 +43,7 @@ jobs:
           STRATEGY_VIRTUAL_ARENA_CAPTURE: ${{ vars.STRATEGY_VIRTUAL_ARENA_CAPTURE }}
           STRATEGY_VIRTUAL_FAMILY_CAPTURE: ${{ vars.STRATEGY_VIRTUAL_FAMILY_CAPTURE }}
           STRATEGY_VIRTUAL_RESEARCH_CAPTURE: ${{ vars.STRATEGY_VIRTUAL_RESEARCH_CAPTURE }}
+          STRATEGY_VIRTUAL_MULTI_ASSET_CAPTURE: ${{ vars.STRATEGY_VIRTUAL_MULTI_ASSET_CAPTURE }}
           STRATEGY_VIRTUAL_WATCHDOG_ENABLED: ${{ vars.STRATEGY_VIRTUAL_WATCHDOG_ENABLED }}
           WATCHDOG_GITHUB_TOKEN: ${{ github.token }}
           MODE: ${{ inputs.mode }}
@@ -50,4 +51,4 @@ jobs:
         run: |
           if [ "$EVENT" = schedule ]; then MODE=monitor; fi
           case "$MODE" in dry_run|monitor) ;; *) exit 1 ;; esac
-          python strategy_virtual_research_watchdog.py --mode "$MODE"
+          python strategy_virtual_research_watchdog_multi_asset.py --mode "$MODE"
