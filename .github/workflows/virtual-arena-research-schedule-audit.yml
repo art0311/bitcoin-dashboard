@@ -49,3 +49,13 @@ jobs:
           if [ "$EVENT" = schedule ]; then MODE=audit; fi
           case "$MODE" in dry_run|audit) ;; *) exit 1 ;; esac
           python strategy_virtual_research_schedule_audit.py --mode "$MODE"
+      # Best-effort external terminal signal; no manual run can satisfy scheduling.
+      - name: Signal external research heartbeat (scheduled only)
+        if: ${{ always() && github.ref == 'refs/heads/main' && github.event_name == 'schedule' && github.run_attempt == '1' && vars.STRATEGY_VIRTUAL_HEARTBEAT_ENABLED == '1' && vars.STRATEGY_VIRTUAL_SCHEDULE_AUDIT_ENABLED == '1' }}
+        continue-on-error: true
+        env:
+          STRATEGY_VIRTUAL_HEARTBEAT_ENABLED: ${{ vars.STRATEGY_VIRTUAL_HEARTBEAT_ENABLED }}
+          HEARTBEAT_WORKER_ENABLED: ${{ vars.STRATEGY_VIRTUAL_SCHEDULE_AUDIT_ENABLED }}
+          HEARTBEAT_URL: ${{ secrets.STRATEGY_VIRTUAL_SCHEDULE_AUDIT_HEARTBEAT_URL }}
+          HEARTBEAT_TERMINAL_RESULT: ${{ job.status }}
+        run: python strategy_virtual_research_heartbeat.py --mode scheduled --worker audit

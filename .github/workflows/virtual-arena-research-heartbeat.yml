@@ -1,0 +1,42 @@
+name: Virtual Arena Research Heartbeat Setup - Step 208
+on:
+  workflow_dispatch:
+    inputs:
+      mode:
+        description: Validate heartbeat configuration without network, or explicitly arm the three external checks before enabling
+        type: choice
+        required: true
+        default: dry_run
+        options: [dry_run, arm]
+permissions:
+  contents: read
+concurrency:
+  group: virtual-arena-research-heartbeat-setup-step208
+  cancel-in-progress: false
+jobs:
+  setup:
+    if: github.ref == 'refs/heads/main' && github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-latest
+    timeout-minutes: 4
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - name: Compile heartbeat sender
+        run: python -m py_compile strategy_virtual_research_heartbeat.py
+      - name: Verify or explicitly arm external heartbeat checks
+        env:
+          STRATEGY_VIRTUAL_HEARTBEAT_ENABLED: ${{ vars.STRATEGY_VIRTUAL_HEARTBEAT_ENABLED }}
+          STRATEGY_VIRTUAL_WATCHDOG_ENABLED: ${{ vars.STRATEGY_VIRTUAL_WATCHDOG_ENABLED }}
+          STRATEGY_VIRTUAL_RECOVERY_ENABLED: ${{ vars.STRATEGY_VIRTUAL_RECOVERY_ENABLED }}
+          STRATEGY_VIRTUAL_SCHEDULE_AUDIT_ENABLED: ${{ vars.STRATEGY_VIRTUAL_SCHEDULE_AUDIT_ENABLED }}
+          STRATEGY_VIRTUAL_WATCHDOG_HEARTBEAT_URL: ${{ secrets.STRATEGY_VIRTUAL_WATCHDOG_HEARTBEAT_URL }}
+          STRATEGY_VIRTUAL_RECOVERY_HEARTBEAT_URL: ${{ secrets.STRATEGY_VIRTUAL_RECOVERY_HEARTBEAT_URL }}
+          STRATEGY_VIRTUAL_SCHEDULE_AUDIT_HEARTBEAT_URL: ${{ secrets.STRATEGY_VIRTUAL_SCHEDULE_AUDIT_HEARTBEAT_URL }}
+          MODE: ${{ inputs.mode }}
+        run: |
+          case "$MODE" in dry_run|arm) ;; *) exit 1 ;; esac
+          python strategy_virtual_research_heartbeat.py --mode "$MODE"

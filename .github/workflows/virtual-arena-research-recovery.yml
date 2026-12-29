@@ -67,3 +67,28 @@ jobs:
           case "$MODE" in dry_run|recover) ;; *) exit 1 ;; esac
           case "$COHORT" in arena|family|expansion) ;; *) exit 1 ;; esac
           python strategy_virtual_research_recovery_multi_asset.py --mode "$MODE" --cohort "$COHORT"
+  # One downstream signal for the complete matrix, never one ping per cohort.
+  heartbeat:
+    needs: recovery
+    if: ${{ always() && github.ref == 'refs/heads/main' && github.event_name == 'schedule' && github.run_attempt == '1' && vars.STRATEGY_VIRTUAL_HEARTBEAT_ENABLED == '1' && vars.STRATEGY_VIRTUAL_RECOVERY_ENABLED == '1' && needs.recovery.result != 'skipped' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 3
+    permissions:
+      contents: read
+      actions: read
+    continue-on-error: true
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - name: Signal aggregate external research heartbeat (scheduled only)
+        env:
+          STRATEGY_VIRTUAL_HEARTBEAT_ENABLED: ${{ vars.STRATEGY_VIRTUAL_HEARTBEAT_ENABLED }}
+          HEARTBEAT_WORKER_ENABLED: ${{ vars.STRATEGY_VIRTUAL_RECOVERY_ENABLED }}
+          HEARTBEAT_URL: ${{ secrets.STRATEGY_VIRTUAL_RECOVERY_HEARTBEAT_URL }}
+          HEARTBEAT_TERMINAL_RESULT: ${{ needs.recovery.result }}
+          HEARTBEAT_GITHUB_TOKEN: ${{ github.token }}
+        run: python strategy_virtual_research_heartbeat.py --mode scheduled --worker recovery
