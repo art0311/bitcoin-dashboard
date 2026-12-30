@@ -47495,7 +47495,7 @@ def show_stream159(credentials):
 
 
 # Phase 11 Step 160 — compact read-only operational view of the frozen ETF model.
-STREAM160_VIEWS=("ETF operations","Full trading desk / diagnostics","Cross-asset strategy research","Crypto volatility research","Multi-asset portfolio research","Market opportunity scanner","Opportunity dashboard","Multi-timeframe crypto scanner","Multi-timeframe crypto backtesting","Crypto entry and exit research","Crypto trading cost intelligence","Crypto liquidity & data intelligence","Crypto spread & execution quality","Historical crypto spread calibration","Asset-specific cost stress backtesting","Crypto trade frequency & holding periods","Crypto market regime & strategy performance","Crypto market regime filter comparison","Automated strategy research","Virtual trading arena","Virtual arena performance","Challenger strategy research","Autonomous research controller","Intelligent strategy discovery","Prospective family trials","Unified strategy intelligence","Research operations","Automation health","Strategy robustness","Strategy trajectories","Strategy trade evidence","Strategy risk & drawdown","Strategy evidence & qualification","Strategy lifecycle & review management","Multi-asset research expansion","Multi-asset historical research","Multi-asset prospective cohort","Multi-asset prospective performance")
+STREAM160_VIEWS=("ETF operations","Full trading desk / diagnostics","Cross-asset strategy research","Crypto volatility research","Multi-asset portfolio research","Market opportunity scanner","Opportunity dashboard","Multi-timeframe crypto scanner","Multi-timeframe crypto backtesting","Crypto entry and exit research","Crypto trading cost intelligence","Crypto liquidity & data intelligence","Crypto spread & execution quality","Historical crypto spread calibration","Asset-specific cost stress backtesting","Crypto trade frequency & holding periods","Crypto market regime & strategy performance","Crypto market regime filter comparison","Automated strategy research","Virtual trading arena","Virtual arena performance","Challenger strategy research","Autonomous research controller","Intelligent strategy discovery","Prospective family trials","Unified strategy intelligence","Research operations","Automation health","Strategy robustness","Strategy trajectories","Strategy trade evidence","Strategy risk & drawdown","Strategy cost evidence","Strategy evidence & qualification","Strategy lifecycle & review management","Multi-asset research expansion","Multi-asset historical research","Multi-asset prospective cohort","Multi-asset prospective performance")
 
 
 def stream160_capture_status(saved,*,now):
@@ -55501,6 +55501,193 @@ def show_stream196(credentials):
 
 
 
+# Phase 11 Step 214 — forward modeled cost evidence.
+STREAM214_VIEW="Strategy cost evidence"
+
+
+def show_stream214(credentials):
+    st.subheader("Step 214 · Modeled strategy cost evidence")
+    st.caption("RESEARCH ONLY · committed observations · frozen cost models · actual strategy execution DISABLED · no broker orders")
+    binding=account_binding(credentials)
+    def access():
+        return journal_access(credentials) and fill_audit_flags_off() and account_binding(credentials)==binding
+    if not access():
+        st.session_state.pop(STREAM201_STATE,None)
+        st.warning("Desk access and both legacy execution flags must permit research.");return
+    try:
+        import strategy_virtual_research_cost_evidence as rr
+    except Exception:
+        st.error("Deploy the Step 214 root module and existing Step 204/210/211 dependencies.");return
+    if st.button("Refresh strategy cost evidence",key="stream214_refresh",use_container_width=True):
+        st.session_state.pop(STREAM201_STATE,None)
+        try:
+            with st.spinner("Verifying modeled cost evidence…"):
+                saved=stream201_read(credentials)
+                if not access():raise PaperReadError("Research access changed")
+                st.session_state[STREAM201_STATE]=saved
+        except Exception:
+            st.error("Research read unavailable or access changed. Verify desk authorization and database access.");return
+    if not access():
+        st.session_state.pop(STREAM201_STATE,None);st.warning("Research access changed.");return
+    saved=st.session_state.get(STREAM201_STATE)
+    if not isinstance(saved,dict) or saved.get("binding")!=binding:
+        st.session_state.pop(STREAM201_STATE,None)
+        st.info("Refresh to inspect stored cost evidence. Shares the existing 30-minute research session cache.");return
+    cohort=st.radio("Research cohort",tuple(rr.NAMES),horizontal=True,format_func=lambda k:rr.NAMES[k],key="stream214_cohort")
+    if cohort=="expansion":
+        asset=st.selectbox("Asset",tuple(rr.p.r.ASSETS),key="stream214_exp_asset")
+        frame="Daily"
+    else:
+        asset=st.radio("Asset",rr.a.ASSETS,horizontal=True,key="stream214_asset")
+        frame=st.radio("Timeframe",tuple(rr.a.FRAMES),horizontal=True,key="stream214_frame")
+    choices=rr.choices(cohort,asset,frame)
+    options={x["lane_id"]:x["strategy"]+(" · "+x["policy"] if cohort=="arena" else "") for x in choices}
+    lane=st.selectbox("Frozen strategy configuration",tuple(options),format_func=lambda x:options[x],
+                      key="stream214_lane_"+cohort+"_"+asset+"_"+frame)
+    try:
+        r=rr.report(saved["snapshot"],saved["ref"],cohort,asset,frame,lane,now=rr.z.now_utc())
+        if not access():raise PaperReadError("Research access changed")
+    except Exception:
+        st.session_state.pop(STREAM201_STATE,None)
+        st.warning("Cost evidence could not be verified or the research snapshot expired. Refresh to inspect again.");return
+    def label(x):return str(x).replace("_"," ").title()
+    def local(ts):return history27_display_time(rr.a.parse_stamp(ts),True) if ts else "—"
+    def fmt(x,suffix="",digits=4):return "—" if x is None else f"{x:,.{digits}f}{suffix}"
+    def money(x):return "—" if x is None else f"${x:,.4f}"
+    known=r["known_lanes"]==r["planned_lanes"]
+    totals={k:sum(x[k] for x in r["summary"]) for k in rr.STATES}
+    cols=st.columns(4)
+    card(cols[0],"Verified experimental lanes",f"{r['known_lanes']}/{r['planned_lanes']}",GREEN if known else BLUE,
+         f"{r['verified_sources']}/{r['planned_sources']} existing research sources")
+    card(cols[1],"Current cost evidence",f"{totals['CURRENT']}/{r['planned_lanes']}",BLUE,"Current, quality-eligible checkpoints only")
+    card(cols[2],"Awaiting / withheld / unavailable",str(r["planned_lanes"]-totals["CURRENT"]),BLUE,"Not treated as zero cost")
+    card(cols[3],"Actual strategy execution","DISABLED",RED,"0 paper-qualified · no broker orders")
+    st.caption(f"Read finished {local(r['read_finished'])} · shared 30-minute cache · separate source reads, not atomic.")
+    if r["source_status"]=="PARTIAL_EVIDENCE" or not known:
+        st.warning("PARTIAL RESEARCH · Unavailable or unregistered lanes are excluded from current comparisons.")
+    st.markdown("**Cost evidence coverage by cohort**")
+    fig=go.Figure()
+    for k,(name,color) in rr.STATES.items():
+        vals=[x[k] for x in r["summary"]]
+        if any(vals):
+            fig.add_trace(go.Bar(name=name,y=[rr.NAMES[x["cohort"]] for x in r["summary"]],x=vals,orientation="h",
+                 marker_color=color,text=[str(x) if x else "" for x in vals],textposition="inside"))
+    fig.update_layout(barmode="stack",height=280,margin=dict(l=12,r=14,t=8,b=60),
+        yaxis=dict(autorange="reversed",automargin=True),xaxis=dict(title="Experimental lanes",rangemode="tozero"),
+        legend=dict(orientation="h",yanchor="top",y=-.2))
+    st.plotly_chart(fig,use_container_width=True,key="stream214_coverage")
+    stream181_table([{"Cohort":rr.NAMES[x["cohort"]],"Verified":f"{x['verified']}/{x['planned']}",
+        "Cost basis":"Existing base / stress" if x["cohort"]=="expansion" else "Fixed stress attribution",
+        "Current":x["CURRENT"],"Quality withheld":x["QUALITY"],"Capture due / unknown":x["CAPTURE"],
+        "Awaiting":x["AWAITING"],"Unavailable":x["UNKNOWN"]} for x in r["summary"]])
+    st.caption("Coverage counts describe lanes, not independent trades. No costs or returns are pooled across cohorts.")
+    if r["state"]!="VERIFIED":
+        st.warning("Selected cohort is "+label(r["state"])+". No cost metrics displayed.");return
+    q,latest=r["scope"],r["latest"];n=q["revision"];metrics=r["metrics"];m=metrics.get("strategy",{})
+    exp=cohort=="expansion";rates=r["rates"]
+    st.markdown("**Selected strategy · modeled cost evidence**")
+    st.caption(f"{options[lane]} · {asset} · {frame} · {latest['metrics_basis']} · revision {n} · {label(q['health'])} · last commit {local(q['last_commit'])}")
+    if exp:
+        st.caption(f"Frozen proportional expense per side · base {rates['base_bps_per_side']:g} bps · stress {rates['stress_bps_per_side']:g} bps. Same committed modeled action sequence, separate compounded quantities.")
+    else:
+        st.caption(f"Frozen original stress: fee {rates['fee_bps']:g} bps · slippage {rates['slippage_bps']:g} bps · half-spread {rates['half_spread_bps']:g} bps · {rates['nominal_bps_per_side']:g} nominal bps per side. Components are multiplicative, not a realized all-in fee.")
+    if r["quality_withheld"]:
+        st.warning("QUALITY WITHHELD · Quantitative cost evidence is withheld; existing research gates remain visible.")
+    elif q["due"] is None:
+        st.warning("CAPTURE CALENDAR UNKNOWN · Any displayed metrics are archival, through the committed checkpoint only.")
+    elif q["due"]:
+        st.warning(f"CAPTURE PENDING · {q['due']} completed observation(s) due. Displayed metrics stop at revision {n}.")
+    elif not n:
+        st.info("Awaiting first completed observation. Cost metrics are not measured yet.")
+    elif not m:
+        st.warning("Current cost evidence unavailable.")
+    elif not m["entries"]:
+        st.info("No modeled entries yet. Zero modeled costs or scenario gap do not indicate execution quality or profitability.")
+    elif not exp and m["positive_gross_nonpositive_net"]:
+        st.info("Positive price-attributed gross P&L, but nonpositive modeled net P&L after frozen costs at this checkpoint.")
+    else:
+        st.info("Modeled cost evidence through the verified checkpoint. No new qualification or execution decision.")
+    cols=st.columns(4)
+    if exp:
+        card(cols[0],"Base modeled net return",fmt(m.get("base_net_pct"),"%"),BLUE,"Frozen base scenario")
+        card(cols[1],"Stress modeled net return",fmt(m.get("stress_net_pct"),"%"),BLUE,"Existing Step204 evaluation basis")
+        card(cols[2],"Base minus stress",fmt(m.get("scenario_gap_pp")," pp"),BLUE,"Scenario gap · not fee-only attribution")
+    else:
+        card(cols[0],"Gross price-attributed P&L",money(m.get("gross_usd")),BLUE,"On the costed modeled quantity")
+        card(cols[1],"Total modeled friction",money(m.get("cost_usd")),BLUE,"Closed costs + open entry/estimated exit")
+        card(cols[2],"Modeled net P&L",money(m.get("net_usd")),BLUE,"Gross price attribution less friction")
+    card(cols[3],"Modeled entries / closed",f"{m['entries']} / {m['closed']}" if m else "—",BLUE,
+         "Open at mark" if m and m["held"] else ("Flat at mark" if m else "Not measured / withheld"))
+    if m and not exp:
+        cols=st.columns(3)
+        card(cols[0],"Closed-trade friction",money(m["closed_cost_usd"]),BLUE,"Modeled entry and completed exit costs")
+        card(cols[1],"Open entry friction",money(m["open_entry_cost_usd"]),BLUE,"Cost already modeled at entry")
+        card(cols[2],"Estimated open exit friction",money(m["open_exit_cost_usd"]),BLUE,"Hypothetical liquidation at completed mark")
+        st.markdown("**Gross, cost and net attribution**")
+        fig=go.Figure()
+        for k,title,color in (("gross","Price-attributed gross","#64748b"),("cost","Modeled friction (deduction)","#b45309"),("net","Net P&L","#2563eb")):
+            vals=[m["closed_"+k+"_usd"],m["open_"+k+"_usd"],m[k+"_usd"]]
+            fig.add_trace(go.Bar(name=title,x=["Closed trades","Open mark","Lifetime total"],y=[-v for v in vals] if k=="cost" else vals,marker_color=color))
+        fig.update_layout(barmode="group",height=280,margin=dict(l=10,r=10,t=8,b=55),
+            yaxis=dict(title="Modeled USD P&L"),legend=dict(orientation="h",yanchor="top",y=-.18))
+        st.plotly_chart(fig,use_container_width=True,key="stream214_attribution")
+        st.caption("Negative orange bars are deductions, not a separate return. Gross minus modeled friction equals net before display rounding. Open mark includes hypothetical exit friction; none of these amounts are broker fills.")
+    if metrics:
+        st.markdown("**Matched controls · same committed observation window**")
+        roles=list(metrics)
+        fig=go.Figure()
+        keys=(("base_net_pct","Base net","#64748b"),("stress_net_pct","Stress net","#2563eb")) if exp else (
+            ("gross_pct","Price-attributed gross","#64748b"),("net_pct","Net after modeled costs","#2563eb"))
+        for k,title,color in keys:
+            fig.add_trace(go.Bar(name=title,x=[rr.tr.BENCHMARK_NAMES[role] for role in roles],
+                y=[metrics[role][k] for role in roles],marker_color=color))
+        fig.update_layout(barmode="group",height=280,margin=dict(l=10,r=10,t=8,b=50),
+            yaxis=dict(title="Modeled return / attribution (%)"),legend=dict(orientation="h",yanchor="top",y=-.17))
+        st.plotly_chart(fig,use_container_width=True,key="stream214_matched")
+        if exp:
+            stream181_table([{"Role":rr.tr.BENCHMARK_NAMES[k],"Base net %":metrics[k]["base_net_pct"],
+                "Stress net %":metrics[k]["stress_net_pct"],"Scenario gap pp":metrics[k]["scenario_gap_pp"],
+                "Base vs cash pp":metrics[k]["base_vs_cash_pp"],"Stress vs cash pp":metrics[k]["stress_vs_cash_pp"],
+                "Base vs passive pp":metrics[k]["base_vs_passive_pp"],"Stress vs passive pp":metrics[k]["stress_vs_passive_pp"],
+                "Entries":metrics[k]["entries"],"Closed trades":metrics[k]["closed"]} for k in roles])
+            st.caption("Scenario and benchmark gaps use Step200 stored display precision, not exact Step204 gate arithmetic. Different cost rates compound into different quantities; the base-minus-stress gap is not a dollar fee total.")
+        else:
+            stream181_table([{"Role":rr.tr.BENCHMARK_NAMES[k],"Gross USD":metrics[k]["gross_usd"],
+                "Cost USD":metrics[k]["cost_usd"],"Net USD":metrics[k]["net_usd"],"Cost drag pp":metrics[k]["cost_pp"],
+                "Net %":metrics[k]["net_pct"],"Vs cash pp":metrics[k]["vs_cash_pp"],"Vs passive pp":metrics[k]["vs_passive_pp"],
+                "Entries":metrics[k]["entries"],"Closed trades":metrics[k]["closed"]} for k in roles])
+            st.caption("Cost drag uses the original fictional $1,000 denominator. Gross is price attribution on modeled quantities, not the return of a hypothetical zero-cost strategy. No alternate legacy cost scenario was registered.")
+    st.markdown("**Current cost evidence · selected market scope**")
+    available=[x for x in r["scope_rows"] if x["metrics"] is not None]
+    if available:
+        xkey="scenario_gap_pp" if exp else "cost_pp";ykey="stress_net_pct" if exp else "net_pct"
+        fig=go.Figure()
+        fig.add_trace(go.Scatter(name="Current experimental lanes",x=[x["metrics"][xkey] for x in available],
+            y=[x["metrics"][ykey] for x in available],mode="markers",marker=dict(color="#2563eb",
+                size=[12 if x["lane_id"]==lane else 8 for x in available],
+                symbol=["diamond" if x["lane_id"]==lane else "circle" for x in available]),
+            customdata=[[x["strategy"],x["policy"],x["closed_trades"]] for x in available],
+            hovertemplate="%{customdata[0]} · %{customdata[1]}<br>Cost measure %{x:.6f} pp<br>Net %{y:.6f}%<br>Closed trades %{customdata[2]}<extra></extra>"))
+        fig.update_layout(height=300,margin=dict(l=12,r=12,t=8,b=50),showlegend=False,
+            xaxis=dict(title="Base minus stress return (pp)" if exp else "Modeled cost drag (pp)",rangemode="tozero"),
+            yaxis=dict(title="Stress modeled net return (%)",zeroline=True,zerolinecolor="#94a3b8"))
+        st.plotly_chart(fig,use_container_width=True,key="stream214_scatter")
+        st.caption("Only current, quality-eligible checkpoints within this asset/timeframe. Diamond identifies the selection; points may overlap. No ranking or strategy recommendation.")
+    else:st.info("No current, quality-eligible cost comparisons within this scope.")
+    with st.expander("All frozen configurations · selected scope"):
+        cols=("base_net_pct","stress_net_pct","scenario_gap_pp") if exp else ("gross_usd","cost_usd","net_usd","cost_pp","net_pct")
+        titles=("Base net %","Stress net %","Scenario gap pp") if exp else ("Gross USD","Cost USD","Net USD","Cost drag pp","Net %")
+        stream181_table([{"Strategy":x["strategy"],"Policy":x["policy"],"Evidence":rr.STATES[x["state"]][0],
+             "Due":x["due"],"Closed trades":x["closed_trades"],**{title:(x["metrics"] or {}).get(k) for k,title in zip(cols,titles)},
+             "Existing quality gate":rr.ev.LABELS[x["quality_gate"]],"Stage":rr.ev.STAGES[x["stage"]]} for x in r["scope_rows"]])
+    with st.expander("Existing Step204 gates and provenance"):
+        stream181_table([{"Frozen gate":rr.ev.GATES[cohort][k],"Latest checkpoint outcome":rr.ev.LABELS[g]} for k,g in latest["gates"].items()])
+        st.caption("Legacy attribution uses the verified cumulative checkpoint, including amounts predating retained receipts. Expansion comparisons reuse the full committed input tape and existing base/stress rates. No extrapolation, new cost model, benchmark gate, database storage, market-data requests, broker access, or order authority.")
+        st.code("Step204 policy: "+r["policy_id"]+"\nEvidence fingerprint: "+r["evidence_id"]+"\nCheckpoint: "+q["checkpoint_identity"])
+        st.download_button("Download selected cost evidence (JSON)",data=json.dumps(r,indent=2,allow_nan=False),
+            file_name="strategy_cost_evidence.json",mime="application/json",key="stream214_download")
+
+
 # Phase 11 Step 213 — completed-mark risk and drawdown evidence.
 STREAM213_VIEW="Strategy risk & drawdown"
 
@@ -59743,6 +59930,9 @@ def show_snapshot(snapshot, credentials=None):
             return
         if view==STREAM213_VIEW:
             show_stream213(credentials)
+            return
+        if view==STREAM214_VIEW:
+            show_stream214(credentials)
             return
         if view==STREAM196_VIEW:
             show_stream196(credentials)
