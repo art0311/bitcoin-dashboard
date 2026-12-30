@@ -47495,7 +47495,7 @@ def show_stream159(credentials):
 
 
 # Phase 11 Step 160 — compact read-only operational view of the frozen ETF model.
-STREAM160_VIEWS=("ETF operations","Full trading desk / diagnostics","Cross-asset strategy research","Crypto volatility research","Multi-asset portfolio research","Market opportunity scanner","Opportunity dashboard","Multi-timeframe crypto scanner","Multi-timeframe crypto backtesting","Crypto entry and exit research","Crypto trading cost intelligence","Crypto liquidity & data intelligence","Crypto spread & execution quality","Historical crypto spread calibration","Asset-specific cost stress backtesting","Crypto trade frequency & holding periods","Crypto market regime & strategy performance","Crypto market regime filter comparison","Automated strategy research","Virtual trading arena","Virtual arena performance","Challenger strategy research","Autonomous research controller","Intelligent strategy discovery","Prospective family trials","Unified strategy intelligence","Research operations","Automation health","Strategy robustness","Strategy trajectories","Strategy trade evidence","Strategy evidence & qualification","Strategy lifecycle & review management","Multi-asset research expansion","Multi-asset historical research","Multi-asset prospective cohort","Multi-asset prospective performance")
+STREAM160_VIEWS=("ETF operations","Full trading desk / diagnostics","Cross-asset strategy research","Crypto volatility research","Multi-asset portfolio research","Market opportunity scanner","Opportunity dashboard","Multi-timeframe crypto scanner","Multi-timeframe crypto backtesting","Crypto entry and exit research","Crypto trading cost intelligence","Crypto liquidity & data intelligence","Crypto spread & execution quality","Historical crypto spread calibration","Asset-specific cost stress backtesting","Crypto trade frequency & holding periods","Crypto market regime & strategy performance","Crypto market regime filter comparison","Automated strategy research","Virtual trading arena","Virtual arena performance","Challenger strategy research","Autonomous research controller","Intelligent strategy discovery","Prospective family trials","Unified strategy intelligence","Research operations","Automation health","Strategy robustness","Strategy trajectories","Strategy trade evidence","Strategy risk & drawdown","Strategy evidence & qualification","Strategy lifecycle & review management","Multi-asset research expansion","Multi-asset historical research","Multi-asset prospective cohort","Multi-asset prospective performance")
 
 
 def stream160_capture_status(saved,*,now):
@@ -55501,6 +55501,199 @@ def show_stream196(credentials):
 
 
 
+# Phase 11 Step 213 — completed-mark risk and drawdown evidence.
+STREAM213_VIEW="Strategy risk & drawdown"
+
+
+def show_stream213(credentials):
+    st.subheader("Step 213 · Strategy risk and drawdown evidence")
+    st.caption("RESEARCH ONLY · completed modeled marks · existing risk gates · actual strategy execution DISABLED · no broker orders")
+    binding=account_binding(credentials)
+    def access():
+        return journal_access(credentials) and fill_audit_flags_off() and account_binding(credentials)==binding
+    if not access():
+        st.session_state.pop(STREAM201_STATE,None)
+        st.warning("Desk access and both legacy execution flags must permit research.");return
+    try:
+        import strategy_virtual_research_risk as rr
+    except Exception:
+        st.error("Deploy the Step 213 root module and existing Step 204/210/211 dependencies.");return
+    if st.button("Refresh strategy risk evidence",key="stream213_refresh",use_container_width=True):
+        st.session_state.pop(STREAM201_STATE,None)
+        try:
+            with st.spinner("Verifying completed-mark risk evidence…"):
+                saved=stream201_read(credentials)
+                if not access():raise PaperReadError("Research access changed")
+                st.session_state[STREAM201_STATE]=saved
+        except Exception:
+            st.error("Research read unavailable or access changed. Verify desk authorization and database access.");return
+    if not access():
+        st.session_state.pop(STREAM201_STATE,None);st.warning("Research access changed.");return
+    saved=st.session_state.get(STREAM201_STATE)
+    if not isinstance(saved,dict) or saved.get("binding")!=binding:
+        st.session_state.pop(STREAM201_STATE,None)
+        st.info("Refresh to inspect stored risk evidence. Shares the existing 30-minute research session cache.");return
+    cohort=st.radio("Research cohort",tuple(rr.NAMES),horizontal=True,format_func=lambda k:rr.NAMES[k],key="stream213_cohort")
+    if cohort=="expansion":
+        asset=st.selectbox("Asset",tuple(rr.p.r.ASSETS),key="stream213_exp_asset")
+        frame="Daily"
+    else:
+        asset=st.radio("Asset",rr.a.ASSETS,horizontal=True,key="stream213_asset")
+        frame=st.radio("Timeframe",tuple(rr.a.FRAMES),horizontal=True,key="stream213_frame")
+    choices=rr.choices(cohort,asset,frame)
+    options={x["lane_id"]:x["strategy"]+(" · "+x["policy"] if cohort=="arena" else "") for x in choices}
+    lane=st.selectbox("Frozen strategy configuration",tuple(options),format_func=lambda x:options[x],
+                      key="stream213_lane_"+cohort+"_"+asset+"_"+frame)
+    try:
+        r=rr.report(saved["snapshot"],saved["ref"],cohort,asset,frame,lane,now=rr.z.now_utc())
+        if not access():raise PaperReadError("Research access changed")
+    except Exception:
+        st.session_state.pop(STREAM201_STATE,None)
+        st.warning("Risk evidence could not be verified or the research snapshot expired. Refresh to inspect again.");return
+    def label(x):return str(x).replace("_"," ").title()
+    def local(ts):return history27_display_time(rr.a.parse_stamp(ts),True) if ts else "—"
+    def fmt(x,suffix="",digits=4):return "—" if x is None else f"{x:,.{digits}f}{suffix}"
+    def money(x):return "—" if x is None else f"${x:,.4f}"
+    known=r["known_lanes"]==r["planned_lanes"]
+    recorded=sum(x["recorded_breaches"] or 0 for x in r["summary"])
+    flags=sum(x["recorded_model_flags"] or 0 for x in r["summary"])
+    totals={k:sum(x[k] for x in r["summary"]) for k in rr.STATES}
+    cols=st.columns(4)
+    card(cols[0],"Verified research lanes",f"{r['known_lanes']}/{r['planned_lanes']}",GREEN if known else BLUE,
+         f"{r['verified_sources']}/{r['planned_sources']} existing research sources")
+    card(cols[1],"Recorded drawdown gate breaches",str(recorded) if known else "—",RED if recorded else BLUE,
+         "Existing outcomes · includes archived checkpoints")
+    card(cols[2],"Recorded model risk flags",str(flags) if known else "—",RED if flags else BLUE,
+         "Existing Step204 risk flags, not live broker risk")
+    card(cols[3],"Actual strategy execution","DISABLED",RED,"0 paper-qualified · no broker orders")
+    st.caption(f"Read finished {local(r['read_finished'])} · shared 30-minute cache · separate source reads, not atomic.")
+    if r["source_status"]=="PARTIAL_EVIDENCE" or not known:
+        st.warning("PARTIAL RESEARCH · Unverified or unregistered lanes are not considered within the risk limit.")
+    st.markdown("**Drawdown evidence coverage by cohort**")
+    fig=go.Figure()
+    for k,(name,color) in rr.STATES.items():
+        vals=[x[k] for x in r["summary"]]
+        if any(vals):
+            fig.add_trace(go.Bar(name=name,y=[rr.NAMES[x["cohort"]] for x in r["summary"]],x=vals,orientation="h",
+                 marker_color=color,text=[str(x) if x else "" for x in vals],textposition="inside"))
+    fig.update_layout(barmode="stack",height=290,margin=dict(l=12,r=14,t=8,b=60),
+        yaxis=dict(autorange="reversed",automargin=True),xaxis=dict(title="Experimental lanes",rangemode="tozero"),
+        legend=dict(orientation="h",yanchor="top",y=-.2))
+    st.plotly_chart(fig,use_container_width=True,key="stream213_coverage")
+    stream181_table([{"Cohort":rr.NAMES[x["cohort"]],"Verified":f"{x['verified']}/{x['planned']}",
+        "Existing limit %":x["limit_pct"],"Current within limit":x["WITHIN"],"Current exceeded":x["EXCEEDED"],
+        "Quality withheld":x["QUALITY"],"Capture due / unknown":x["CAPTURE"],"Awaiting observation":x["AWAITING"],
+        "Unverified / unavailable":x["UNKNOWN"],"Recorded breaches":x["recorded_breaches"],
+        "Recorded risk flags":x["recorded_model_flags"]} for x in r["summary"]])
+    st.caption("Within limit means only that the existing completed-mark drawdown gate passes on a current, quality-eligible checkpoint. It is not a low-risk rating, a research qualification or an execution permission.")
+    if r["state"]!="VERIFIED":
+        st.warning("Selected cohort is "+label(r["state"])+". No risk metrics or historical path displayed.");return
+    q,latest=r["scope"],r["latest"];n=q["revision"];m=r["metrics"].get("strategy",{})
+    st.markdown("**Selected strategy · lifetime checkpoint risk**")
+    st.caption(f"{options[lane]} · {asset} · {frame} · {latest['metrics_basis']} · revision {n} · {label(q['health'])} · last commit {local(q['last_commit'])}")
+    if r["quality_withheld"]:
+        st.warning("QUALITY WITHHELD · Recorded gates and flags remain visible, but quantitative drawdown metrics and paths are withheld.")
+    elif q["due"] is None:
+        st.warning("CAPTURE CALENDAR UNKNOWN · Any displayed metrics are archival, through the committed checkpoint only.")
+    elif q["due"]:
+        st.warning(f"CAPTURE PENDING · {q['due']} completed observation(s) due. Risk metrics stop at revision {n}, not the latest market price.")
+    elif not n:
+        st.info("Awaiting first completed observation. No measured drawdown yet.")
+    elif latest["gates"]["drawdown"]=="NOT_MET":
+        st.error("Existing maximum drawdown gate exceeded at the verified checkpoint. Research only; no automatic retirement, repair or order.")
+    else:
+        st.info("Existing drawdown gate within limit at the verified checkpoint. Other qualification gates remain separate.")
+    cols=st.columns(4)
+    card(cols[0],"Checkpoint drawdown",fmt(m.get("current_drawdown_pct"),"%"),BLUE,"Decline from lifetime completed-mark peak")
+    card(cols[1],"Lifetime max drawdown",fmt(m.get("max_drawdown_pct"),"%"),RED if m and latest["gates"]["drawdown"]=="NOT_MET" else BLUE,
+         "Maximum from initial $1,000 + completed marks")
+    card(cols[2],"Existing maximum drawdown limit",fmt(r["limit_pct"],"%",0),BLUE,"Frozen cohort criterion · not a new rule")
+    card(cols[3],"Distance to existing limit",fmt(r["margin_pp"]," pp"),RED if r["margin_pp"] is not None and latest["gates"]["drawdown"]=="NOT_MET" else BLUE,
+         "Limit minus lifetime maximum · negative means exceeded")
+    if m:
+        cols=st.columns(2)
+        card(cols[0],"Lifetime peak modeled equity",money(m["peak_usd"]),BLUE,"Initial capital and committed marks")
+        card(cols[1],"Latest modeled equity",money(m["equity_usd"]),BLUE,"Hypothetical exit friction included")
+    st.caption("Existing drawdown gate: "+rr.ev.LABELS[latest["gates"]["drawdown"]]+
+               " · Existing quality / volume gate: "+rr.ev.LABELS[latest["gates"]["quality" if cohort=="expansion" else "volume"]]+
+               " · Recorded risk flag: "+("Yes" if latest["risk_flag"] else "No")+
+               (" · "+", ".join(latest["risk_reasons"]) if latest["risk_reasons"] else ""))
+    if r["metrics"]:
+        st.markdown("**Matched lifetime drawdown comparison**")
+        metrics=r["metrics"];roles=list(metrics)
+        colors={"strategy":"#2563eb","cash":"#64748b","passive":"#0f9d79","baseline":"#a16207"}
+        fig=go.Figure()
+        fig.add_trace(go.Bar(name="Checkpoint drawdown",x=[rr.tr.BENCHMARK_NAMES[k] for k in roles],
+             y=[metrics[k]["current_drawdown_pct"] for k in roles],marker_color="#60a5fa"))
+        fig.add_trace(go.Bar(name="Lifetime max drawdown",x=[rr.tr.BENCHMARK_NAMES[k] for k in roles],
+             y=[metrics[k]["max_drawdown_pct"] for k in roles],marker_color="#334155"))
+        fig.update_layout(barmode="group",height=250,margin=dict(l=10,r=10,t=8,b=45),
+             yaxis=dict(title="Drawdown (%)",rangemode="tozero"),legend=dict(orientation="h",yanchor="top",y=-.16))
+        st.plotly_chart(fig,use_container_width=True,key="stream213_matched")
+        stream181_table([{"Role":rr.tr.BENCHMARK_NAMES[k],"Peak equity USD":metrics[k]["peak_usd"],
+            "Latest equity USD":metrics[k]["equity_usd"],"Net %":metrics[k]["net_pct"],
+            "Checkpoint drawdown %":metrics[k]["current_drawdown_pct"],"Lifetime max drawdown %":metrics[k]["max_drawdown_pct"]}
+            for k in roles])
+        st.caption("Matched controls are descriptive comparisons, not independently qualified by the experimental lane's limit.")
+
+    st.markdown("**Drawdown path through available completed marks**")
+    st.caption(f"{rr.COVERAGE[r['coverage']]} · {r['covered']}/{n} committed observations in the available contiguous path.")
+    if r["path"]:
+        window=r["coverage"]=="WINDOW_RECEIPTS"
+        fig=go.Figure()
+        for k in r["path"][-1]["drawdown_pct"]:
+            fig.add_trace(go.Scatter(name=rr.tr.BENCHMARK_NAMES[k],
+                x=[x["revision"] for x in r["path"]],y=[x["drawdown_pct"][k] for x in r["path"]],
+                mode="lines+markers",connectgaps=False,line=dict(color=colors[k],width=2,dash="solid" if k=="strategy" else "dash"),
+                marker=dict(size=5),customdata=[x["observation"] for x in r["path"]],
+                hovertemplate="Revision %{x}<br>%{customdata}<br>Drawdown %{y:.6f}%<extra>%{fullData.name}</extra>"))
+        fig.update_layout(height=320,margin=dict(l=12,r=12,t=8,b=55),hovermode="x unified",
+            xaxis=dict(title="Committed observation revision",tickformat="d"),
+            yaxis=dict(title="Drawdown within retained window (%)" if window else "Drawdown from running peak (%)",autorange="reversed"),
+            legend=dict(orientation="h",yanchor="top",y=-.2))
+        st.plotly_chart(fig,use_container_width=True,key="stream213_path")
+        if window:
+            st.info("The historical path starts at the first retained receipt and uses only peaks within that window. It does not represent lifetime drawdown; the lifetime cards come from verified cumulative checkpoints.")
+        elif r["coverage"]=="FULL_RECEIPTS":
+            st.caption("Complete retained marks include the initial fictional capital in the running peak. Path uses stored display precision; lifetime cards and gate use the exact cumulative checkpoint.")
+        else:
+            st.caption("Full committed input replay under frozen stress costs. Equity/ETF observation labels are exchange sessions, not invented UTC closes.")
+    elif r["quality_withheld"]:
+        st.info("Historical drawdown path withheld because of the existing quality finding.")
+    else:st.info("No observed marks available.")
+
+    st.markdown("**Risk versus modeled return · selected market scope**")
+    available=[x for x in r["scope_rows"] if x["state"] in ("WITHIN","EXCEEDED")]
+    if available:
+        fig=go.Figure()
+        for state in ("WITHIN","EXCEEDED"):
+            xs=[x for x in available if x["state"]==state]
+            if not xs:continue
+            fig.add_trace(go.Scatter(name=rr.STATES[state][0],x=[x["max_drawdown_pct"] for x in xs],y=[x["net_pct"] for x in xs],
+                mode="markers",marker=dict(color=rr.STATES[state][1],size=[12 if x["lane_id"]==lane else 8 for x in xs],
+                symbol=["diamond" if x["lane_id"]==lane else "circle" for x in xs]),
+                customdata=[[x["strategy"],x["policy"],x["closed_trades"]] for x in xs],
+                hovertemplate="%{customdata[0]} · %{customdata[1]}<br>Max drawdown %{x:.6f}%<br>Net %{y:.6f}%<br>Closed trades %{customdata[2]}<extra></extra>"))
+        fig.update_layout(height=315,margin=dict(l=12,r=12,t=8,b=55),xaxis=dict(title="Lifetime max completed-mark drawdown (%)",rangemode="tozero"),
+             yaxis=dict(title="Modeled net return (%)",zeroline=True,zerolinecolor="#94a3b8"),
+             legend=dict(orientation="h",yanchor="top",y=-.2))
+        st.plotly_chart(fig,use_container_width=True,key="stream213_scatter")
+        st.caption("Diamond identifies the selected strategy if eligible for comparison. Identical points can overlap. Only current, quality-eligible checkpoints within this matched asset/timeframe are plotted; no rankings or selection decisions.")
+    else:st.info("No current, quality-eligible risk comparisons within this scope.")
+    with st.expander("All frozen configurations · selected scope"):
+        stream181_table([{"Strategy":x["strategy"],"Policy":x["policy"],"Capture":label(x["capture"]),"Due":x["due"],
+            "Risk coverage":rr.STATES[x["state"]][0],"Max drawdown %":x["max_drawdown_pct"],"Net %":x["net_pct"],
+            "Existing drawdown gate":rr.ev.LABELS[x["drawdown_gate"]],"Quality gate":rr.ev.LABELS[x["quality_gate"]],
+            "Existing risk flag":x["risk_flag"],"Reasons":", ".join(x["risk_reasons"]) or None,
+            "Closed trades":x["closed_trades"],"Stage":rr.ev.STAGES[x["stage"]]} for x in r["scope_rows"]])
+    with st.expander("Existing Step204 gates and provenance"):
+        stream181_table([{"Frozen gate":rr.ev.GATES[cohort][k],"Latest checkpoint outcome":rr.ev.LABELS[g]} for k,g in latest["gates"].items()])
+        st.caption("Drawdown is the loss from a completed-mark peak, not intrabar loss, live broker risk or a guarantee. Original and family path coverage is limited to 24 retained receipts; older sampled family values are excluded from drawdown paths. Expansion uses the full committed tape. Exact existing gate decisions are never inferred from rounded chart values. No new storage, screen, pooled returns, risk limits, broker calls or order authority.")
+        st.code("Step204 policy: "+r["policy_id"]+"\nEvidence fingerprint: "+r["evidence_id"]+"\nCheckpoint: "+q["checkpoint_identity"])
+        st.download_button("Download selected risk evidence (JSON)",data=json.dumps(r,indent=2,allow_nan=False),
+            file_name="strategy_risk_evidence.json",mime="application/json",key="stream213_download")
+
+
 # Phase 11 Step 212 — modeled trade activity, cumulative and auditable detail.
 STREAM212_VIEW="Strategy trade evidence"
 
@@ -59547,6 +59740,9 @@ def show_snapshot(snapshot, credentials=None):
             return
         if view==STREAM212_VIEW:
             show_stream212(credentials)
+            return
+        if view==STREAM213_VIEW:
+            show_stream213(credentials)
             return
         if view==STREAM196_VIEW:
             show_stream196(credentials)
