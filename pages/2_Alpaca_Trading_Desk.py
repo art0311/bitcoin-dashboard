@@ -47495,7 +47495,7 @@ def show_stream159(credentials):
 
 
 # Phase 11 Step 160 — compact read-only operational view of the frozen ETF model.
-STREAM160_VIEWS=("ETF operations","Full trading desk / diagnostics","Cross-asset strategy research","Crypto volatility research","Multi-asset portfolio research","Market opportunity scanner","Opportunity dashboard","Multi-timeframe crypto scanner","Multi-timeframe crypto backtesting","Crypto entry and exit research","Crypto trading cost intelligence","Crypto liquidity & data intelligence","Crypto spread & execution quality","Historical crypto spread calibration","Asset-specific cost stress backtesting","Crypto trade frequency & holding periods","Crypto market regime & strategy performance","Crypto market regime filter comparison","Automated strategy research","Virtual trading arena","Virtual arena performance","Challenger strategy research","Autonomous research controller","Intelligent strategy discovery","Prospective family trials","Unified strategy intelligence","Research operations","Automation health","Strategy robustness","Strategy trajectories","Strategy evidence & qualification","Strategy lifecycle & review management","Multi-asset research expansion","Multi-asset historical research","Multi-asset prospective cohort","Multi-asset prospective performance")
+STREAM160_VIEWS=("ETF operations","Full trading desk / diagnostics","Cross-asset strategy research","Crypto volatility research","Multi-asset portfolio research","Market opportunity scanner","Opportunity dashboard","Multi-timeframe crypto scanner","Multi-timeframe crypto backtesting","Crypto entry and exit research","Crypto trading cost intelligence","Crypto liquidity & data intelligence","Crypto spread & execution quality","Historical crypto spread calibration","Asset-specific cost stress backtesting","Crypto trade frequency & holding periods","Crypto market regime & strategy performance","Crypto market regime filter comparison","Automated strategy research","Virtual trading arena","Virtual arena performance","Challenger strategy research","Autonomous research controller","Intelligent strategy discovery","Prospective family trials","Unified strategy intelligence","Research operations","Automation health","Strategy robustness","Strategy trajectories","Strategy trade evidence","Strategy evidence & qualification","Strategy lifecycle & review management","Multi-asset research expansion","Multi-asset historical research","Multi-asset prospective cohort","Multi-asset prospective performance")
 
 
 def stream160_capture_status(saved,*,now):
@@ -55501,6 +55501,174 @@ def show_stream196(credentials):
 
 
 
+# Phase 11 Step 212 — modeled trade activity, cumulative and auditable detail.
+STREAM212_VIEW="Strategy trade evidence"
+
+
+def show_stream212(credentials):
+    st.subheader("Step 212 · Modeled strategy trade evidence")
+    st.caption("RESEARCH ONLY · committed observations · frozen modeled costs · actual strategy execution DISABLED · no broker orders")
+    binding=account_binding(credentials)
+    def access():
+        return journal_access(credentials) and fill_audit_flags_off() and account_binding(credentials)==binding
+    if not access():
+        st.session_state.pop(STREAM201_STATE,None)
+        st.warning("Desk access and both legacy execution flags must permit research.");return
+    try:
+        import strategy_virtual_research_trade_evidence as te
+    except Exception:
+        st.error("Deploy the Step 212 root module and existing Step 204/210/211 dependencies.");return
+    if st.button("Refresh strategy trade evidence",key="stream212_refresh",use_container_width=True):
+        st.session_state.pop(STREAM201_STATE,None)
+        try:
+            with st.spinner("Verifying existing research checkpoints…"):
+                saved=stream201_read(credentials)
+                if not access():raise PaperReadError("Research access changed")
+                st.session_state[STREAM201_STATE]=saved
+        except Exception:
+            st.error("Research read unavailable or access changed. Verify desk authorization and database access.");return
+    if not access():
+        st.session_state.pop(STREAM201_STATE,None);st.warning("Research access changed.");return
+    saved=st.session_state.get(STREAM201_STATE)
+    if not isinstance(saved,dict) or saved.get("binding")!=binding:
+        st.session_state.pop(STREAM201_STATE,None)
+        st.info("Refresh to inspect verified modeled trade evidence. Shares the existing 30-minute research session cache.");return
+    cohort=st.radio("Research cohort",tuple(te.NAMES),horizontal=True,format_func=lambda k:te.NAMES[k],key="stream212_cohort")
+    if cohort=="expansion":
+        asset=st.selectbox("Asset",tuple(te.p.r.ASSETS),key="stream212_exp_asset")
+        frame="Daily"
+    else:
+        asset=st.radio("Asset",te.a.ASSETS,horizontal=True,key="stream212_asset")
+        frame=st.radio("Timeframe",tuple(te.a.FRAMES),horizontal=True,key="stream212_frame")
+    candidates=te.choices(cohort,asset,frame)
+    options={x["lane_id"]:x["strategy"]+(" · "+x["policy"] if cohort=="arena" else "") for x in candidates}
+    lane=st.selectbox("Frozen strategy configuration",tuple(options),format_func=lambda x:options[x],key="stream212_lane_"+cohort+"_"+asset+"_"+frame)
+    try:
+        r=te.report(saved["snapshot"],saved["ref"],cohort,asset,frame,lane,now=te.z.now_utc())
+        if not access():raise PaperReadError("Research access changed")
+    except Exception:
+        st.session_state.pop(STREAM201_STATE,None)
+        st.warning("Trade evidence could not be verified or the research snapshot expired. Refresh to inspect again.");return
+    def label(x):return str(x).replace("_"," ").title()
+    def local(ts):return history27_display_time(te.a.parse_stamp(ts),True) if ts else "—"
+    def fmt(x,suffix="",prefix=""):return "—" if x is None else f"{prefix}{x:,.2f}{suffix}"
+    def money(x):return "—" if x is None else f"{'-' if x<0 else ''}${abs(x):,.4f}"
+    known=r["known_lanes"]==r["planned_lanes"]
+    totals={k:sum(x[k] for x in r["summary"]) for k in te.ACTIVITY}
+    cols=st.columns(4)
+    card(cols[0],"Verified experimental lanes",f"{r['known_lanes']}/{r['planned_lanes']}",GREEN if known else BLUE,
+         f"{r['verified_sources']}/{r['planned_sources']} existing research sources")
+    card(cols[1],"Observed with closed trades",str(totals["BELOW_TRADE_GATE"]+totals["TRADE_GATE_MET"]) if known else "—",
+         BLUE,"Count of lanes, not unique trades")
+    card(cols[2],"Existing trade-count gate met",f"{totals['TRADE_GATE_MET']}/{r['planned_lanes']}" if known else "—",
+         BLUE,"Trade count only; not qualification")
+    card(cols[3],"Actual strategy execution","DISABLED",RED,"0 paper-qualified · no broker orders")
+    st.caption(f"Read finished {local(r['read_finished'])} · shared 30-minute cache · separate source reads, not atomic.")
+    if r["source_status"]=="PARTIAL_EVIDENCE" or not known:
+        st.warning("PARTIAL RESEARCH · unavailable or unregistered lanes are shown separately, never treated as zero trades.")
+    st.markdown("**Trade-count coverage by cohort**")
+    fig=go.Figure()
+    for k,(name,color) in te.ACTIVITY.items():
+        vals=[x[k] for x in r["summary"]]
+        if any(vals):
+            fig.add_trace(go.Bar(name=name,y=[te.NAMES[x["cohort"]] for x in r["summary"]],x=vals,
+                 orientation="h",marker_color=color,text=[str(x) if x else "" for x in vals],textposition="inside"))
+    fig.update_layout(barmode="stack",height=280,margin=dict(l=12,r=14,t=8,b=65),
+        yaxis=dict(autorange="reversed",automargin=True),xaxis=dict(title="Experimental lanes",rangemode="tozero"),
+        legend=dict(orientation="h",yanchor="top",y=-.2))
+    st.plotly_chart(fig,use_container_width=True,key="stream212_coverage")
+    st.caption("Counts describe committed fictional activity. Related strategy lanes may act on the same market bars; counts are not independent trials or evidence of profitability.")
+    if r["state"]!="VERIFIED":
+        st.warning("Selected cohort is "+label(r["state"])+". No modeled trade details displayed.");return
+
+    st.markdown("**Selected strategy · cumulative activity**")
+    s,q,latest=r["stats"],r["scope"],r["latest"]
+    n=q["revision"]
+    st.caption(f"{options[lane]} · {asset} · {frame} · {latest['metrics_basis']} · revision {n} · {label(q['health'])} · last commit {local(q['last_commit'])}")
+    if r["quality_withheld"]:
+        st.warning("QUALITY WITHHELD · Archived entry/exit counts and action evidence are visible, but modeled P&L and outcome comparisons are withheld. This page cannot clear a hold.")
+    elif q["due"] is None:
+        st.warning("CAPTURE CALENDAR UNKNOWN · Findings describe only the committed checkpoint.")
+    elif q["due"]:
+        st.warning(f"CAPTURE PENDING · {q['due']} completed observation(s) due. All activity and P&L stop at revision {n}, not the latest market price.")
+    elif not n:
+        st.info("Awaiting the first completed observation; no measured trading performance.")
+    elif not s["closed"]:
+        st.info("No closed modeled trades yet. An uninvested strategy can match cash or outperform a falling market without having generated realized trading profit.")
+    else:
+        st.info("Closed modeled trades are research observations, not broker fills or proof of future performance.")
+    cols=st.columns(4)
+    card(cols[0],"Modeled entries",str(s["entries"]),BLUE,f"{s['closed']} closed trades")
+    card(cols[1],"Closed trades",str(s["closed"]),BLUE,
+         f"{latest['trades_remaining']} remaining to existing count gate" if latest["trades_remaining"] else "Existing count gate met")
+    card(cols[2],"Exposure at checkpoint","—" if not n else "LONG" if s["open"] else "FLAT",BLUE,
+         fmt(s["invested_pct"],"%")+" of completed bars held at mark")
+    card(cols[3],"Closed-trade win rate",fmt(s["win_pct"],"%"),BLUE,
+         "No win rate without a closed trade" if not s["closed"] else "Closed modeled outcomes only")
+    cols=st.columns(3)
+    card(cols[0],"Realized modeled P&L",money(s["realized_usd"]),BLUE,"Closed modeled trades since registration")
+    card(cols[1],"Open marked contribution",money(s["open_net_usd"]),BLUE,"Hypothetical exit friction included")
+    card(cols[2],"Total modeled net P&L",money(s["net_usd"]),BLUE,"Original fictional $1,000 balance")
+    if n:
+        fig=go.Figure(go.Bar(x=["Realized closed","Open marked contribution"],y=[s["realized_usd"],s["open_net_usd"]],
+             marker_color=["#2563eb","#0f9d79"]))
+        fig.update_layout(height=210,margin=dict(l=10,r=10,t=10,b=35),
+             yaxis=dict(title="Modeled P&L (USD)",zeroline=True,zerolinecolor="#94a3b8"))
+        if not r["quality_withheld"]:
+            st.plotly_chart(fig,use_container_width=True,key="stream212_pnl")
+        if s["closed"] and not r["quality_withheld"]:
+            fig=go.Figure(go.Bar(x=["Win","Loss","Even"],y=[s["wins"],s["losses"],s["even"]],
+                 marker_color=["#059669","#be123c","#64748b"],text=[s["wins"],s["losses"],s["even"]],textposition="auto"))
+            fig.update_layout(height=215,margin=dict(l=12,r=10,t=10,b=35),yaxis=dict(title="Closed modeled trades",rangemode="tozero",dtick=1 if s["closed"]<=12 else None))
+            st.plotly_chart(fig,use_container_width=True,key="stream212_outcomes")
+    stream181_table([{"Observed bars":n,"Invested bars":s["invested_bars"],"Entries":s["entries"],
+        "Closed":s["closed"],"Wins":s["wins"],"Losses":s["losses"],"Even":s["even"],
+        "Avg closed P&L USD":s["avg_closed_usd"],"Net %":s["net_pct"],
+        "Open entry UTC / observation date":s["entry"],"Due":q["due"],
+        "Research stage":te.ev.STAGES[latest["stage"]],"Risk flag":latest["risk_flag"]}])
+    if r["exit_details"] is not None:
+        e=r["exit_details"]
+        st.caption(f"Lifetime exit attribution: {e['cap_exits']} holding-cap exits · {e['downside_exits']} downside/family exits · {e['zero_volume_actions']} zero-volume actions. Current open zero-volume mark: {'yes' if e['open_zero_volume_mark'] else 'no'}.")
+    st.markdown("**Trade detail coverage**")
+    st.caption(f"{te.COVERAGE[r['coverage']]} · {r['covered_observations']}/{n} committed observations available for action detail · {len(r['actions'])} entry/exit actions in available history.")
+    if r["coverage"]=="BOUNDED_RECEIPTS":
+        st.info("Lifetime statistics come from the cumulative checkpoint. Older original/family receipts are no longer in the bounded 24-receipt read, so individual trade P&L is not reconstructed. Older family sampled marks are not action receipts.")
+    if r["individual_pnl_available"]:
+        if r["trades"]:
+            st.markdown("**Individually replayed closed trades**")
+            fig=go.Figure(go.Bar(x=[str(x["exit_revision"]) for x in r["trades"]],y=[x["net_pnl_usd"] for x in r["trades"]],
+                 marker_color=["#059669" if x["outcome"]=="WIN" else "#be123c" if x["outcome"]=="LOSS" else "#64748b" for x in r["trades"]],
+                 customdata=[[x["entry"],x["exit"],x["held_observations"]] for x in r["trades"]],
+                 hovertemplate="Exit revision %{x}<br>Entry %{customdata[0]}<br>Exit %{customdata[1]}<br>Held observations %{customdata[2]}<br>USD %{y:.4f}<extra></extra>"))
+            fig.update_layout(height=255,margin=dict(l=12,r=10,t=10,b=40),xaxis=dict(title="Exit revision",type="category"),
+                yaxis=dict(title="Modeled trade net P&L (USD)",zeroline=True))
+            st.plotly_chart(fig,use_container_width=True,key="stream212_individual")
+            stream181_table([{"Entry revision":x["entry_revision"],"Entry UTC / date":x["entry"],"Exit revision":x["exit_revision"],
+                "Exit UTC / date":x["exit"],"Held observations":x["held_observations"],"Entry open ref":x["entry_reference"],
+                "Exit open ref":x["exit_reference"],"Entry debit USD":x["entry_debit_usd"],"Net P&L USD":x["net_pnl_usd"],
+                "Net trade %":x["net_return_pct"],"Outcome":label(x["outcome"]),"Exit reason":x["exit_reason"]} for x in reversed(r["trades"])])
+            st.caption("Held observations count completed bars with exposure between entry and exit; not civil days for exchange sessions. Open reference prices are not execution prices. A hypothetical liquidation mark is not a completed trade.")
+        else:
+            st.info("Complete replay available; no closed modeled trades in this lane.")
+    with st.expander("Available modeled entry and exit actions"):
+        if r["actions"]:
+            stream181_table([{"Revision":x["revision"],"Bar open UTC / observation date":x["observation"],"Action":label(x["action"]),
+                "Open reference":x["reference_open"],"Provenance":x["source"],"Zero volume":x["zero_volume"]} for x in reversed(r["actions"])])
+        else:st.info("No modeled actions in the available observations.")
+    with st.expander("Trade-count progress · selected cohort"):
+        stream181_table([{"Asset":x["asset"],"Frame":x["frame"],"Strategy":x["strategy"],"Policy":x["policy"],
+            "Activity":te.ACTIVITY[x["activity"]][0],"Revision":x["revision"],"Closed trades":x["closed_trades"],
+            "Count gate remaining":x["trades_remaining"],"Capture":label(x["health"]),"Due":x["due"],
+            "Stage":te.ev.STAGES[x["stage"]],"Evidence ready":x["evidence_ready"],"Review ready":x["review_ready"]}
+            for x in r["cohort_activity"]])
+    with st.expander("Existing Step204 gates and provenance"):
+        stream181_table([{"Frozen gate":te.ev.GATES[cohort][k],"Latest checkpoint outcome":te.ev.LABELS[g]} for k,g in latest["gates"].items()])
+        st.caption("Original/family full replay uses the stored lagged decision labels, price references and frozen Step185 ledger. Expansion replays the committed input tape under existing stress costs; session labels are not fabricated timestamps. All amount displays use six-decimal rounding; counts and signs are evaluated before display rounding. No missing history filled, no new qualification criterion, no pooled returns, no ranking or order authority.")
+        st.code("Step204 policy: "+r["policy_id"]+"\nEvidence fingerprint: "+r["evidence_id"]+"\nCheckpoint: "+q["checkpoint_identity"])
+        st.download_button("Download selected trade evidence (JSON)",data=json.dumps(r,indent=2,allow_nan=False),
+            file_name="strategy_modeled_trade_evidence.json",mime="application/json",key="stream212_download")
+
+
 # Phase 11 Step 211 — matched forward trajectories and observed mark persistence.
 STREAM211_VIEW="Strategy trajectories"
 
@@ -59376,6 +59544,9 @@ def show_snapshot(snapshot, credentials=None):
             return
         if view==STREAM211_VIEW:
             show_stream211(credentials)
+            return
+        if view==STREAM212_VIEW:
+            show_stream212(credentials)
             return
         if view==STREAM196_VIEW:
             show_stream196(credentials)
