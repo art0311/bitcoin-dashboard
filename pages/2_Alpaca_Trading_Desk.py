@@ -47495,7 +47495,7 @@ def show_stream159(credentials):
 
 
 # Phase 11 Step 160 — compact read-only operational view of the frozen ETF model.
-STREAM160_VIEWS=("ETF operations","Full trading desk / diagnostics","Cross-asset strategy research","Crypto volatility research","Multi-asset portfolio research","Market opportunity scanner","Opportunity dashboard","Multi-timeframe crypto scanner","Multi-timeframe crypto backtesting","Crypto entry and exit research","Crypto trading cost intelligence","Crypto liquidity & data intelligence","Crypto spread & execution quality","Historical crypto spread calibration","Asset-specific cost stress backtesting","Crypto trade frequency & holding periods","Crypto market regime & strategy performance","Crypto market regime filter comparison","Automated strategy research","Virtual trading arena","Virtual arena performance","Challenger strategy research","Autonomous research controller","Intelligent strategy discovery","Prospective family trials","Unified strategy intelligence","Research operations","Automation health","Strategy robustness","Strategy evidence & qualification","Strategy lifecycle & review management","Multi-asset research expansion","Multi-asset historical research","Multi-asset prospective cohort","Multi-asset prospective performance")
+STREAM160_VIEWS=("ETF operations","Full trading desk / diagnostics","Cross-asset strategy research","Crypto volatility research","Multi-asset portfolio research","Market opportunity scanner","Opportunity dashboard","Multi-timeframe crypto scanner","Multi-timeframe crypto backtesting","Crypto entry and exit research","Crypto trading cost intelligence","Crypto liquidity & data intelligence","Crypto spread & execution quality","Historical crypto spread calibration","Asset-specific cost stress backtesting","Crypto trade frequency & holding periods","Crypto market regime & strategy performance","Crypto market regime filter comparison","Automated strategy research","Virtual trading arena","Virtual arena performance","Challenger strategy research","Autonomous research controller","Intelligent strategy discovery","Prospective family trials","Unified strategy intelligence","Research operations","Automation health","Strategy robustness","Strategy trajectories","Strategy evidence & qualification","Strategy lifecycle & review management","Multi-asset research expansion","Multi-asset historical research","Multi-asset prospective cohort","Multi-asset prospective performance")
 
 
 def stream160_capture_status(saved,*,now):
@@ -55501,6 +55501,161 @@ def show_stream196(credentials):
 
 
 
+# Phase 11 Step 211 — matched forward trajectories and observed mark persistence.
+STREAM211_VIEW="Strategy trajectories"
+
+
+def show_stream211(credentials):
+    st.subheader("Step 211 · Forward strategy trajectories")
+    st.caption("RESEARCH ONLY · matched checkpoint marks · actual strategy execution DISABLED · no broker orders")
+    binding=account_binding(credentials)
+    def access():
+        return journal_access(credentials) and fill_audit_flags_off() and account_binding(credentials)==binding
+    if not access():
+        st.session_state.pop(STREAM201_STATE,None)
+        st.warning("Desk access and both legacy execution flags must permit research.");return
+    try:
+        import strategy_virtual_research_trajectory as tr
+    except Exception:
+        st.error("Deploy the Step 211 root module and existing Step 204/210 dependencies.");return
+    if st.button("Refresh forward strategy trajectories",key="stream211_refresh",use_container_width=True):
+        st.session_state.pop(STREAM201_STATE,None)
+        try:
+            with st.spinner("Verifying five existing research sources…"):
+                saved=stream201_read(credentials)
+                if not access():raise PaperReadError("Research access changed")
+                st.session_state[STREAM201_STATE]=saved
+        except Exception:
+            st.error("Research read unavailable or access changed. Verify desk authorization and database access.");return
+    if not access():
+        st.session_state.pop(STREAM201_STATE,None);st.warning("Research access changed.");return
+    saved=st.session_state.get(STREAM201_STATE)
+    if not isinstance(saved,dict) or saved.get("binding")!=binding:
+        st.session_state.pop(STREAM201_STATE,None)
+        st.info("Refresh to inspect available forward marks. Shares the Step 201/204/210 session cache; no automatic reads or writes.");return
+
+    cohort=st.radio("Research cohort",tuple(tr.NAMES),horizontal=True,format_func=lambda k:tr.NAMES[k],key="stream211_cohort")
+    if cohort=="expansion":
+        asset=st.selectbox("Asset",tuple(tr.p.r.ASSETS),key="stream211_exp_asset")
+        frame="Daily"
+    else:
+        asset=st.radio("Asset",tuple(tr.a.ASSETS),horizontal=True,key="stream211_legacy_asset")
+        frame=st.radio("Timeframe",tuple(tr.a.FRAMES),horizontal=True,key="stream211_frame")
+    candidates=tr.choices(cohort,asset,frame)
+    opts={x["lane_id"]:x["strategy"]+(" · "+x["policy"] if cohort=="arena" else "") for x in candidates}
+    lane=st.selectbox("Frozen strategy configuration",tuple(opts),format_func=lambda k:opts[k],key="stream211_lane_"+cohort+"_"+asset+"_"+frame)
+    try:
+        r=tr.report(saved["snapshot"],saved["ref"],cohort,asset,frame,lane,now=tr.z.now_utc())
+        if not access():raise PaperReadError("Research access changed")
+    except Exception:
+        st.session_state.pop(STREAM201_STATE,None)
+        st.warning("Trajectory could not be verified or the research snapshot expired. Refresh to inspect it again.");return
+    def label(s):return s.replace("_"," ").title()
+    def local(ts):return history27_display_time(tr.a.parse_stamp(ts),True) if ts else None
+    def fmt(x,unit=""):return "—" if x is None else f"{x:,.4f}{unit}"
+    st.caption(f"{r['verified_sources']}/{r['planned_sources']} research sources verified · {r['known_lanes']}/{r['planned_lanes']} known experimental lanes · read finished {local(r['read_finished'])} · shared 30-minute cache. Source reads are separate, not atomic.")
+    if r["source_status"]=="PARTIAL_EVIDENCE":
+        st.warning("PARTIAL EVIDENCE · Only a verified selected cohort can display marks; other sources may be unavailable.")
+    if r["state"]!="VERIFIED":
+        st.warning("Selected cohort is "+label(r["state"])+". No trajectory or assumed returns are displayed.");return
+    q=r["scope"];latest=r["latest"];points=r["points"];pers=r["persistence"]
+    counts=pers["counts"];both=counts["BOTH"] if counts is not None else None
+    cmp=r["current_comparison"]
+    cols=st.columns(4)
+    card(cols[0],"Committed observations",f"{q['revision']:,}",BLUE,
+        f"{q['observed_units']:.3f} {q['observation_unit']} · {latest['closed_trades']} closed trades")
+    card(cols[1],"Chain-linked / replayed marks",f"{pers['recent_or_replayed']:,}/{q['revision']:,}",BLUE,
+        f"{pers['older_sampled']} separate older sampled marks")
+    card(cols[2],"Above both at displayed marks",f"{both}/{pers['recent_or_replayed']}" if both is not None else "—",BLUE,
+        "Count at stored precision · not exact gate passes")
+    card(cols[3],"Actual strategy execution","DISABLED",RED,"0 paper-qualified · no broker orders")
+    if r["quality_withheld"]:
+        st.warning("QUALITY WITHHELD · Archived modeled marks, if observed, end at the verified checkpoint. Summary comparisons are withheld; this page cannot clear a hold or repair a volume finding.")
+    elif q["due"] is None:
+        st.warning("CAPTURE CALENDAR UNKNOWN · Current comparison unavailable. Any shown marks are historical.")
+    elif q["due"]:
+        st.warning(f"CAPTURE PENDING · {q['due']} completed observation(s) due. Plots and mark counts stop at revision {q['revision']}; no current benchmark claim is made.")
+    elif not points:
+        st.info("Awaiting first completed observation. No performance path or historical comparison yet.")
+    else:
+        st.info("Matched historical marks through the latest verified checkpoint. Descriptive observations only; existing duration, trade, quality and review gates are unchanged.")
+    st.caption(f"{opts[lane]} · {asset} · {frame} · {latest['metrics_basis']} · {tr.ev.STAGES[latest['stage']]} · latest capture {label(q['health'])} · last commit {local(q['last_commit']) or '—'}")
+
+    if points:
+        linked=[x for x in points if x["provenance"] in tr.FULL]
+        older=[x for x in points if x["provenance"]=="SAMPLED_DISPLAY"]
+        colors={"strategy":"#2563eb","cash":"#64748b","passive":"#0f9d79","baseline":"#a16207"}
+        roles=list(points[-1]["net_pct"])
+        def traces(field,roles):
+            fig=go.Figure()
+            for k in roles:
+                for chunk,sampled in ((linked,False),(older,True)):
+                    if not chunk:continue
+                    fig.add_trace(go.Scatter(name=tr.BENCHMARK_NAMES[k],legendgroup=k,showlegend=not sampled,
+                        x=[x["revision"] for x in chunk],y=[x[field][k] for x in chunk],
+                        mode="markers" if sampled else "lines+markers",connectgaps=False,
+                        marker=dict(color=colors[k],size=7 if sampled else 5,symbol="circle-open" if sampled else "circle"),
+                        line=dict(color=colors[k],width=2,dash="dash" if k!="strategy" and field=="net_pct" else "solid"),
+                        customdata=[[x["observation"],tr.POINT_TYPES[x["provenance"]]] for x in chunk],
+                        hovertemplate="Revision %{x}<br>%{customdata[0]}<br>%{customdata[1]}<br>%{y:.6f}<extra>%{fullData.name}</extra>"))
+            fig.update_layout(height=345,margin=dict(l=12,r=15,t=10,b=55),hovermode="x unified",
+                xaxis=dict(title="Committed observation revision",tickformat="d"),
+                yaxis=dict(title="Modeled cumulative net return (%)" if field=="net_pct" else "Strategy minus matched control (pp)",zeroline=True,zerolinecolor="#94a3b8"),
+                legend=dict(orientation="h",yanchor="top",y=-.18))
+            return fig
+        st.markdown("**Cumulative modeled net return**")
+        st.plotly_chart(traces("net_pct",roles),use_container_width=True,key="stream211_return")
+        st.markdown("**Matched benchmark advantage over time**")
+        st.plotly_chart(traces("excess_pp",[k for k in roles if k!="strategy"]),use_container_width=True,key="stream211_excess")
+        st.caption("Return marks use the original fictional $1,000 balance; they are not rebased at the first displayed point. The advantage is a difference in cumulative return (percentage points), not a market-neutral return or a simulated portfolio. Hollow markers are older family samples; gaps are not interpolated.")
+        if counts is not None:
+            st.markdown("**Observed benchmark comparison counts**")
+            fig=go.Figure(go.Bar(x=[tr.CLASS_NAMES[k] for k in tr.CLASS_NAMES],y=[counts[k] for k in tr.CLASS_NAMES],
+                marker_color=[tr.rob.STATES[k][1] for k in tr.CLASS_NAMES],
+                text=[counts[k] for k in tr.CLASS_NAMES],textposition="auto"))
+            fig.update_layout(height=240,margin=dict(l=12,r=10,t=8,b=40),
+                yaxis=dict(title="Displayed marks",rangemode="tozero",dtick=1 if len(linked)<=12 else None))
+            st.plotly_chart(fig,use_container_width=True,key="stream211_counts")
+            st.caption("One count per chain-linked or fully replayed mark at stored display precision; equality does not exceed a benchmark. Older sampled marks are excluded from counts. Repeated observations are not independent trials, time-weighted performance or a probability of future success.")
+        st.markdown("**Available checkpoint coverage**")
+        stream181_table([{"Provenance":tr.POINT_TYPES[k],"Available marks":len(xs),
+            "First revision":xs[0]["revision"],"Last revision":xs[-1]["revision"],
+            "First close UTC / observation date":xs[0]["observation"],"Last close UTC / observation date":xs[-1]["observation"]}
+            for k in tr.POINT_TYPES if (xs:=[x for x in points if x["provenance"]==k])])
+        if cohort=="arena" and len(points)<q["revision"]:
+            st.info("Earlier original-arena marks are outside the existing retained 24-receipt window. They are neither reconstructed nor counted.")
+    else:st.caption("Coverage requires observed bars. No synthetic zero-return genesis points are included.")
+
+    st.markdown("**Latest checkpoint · existing research criteria**")
+    eligible=cmp in tr.rob.COMPARED
+    st.caption("Current comparison: "+tr.rob.STATES[cmp][0]+". Historical display-mark signs may differ from exact Step204 gates when rounding is material.")
+    stream181_table([{"Checkpoint revision":q["revision"],"Capture":label(q["health"]),"Due bars":q["due"],
+        "Stage":tr.ev.STAGES[latest["stage"]],"Closed trades":latest["closed_trades"],
+        "Net %":latest["net_pct"] if eligible else None,"Vs cash pp":latest["vs_cash_pp"] if eligible else None,
+        "Vs buy & hold pp":latest["vs_passive_pp"] if eligible else None,
+        **({"Vs original baseline pp":latest["vs_baseline_pp"] if eligible else None} if cohort=="family" else {}),
+        "Max completed-mark drawdown %":latest["drawdown_pct"] if eligible else None,
+        "Risk flag":", ".join(latest["risk_reasons"]) or None,
+        "Evidence ready":latest["evidence_ready"],"Screen met":latest["screen_met"],"Review ready":latest["review_ready"]}])
+    with st.expander("Exact Step204 gates and provenance"):
+        stream181_table([{"Frozen gate":tr.ev.GATES[cohort][k],"Latest checkpoint outcome":tr.ev.LABELS[g]}
+                         for k,g in latest["gates"].items()])
+        st.caption("These are Step204's existing gate outcomes, not historical tests reconstructed from sampled paths. Original arena: up to 24 validated recent receipts. Family: same recent-chain validation plus older grid/shape-checked sampled values (overlap checked where retained). Expansion: complete committed input tape replay under frozen stress costs; equity/ETF labels are exchange sessions and not invented close times. No missing history filled or downloaded.")
+        st.caption("No statistical inference, ranking, new gates, new storage, automatic promotion, paper qualification, or order authority.")
+        st.code("Step204 policy: "+r["policy_id"]+"\nEvidence fingerprint: "+r["evidence_id"]+"\nCheckpoint: "+q["checkpoint_identity"])
+    with st.expander("Available historical marks"):
+        if points:
+            stream181_table([{"Revision":x["revision"],"Close UTC / observation date":x["observation"],
+                "Source":tr.POINT_TYPES[x["provenance"]],"Strategy net %":x["net_pct"]["strategy"],
+                "Cash net %":x["net_pct"]["cash"],"Buy & hold net %":x["net_pct"]["passive"],
+                "Vs cash pp":x["excess_pp"]["cash"],"Vs buy & hold pp":x["excess_pp"]["passive"],
+                **({"Vs baseline pp":x["excess_pp"]["baseline"]} if cohort=="family" else {}),
+                "Displayed comparison":tr.CLASS_NAMES[x["display_comparison"]] if not r["quality_withheld"] else "Quality withheld"} for x in reversed(points)])
+        else:st.info("No stored observed marks.")
+        st.download_button("Download selected trajectory (JSON)",data=json.dumps(r,indent=2,allow_nan=False),
+            file_name="strategy_forward_trajectory.json",mime="application/json",key="stream211_download")
+
+
 # Phase 11 Step 210 — descriptive matched-benchmark coverage, no new reads or state.
 STREAM210_VIEW="Strategy robustness"
 
@@ -59218,6 +59373,9 @@ def show_snapshot(snapshot, credentials=None):
             return
         if view==STREAM210_VIEW:
             show_stream210(credentials)
+            return
+        if view==STREAM211_VIEW:
+            show_stream211(credentials)
             return
         if view==STREAM196_VIEW:
             show_stream196(credentials)
