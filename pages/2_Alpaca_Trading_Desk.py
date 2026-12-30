@@ -47495,7 +47495,7 @@ def show_stream159(credentials):
 
 
 # Phase 11 Step 160 — compact read-only operational view of the frozen ETF model.
-STREAM160_VIEWS=("ETF operations","Full trading desk / diagnostics","Cross-asset strategy research","Crypto volatility research","Multi-asset portfolio research","Market opportunity scanner","Opportunity dashboard","Multi-timeframe crypto scanner","Multi-timeframe crypto backtesting","Crypto entry and exit research","Crypto trading cost intelligence","Crypto liquidity & data intelligence","Crypto spread & execution quality","Historical crypto spread calibration","Asset-specific cost stress backtesting","Crypto trade frequency & holding periods","Crypto market regime & strategy performance","Crypto market regime filter comparison","Automated strategy research","Virtual trading arena","Virtual arena performance","Challenger strategy research","Autonomous research controller","Intelligent strategy discovery","Prospective family trials","Unified strategy intelligence","Research operations","Automation health","Strategy robustness","Strategy trajectories","Strategy trade evidence","Strategy risk & drawdown","Strategy cost evidence","Strategy exposure & utilization","Strategy research dossier","Strategy evidence & qualification","Strategy lifecycle & review management","Multi-asset research expansion","Multi-asset historical research","Multi-asset prospective cohort","Multi-asset prospective performance")
+STREAM160_VIEWS=("ETF operations","Full trading desk / diagnostics","Cross-asset strategy research","Crypto volatility research","Multi-asset portfolio research","Market opportunity scanner","Opportunity dashboard","Multi-timeframe crypto scanner","Multi-timeframe crypto backtesting","Crypto entry and exit research","Crypto trading cost intelligence","Crypto liquidity & data intelligence","Crypto spread & execution quality","Historical crypto spread calibration","Asset-specific cost stress backtesting","Crypto trade frequency & holding periods","Crypto market regime & strategy performance","Crypto market regime filter comparison","Automated strategy research","Virtual trading arena","Virtual arena performance","Challenger strategy research","Autonomous research controller","Intelligent strategy discovery","Prospective family trials","Unified strategy intelligence","Research operations","Automation health","Strategy robustness","Strategy trajectories","Strategy trade evidence","Strategy risk & drawdown","Strategy cost evidence","Strategy exposure & utilization","Strategy research dossier","Strategy position overlap","Strategy evidence & qualification","Strategy lifecycle & review management","Multi-asset research expansion","Multi-asset historical research","Multi-asset prospective cohort","Multi-asset prospective performance")
 
 
 def stream160_capture_status(saved,*,now):
@@ -55501,6 +55501,180 @@ def show_stream196(credentials):
 
 
 
+# Phase 11 Step 217 — position overlap evidence.
+STREAM217_VIEW="Strategy position overlap"
+
+
+def show_stream217(credentials):
+    st.subheader("Step 217 · Strategy overlap and diversification evidence")
+    st.caption("RESEARCH ONLY · committed observations · aligned modeled positions · actual strategy execution DISABLED · no broker orders")
+    binding=account_binding(credentials)
+    def access():
+        return journal_access(credentials) and fill_audit_flags_off() and account_binding(credentials)==binding
+    if not access():
+        st.session_state.pop(STREAM201_STATE,None)
+        st.warning("Desk access and both legacy execution flags must permit research.");return
+    try:
+        import strategy_virtual_research_overlap as rr
+    except Exception:
+        st.error("Deploy the Step 217 root module and existing Step 204/210/211/214/215 dependencies.");return
+    if st.button("Refresh strategy position overlap evidence",key="stream217_refresh",use_container_width=True):
+        st.session_state.pop(STREAM201_STATE,None)
+        try:
+            with st.spinner("Verifying strategy overlap evidence…"):
+                saved=stream201_read(credentials)
+                if not access():raise PaperReadError("Research access changed")
+                st.session_state[STREAM201_STATE]=saved
+        except Exception:
+            st.error("Research read unavailable or access changed. Verify desk authorization and database access.");return
+    if not access():
+        st.session_state.pop(STREAM201_STATE,None);st.warning("Research access changed.");return
+    saved=st.session_state.get(STREAM201_STATE)
+    if not isinstance(saved,dict) or saved.get("binding")!=binding:
+        st.session_state.pop(STREAM201_STATE,None)
+        st.info("Refresh to inspect stored position overlap evidence. Shares the existing 30-minute research session cache.");return
+    cohort=st.radio("Research cohort",tuple(rr.NAMES),horizontal=True,format_func=lambda k:rr.NAMES[k],key="stream217_cohort")
+    if cohort=="expansion":
+        asset=st.selectbox("Asset",tuple(rr.p.r.ASSETS),key="stream217_exp_asset")
+        frame="Daily"
+    else:
+        asset=st.radio("Asset",rr.a.ASSETS,horizontal=True,key="stream217_asset")
+        frame=st.radio("Timeframe",tuple(rr.a.FRAMES),horizontal=True,key="stream217_frame")
+    choices=rr.choices(cohort,asset,frame)
+    options={x["lane_id"]:x["strategy"]+(" · "+x["policy"] if cohort=="arena" else "") for x in choices}
+    lane=st.selectbox("Frozen strategy configuration",tuple(options),format_func=lambda x:options[x],
+                      key="stream217_lane_"+cohort+"_"+asset+"_"+frame)
+    try:
+        r=rr.report(saved["snapshot"],saved["ref"],cohort,asset,frame,lane,now=rr.z.now_utc())
+        if not access():raise PaperReadError("Research access changed")
+    except Exception:
+        st.session_state.pop(STREAM201_STATE,None)
+        st.warning("Position overlap evidence could not be verified or the research snapshot expired. Refresh to inspect again.");return
+    def label(x):return str(x).replace("_"," ").title()
+    def local(ts):return history27_display_time(rr.a.parse_stamp(ts),True) if ts else "—"
+    def pct(x):return "—" if x is None else f"{x:,.2f}%"
+    known=r["known_lanes"]==r["planned_lanes"]
+    current=sum(x["CURRENT"] for x in r["summary"])
+    cols=st.columns(4)
+    card(cols[0],"Verified experimental lanes",f"{r['known_lanes']}/{r['planned_lanes']}",GREEN if known else BLUE,
+         f"{r['verified_sources']}/{r['planned_sources']} existing research sources")
+    card(cols[1],"Current comparable evidence",f"{current}/{r['planned_lanes']}",BLUE,"Current, quality-eligible checkpoints")
+    card(cols[2],"Selected scope comparison lanes",str(len(r["eligible_ids"])),BLUE,
+         "Current or explicitly archival common window")
+    card(cols[3],"Actual strategy execution","DISABLED",RED,"0 paper-qualified · no broker orders")
+    st.caption(f"Read finished {local(r['read_finished'])} · shared 30-minute cache · separate source reads, not atomic.")
+    if r["source_status"]=="PARTIAL_EVIDENCE" or not known:
+        st.warning("PARTIAL RESEARCH · Unverified or unregistered positions are excluded, not assumed flat.")
+    if r["state"]!="VERIFIED":
+        st.warning("Selected cohort is "+label(r["state"])+". No position comparisons displayed.");return
+    q=r["scope"];n=q["revision"];ids=r["eligible_ids"];stats=r["statistics"]
+    by={x["lane_id"]:x for x in r["lanes"]}
+    st.markdown("**Aligned position window · selected market scope**")
+    st.caption(f"{rr.NAMES[cohort]} · {asset} · {frame} · revision {n} · {label(q['health'])} · last commit {local(q['last_commit'])}")
+    if q["quality_hold"]:
+        st.warning("QUALITY WITHHELD · Existing scope hold excludes quantitative position comparisons.")
+    elif q["due"] is None:
+        st.warning("CAPTURE CALENDAR UNKNOWN · Any available position evidence is archival only.")
+    elif q["due"]:
+        st.warning(f"CAPTURE PENDING · {q['due']} completed observation(s) due. Any position comparison stops at revision {n}.")
+    elif not n:
+        st.info("Awaiting first completed observation. Strategy overlap is not measured yet.")
+    if r["covered"]:
+        st.caption(f"{rr.COVERAGE[r['coverage']]} · {r['covered']}/{n} common committed observations · {r['path'][0]['observation']} through {r['path'][-1]['observation']} · {label(r['basis'])} basis")
+        if r["coverage"]=="WINDOW_RECEIPTS":
+            st.info("Only the latest retained action window is compared. Earlier lifetime positions are not reconstructed from sampled marks.")
+    else:st.caption("No eligible aligned position window is available.")
+    excluded=len(r["lanes"])-len(ids)
+    if excluded:
+        st.caption(f"{excluded} of {len(r['lanes'])} configurations excluded from quantitative overlap because evidence is unavailable, unobserved or quality-withheld.")
+    cols=st.columns(4)
+    card(cols[0],"Comparable unordered pairs",str(stats["pairs"]) if r["covered"] else "—",BLUE,
+         f"{stats['active_pairs']} have at least one invested mark" if r["covered"] else "No aligned evidence")
+    card(cols[1],"Identical active position pairs",str(stats["identical_active_pairs"]) if r["covered"] else "—",BLUE,
+         "Identical held / flat sequence with invested evidence")
+    card(cols[2],"Distinct active position patterns",str(stats["active_patterns"]) if r["covered"] else "—",BLUE,
+         f"{stats['active_lanes']} lanes invested at least once" if r["covered"] else "No aligned evidence")
+    card(cols[3],"Always-flat configurations",str(stats["flat_lanes"]) if r["covered"] else "—",BLUE,
+         f"{stats['both_flat_pairs']} pairs with no invested marks" if r["covered"] else "Not treated as flat")
+    if r["covered"] and not stats["active_pairs"]:
+        st.info("No pair has invested-position evidence in this window. Shared inactivity is not evidence of diversification or trading-signal similarity.")
+    if ids:
+        st.markdown("**Pairwise position overlap matrix**")
+        view=st.radio("Matrix measure",("Active exposure overlap","State disagreement","Action disagreement"),
+            horizontal=True,key="stream217_matrix_measure")
+        key={"Active exposure overlap":"active_overlap_pct","State disagreement":"state_disagreement_pct",
+             "Action disagreement":"action_disagreement_pct"}[view]
+        codes=[by[k]["code"] for k in ids]
+        labels=[[options[k],options[h],r["matrix"][i][j]["active_union"],r["matrix"][i][j]["co_invested"],
+                 r["matrix"][i][j]["both_flat"]] for i,k in enumerate(ids) for j,h in enumerate(ids)]
+        custom=[labels[i*len(ids):(i+1)*len(ids)] for i in range(len(ids))]
+        values=[[cell[key] for cell in row] for row in r["matrix"]]
+        fig=go.Figure()
+        fig.add_trace(go.Heatmap(z=values,x=codes,y=codes,zmin=0,zmax=100,hoverongaps=False,
+            colorscale=[[0,"#e2e8f0"],[.5,"#7da7df"],[1,"#164e9c"]],colorbar=dict(title="%"),
+            customdata=custom,hovertemplate="%{customdata[0]}<br>vs %{customdata[1]}<br>Value %{z:.2f}%<br>Either invested %{customdata[2]}<br>Both invested %{customdata[3]}<br>Both flat %{customdata[4]}<extra></extra>"))
+        fig.update_layout(height=min(620,220+22*len(ids)),margin=dict(l=12,r=12,t=8,b=40),
+                          yaxis=dict(autorange="reversed",automargin=True),xaxis=dict(automargin=True))
+        st.plotly_chart(fig,use_container_width=True,key="stream217_matrix")
+        st.caption("Active exposure overlap = both invested ÷ at least one invested. Both-flat periods are excluded from this denominator. Blank cells in the active-overlap matrix have no invested observations in either lane. State disagreement counts one invested and one flat; action disagreement counts differing entry, exit or no-action receipts. Neither measure is return correlation or portfolio diversification.")
+    else:st.info("No eligible position-overlap matrix for this market scope.")
+    st.markdown("**Selected configuration · matched pair detail**")
+    if lane not in ids:
+        st.info("Selected lane has no eligible comparison history at this checkpoint.")
+    elif not r["selected_pairs"]:
+        st.info("No second eligible configuration in this market scope.")
+    else:
+        pairs={x["other"]:x for x in r["selected_pairs"]}
+        other=st.selectbox("Compare against frozen configuration",tuple(pairs),
+            format_func=lambda k:by[k]["code"]+" · "+options[k],key="stream217_other_"+cohort+"_"+asset+"_"+frame+"_"+lane)
+        pair=pairs[other];count=pair["observations"]
+        st.caption(f"{by[lane]['code']} · {options[lane]} versus {by[other]['code']} · {options[other]}")
+        cols=st.columns(4)
+        card(cols[0],"Active exposure overlap",pct(pair["active_overlap_pct"]),BLUE,
+             f"{pair['co_invested']}/{pair['active_union']} jointly invested" if pair["active_union"] else "Neither strategy invested")
+        card(cols[1],"Position disagreement",pct(pair["state_disagreement_pct"]),BLUE,
+             f"{pair['left_only']+pair['right_only']}/{count} observations differ")
+        card(cols[2],"Action disagreement",pct(pair["action_disagreement_pct"]),BLUE,
+             f"{pair['action_disagreements']}/{count} observed actions differ")
+        card(cols[3],"Jointly flat observations",f"{pair['both_flat']}/{count}",BLUE,"Not active-overlap evidence")
+        fig=go.Figure()
+        fig.add_trace(go.Bar(x=["Both invested","Selected only","Other only","Both flat"],
+            y=[pair[k] for k in ("co_invested","left_only","right_only","both_flat")],
+            marker_color=["#0f9d79","#2563eb","#b45309","#94a3b8"],text=[pair[k] for k in ("co_invested","left_only","right_only","both_flat")],textposition="auto"))
+        fig.update_layout(height=235,margin=dict(l=12,r=12,t=8,b=40),yaxis=dict(title="Committed observations",rangemode="tozero"))
+        st.plotly_chart(fig,use_container_width=True,key="stream217_pair")
+        if pair["both_always_flat"]:
+            st.info("Both configurations were flat throughout this available window. Active overlap is undefined, not 0% or 100%.")
+        elif pair["identical_active_path"]:
+            st.info("Identical invested / flat position sequence in this available window. This does not imply equal modeled returns or future equivalence.")
+        stream181_table([{"Other lane":by[x["other"]]["code"],"Configuration":options[x["other"]],
+            "Active overlap %":x["active_overlap_pct"],"Both invested":x["co_invested"],"Selected only":x["left_only"],
+            "Other only":x["right_only"],"Both flat":x["both_flat"],"Position disagreement %":x["state_disagreement_pct"],
+            "Action disagreement %":x["action_disagreement_pct"],"Identical active path":x["identical_active_path"]}
+            for x in r["selected_pairs"]])
+    st.markdown("**Frozen configurations · window activity and position patterns**")
+    stream181_table([{"Lane":x["code"],"Configuration":options[x["lane_id"]],"Evidence":rr.STATES[x["state"]][0],
+        "Pattern":(x["window"] or {}).get("pattern"),"Invested marks":(x["window"] or {}).get("invested_marks"),
+        "Flat marks":(x["window"] or {}).get("flat_marks"),"Invested share %":(x["window"] or {}).get("invested_pct"),
+        "Window entries":(x["window"] or {}).get("entries"),"Window exits":(x["window"] or {}).get("exits"),
+        "Position at mark":("Invested" if x["window"]["held"] else "Flat") if x["window"] else None,
+        "Recorded risk flag":x["risk_flag"]} for x in r["lanes"]])
+    if r["patterns"]:
+        with st.expander("Identical position-state groups · available window"):
+            stream181_table([{"Pattern":x["pattern"],"Configurations":", ".join(by[k]["code"] for k in x["lanes"]),
+                "Lane count":len(x["lanes"]),"Invested marks per lane":x["invested_marks"],
+                "Classification":"All flat · no active evidence" if x["all_flat"] else "Observed active pattern"} for x in r["patterns"]])
+            st.caption("Patterns group identical binary position paths only within this exact window. No ranking, pruning, weighting, risk rating, or strategy selection.")
+    with st.expander("Source verification and comparison boundaries"):
+        stream181_table([{"Cohort":rr.NAMES[x["cohort"]],"Verified":f"{x['verified']}/{x['planned']}",
+            "Current":x["CURRENT"],"Capture due / unknown":x["CAPTURE"],"Awaiting":x["AWAITING"],
+            "Quality withheld":x["QUALITY"],"Unavailable":x["UNKNOWN"]} for x in r["summary"]])
+        st.caption("Position paths come from Step215 verified retained action chains or complete committed expansion replay. Only experimental lanes in this cohort, asset and timeframe are compared. No missing periods, cross-market alignment, pooled returns, correlation estimate, new strategy rules, broker orders or writes.")
+        st.code("Step204 policy: "+r["policy_id"]+"\nEvidence fingerprint: "+r["evidence_id"]+"\nCheckpoint: "+q["checkpoint_identity"])
+        st.download_button("Download selected overlap evidence (JSON)",data=json.dumps(r,indent=2,allow_nan=False),
+            file_name="strategy_position_overlap.json",mime="application/json",key="stream217_download")
+
+
 # Phase 11 Step 216 — consolidated strategy research dossier.
 STREAM216_VIEW="Strategy research dossier"
 
@@ -60317,6 +60491,9 @@ def show_snapshot(snapshot, credentials=None):
             return
         if view==STREAM216_VIEW:
             show_stream216(credentials)
+            return
+        if view==STREAM217_VIEW:
+            show_stream217(credentials)
             return
         if view==STREAM196_VIEW:
             show_stream196(credentials)
