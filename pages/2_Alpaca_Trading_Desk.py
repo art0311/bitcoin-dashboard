@@ -47495,7 +47495,7 @@ def show_stream159(credentials):
 
 
 # Phase 11 Step 160 — compact read-only operational view of the frozen ETF model.
-STREAM160_VIEWS=("ETF operations","Full trading desk / diagnostics","Cross-asset strategy research","Crypto volatility research","Multi-asset portfolio research","Market opportunity scanner","Opportunity dashboard","Multi-timeframe crypto scanner","Multi-timeframe crypto backtesting","Crypto entry and exit research","Crypto trading cost intelligence","Crypto liquidity & data intelligence","Crypto spread & execution quality","Historical crypto spread calibration","Asset-specific cost stress backtesting","Crypto trade frequency & holding periods","Crypto market regime & strategy performance","Crypto market regime filter comparison","Automated strategy research","Virtual trading arena","Virtual arena performance","Challenger strategy research","Autonomous research controller","Intelligent strategy discovery","Prospective family trials","Unified strategy intelligence","Research operations","Automation health","Strategy robustness","Strategy trajectories","Strategy trade evidence","Strategy risk & drawdown","Strategy cost evidence","Strategy exposure & utilization","Strategy research dossier","Strategy position overlap","Strategy market conditions","Strategy forward consistency","Research gate diagnostics","Research evidence provenance","Research capture latency","Research capture backlog","Strategy evidence & qualification","Strategy lifecycle & review management","Multi-asset research expansion","Multi-asset historical research","Multi-asset prospective cohort","Multi-asset prospective performance")
+STREAM160_VIEWS=("ETF operations","Full trading desk / diagnostics","Cross-asset strategy research","Crypto volatility research","Multi-asset portfolio research","Market opportunity scanner","Opportunity dashboard","Multi-timeframe crypto scanner","Multi-timeframe crypto backtesting","Crypto entry and exit research","Crypto trading cost intelligence","Crypto liquidity & data intelligence","Crypto spread & execution quality","Historical crypto spread calibration","Asset-specific cost stress backtesting","Crypto trade frequency & holding periods","Crypto market regime & strategy performance","Crypto market regime filter comparison","Automated strategy research","Virtual trading arena","Virtual arena performance","Challenger strategy research","Autonomous research controller","Intelligent strategy discovery","Prospective family trials","Unified strategy intelligence","Research operations","Automation health","Strategy robustness","Strategy trajectories","Strategy trade evidence","Strategy risk & drawdown","Strategy cost evidence","Strategy exposure & utilization","Strategy research dossier","Strategy position overlap","Strategy market conditions","Strategy forward consistency","Research gate diagnostics","Research evidence provenance","Research capture latency","Research capture backlog","Research capture reliability","Strategy evidence & qualification","Strategy lifecycle & review management","Multi-asset research expansion","Multi-asset historical research","Multi-asset prospective cohort","Multi-asset prospective performance")
 
 
 def stream160_capture_status(saved,*,now):
@@ -56498,6 +56498,166 @@ def show_stream222(credentials):
             file_name="strategy_research_capture_latency.json",mime="application/json",key="stream222_download")
 
 
+# Phase 11 Step 224 — matured observation deadline reliability.
+STREAM224_VIEW="Research capture reliability"
+
+
+def show_stream224(credentials):
+    st.subheader("Step 224 · Research capture reliability trends")
+    st.caption("READ ONLY · matured registered capture deadlines · verified stored timing · actual strategy execution DISABLED · no broker orders")
+    binding=account_binding(credentials)
+    def access():
+        return journal_access(credentials) and fill_audit_flags_off() and account_binding(credentials)==binding
+    if not access():
+        st.session_state.pop(STREAM201_STATE,None)
+        st.warning("Desk access and both legacy execution flags must permit research.");return
+    try:
+        import strategy_virtual_research_capture_reliability as rr
+    except Exception:
+        st.error("Deploy the Step 224 root module and existing Step 223/222/221/204 dependencies.");return
+    if st.button("Refresh research capture reliability",key="stream224_refresh",use_container_width=True):
+        st.session_state.pop(STREAM201_STATE,None)
+        try:
+            with st.spinner("Reading verified capture deadline evidence…"):
+                saved=stream201_read(credentials)
+                if not access():raise PaperReadError("Research access changed")
+                st.session_state[STREAM201_STATE]=saved
+        except Exception:
+            st.error("Research read unavailable or access changed. Verify desk authorization and database access.");return
+    if not access():
+        st.session_state.pop(STREAM201_STATE,None);st.warning("Research access changed.");return
+    saved=st.session_state.get(STREAM201_STATE)
+    if not isinstance(saved,dict) or saved.get("binding")!=binding:
+        st.session_state.pop(STREAM201_STATE,None)
+        st.info("Refresh to inspect capture reliability. Shares the existing 30-minute research session cache.");return
+    try:
+        r=rr.report(saved["snapshot"],saved["ref"],now=rr.z.now_utc())
+        if not access():raise PaperReadError("Research access changed")
+    except Exception:
+        st.session_state.pop(STREAM201_STATE,None)
+        st.warning("Capture deadline evidence could not be verified or the snapshot expired. Refresh to inspect again.");return
+    def local(ts):return history27_display_time(rr.a.parse_stamp(ts),True) if ts else "—"
+    def label(x):return str(x).replace("_"," ").title()
+    def scope_name(q):return rr.NAMES[q["cohort"]]+" · "+q["asset"]+" · "+q["frame"]
+    def pct(x):return "—" if x is None else f"{x:.2f}%"
+    def bounds(s):
+        if not s["count"]:return "—"
+        return pct(s["exact_pct"]) if s["exact_pct"] is not None else pct(s["lower_pct"])+" – "+pct(s["upper_pct"])
+    def delta(x):return "—" if x is None else f"{x:+.2f} pp"
+    t=r["summary"];cohorts=r["cohorts"];scopes=[q for c in cohorts.values() for q in c["scopes"]]
+    size=st.radio("Deadline window · observations per scope",rr.WINDOWS,index=1,horizontal=True,
+                  format_func=lambda k:str(k)+" deadlines",key="stream224_window")
+    w=str(size);cov=t["window_coverage"][w]
+    cols=st.columns(4)
+    card(cols[0],"Verified capture scopes",f"{r['verified_scopes']}/{r['planned_scopes']}",GREEN if r["verified_scopes"]==r["planned_scopes"] else BLUE,
+         f"{r['verified_sources']}/{r['planned_sources']} existing research sources")
+    card(cols[1],"Scopes with matured deadlines",f"{t['scopes_with_matured']}/{r['verified_scopes']}" if r["verified_scopes"] else "—",BLUE,
+         f"{t['scopes_with_known_calendar']} scopes with a supported deadline grid")
+    card(cols[2],"Two full known windows",str(cov["exact_comparison"]),BLUE,f"{cov['full_recent']} scopes have {size} recent deadlines")
+    card(cols[3],"Actual strategy execution","DISABLED",RED,"0 paper-qualified · no broker orders")
+    st.caption(f"{r['known_lanes']}/{r['planned_lanes']} experimental lanes · read finished {local(r['read_finished'])} · fixed deadline cutoff {local(r['deadline_cutoff'])}.")
+    if r["status"]=="PARTIAL_EVIDENCE" or r["verified_scopes"]!=r["planned_scopes"]:
+        st.warning("PARTIAL RESEARCH · Missing sources do not count as timely or late. Summaries cover verified scopes only.")
+    st.markdown("**Recent matured deadlines · per capture scope**")
+    cols=st.columns(3)
+    card(cols[0],"Scopes with uncommitted deadlines",str(cov["recent_uncommitted"]),RED if cov["recent_uncommitted"] else BLUE,
+         "Within selected window · at retrieved snapshot")
+    card(cols[1],"Scopes with unknown commit timing",str(cov["recent_unknown"]),BLUE,"Within selected window · no timestamp imputation")
+    card(cols[2],"Currently delayed scopes",str(t["delayed_scopes"]),RED if t["delayed_scopes"] else BLUE,
+         "Existing capture health at display time")
+    available=[q for q in scopes if q["rows"]]
+    if available:
+        fig=go.Figure()
+        names=[scope_name(q) for q in available]
+        for k,(title,color) in rr.OUTCOMES.items():
+            counts=[q["windows"][w]["recent"]["counts"][k] for q in available]
+            fig.add_trace(go.Bar(x=counts,y=names,name=title,orientation="h",marker_color=color,
+                text=[str(x) if x else "" for x in counts],textposition="auto"))
+        fig.update_layout(barmode="stack",height=max(300,100+35*len(available)),margin=dict(l=12,r=12,t=12,b=45),
+            xaxis=dict(title="Matured registered deadlines",range=[0,size],dtick=1 if size<=10 else 2),
+            yaxis=dict(autorange="reversed",automargin=True),legend=dict(orientation="h"))
+        st.plotly_chart(fig,use_container_width=True,key="stream224_coverage")
+    else:st.info("No matured deadline evidence available.")
+    st.caption("Before deadline means strictly before the existing nominal capture plus 60-minute grace. At/after deadline is late even if committed later. An uncommitted matured deadline counts as known not timely; unknown timing for an older committed revision is neither assumed timely nor late.")
+    def scope_row(q):
+        k=q["windows"][w];s=k["recent"];p0=k["prior"]
+        measured=q["matured"] is not None
+        def count(value):return value if measured else None
+        return {"Scope":scope_name(q),"Capture":label(q["health"]),"Deadline evidence":rr.STATES[q["state"]],
+                "Matured through cutoff":q["matured"],"Recent deadlines":count(s["count"]),"Before deadline":count(s["counts"]["BEFORE_DEADLINE"]),
+                "Late committed":count(s["counts"]["LATE_COMMITTED"]),"Uncommitted":count(s["counts"]["UNCOMMITTED"]),"Unknown timing":count(s["counts"]["UNKNOWN_TIMING"]),
+                "Recent timely % / bounds":bounds(s),"Previous deadlines":count(p0["count"]),"Previous timely % / bounds":bounds(p0),
+                "Recent minus previous pp":k["change_pp"],"Current due":q["due"],"Persisted hold":bool(q["hold"])}
+    stream181_table([scope_row(q) for q in scopes])
+    st.caption("Percentages or bounds use all displayed matured deadlines in the selected scope, including uncommitted observations. Partial windows remain visible; changes are withheld unless both nonoverlapping windows have the requested count and every deadline outcome is known. No cross-scope pooled reliability score.")
+    st.markdown("**Inspect a capture scope**")
+    cohort=st.radio("Research cohort",tuple(rr.NAMES),horizontal=True,format_func=lambda k:rr.NAMES[k],key="stream224_cohort")
+    c=cohorts[cohort]
+    if not c["scopes"]:
+        st.info("Selected cohort is "+label(c["state"])+". No deadline history inferred.");return
+    by_scope={(q["asset"],q["frame"]):q for q in c["scopes"]}
+    key=st.selectbox("Capture scope",tuple(by_scope),format_func=lambda k:k[0]+" · "+k[1],key="stream224_scope_"+cohort)
+    q=by_scope[key];comparison=q["windows"][w];recent=comparison["recent"];prior=comparison["prior"]
+    st.caption(f"{scope_name(q)} · revision {q['revision']} · {label(q['health'])} · {rr.STATES[q['state']]} · source read {local(q['source_read_at'])}")
+    if q["hold"]:st.warning("Persisted data-quality hold remains in force. No recovery or reset is authorized here.")
+    if q["state"]=="CALENDAR_UNAVAILABLE":st.info("No verified frozen session calendar is available. Deadline outcomes are not inferred.")
+    elif q["state"] in ("CLOCK_UNVERIFIED","TIMESTAMP_REGRESSION"):st.warning("Stored timestamp evidence cannot support deadline trends. Inspect Step221/222.")
+    elif q["state"]=="NO_MATURED":st.info("No registered grace deadline has matured by the fixed read cutoff.")
+    if q["rows"]:
+        cols=st.columns(4)
+        card(cols[0],"Recent timely share",bounds(recent),BLUE,f"{recent['count']}/{size} matured deadlines · {recent['known']} known outcomes")
+        card(cols[1],"Previous timely share",bounds(prior),BLUE,f"{prior['count']}/{size} previous deadlines · {prior['known']} known outcomes")
+        card(cols[2],"Recent minus previous",delta(comparison["change_pp"]),BLUE,
+             "Percentage points · full known windows only")
+        card(cols[3],"Recent known not timely",str(recent["known_late"]),RED if recent["known_late"] else BLUE,
+             f"{recent['counts']['LATE_COMMITTED']} late committed · {recent['counts']['UNCOMMITTED']} uncommitted")
+        st.markdown("**Fixed nonoverlapping deadline windows**")
+        stream181_table([{"Window":name,"First deadline local":local(s["first_deadline"]),"Last deadline local":local(s["last_deadline"]),
+              "First revision":s["first_revision"],"Last revision":s["last_revision"],"Matured":s["count"],"Required":s["required"],
+              "Before deadline":s["counts"]["BEFORE_DEADLINE"],"Late committed":s["counts"]["LATE_COMMITTED"],
+              "Uncommitted":s["counts"]["UNCOMMITTED"],"Unknown":s["counts"]["UNKNOWN_TIMING"],"Timely lower %":s["lower_pct"],
+              "Timely upper %":s["upper_pct"],"Timed commits":s["timed"],"Median commit latency min (timed only)":s["median_commit_min"]}
+            for name,s in (("Previous",prior),("Recent",recent))])
+        if comparison["change_pp"] is None:
+            st.info("No exact trend comparison yet: requires two complete windows with known deadline outcomes.")
+        else:
+            st.caption("Positive change means a higher before-deadline share in the latest window. It describes these observations only, not future reliability or a workflow improvement claim.")
+        st.markdown("**Rolling timely-share evidence · fixed observation count**")
+        rolling=comparison["rolling"]
+        if rolling:
+            fig=go.Figure()
+            x=[v["end_revision"] for v in rolling]
+            custom=[[local(v["end_deadline"]),v["known"]] for v in rolling]
+            for k,title,color,dash in (("lower_pct","Lower bound (known timely)","#2563eb","dash"),
+                                        ("upper_pct","Upper bound (all unknown timely)","#94a3b8","dot"),
+                                        ("exact_pct","Exact observed share","#0f9476","solid")):
+                if any(v[k] is not None for v in rolling):
+                    fig.add_trace(go.Scatter(x=x,y=[v[k] for v in rolling],mode="lines+markers",
+                        name=title,line=dict(color=color,dash=dash,width=2.5),connectgaps=False,customdata=custom,
+                        hovertemplate="Revision %{x}<br>%{customdata[0]}<br>%{y:.2f}%<br>Known outcomes: %{customdata[1]}<extra></extra>"))
+            fig.update_layout(height=340,margin=dict(l=12,r=12,t=8,b=45),
+                xaxis=dict(title="Ending registered observation revision",dtick=1 if len(rolling)<25 else None),
+                yaxis=dict(title="Before-deadline share (%)",range=[0,100]),legend=dict(orientation="h"))
+            st.plotly_chart(fig,use_container_width=True,key="stream224_rolling")
+        else:st.info(f"Awaiting {size-len(q['rows'])} more matured deadline(s) for the first complete {size}-observation window.")
+        st.caption("Only complete rolling windows are charted. Upper/lower bounds bracket unknown stored timestamps, not statistical confidence intervals. Rolling windows overlap and are not independent trials.")
+        st.markdown("**Matured deadline ledger · latest supported observations**")
+        stream181_table([{"Revision":x["revision"],"Eligible local":local(x["eligible_at"]),"Grace deadline local":local(x["deadline_at"]),
+              "Outcome":rr.OUTCOMES[x["outcome"]][0],"Stored commit local":local(x["committed_at"]),
+              "Commit delay min":x["minutes_after_eligibility"],"Offset from deadline min":x["minutes_from_deadline"],
+              "Timing provenance":label(x["provenance"]) if x["provenance"] else "—"} for x in reversed(q["rows"])])
+        st.caption(f"{len(q['rows'])} of {q['matured']} matured registered deadlines displayed; {q['older_not_displayed']} earlier deadlines outside this 60-observation view. No earlier commit timestamps are reconstructed.")
+    with st.expander("Timing method, coverage and operating boundaries"):
+        st.caption(f"Deadline cutoff is the start of the shared read minus the existing {r['clock_guard_seconds']}-second clock tolerance. It remains fixed while the cached read is reused. Outcomes come from the retrieved stored cursor/receipts, not an atomic cross-source snapshot; newly matured deadlines after the cutoff are excluded. Committed timestamps after the cutoff can establish a late outcome for an earlier matured deadline.")
+        st.caption("Known registered bar grids and frozen exchange-session calendars only. No calendar sessions inferred before the expansion seed. Deadline-equal commits are late, consistent with Step222. Current capture health is separately evaluated at display time.")
+        st.caption("No scheduler-run attribution, uptime guarantee, broker activity, market data reads, database writes, schedule changes, new gates or automatic recovery. Step209 assesses automation health; Step222 measures commit latency; Step223 reconstructs backlog.")
+        stream181_table([{"Source":rr.pr.SOURCE_NAMES[k],"State":label(x["state"]),"Read completed":local(x["read_at"])} for k,x in r["sources"].items()])
+        st.code("Step204 policy: "+r["policy_id"]+"\nEvidence fingerprint: "+r["evidence_id"]+"\nSelected checkpoint: "+q["checkpoint_identity"])
+        st.download_button("Download capture reliability evidence (JSON)",data=json.dumps(r,indent=2,allow_nan=False),
+            file_name="strategy_research_capture_reliability.json",mime="application/json",key="stream224_download")
+
+
+
 # Phase 11 Step 223 — retrospective capture backlog and clearance evidence.
 STREAM223_VIEW="Research capture backlog"
 
@@ -61507,6 +61667,9 @@ def show_snapshot(snapshot, credentials=None):
             return
         if view==STREAM223_VIEW:
             show_stream223(credentials)
+            return
+        if view==STREAM224_VIEW:
+            show_stream224(credentials)
             return
         if view==STREAM196_VIEW:
             show_stream196(credentials)
