@@ -479,7 +479,7 @@ def clear_desk():
     st.session_state.pop(STREAM227_BASELINE, None)
     st.session_state.pop(STREAM198_STATE, None)
     st.session_state.pop(STREAM197_STATE, None)
-    for key in (STREAM234_STATE,STREAM234_CATALOG,STREAM234_IDS,STREAM234_PURPOSE,STREAM236_STATE,STREAM237_STATE,STREAM238_STATE):
+    for key in (STREAM234_STATE,STREAM234_CATALOG,STREAM234_IDS,STREAM234_PURPOSE,STREAM236_STATE,STREAM237_STATE,STREAM238_STATE,STREAM239_STATE):
         st.session_state.pop(key,None)
     st.session_state.pop(STREAM196_STATE, None)
     st.session_state.pop(STREAM209_STATE, None)
@@ -47498,7 +47498,7 @@ def show_stream159(credentials):
 
 
 # Phase 11 Step 160 — compact read-only operational view of the frozen ETF model.
-STREAM160_VIEWS=("ETF operations","Full trading desk / diagnostics","Cross-asset strategy research","Crypto volatility research","Multi-asset portfolio research","Market opportunity scanner","Opportunity dashboard","Multi-timeframe crypto scanner","Multi-timeframe crypto backtesting","Crypto entry and exit research","Crypto trading cost intelligence","Crypto liquidity & data intelligence","Crypto spread & execution quality","Historical crypto spread calibration","Asset-specific cost stress backtesting","Crypto trade frequency & holding periods","Crypto market regime & strategy performance","Crypto market regime filter comparison","Automated strategy research","Virtual trading arena","Virtual arena performance","Challenger strategy research","Autonomous research controller","Intelligent strategy discovery","Prospective family trials","Unified strategy intelligence","Research operations","Automation health","Strategy robustness","Strategy trajectories","Strategy trade evidence","Strategy risk & drawdown","Strategy cost evidence","Strategy exposure & utilization","Strategy research dossier","Strategy position overlap","Strategy market conditions","Strategy forward consistency","Research gate diagnostics","Research evidence provenance","Research capture latency","Research capture backlog","Research capture reliability","Research operations briefing","Research milestone calendar","Research checkpoint changes","Research review worklist","Research evidence progress","Research review history","Research readiness checklist","Research-to-agent handoff","Agent research eligibility","Agent research selection","Agent risk policy","Agent risk validation","Agent execution safeguards","Agent replay safeguards","Strategy evidence & qualification","Strategy lifecycle & review management","Multi-asset research expansion","Multi-asset historical research","Multi-asset prospective cohort","Multi-asset prospective performance")
+STREAM160_VIEWS=("ETF operations","Full trading desk / diagnostics","Cross-asset strategy research","Crypto volatility research","Multi-asset portfolio research","Market opportunity scanner","Opportunity dashboard","Multi-timeframe crypto scanner","Multi-timeframe crypto backtesting","Crypto entry and exit research","Crypto trading cost intelligence","Crypto liquidity & data intelligence","Crypto spread & execution quality","Historical crypto spread calibration","Asset-specific cost stress backtesting","Crypto trade frequency & holding periods","Crypto market regime & strategy performance","Crypto market regime filter comparison","Automated strategy research","Virtual trading arena","Virtual arena performance","Challenger strategy research","Autonomous research controller","Intelligent strategy discovery","Prospective family trials","Unified strategy intelligence","Research operations","Automation health","Strategy robustness","Strategy trajectories","Strategy trade evidence","Strategy risk & drawdown","Strategy cost evidence","Strategy exposure & utilization","Strategy research dossier","Strategy position overlap","Strategy market conditions","Strategy forward consistency","Research gate diagnostics","Research evidence provenance","Research capture latency","Research capture backlog","Research capture reliability","Research operations briefing","Research milestone calendar","Research checkpoint changes","Research review worklist","Research evidence progress","Research review history","Research readiness checklist","Research-to-agent handoff","Agent research eligibility","Agent research selection","Agent risk policy","Agent risk validation","Agent execution safeguards","Agent replay safeguards","Agent integrated rehearsal","Strategy evidence & qualification","Strategy lifecycle & review management","Multi-asset research expansion","Multi-asset historical research","Multi-asset prospective cohort","Multi-asset prospective performance")
 
 
 def stream160_capture_status(saved,*,now):
@@ -56510,6 +56510,134 @@ def show_stream222(credentials):
 
 
 
+
+
+# Phase 11 Step 239 — isolated integrated rehearsal; live status is read-only.
+STREAM239_VIEW="Agent integrated rehearsal"
+STREAM239_STATE="_alpaca_stream239_integrated_rehearsal"
+
+
+def show_stream239(credentials):
+    st.subheader("Step 239 · Integrated agent rehearsal")
+    st.caption("ISOLATED FICTIONAL TESTS · current research and registry read-only · no broker order, AI call, capital reservation or execution")
+    binding=account_binding(credentials)
+    def access():return journal_access(credentials) and fill_audit_flags_off() and account_binding(credentials)==binding
+    def clear():
+        for key in (STREAM234_STATE,STREAM234_CATALOG,STREAM234_IDS,STREAM234_PURPOSE,STREAM236_STATE,STREAM237_STATE,STREAM238_STATE,STREAM239_STATE,STREAM196_STATE):
+            st.session_state.pop(key,None)
+    if not access():
+        clear();st.warning("Desk access and both legacy execution flags must permit research.");return
+    try:
+        import strategy_virtual_agent_integrated_rehearsal as integrated
+        replay=integrated.replay;profile=stream235_profile(integrated.risk)
+    except Exception:
+        st.session_state.pop(STREAM239_STATE,None)
+        st.error("Deploy the Step239 root module and existing Step232–238 dependencies.");return
+    if st.button("Refresh research evidence (clears staged intent)",key="stream239_refresh",use_container_width=True):
+        clear()
+        try:
+            with st.spinner("Refreshing existing research evidence only…"):
+                cached=stream196_read(credentials)
+                if not access():raise PaperReadError("Research access changed")
+                st.session_state[STREAM196_STATE]=cached
+        except Exception:
+            clear();st.warning("Research evidence refresh unavailable. No registry claim attempted.");return
+    if not access():clear();return
+    cache=st.session_state.get(STREAM196_STATE)
+    saved=cache.get("saved") if isinstance(cache,dict) and cache.get("binding")==binding else None
+    ref=saved.get("ref") if isinstance(saved,dict) else None
+    def value(key,field):
+        x=st.session_state.get(key)
+        return x.get(field) if isinstance(x,dict) and x.get("binding")==binding else None
+    plan=value(STREAM234_STATE,"plan");preview=value(STREAM236_STATE,"preview")
+    envelope=value(STREAM237_STATE,"envelope");issued=value(STREAM237_STATE,"prepared_utc")
+    clock=replay.selection.z.now_utc
+    try:
+        live=integrated.live_status(saved,ref,plan,preview,envelope,profile=profile,issued=issued,now=clock())
+        if not access():raise PaperReadError("Research access changed")
+    except Exception:
+        st.session_state.pop(STREAM239_STATE,None)
+        st.warning("Current research verification unavailable. No claim attempted.");return
+    c=live["catalog"];request=live["request"]
+    can_read=bool(c and c["batch_state"]=="VERIFIED" and replay._hex(ref))
+    def registry_access():
+        current=st.session_state.get(STREAM196_STATE)
+        return access() and isinstance(current,dict) and current.get("binding")==binding and current.get("saved") is saved
+    scope=(binding,ref,c["catalog_id"] if c else None,request["envelope_digest"] if request else None,
+           integrated.POLICY_ID,integrated.risk.digest(profile))
+    old=st.session_state.get(STREAM239_STATE)
+    state=dict(old) if isinstance(old,dict) and old.get("scope")==scope else {"scope":scope}
+    if st.button("Inspect durable replay registry (read-only)",disabled=not can_read,key="stream239_registry",use_container_width=True):
+        state.pop("status",None)
+        try:
+            if not registry_access():raise PaperReadError("Registry access changed")
+            client=replay.Registry(journal_secret("SUPABASE_URL"),journal_secret("STRATEGY_SHADOW_SUPABASE_KEY") or journal_secret("SUPABASE_KEY"))
+            raw=replay.read_registry(client,ref,request,clock=clock,access=registry_access)
+            state["status"]={"registered":raw["registered"],"count":raw["count"],"server_at":raw["server_at"],
+                             "matched":raw["matched"] is not None,"conflict":raw["checkpoint_conflict"]}
+        except Exception:
+            st.warning("Durable registry inspection unavailable. No claim attempted.")
+    if st.button("Run isolated integrated rehearsal (no database writes)",key="stream239_run",use_container_width=True):
+        state.pop("report",None)
+        try:
+            with st.spinner("Reconstructing fixed synthetic research, risk, intent and replay cases. This may take a minute…"):
+                report=integrated.run(profile)
+                if not access():raise PaperReadError("Research access changed")
+            state["report"]=report
+        except Exception:st.warning("Integrated rehearsal withheld. No real receipt was attempted.")
+    if not access():
+        clear();st.warning("Research access changed.");return
+    # Test results remain explicitly synthetic. Read results are valid only for
+    # this exact source/intent/account and are snapshots, not claim authority.
+    if not can_read:state.pop("status",None)
+    st.session_state[STREAM239_STATE]=state
+    report=state.get("report");status=state.get("status")
+    if report and report.get("policy_id")!=integrated.POLICY_ID:report=None
+    cols=st.columns(4)
+    card(cols[0],"Verified research lanes","—" if c is None else f"{c['verified']}/{c['planned']}",
+         GREEN if c and c["verified"]==c["planned"] else BLUE,"Current authorized research")
+    card(cols[1],"Integrated rehearsal tests","—" if report is None else f"{report['passed']}/{report['total']}",
+         BLUE if report is None else (GREEN if report["verified"] else RED),"Fixed synthetic scenarios only")
+    card(cols[2],"Durable fictional receipts","—" if status is None else f"{status['count']}/{replay.CAP}",
+         GREEN if status and status["registered"] else BLUE,"Latest explicit read · no writes here")
+    card(cols[3],"Actual strategy execution","DISABLED",RED,"0 paper submissions · 0 live submissions")
+    if report is None:st.info("Run the isolated rehearsal to exercise eligible and blocked pathways without waiting for actual research qualification.")
+    elif report["verified"]:
+        st.success("INTEGRATED REHEARSAL PASSED · all synthetic checks verified; no actual orders or registry writes.")
+    else:st.warning("INTEGRATED REHEARSAL WITHHELD · one or more synthetic checks failed. Do not treat this as agent readiness.")
+    if live["state"]=="NO_ELIGIBLE":
+        st.info("CURRENT RESEARCH · No eligible reviewed checkpoint. Agent must remain idle; synthetic success does not qualify any real lane.")
+    elif live["state"]!="READY_FOR_FICTIONAL_INPUT":
+        st.info("CURRENT RESEARCH · "+integrated.validation.STATES.get(live["state"],live["state"])+". No actual intent is admitted here.")
+    if status and status["registered"]:
+        st.success("DURABLE REGISTRY VERIFIED · read-only inspection completed.")
+        st.caption("Registry read: "+history27_display_time(replay._stamp(status["server_at"]),True)+" · historical snapshot, not authorization to claim.")
+    elif status:st.warning("Existing research account not registered in the durable registry.")
+    else:st.info("Durable registry not inspected for this source and intent.")
+    st.markdown("**Current authorized evidence · independent of the synthetic tests**")
+    stream181_table([
+        {"Boundary":"Research source","Current status":c["batch_state"] if c else "Unavailable","Required":"Existing verified source and review registers"},
+        {"Boundary":"Current eligible reviewed references","Current status":live["eligible_current"] if live["eligible_current"] is not None else "Unknown","Required":"Existing Step233 evidence and explicit human review"},
+        {"Boundary":"Historical-only reviewed references","Current status":live["eligible_historical"] if live["eligible_historical"] is not None else "Unknown","Required":"Research only; not eligible to stage intent"},
+        {"Boundary":"Explicit selection","Current status":f"{live['selected']} selected" if c else "Unavailable","Required":"Exact Step234 source and checkpoint binding"},
+        {"Boundary":"Risk preview / intent","Current status":live["stage"],"Required":"Step236 and Step237 exact revalidation, original expiry"},
+        {"Boundary":"Registry replay / overlap","Current status":("Already recorded" if status["matched"] else "Checkpoint fenced" if status["conflict"] else "No match or overlap observed") if status and status["registered"] and request else "Not evaluated","Required":"Step238 serialized claim; this page never claims"},
+        {"Boundary":"Actual execution","Current status":"DISABLED","Required":"No real submission authority"},
+    ])
+    st.markdown("**Isolated end-to-end scenarios**")
+    if report:
+        cols=st.columns(3)
+        card(cols[0],"Simulated receipts",str(report["simulated_receipts"]),BLUE,"Disposable reference models combined")
+        card(cols[1],"Actual registry writes","0",GREEN,"Synthetic receipts never enter Supabase")
+        card(cols[2],"Actual orders","0",GREEN,"No broker clients or submission")
+        stream181_table([{"Scenario":x["test"],"Expected":x["expected"],"Observed":x["result"],"Status":"PASS" if x["passed"] else "FAIL"} for x in report["tests"]])
+    else:
+        stream181_table([{"Scenario":name,"Expected":expected,"Status":"Not run"} for name,expected in integrated.CASES])
+    with st.expander("Rehearsal provenance and operating boundaries"):
+        st.caption("Fixed synthetic caches generated by the prior offline regression fixture recorder; pinned source clocks, artificial market inputs and fictional review data. The existing verification, risk validation, intent and replay code runs against these caches with no live-source substitution. The disposable Python registry is a reference model, not proof of PostgreSQL transaction behavior or real account state. The actual registry is inspected separately, only on request. No new SQL, secrets, schedules, AI calls, or broker submissions. Step238 remains the only existing explicit fictional receipt recording route.")
+        st.code("Integrated policy: "+integrated.POLICY_ID+"\nStep238 policy: "+replay.POLICY_ID,language="text")
+
+
 # Phase 11 Step 238 — durable fictional rehearsal replay protection.
 STREAM238_VIEW="Agent replay safeguards"
 STREAM238_STATE="_alpaca_stream238_replay_status"
@@ -56520,7 +56648,7 @@ def show_stream238(credentials):
     st.caption("FICTIONAL REHEARSAL RECEIPTS ONLY · atomic append-only registry · no reservation of real assets, broker payload, dispatch or orders")
     binding=account_binding(credentials)
     def access():return journal_access(credentials) and fill_audit_flags_off() and account_binding(credentials)==binding
-    def clear_status():st.session_state.pop(STREAM238_STATE,None)
+    def clear_status():st.session_state.pop(STREAM238_STATE,None);st.session_state.pop(STREAM239_STATE,None)
     def clear_upstream():
         clear_status()
         for key in (STREAM234_STATE,STREAM234_CATALOG,STREAM234_IDS,STREAM234_PURPOSE,STREAM236_STATE,STREAM237_STATE,STREAM196_STATE):
@@ -56675,7 +56803,7 @@ def show_stream237(credentials):
     binding=account_binding(credentials)
     def access():return journal_access(credentials) and fill_audit_flags_off() and account_binding(credentials)==binding
     def clear_intent():
-        st.session_state.pop(STREAM237_STATE,None);st.session_state.pop(STREAM238_STATE,None)
+        st.session_state.pop(STREAM237_STATE,None);st.session_state.pop(STREAM238_STATE,None);st.session_state.pop(STREAM239_STATE,None)
     def clear_upstream():
         clear_intent()
         for key in (STREAM234_STATE,STREAM234_CATALOG,STREAM234_IDS,STREAM234_PURPOSE,STREAM236_STATE,STREAM196_STATE):
@@ -56814,7 +56942,7 @@ def show_stream236(credentials):
     binding=account_binding(credentials)
     def access():return journal_access(credentials) and fill_audit_flags_off() and account_binding(credentials)==binding
     def clear_preview():
-        st.session_state.pop(STREAM236_STATE,None);st.session_state.pop(STREAM237_STATE,None);st.session_state.pop(STREAM238_STATE,None)
+        st.session_state.pop(STREAM236_STATE,None);st.session_state.pop(STREAM237_STATE,None);st.session_state.pop(STREAM238_STATE,None);st.session_state.pop(STREAM239_STATE,None)
     def clear_selection():
         clear_preview()
         for k in (STREAM234_STATE,STREAM234_CATALOG,STREAM234_IDS,STREAM234_PURPOSE):
@@ -57085,7 +57213,7 @@ def show_stream234(credentials):
     binding=account_binding(credentials)
     def access():return journal_access(credentials) and fill_audit_flags_off() and account_binding(credentials)==binding
     def clear_selection():
-        for key in (STREAM234_STATE,STREAM234_CATALOG,STREAM234_IDS,STREAM234_PURPOSE,STREAM236_STATE,STREAM237_STATE,STREAM238_STATE):
+        for key in (STREAM234_STATE,STREAM234_CATALOG,STREAM234_IDS,STREAM234_PURPOSE,STREAM236_STATE,STREAM237_STATE,STREAM238_STATE,STREAM239_STATE):
             st.session_state.pop(key,None)
     def clear():
         clear_selection();st.session_state.pop(STREAM196_STATE,None)
@@ -57151,9 +57279,9 @@ def show_stream234(credentials):
     # Drop any draft from another purpose or catalog, before mounting the widget.
     prior=st.session_state.get(STREAM234_IDS,[])
     if not isinstance(prior,list) or any(x not in options for x in prior):
-        st.session_state.pop(STREAM234_IDS,None);st.session_state.pop(STREAM234_STATE,None);st.session_state.pop(STREAM236_STATE,None);st.session_state.pop(STREAM237_STATE,None);st.session_state.pop(STREAM238_STATE,None)
+        st.session_state.pop(STREAM234_IDS,None);st.session_state.pop(STREAM234_STATE,None);st.session_state.pop(STREAM236_STATE,None);st.session_state.pop(STREAM237_STATE,None);st.session_state.pop(STREAM238_STATE,None);st.session_state.pop(STREAM239_STATE,None)
     if not options:
-        st.session_state.pop(STREAM234_STATE,None);st.session_state.pop(STREAM236_STATE,None);st.session_state.pop(STREAM237_STATE,None);st.session_state.pop(STREAM238_STATE,None)
+        st.session_state.pop(STREAM234_STATE,None);st.session_state.pop(STREAM236_STATE,None);st.session_state.pop(STREAM237_STATE,None);st.session_state.pop(STREAM238_STATE,None);st.session_state.pop(STREAM239_STATE,None)
         st.info("No eligible references for this purpose. Nothing selected.");return
     stream181_table([{"Cohort":q.rr.NAMES[x["cohort"]],"Asset":x["asset"],"Frame":x["frame"],"Configuration":x["strategy"],"Policy":x["policy"],
                      "Revision":x["revision"],"Review recorded local":local(x["latest_review_recorded_at"])} for x in options.values()])
@@ -57162,11 +57290,11 @@ def show_stream234(credentials):
     valid=1<=len(chosen)<=q.MAX_SUBJECTS and len(set(chosen))==len(chosen) and all(k in options for k in chosen)
     old=st.session_state.get(STREAM234_STATE)
     if not isinstance(old,dict) or old.get("binding")!=binding or not valid or old.get("purpose")!=purpose or old.get("ids")!=sorted(chosen):
-        st.session_state.pop(STREAM234_STATE,None);st.session_state.pop(STREAM236_STATE,None);st.session_state.pop(STREAM237_STATE,None);st.session_state.pop(STREAM238_STATE,None);old=None
+        st.session_state.pop(STREAM234_STATE,None);st.session_state.pop(STREAM236_STATE,None);st.session_state.pop(STREAM237_STATE,None);st.session_state.pop(STREAM238_STATE,None);st.session_state.pop(STREAM239_STATE,None);old=None
     if len(chosen)>q.MAX_SUBJECTS:st.warning("Reduce the selection to at most five references. No batch was prepared.")
     elif not chosen:st.info("Choose at least one reference. Selection defaults to empty.")
     if st.button("Prepare research selection preview",disabled=not valid,key="stream234_prepare",use_container_width=True):
-        st.session_state.pop(STREAM234_STATE,None);st.session_state.pop(STREAM236_STATE,None);st.session_state.pop(STREAM237_STATE,None);st.session_state.pop(STREAM238_STATE,None);old=None
+        st.session_state.pop(STREAM234_STATE,None);st.session_state.pop(STREAM236_STATE,None);st.session_state.pop(STREAM237_STATE,None);st.session_state.pop(STREAM238_STATE,None);st.session_state.pop(STREAM239_STATE,None);old=None
         try:
             if not valid or not access():raise PaperReadError("Selection not authorized")
             plan=q.build_selection(saved,saved["ref"],request,now=q.z.now_utc())
@@ -57182,7 +57310,7 @@ def show_stream234(credentials):
         plan=q._revalidate(c,old["plan"]) if q.a.parse_stamp(old["plan"]["created_utc"])<=q.a.parse_stamp(c["as_of_utc"]) else q.revalidate_selection(old["plan"],saved,saved["ref"],now=q.z.now_utc())
         if not access():raise PaperReadError("Research access changed")
     except Exception:
-        st.session_state.pop(STREAM234_STATE,None);st.session_state.pop(STREAM236_STATE,None);st.session_state.pop(STREAM237_STATE,None);st.session_state.pop(STREAM238_STATE,None);st.warning("Research selection invalidated. Refresh and prepare again.");return
+        st.session_state.pop(STREAM234_STATE,None);st.session_state.pop(STREAM236_STATE,None);st.session_state.pop(STREAM237_STATE,None);st.session_state.pop(STREAM238_STATE,None);st.session_state.pop(STREAM239_STATE,None);st.warning("Research selection invalidated. Refresh and prepare again.");return
     st.success(f"RESEARCH PREVIEW ONLY · {plan['selected_count']} exact reference(s) selected. No strategy execution authority.")
     cols=st.columns(3)
     card(cols[0],"Selected research references",f"{plan['selected_count']}/{q.MAX_SUBJECTS}",BLUE,"No default or performance ranking")
@@ -63725,6 +63853,9 @@ def show_snapshot(snapshot, credentials=None):
         if view==STREAM226_VIEW:
             show_stream226(credentials)
             return
+        if view==STREAM239_VIEW:
+            show_stream239(credentials)
+            return
         if view==STREAM238_VIEW:
             show_stream238(credentials)
             return
@@ -64215,7 +64346,7 @@ def main():
         st.session_state.pop(STREAM227_BASELINE, None)
         st.session_state.pop(STREAM198_STATE, None)
         st.session_state.pop(STREAM197_STATE, None)
-        for key in (STREAM234_STATE,STREAM234_CATALOG,STREAM234_IDS,STREAM234_PURPOSE,STREAM236_STATE,STREAM237_STATE,STREAM238_STATE):
+        for key in (STREAM234_STATE,STREAM234_CATALOG,STREAM234_IDS,STREAM234_PURPOSE,STREAM236_STATE,STREAM237_STATE,STREAM238_STATE,STREAM239_STATE):
             st.session_state.pop(key,None)
         st.session_state.pop(STREAM196_STATE, None)
         st.session_state.pop(STREAM209_STATE, None)
