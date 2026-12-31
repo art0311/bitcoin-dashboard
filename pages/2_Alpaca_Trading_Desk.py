@@ -479,7 +479,7 @@ def clear_desk():
     st.session_state.pop(STREAM227_BASELINE, None)
     st.session_state.pop(STREAM198_STATE, None)
     st.session_state.pop(STREAM197_STATE, None)
-    for key in (STREAM234_STATE,STREAM234_CATALOG,STREAM234_IDS,STREAM234_PURPOSE,STREAM236_STATE,STREAM237_STATE,STREAM238_STATE,STREAM239_STATE,STREAM240_STATE,STREAM241_STATE):
+    for key in (STREAM234_STATE,STREAM234_CATALOG,STREAM234_IDS,STREAM234_PURPOSE,STREAM236_STATE,STREAM237_STATE,STREAM238_STATE,STREAM239_STATE,STREAM240_STATE,STREAM241_STATE,STREAM242_STATE):
         st.session_state.pop(key,None)
     st.session_state.pop(STREAM196_STATE, None)
     st.session_state.pop(STREAM209_STATE, None)
@@ -47498,7 +47498,7 @@ def show_stream159(credentials):
 
 
 # Phase 11 Step 160 — compact read-only operational view of the frozen ETF model.
-STREAM160_VIEWS=("ETF operations","Full trading desk / diagnostics","Cross-asset strategy research","Crypto volatility research","Multi-asset portfolio research","Market opportunity scanner","Opportunity dashboard","Multi-timeframe crypto scanner","Multi-timeframe crypto backtesting","Crypto entry and exit research","Crypto trading cost intelligence","Crypto liquidity & data intelligence","Crypto spread & execution quality","Historical crypto spread calibration","Asset-specific cost stress backtesting","Crypto trade frequency & holding periods","Crypto market regime & strategy performance","Crypto market regime filter comparison","Automated strategy research","Virtual trading arena","Virtual arena performance","Challenger strategy research","Autonomous research controller","Intelligent strategy discovery","Prospective family trials","Unified strategy intelligence","Research operations","Automation health","Strategy robustness","Strategy trajectories","Strategy trade evidence","Strategy risk & drawdown","Strategy cost evidence","Strategy exposure & utilization","Strategy research dossier","Strategy position overlap","Strategy market conditions","Strategy forward consistency","Research gate diagnostics","Research evidence provenance","Research capture latency","Research capture backlog","Research capture reliability","Research operations briefing","Research milestone calendar","Research checkpoint changes","Research review worklist","Research evidence progress","Research review history","Research readiness checklist","Research-to-agent handoff","Agent research eligibility","Agent research selection","Agent risk policy","Agent risk validation","Agent execution safeguards","Agent replay safeguards","Agent integrated rehearsal","Final agent readiness","Research agent runtime","Strategy evidence & qualification","Strategy lifecycle & review management","Multi-asset research expansion","Multi-asset historical research","Multi-asset prospective cohort","Multi-asset prospective performance")
+STREAM160_VIEWS=("ETF operations","Full trading desk / diagnostics","Cross-asset strategy research","Crypto volatility research","Multi-asset portfolio research","Market opportunity scanner","Opportunity dashboard","Multi-timeframe crypto scanner","Multi-timeframe crypto backtesting","Crypto entry and exit research","Crypto trading cost intelligence","Crypto liquidity & data intelligence","Crypto spread & execution quality","Historical crypto spread calibration","Asset-specific cost stress backtesting","Crypto trade frequency & holding periods","Crypto market regime & strategy performance","Crypto market regime filter comparison","Automated strategy research","Virtual trading arena","Virtual arena performance","Challenger strategy research","Autonomous research controller","Intelligent strategy discovery","Prospective family trials","Unified strategy intelligence","Research operations","Automation health","Strategy robustness","Strategy trajectories","Strategy trade evidence","Strategy risk & drawdown","Strategy cost evidence","Strategy exposure & utilization","Strategy research dossier","Strategy position overlap","Strategy market conditions","Strategy forward consistency","Research gate diagnostics","Research evidence provenance","Research capture latency","Research capture backlog","Research capture reliability","Research operations briefing","Research milestone calendar","Research checkpoint changes","Research review worklist","Research evidence progress","Research review history","Research readiness checklist","Research-to-agent handoff","Agent research eligibility","Agent research selection","Agent risk policy","Agent risk validation","Agent execution safeguards","Agent replay safeguards","Agent integrated rehearsal","Final agent readiness","Research agent runtime","AI model interface","Strategy evidence & qualification","Strategy lifecycle & review management","Multi-asset research expansion","Multi-asset historical research","Multi-asset prospective cohort","Multi-asset prospective performance")
 
 
 def stream160_capture_status(saved,*,now):
@@ -56517,6 +56517,116 @@ def show_stream222(credentials):
 
 
 # Phase 11 Step 241 — manually operated research-agent runtime, no execution.
+# Phase 11 Step 242 — isolated synthetic model connection, never decision authority.
+STREAM242_VIEW="AI model interface"
+STREAM242_STATE="_alpaca_stream242_model_interface"
+
+
+def show_stream242(credentials):
+    st.subheader("Step 242 · AI model interface and configuration")
+    st.caption("RESEARCH AGENT V1 · isolated synthetic connection test · no model-driven strategy decisions, research upload, tools, scheduling or orders")
+    binding=account_binding(credentials)
+    def access():return journal_access(credentials) and fill_audit_flags_off() and account_binding(credentials)==binding
+    if not access():
+        st.session_state.pop(STREAM242_STATE,None)
+        st.warning("Desk access and both legacy execution flags must permit research.");return
+    try:
+        import strategy_virtual_agent_model_interface as adapter
+        profile=stream235_profile(adapter.runtime.risk)
+    except Exception:
+        st.session_state.pop(STREAM242_STATE,None)
+        st.error("Deploy the Step242 root module and existing Step232–241 dependencies.");return
+    key=journal_secret(adapter.KEY_SECRET)
+    enabled=journal_secret(adapter.ENABLE_SECRET)
+    configured=adapter.key_present(key)
+    contract=adapter.contract(profile)
+    old=st.session_state.get(STREAM242_STATE)
+    state=dict(old) if isinstance(old,dict) and old.get("binding")==binding else dict(binding=binding,attempts=0)
+    scope=(adapter.POLICY_ID,adapter.runtime.risk.digest(profile),configured,enabled=="1")
+    if state.get("scope")!=scope:
+        state=dict(binding=binding,attempts=state.get("attempts",0),scope=scope,checks=None,result=None,finished=None)
+    if st.button("Run offline model interface tests",key="stream242_offline",use_container_width=True):
+        state["checks"]=adapter.self_test(profile)
+    checks=state.get("checks") or []
+    passed=sum(c["status"]=="PASS" for c in checks)
+    offline_ok=bool(checks) and passed==len(checks) and contract
+    consent=st.checkbox("I consent to a billable synthetic OpenAI API request for this connection test.",
+                        key="stream242_consent",disabled=not(offline_ok and configured and enabled=="1"))
+    ready=offline_ok and configured and enabled=="1" and consent is True and state["attempts"]<adapter.MAX_ATTEMPTS
+    if st.button("Run one live model connection test (billable)",key="stream242_live",
+                 disabled=not ready,use_container_width=True):
+        # Reserve one local click attempt before the request. No implicit retry on rerun.
+        if ready and access():
+            state["attempts"]+=1
+            state["result"]=None
+            state["finished"]=None
+            state["interrupted"]=True
+            st.session_state[STREAM242_STATE]=dict(state)
+            with st.spinner("Sending one synthetic request; no market or research data…"):
+                result=adapter.test_connection(profile,key,enabled,consent,access=access)
+            if not access():
+                st.session_state.pop(STREAM242_STATE,None)
+                st.warning("Desk access changed. Test result withheld.");return
+            state["result"]=result
+            state["finished"]=adapter.runtime.selection.z.now_utc()
+            state["interrupted"]=False
+    if not access():
+        st.session_state.pop(STREAM242_STATE,None)
+        st.warning("Research access changed. Test state cleared.");return
+    st.session_state[STREAM242_STATE]=state
+    result=state.get("result")
+    live_label=("DISABLED" if enabled!="1" else "NOT CONFIGURED" if not configured else
+                "WITHHELD" if not contract else "LAST TEST PASSED" if result and result["status"]=="PASSED"
+                else "LAST TEST WITHHELD" if result else "NOT TESTED")
+    cols=st.columns(4)
+    card(cols[0],"Model provider","OPENAI",BLUE,adapter.MODEL+" · synthetic test only")
+    card(cols[1],"Offline interface tests",f"{passed}/{len(checks)}" if checks else "—",
+         GREEN if offline_ok else RED if checks else BLUE,"Local fixture tests · no API request")
+    card(cols[2],"Live connection",live_label,GREEN if live_label=="LAST TEST PASSED" else
+         RED if "WITHHELD" in live_label else BLUE,f"{state['attempts']}/{adapter.MAX_ATTEMPTS} local click attempts")
+    card(cols[3],"Actual strategy execution","DISABLED",RED,"No model-driven orders or broker authority")
+    if not contract:
+        st.error("MODEL INTERFACE WITHHELD · pinned runtime or risk policy differs.")
+    elif enabled!="1":
+        st.info("LIVE TEST DISABLED · offline verification works without an API key. No OpenAI request is sent.")
+    elif not configured:
+        st.info("MODEL KEY NOT CONFIGURED · add the dedicated API key in server-side Streamlit secrets only.")
+    elif state.get("interrupted"):
+        st.warning("Previous attempt was interrupted. No automatic retry; provider billing status may be unknown.")
+    elif result and result["status"]=="PASSED":
+        st.success("SYNTHETIC CONNECTION VERIFIED · exact structured response and token usage accepted. This is not research or trading readiness.")
+    elif result:
+        st.warning("CONNECTION TEST WITHHELD · "+adapter.REASONS.get(result["reason"],"Test not verified.")+" No automatic retry.")
+    else:
+        st.info("CONNECTION NOT YET TESTED · complete offline tests, consent, then explicitly run one live test.")
+    if result and state.get("finished"):
+        st.caption("Last test result: "+history27_display_time(state["finished"],True)+" · historical connection snapshot, not current credentials or model assurance.")
+        if result.get("usage"):
+            use=result["usage"]
+            cols=st.columns(3)
+            card(cols[0],"Input tokens",str(use["input_tokens"]),BLUE,"Provider-reported")
+            card(cols[1],"Output tokens",str(use["output_tokens"]),BLUE,"Provider-reported")
+            card(cols[2],"Total tokens",str(use["total_tokens"]),BLUE,"Provider-reported · not billing receipt")
+    st.markdown("**Model interface configuration**")
+    stream181_table([
+        {"Setting":"Provider / model","Value":"OpenAI Responses API / "+adapter.MODEL},
+        {"Setting":"Mode","Value":"SYNTHETIC CONNECTION TEST ONLY"},
+        {"Setting":"Dedicated API key","Value":"Configured (format only)" if configured else "Not configured"},
+        {"Setting":"Explicit live-test enable","Value":"On" if enabled=="1" else "Off"},
+        {"Setting":"Request boundary","Value":"One fixed synthetic prompt; no tools; no connectors; 256 maximum output tokens"},
+        {"Setting":"Response contract","Value":"Exact fixed JSON literals; refusals, incomplete or unexpected output withheld"},
+        {"Setting":"Step241 runtime","Value":"Unchanged deterministic idle-or-review runtime; no model invocation"},
+        {"Setting":"Execution / persistence","Value":"Disabled; no order, receipt, registry or database write"},
+    ])
+    with st.expander("Offline model-interface boundary tests",expanded=bool(checks and not offline_ok)):
+        if checks:stream181_table(checks)
+        else:st.caption("Run the offline tests to verify the adapter contract and simulated provider responses.")
+    with st.expander("Server-side configuration and operating boundaries"):
+        st.code('STRATEGY_AGENT_OPENAI_API_KEY = "your-project-api-key"\nSTRATEGY_AGENT_MODEL_TEST_ENABLED = "0"',language="toml")
+        st.caption("The default is disabled. Only set the enable flag to 1 when you intentionally want the synthetic test. API usage is billed separately from ChatGPT. Never paste keys into source code or the chat. The exact key is not displayed or retained in session results. The fixed HTTPS request uses no redirects, tools, external research data or retries; response storage is requested off. Transport has a 20-second socket timeout and a 30-second local acceptance window, not a guaranteed provider cancellation. At most three explicit click attempts per account-bound Streamlit session; this is a local convenience limit, not a persistent billing cap. Key rotation or a new session may require a fresh test. No automatic model call on page load, research refresh or Step241 observation.")
+        st.code("Adapter policy: "+adapter.POLICY_ID,language="text")
+
+
 STREAM241_VIEW="Research agent runtime"
 STREAM241_STATE="_alpaca_stream241_research_agent"
 
@@ -64109,6 +64219,9 @@ def show_snapshot(snapshot, credentials=None):
         if view==STREAM226_VIEW:
             show_stream226(credentials)
             return
+        if view==STREAM242_VIEW:
+            show_stream242(credentials)
+            return
         if view==STREAM241_VIEW:
             show_stream241(credentials)
             return
@@ -64608,7 +64721,7 @@ def main():
         st.session_state.pop(STREAM227_BASELINE, None)
         st.session_state.pop(STREAM198_STATE, None)
         st.session_state.pop(STREAM197_STATE, None)
-        for key in (STREAM234_STATE,STREAM234_CATALOG,STREAM234_IDS,STREAM234_PURPOSE,STREAM236_STATE,STREAM237_STATE,STREAM238_STATE,STREAM239_STATE,STREAM240_STATE,STREAM241_STATE):
+        for key in (STREAM234_STATE,STREAM234_CATALOG,STREAM234_IDS,STREAM234_PURPOSE,STREAM236_STATE,STREAM237_STATE,STREAM238_STATE,STREAM239_STATE,STREAM240_STATE,STREAM241_STATE,STREAM242_STATE):
             st.session_state.pop(key,None)
         st.session_state.pop(STREAM196_STATE, None)
         st.session_state.pop(STREAM209_STATE, None)
