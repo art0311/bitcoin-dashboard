@@ -47496,7 +47496,7 @@ def show_stream159(credentials):
 
 
 # Phase 11 Step 160 — compact read-only operational view of the frozen ETF model.
-STREAM160_VIEWS=("ETF operations","Full trading desk / diagnostics","Cross-asset strategy research","Crypto volatility research","Multi-asset portfolio research","Market opportunity scanner","Opportunity dashboard","Multi-timeframe crypto scanner","Multi-timeframe crypto backtesting","Crypto entry and exit research","Crypto trading cost intelligence","Crypto liquidity & data intelligence","Crypto spread & execution quality","Historical crypto spread calibration","Asset-specific cost stress backtesting","Crypto trade frequency & holding periods","Crypto market regime & strategy performance","Crypto market regime filter comparison","Automated strategy research","Virtual trading arena","Virtual arena performance","Challenger strategy research","Autonomous research controller","Intelligent strategy discovery","Prospective family trials","Unified strategy intelligence","Research operations","Automation health","Strategy robustness","Strategy trajectories","Strategy trade evidence","Strategy risk & drawdown","Strategy cost evidence","Strategy exposure & utilization","Strategy research dossier","Strategy position overlap","Strategy market conditions","Strategy forward consistency","Research gate diagnostics","Research evidence provenance","Research capture latency","Research capture backlog","Research capture reliability","Research operations briefing","Research milestone calendar","Research checkpoint changes","Research review worklist","Research evidence progress","Research review history","Research readiness checklist","Research-to-agent handoff","Agent research eligibility","Agent research selection","Agent risk policy","Strategy evidence & qualification","Strategy lifecycle & review management","Multi-asset research expansion","Multi-asset historical research","Multi-asset prospective cohort","Multi-asset prospective performance")
+STREAM160_VIEWS=("ETF operations","Full trading desk / diagnostics","Cross-asset strategy research","Crypto volatility research","Multi-asset portfolio research","Market opportunity scanner","Opportunity dashboard","Multi-timeframe crypto scanner","Multi-timeframe crypto backtesting","Crypto entry and exit research","Crypto trading cost intelligence","Crypto liquidity & data intelligence","Crypto spread & execution quality","Historical crypto spread calibration","Asset-specific cost stress backtesting","Crypto trade frequency & holding periods","Crypto market regime & strategy performance","Crypto market regime filter comparison","Automated strategy research","Virtual trading arena","Virtual arena performance","Challenger strategy research","Autonomous research controller","Intelligent strategy discovery","Prospective family trials","Unified strategy intelligence","Research operations","Automation health","Strategy robustness","Strategy trajectories","Strategy trade evidence","Strategy risk & drawdown","Strategy cost evidence","Strategy exposure & utilization","Strategy research dossier","Strategy position overlap","Strategy market conditions","Strategy forward consistency","Research gate diagnostics","Research evidence provenance","Research capture latency","Research capture backlog","Research capture reliability","Research operations briefing","Research milestone calendar","Research checkpoint changes","Research review worklist","Research evidence progress","Research review history","Research readiness checklist","Research-to-agent handoff","Agent research eligibility","Agent research selection","Agent risk policy","Agent risk validation","Strategy evidence & qualification","Strategy lifecycle & review management","Multi-asset research expansion","Multi-asset historical research","Multi-asset prospective cohort","Multi-asset prospective performance")
 
 
 def stream160_capture_status(saved,*,now):
@@ -56507,6 +56507,172 @@ def show_stream222(credentials):
 
 
 
+
+# Phase 11 Step 236 — source-bound fictional agent risk validation.
+STREAM236_VIEW="Agent risk validation"
+STREAM236_STATE="_alpaca_stream236_risk_preview"
+
+
+def show_stream236(credentials):
+    st.subheader("Step 236 · Agent risk validation")
+    st.caption("FICTIONAL VALIDATION ONLY · exact Step234 research references + Step235 risk policy · no live account balance, new market quote, agent invocation or broker order")
+    binding=account_binding(credentials)
+    def access():return journal_access(credentials) and fill_audit_flags_off() and account_binding(credentials)==binding
+    def clear_preview():st.session_state.pop(STREAM236_STATE,None)
+    def clear_selection():
+        clear_preview()
+        for k in (STREAM234_STATE,STREAM234_CATALOG,STREAM234_IDS,STREAM234_PURPOSE):
+            st.session_state.pop(k,None)
+    if not access():
+        clear_selection();st.session_state.pop(STREAM196_STATE,None)
+        st.warning("Desk access and both legacy execution flags must permit research.");return
+    try:
+        import strategy_virtual_agent_risk_validation as v
+        profile=stream235_profile(v.risk)
+    except Exception:
+        clear_preview();st.error("Deploy the Step236 root module and existing Step234/235 dependencies.");return
+    if st.button("Refresh research evidence (clears selection)",key="stream236_refresh",use_container_width=True):
+        clear_selection();st.session_state.pop(STREAM196_STATE,None)
+        try:
+            with st.spinner("Refreshing existing research evidence, not account balances or prices…"):
+                cached=stream196_read(credentials)
+                if not access():raise PaperReadError("Research access changed")
+                st.session_state[STREAM196_STATE]=cached
+        except Exception:
+            clear_selection();st.error("Research source refresh unavailable. No writes attempted.");return
+    if not access():
+        clear_selection();st.session_state.pop(STREAM196_STATE,None);st.warning("Research access changed.");return
+    cache=st.session_state.get(STREAM196_STATE)
+    saved=cache.get("saved") if isinstance(cache,dict) and cache.get("binding")==binding else None
+    ref=saved.get("ref") if isinstance(saved,dict) else None
+    old_selection=st.session_state.get(STREAM234_STATE)
+    if old_selection is not None and (not isinstance(old_selection,dict) or old_selection.get("binding")!=binding):
+        clear_selection();old_selection=None
+    plan=old_selection.get("plan") if isinstance(old_selection,dict) else None
+    try:
+        view=v.inspect(saved,ref,plan,profile=profile,now=v.selection.z.now_utc())
+        if not access():raise PaperReadError("Research access changed")
+    except Exception:
+        clear_preview();st.error("Validation unavailable. No fictional risk preview was accepted.");return
+    state=view["state"];c=view["catalog"];p=view["policy_checks"];p0=view["selection"]
+    cols=st.columns(4)
+    card(cols[0],"Verified research lanes","—" if c is None else f"{c['verified']}/{c['planned']}",
+         GREEN if c is not None and c["verified"]==c["planned"] else BLUE,"Existing Step205 research evidence")
+    card(cols[1],"Verified selected references",str(view["selected_count"]),BLUE,
+         "Exact Step234 selection only")
+    card(cols[2],"Fictional policy test results",f"{p['tests_passed']}/{p['scenario_count']}",GREEN if p["verified"] else RED,
+         f"{p['tested_controls']}/{p['control_count']} controls tested both ways")
+    card(cols[3],"Actual strategy execution","DISABLED",RED,"0 paper-qualified · 0 live-qualified")
+    st.markdown("**Risk validation prerequisites**")
+    stream181_table([{"Prerequisite":"Step235 policy profile and regressions","Status":"Verified" if p["verified"] else "Withheld"},
+        {"Prerequisite":"Step234 source and review register","Status":c["batch_state"].title() if c else "Unknown"},
+        {"Prerequisite":"Eligible current-checkpoint references","Status":str(view["eligible_current_count"]) if c else "Unknown"},
+        {"Prerequisite":"Eligible completed-trial references","Status":str(view["eligible_historical_count"]) if c else "Unknown"},
+        {"Prerequisite":"Exact revalidated selection","Status":v.STATES[state]},
+        {"Prerequisite":"Actual account evidence / live quotes / persistent stop controls","Status":"Not evaluated here"}])
+    if c:
+        local=lambda t:history27_display_time(v.selection.a.parse_stamp(t),True)
+        st.caption(f"Existing research review read {local(c['review_read_finished_utc'])} · original source expires {local(c['expires_utc'])}. Refreshing or changing the source invalidates the selection. No automatic network reads.")
+    if p0:
+        st.markdown("**Selected exact research references**")
+        stream181_table([{"Cohort":v.selection.rr.NAMES[x["cohort"]],"Asset":x["asset"],"Frame":x["frame"],
+                           "Configuration":x["strategy"],"Revision":x["revision"],"Research role":v.selection.PURPOSES[x["purpose"]]}
+                         for x in p0["subjects"]])
+    with st.expander("Risk validation contract and operating boundaries"):
+        st.caption("A Step234 reference is not a signal. Each hypothetical buy requires an explicit selected reference, matching asset and fictional USD budget. At most four slots under the existing Step235 policy; one proposal per asset. All proposals are evaluated together or withheld together; no fallback, partial acceptance or automatic sizing. Completed trials are historical-only.")
+        st.caption("The fixed Step235 fictional snapshot clock is independent of the research source clock. A passing simulation does not establish actual account conditions, quotes, peak-equity history, persistent stop controls or authorization. A future consumer must rebuild from the authorized source, not trust an exported checksum.")
+        st.code("Validation policy: "+v.POLICY_ID+"\nSelection policy: "+v.selection.POLICY_ID+"\nRisk policy: "+v.risk.POLICY_ID,language="text")
+    if state!="READY_FOR_FICTIONAL_INPUT":
+        clear_preview()
+        if state in ("SOURCE_UNAVAILABLE","SOURCE_WITHHELD","SELECTION_INVALIDATED","NO_ELIGIBLE"):
+            clear_selection()
+        if state=="NO_ELIGIBLE":st.info("NO ELIGIBLE REFERENCES · no fictional risk request can be prepared. The agent remains idle.")
+        elif state=="NO_SELECTION":st.info("Open Agent research selection (Step 234), prepare an exact selection, then return here without refreshing.")
+        elif state=="HISTORICAL_ONLY":st.info("HISTORICAL RESEARCH ONLY · completed trials cannot enter a new-risk simulation. No request evaluated.")
+        elif state=="SOURCE_UNAVAILABLE":st.info("Refresh existing research evidence or use the authorized Step234 cache. A refresh clears any old selection.")
+        else:st.warning(v.STATES[state]+". No fictional risk preview prepared.")
+        return
+
+    st.markdown("**Explicit fictional risk request**")
+    intent=st.radio("Fictional request",["NO_ACTION","FICTIONAL_BUY_BATCH"],
+                    format_func=lambda k:"No action" if k=="NO_ACTION" else "Test hypothetical buy budgets",
+                    horizontal=True,key="stream236_intent")
+    request=dict(selection_digest=p0["selection_digest"],intent=intent,fixture_id=None,macro_pct=None,proposals=[])
+    valid=True
+    if intent=="FICTIONAL_BUY_BATCH":
+        fixtures=v.fixture_options()
+        fixture=st.selectbox("Fixed fictional account scenario",list(fixtures),format_func=lambda k:fixtures[k],key="stream236_fixture")
+        pct=st.number_input("Fictional macro envelope (%)",min_value=0,max_value=20,value=10,step=1,key="stream236_macro")
+        options={x["subject_id"]:x for x in p0["subjects"]}
+        chosen=st.multiselect("Choose exact references for hypothetical budgets (maximum four)",list(options),
+            format_func=lambda k:" · ".join((options[k]["asset"],options[k]["frame"],options[k]["strategy"],"rev "+str(options[k]["revision"]))),
+            key="stream236_refs_"+p0["selection_digest"])
+        valid=1<=len(chosen)<=v.risk.LIMITS["max_slots"] and len(set(chosen))==len(chosen) and all(k in options for k in chosen)
+        props=[]
+        if valid:
+            for sid in chosen:
+                x=options[sid]
+                st.caption(x["asset"]+" · "+x["strategy"]+" · revision "+str(x["revision"]))
+                cc=st.columns(2)
+                with cc[0]:
+                    sleeve=st.selectbox("Fictional sleeve",["Swing","Macro BTC"] if x["asset"]=="BTC/USD" else ["Swing"],
+                                        key="stream236_sleeve_"+sid)
+                with cc[1]:
+                    budget=st.text_input("Fictional USD budget",value="",key="stream236_budget_"+sid)
+                props.append(dict(subject_id=sid,asset=x["asset"],sleeve=sleeve,budget_usd=budget))
+            valid=all(isinstance(x["budget_usd"],str) and bool(x["budget_usd"].strip()) for x in props)
+        request.update(fixture_id=fixture,macro_pct=int(pct),proposals=props)
+        st.caption("All balances exist only in fixed fictional fixtures. The default example envelope is not your portfolio allocation. Enter each hypothetical budget yourself; no price, units or size is inferred from a strategy.")
+    draft_key=v.risk.digest(request)
+    old=st.session_state.get(STREAM236_STATE)
+    if not valid or not isinstance(old,dict) or old.get("binding")!=binding or old.get("draft_key")!=draft_key:
+        clear_preview();old=None
+    if not valid:st.info("Select one to four exact references and enter every fictional budget before validation.")
+    preview=None
+    if st.button("Validate fictional risk request",disabled=not valid,key="stream236_validate",use_container_width=True):
+        clear_preview()
+        try:
+            if not valid or not access():raise PaperReadError("Invalid fictional request")
+            result=v.evaluate(saved,ref,p0,request,profile=profile,now=v.selection.z.now_utc())
+            if not access():raise PaperReadError("Research access changed")
+            preview=result["preview"]
+            if preview is None:
+                st.warning(v.STATES[result["state"]]+(" · "+result["reason"] if result.get("reason") else ""));return
+            st.session_state[STREAM236_STATE]={"binding":binding,"draft_key":draft_key,"preview":preview}
+        except Exception:
+            clear_preview();st.warning("Fictional validation was not verified. Refresh or select again.");return
+    elif old is not None:
+        try:
+            preview=v.revalidate_preview(old["preview"],saved,ref,p0,profile=profile,now=v.selection.z.now_utc())
+            if not access():raise PaperReadError("Research access changed")
+        except Exception:
+            clear_preview();st.warning("Prior fictional preview invalidated; validate again.");return
+    if preview is None:return
+    if preview["state"]=="IDLE":st.info("IDLE · explicit no-action request. No risk arithmetic or order attempted.")
+    elif preview["state"]=="FICTIONAL_RISK_BLOCKED":st.warning("FICTIONAL RISK BLOCKED · entire batch withheld. No resizing or partial acceptance.")
+    else:st.success("WITHIN FICTIONAL RISK LIMITS · all simulated checks passed. Actual strategy execution remains disabled.")
+    if preview["risk_outcome"] is not None:
+        e=preview["risk_outcome"];cols=st.columns(4)
+        card(cols[0],"Hypothetical slots",str(preview["proposed_count"]),BLUE,"Exact selected references")
+        card(cols[1],"Risk checks passed",str(e["passed_checks"]),BLUE,"Fictional arithmetic only")
+        card(cols[2],"Risk checks blocked",str(e["blocked_checks"]),RED if e["blocked_checks"] else BLUE,"Any block stops entire batch")
+        card(cols[3],"Risk checks unknown",str(e["unknown_checks"]),AMBER if e["unknown_checks"] else BLUE,"Unknown is not a pass")
+        stream181_table([{"Asset":x["asset"],"Fictional sleeve":x["sleeve"],"Fictional budget USD":x["fictional_budget_usd"],
+                         "Revision":x["revision"],"Reference":x["subject_id"][:16]+"…"} for x in preview["proposed_references"]])
+        if e["metrics"]:
+            d=e["metrics"]
+            stream181_table([{"Fictional metric":label,"USD":dec_money(Decimal(d[k]))} for k,label in
+                             (("total","Total proposed budget"),("cash_needed","Buffered cash required"),("cash_capacity","Cash-only capacity"),
+                              ("cash_after","Post-reservation cash"),("cash_floor","Minimum cash reserve"),("gross_after","Projected gross exposure"),
+                              ("gross_cap","Gross cap"),("crypto_after","Projected crypto-related exposure"),("cluster_cap","Crypto-related cap"))])
+        stream181_table([{"Risk control":v.risk.CHECKS[k],"Result":x["state"],"Meaning":x["detail"]} for k,x in e["checks"].items()])
+    st.caption("Validated against the original source read, not a new market or brokerage account observation. A changed selection, budget or source invalidates this preview.")
+    with st.expander("Fictional risk validation preview (JSON)"):
+        st.code("Preview SHA-256: "+preview["preview_digest"],language="text")
+        st.download_button("Download fictional risk validation preview (JSON)",json.dumps(preview,indent=2,allow_nan=False),
+            file_name="agent_risk_validation_step236.json",mime="application/json",key="stream236_download")
+
+
 # Phase 11 Step 235 — versioned fictional agent risk-policy contract.
 STREAM235_VIEW="Agent risk policy"
 
@@ -56623,7 +56789,7 @@ def show_stream234(credentials):
     binding=account_binding(credentials)
     def access():return journal_access(credentials) and fill_audit_flags_off() and account_binding(credentials)==binding
     def clear_selection():
-        for key in (STREAM234_STATE,STREAM234_CATALOG,STREAM234_IDS,STREAM234_PURPOSE):
+        for key in (STREAM234_STATE,STREAM234_CATALOG,STREAM234_IDS,STREAM234_PURPOSE,STREAM236_STATE):
             st.session_state.pop(key,None)
     def clear():
         clear_selection();st.session_state.pop(STREAM196_STATE,None)
@@ -63263,6 +63429,9 @@ def show_snapshot(snapshot, credentials=None):
         if view==STREAM226_VIEW:
             show_stream226(credentials)
             return
+        if view==STREAM236_VIEW:
+            show_stream236(credentials)
+            return
         if view==STREAM235_VIEW:
             show_stream235(credentials)
             return
@@ -63744,7 +63913,7 @@ def main():
         st.session_state.pop(STREAM227_BASELINE, None)
         st.session_state.pop(STREAM198_STATE, None)
         st.session_state.pop(STREAM197_STATE, None)
-        for key in (STREAM234_STATE,STREAM234_CATALOG,STREAM234_IDS,STREAM234_PURPOSE):
+        for key in (STREAM234_STATE,STREAM234_CATALOG,STREAM234_IDS,STREAM234_PURPOSE,STREAM236_STATE):
             st.session_state.pop(key,None)
         st.session_state.pop(STREAM196_STATE, None)
         st.session_state.pop(STREAM209_STATE, None)
