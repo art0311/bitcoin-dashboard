@@ -47496,7 +47496,7 @@ def show_stream159(credentials):
 
 
 # Phase 11 Step 160 — compact read-only operational view of the frozen ETF model.
-STREAM160_VIEWS=("ETF operations","Full trading desk / diagnostics","Cross-asset strategy research","Crypto volatility research","Multi-asset portfolio research","Market opportunity scanner","Opportunity dashboard","Multi-timeframe crypto scanner","Multi-timeframe crypto backtesting","Crypto entry and exit research","Crypto trading cost intelligence","Crypto liquidity & data intelligence","Crypto spread & execution quality","Historical crypto spread calibration","Asset-specific cost stress backtesting","Crypto trade frequency & holding periods","Crypto market regime & strategy performance","Crypto market regime filter comparison","Automated strategy research","Virtual trading arena","Virtual arena performance","Challenger strategy research","Autonomous research controller","Intelligent strategy discovery","Prospective family trials","Unified strategy intelligence","Research operations","Automation health","Strategy robustness","Strategy trajectories","Strategy trade evidence","Strategy risk & drawdown","Strategy cost evidence","Strategy exposure & utilization","Strategy research dossier","Strategy position overlap","Strategy market conditions","Strategy forward consistency","Research gate diagnostics","Research evidence provenance","Research capture latency","Research capture backlog","Research capture reliability","Research operations briefing","Research milestone calendar","Research checkpoint changes","Research review worklist","Research evidence progress","Research review history","Research readiness checklist","Research-to-agent handoff","Strategy evidence & qualification","Strategy lifecycle & review management","Multi-asset research expansion","Multi-asset historical research","Multi-asset prospective cohort","Multi-asset prospective performance")
+STREAM160_VIEWS=("ETF operations","Full trading desk / diagnostics","Cross-asset strategy research","Crypto volatility research","Multi-asset portfolio research","Market opportunity scanner","Opportunity dashboard","Multi-timeframe crypto scanner","Multi-timeframe crypto backtesting","Crypto entry and exit research","Crypto trading cost intelligence","Crypto liquidity & data intelligence","Crypto spread & execution quality","Historical crypto spread calibration","Asset-specific cost stress backtesting","Crypto trade frequency & holding periods","Crypto market regime & strategy performance","Crypto market regime filter comparison","Automated strategy research","Virtual trading arena","Virtual arena performance","Challenger strategy research","Autonomous research controller","Intelligent strategy discovery","Prospective family trials","Unified strategy intelligence","Research operations","Automation health","Strategy robustness","Strategy trajectories","Strategy trade evidence","Strategy risk & drawdown","Strategy cost evidence","Strategy exposure & utilization","Strategy research dossier","Strategy position overlap","Strategy market conditions","Strategy forward consistency","Research gate diagnostics","Research evidence provenance","Research capture latency","Research capture backlog","Research capture reliability","Research operations briefing","Research milestone calendar","Research checkpoint changes","Research review worklist","Research evidence progress","Research review history","Research readiness checklist","Research-to-agent handoff","Agent research eligibility","Strategy evidence & qualification","Strategy lifecycle & review management","Multi-asset research expansion","Multi-asset historical research","Multi-asset prospective cohort","Multi-asset prospective performance")
 
 
 def stream160_capture_status(saved,*,now):
@@ -56505,6 +56505,127 @@ def show_stream222(credentials):
 
 
 
+# Phase 11 Step 233 — explicit research-only strategy intake boundary.
+STREAM233_VIEW="Agent research eligibility"
+
+
+def show_stream233(credentials):
+    st.subheader("Step 233 · Agent research eligibility")
+    st.caption("RESEARCH INTAKE ONLY · existing exact evidence and checkpoint-specific human reviews · no agent invocation, paper qualification or broker orders")
+    binding=account_binding(credentials)
+    def access():return journal_access(credentials) and fill_audit_flags_off() and account_binding(credentials)==binding
+    def clear():st.session_state.pop(STREAM196_STATE,None)
+    if not access():
+        clear();st.warning("Desk access and both legacy execution flags must permit research.");return
+    try:
+        import strategy_virtual_agent_research_eligibility as rr
+    except Exception:
+        st.error("Deploy the Step 233 root module and existing Step232/228/210 dependencies.");return
+    if st.button("Refresh agent research eligibility",key="stream233_refresh",use_container_width=True):
+        clear()
+        try:
+            with st.spinner("Verifying frozen evidence, current checkpoint and human research review…"):
+                cached=stream196_read(credentials)
+                if not access():raise PaperReadError("Research access changed")
+                st.session_state[STREAM196_STATE]=cached
+        except Exception:
+            clear();st.error("Research eligibility read unavailable. No writes attempted.");return
+    if not access():
+        clear();st.warning("Research access changed.");return
+    cached=st.session_state.get(STREAM196_STATE)
+    if not isinstance(cached,dict) or cached.get("binding")!=binding:
+        clear();st.info("Refresh to inspect research-only intake eligibility. Shares Step205/206/232 research cache; no automatic network reads.");return
+    try:
+        saved=cached["saved"]
+        r=rr.report(saved,saved["ref"],now=rr.z.now_utc())
+        if not access():raise PaperReadError("Research access changed")
+    except Exception:
+        clear();st.warning("Research eligibility snapshot expired or could not be verified. Refresh to inspect again.");return
+    s=r["summary"]
+    def val(x,den=None):return "—" if x is None else f"{x:,}/{den:,}" if den is not None else f"{x:,}"
+    def label(x):return str(x).replace("_"," ").title() if x is not None else "—"
+    def state(x):return rr.STATES[x][0]
+    def local(x):return history27_display_time(rr.a.parse_stamp(x),True) if x else "—"
+    def lname(x):return x["asset"]+" · "+x["frame"]+" · "+x["strategy"]+" · "+x["policy"]
+    cols=st.columns(4)
+    card(cols[0],"Verified experimental lanes",val(s["verified"],s["planned"]),GREEN if s["verified"]==s["planned"] else BLUE,
+        f"{r['verified_sources']}/5 sources · {r['verified_scopes']}/17 scopes")
+    card(cols[1],"Existing human-review-ready",val(r["human_review_ready"],s["planned"]),BLUE,
+        f"{s['review_ready_contexts']} with available handoff context")
+    card(cols[2],"Research intake eligible",val(s["intake_eligible"],s["planned"]),GREEN if s["intake_eligible"] else BLUE,
+        f"{s['current_intake']} current · {s['final_trial_intake']} completed trials")
+    card(cols[3],"Actual strategy execution","DISABLED",RED,"0 paper-qualified · 0 live-qualified")
+    st.caption(f"Read finished {local(r['review_read_finished_utc'])} · display clock {local(r['as_of_utc'])} · source cache expires no later than {local(r['expires_utc'])}. Rebuild at use; newer due-bar or review evidence can invalidate intake earlier.")
+    if r["batch_state"]=="WITHHELD":
+        st.warning("RESEARCH INTAKE WITHHELD · Step232 verification incomplete. No lane references admitted.")
+        stream181_table([{"Verification needed":rr.handoff.BLOCKERS[k]} for k in r["batch_blockers"]])
+    elif s["intake_eligible"]==0:
+        st.info("No frozen configuration currently meets all research intake prerequisites. Evidence collection and existing human review continue; no strategy is qualified for trading.")
+    else:
+        st.success("One or more checkpoint-specific research intake references available for future read-only evaluation. This is not approval, selection or a trading recommendation.")
+    st.markdown("**Research intake status by frozen cohort**")
+    fig=go.Figure()
+    for k,(text,color) in rr.STATES.items():
+        counts=[r["cohorts"][c]["states"][k] for c in rr.NAMES]
+        if any(counts):
+            fig.add_trace(go.Bar(name=text,x=counts,y=list(rr.NAMES.values()),orientation="h",marker_color=color,
+                text=[str(v) if v else "" for v in counts],textposition="inside"))
+    fig.update_layout(barmode="stack",height=325,margin=dict(l=5,r=18,t=7,b=65),yaxis=dict(autorange="reversed",automargin=True),
+        xaxis=dict(title="Experimental research lanes",rangemode="tozero"),legend=dict(orientation="h",yanchor="top",y=-.2))
+    st.plotly_chart(fig,use_container_width=True,key="stream233_intake")
+    stream181_table([{"Cohort":rr.NAMES[k],"Verified":val(c["verified"],c["planned"]),"Available contexts":c["contexts"],
+        "Human-review-ready contexts":c["review_ready_contexts"],"Reviewed at current checkpoint":c["review_current_contexts"],
+        "Current research intake":c["current_intake"],"Completed-trial intake":c["final_trial_intake"],
+        "Withheld / pending":c["withheld_or_pending"]} for k,c in r["cohorts"].items()])
+    st.caption("A conservative software intake policy is introduced here, not a change to Step204 frozen research gates or Step205 review permissions. All six checks must be met at the same checkpoint; no scores or order of preference. Human review notes are not execution approvals.")
+    st.markdown("**Independent intake checks · all frozen lanes**")
+    rows=[{"Check":desc,**{label(v):s["checks"][k][v] for v in rr.CHECK_STATES}} for k,desc in rr.CHECKS.items()]
+    stream181_table(rows)
+    st.caption("Unknown means the prerequisite could not be evaluated from the available context; it is not a pass. Distinct checks overlap and are not additive.")
+
+    st.markdown("**Research-only intake references**")
+    if r["intake_subjects"]:
+        stream181_table([{"Cohort":rr.NAMES[x["cohort"]],"Asset":x["asset"],"Frame":x["frame"],"Frozen strategy":x["strategy"],"Policy":x["policy"],
+            "Revision":x["revision"],"Scope of research":label(x["research_role"]),"Review recorded local":local(x["latest_review_recorded_at"]),
+            "Execution":x["execution"]} for x in r["intake_subjects"]])
+    else:st.info("No research intake references generated. The future agent must not substitute a different strategy or use a historical review as a current one.")
+    st.caption("Current-checkpoint references and completed fixed-trial references are separate. Completed trials can only inform historical research; they do not become active market signals. These references are not credentials, live data or permission to place orders.")
+
+    st.markdown("**Inspect individual frozen configurations**")
+    cohort=st.radio("Research cohort",list(rr.NAMES),format_func=lambda k:rr.NAMES[k],horizontal=True,key="stream233_cohort")
+    cohort_rows=[x for x in r["lanes"] if x["cohort"]==cohort]
+    filters=["ALL"]+[k for k in rr.STATES if any(x["state"]==k for x in cohort_rows)]
+    filter0=st.selectbox("Intake status",filters,format_func=lambda k:"All frozen configurations" if k=="ALL" else state(k),key="stream233_filter_"+cohort)
+    shown=[x for x in cohort_rows if filter0=="ALL" or x["state"]==filter0]
+    stream181_table([{"Asset":x["asset"],"Frame":x["frame"],"Strategy":x["strategy"],"Policy":x["policy"],"Intake":state(x["state"]),
+        "Handoff":rr.handoff.STATES[x["availability"]][0],"Revision":x["revision"],"Human review ready":x["review_ready"],
+        "Latest review":label(x["latest_review_decision"]),"Research intake":x["research_intake_eligible"]} for x in shown])
+    if shown:
+        selected=st.selectbox("Inspect existing configuration",list(range(len(shown))),format_func=lambda j:lname(shown[j]),
+                              key="stream233_lane_"+cohort+"_"+filter0)
+        x=shown[selected]
+        st.caption(f"{x['lane_id']} · {state(x['state'])} · revision {val(x['revision'])}")
+        st.info(x["guidance"])
+        stream181_table([{"Intake prerequisite":desc,"Result":label(x["checks"][k])} for k,desc in rr.CHECKS.items()])
+        if x["context_available"]:
+            stream181_table([{"Existing research / review detail":"Research stage","Value":rr.ev.STAGES.get(x["stage"],label(x["stage"]))},
+                {"Existing research / review detail":"Existing gates not met","Value":", ".join(rr.ev.GATES[cohort][k] for k in x["existing_gates_not_met"]) or "None"},
+                {"Existing research / review detail":"Existing gates unobserved","Value":", ".join(rr.ev.GATES[cohort][k] for k in x["existing_gates_unobserved"]) or "None"},
+                {"Existing research / review detail":"Recorded model risk flag","Value":label(x["model_risk_flag"])},
+                {"Existing research / review detail":"Latest review decision","Value":label(x["latest_review_decision"])},
+                {"Existing research / review detail":"Latest review checkpoint / link","Value":f"{val(x['latest_review_revision'])} · {label(x['latest_review_link'])}"},
+                {"Existing research / review detail":"Existing register slots used","Value":val(x["stored_review_count"],x["review_limit"])},
+                {"Existing research / review detail":"Human review to document","Value":label(x["review_to_document"])}])
+        else:st.caption("Comparable context unavailable. Archived economic gate results and review decisions are not forwarded as current intake evidence.")
+    with st.expander("Machine-readable intake manifest and operating boundaries"):
+        st.caption("This manifest contains only research intake references and diagnostic rows. Source packet identity, policy IDs, checksum and read times are included; no cash balances, order setup or authentication material. Future consumers must rebuild from authorized fresh evidence; downloaded manifests are not trusted grants.")
+        st.code("Intake policy: "+r["policy_id"]+"\nHandoff packet SHA-256: "+r["handoff_packet_digest"]+"\nManifest SHA-256: "+r["manifest_digest"],language="text")
+        st.download_button("Download research intake manifest (JSON)",json.dumps(r,indent=2,allow_nan=False),
+            file_name="agent_research_eligibility_step233.json",mime="application/json",key="stream233_download")
+
+
+
+
 # Phase 11 Step 232 — bounded, versioned research handoff, observation only.
 STREAM232_VIEW="Research-to-agent handoff"
 
@@ -62911,6 +63032,9 @@ def show_snapshot(snapshot, credentials=None):
             return
         if view==STREAM226_VIEW:
             show_stream226(credentials)
+            return
+        if view==STREAM233_VIEW:
+            show_stream233(credentials)
             return
         if view==STREAM232_VIEW:
             show_stream232(credentials)
