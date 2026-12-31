@@ -47495,7 +47495,7 @@ def show_stream159(credentials):
 
 
 # Phase 11 Step 160 — compact read-only operational view of the frozen ETF model.
-STREAM160_VIEWS=("ETF operations","Full trading desk / diagnostics","Cross-asset strategy research","Crypto volatility research","Multi-asset portfolio research","Market opportunity scanner","Opportunity dashboard","Multi-timeframe crypto scanner","Multi-timeframe crypto backtesting","Crypto entry and exit research","Crypto trading cost intelligence","Crypto liquidity & data intelligence","Crypto spread & execution quality","Historical crypto spread calibration","Asset-specific cost stress backtesting","Crypto trade frequency & holding periods","Crypto market regime & strategy performance","Crypto market regime filter comparison","Automated strategy research","Virtual trading arena","Virtual arena performance","Challenger strategy research","Autonomous research controller","Intelligent strategy discovery","Prospective family trials","Unified strategy intelligence","Research operations","Automation health","Strategy robustness","Strategy trajectories","Strategy trade evidence","Strategy risk & drawdown","Strategy cost evidence","Strategy exposure & utilization","Strategy research dossier","Strategy position overlap","Strategy market conditions","Strategy evidence & qualification","Strategy lifecycle & review management","Multi-asset research expansion","Multi-asset historical research","Multi-asset prospective cohort","Multi-asset prospective performance")
+STREAM160_VIEWS=("ETF operations","Full trading desk / diagnostics","Cross-asset strategy research","Crypto volatility research","Multi-asset portfolio research","Market opportunity scanner","Opportunity dashboard","Multi-timeframe crypto scanner","Multi-timeframe crypto backtesting","Crypto entry and exit research","Crypto trading cost intelligence","Crypto liquidity & data intelligence","Crypto spread & execution quality","Historical crypto spread calibration","Asset-specific cost stress backtesting","Crypto trade frequency & holding periods","Crypto market regime & strategy performance","Crypto market regime filter comparison","Automated strategy research","Virtual trading arena","Virtual arena performance","Challenger strategy research","Autonomous research controller","Intelligent strategy discovery","Prospective family trials","Unified strategy intelligence","Research operations","Automation health","Strategy robustness","Strategy trajectories","Strategy trade evidence","Strategy risk & drawdown","Strategy cost evidence","Strategy exposure & utilization","Strategy research dossier","Strategy position overlap","Strategy market conditions","Strategy forward consistency","Strategy evidence & qualification","Strategy lifecycle & review management","Multi-asset research expansion","Multi-asset historical research","Multi-asset prospective cohort","Multi-asset prospective performance")
 
 
 def stream160_capture_status(saved,*,now):
@@ -55823,6 +55823,180 @@ def show_stream218(credentials):
             file_name="strategy_market_condition_evidence.json",mime="application/json",key="stream218_download")
 
 
+# Phase 11 Step 219 — forward consistency and rolling evidence.
+STREAM219_VIEW="Strategy forward consistency"
+
+
+def show_stream219(credentials):
+    st.subheader("Step 219 · Forward strategy consistency")
+    st.caption("RESEARCH ONLY · committed observations · adjacent modeled mark changes · actual strategy execution DISABLED · no broker orders")
+    binding=account_binding(credentials)
+    def access():
+        return journal_access(credentials) and fill_audit_flags_off() and account_binding(credentials)==binding
+    if not access():
+        st.session_state.pop(STREAM201_STATE,None)
+        st.warning("Desk access and both legacy execution flags must permit research.");return
+    try:
+        import strategy_virtual_research_consistency as rr
+    except Exception:
+        st.error("Deploy the Step 219 root module and existing Step 204/210/211/214/215/218 dependencies.");return
+    if st.button("Refresh strategy consistency and rolling evidence",key="stream219_refresh",use_container_width=True):
+        st.session_state.pop(STREAM201_STATE,None)
+        try:
+            with st.spinner("Verifying strategy consistency and rolling evidence…"):
+                saved=stream201_read(credentials)
+                if not access():raise PaperReadError("Research access changed")
+                st.session_state[STREAM201_STATE]=saved
+        except Exception:
+            st.error("Research read unavailable or access changed. Verify desk authorization and database access.");return
+    if not access():
+        st.session_state.pop(STREAM201_STATE,None);st.warning("Research access changed.");return
+    saved=st.session_state.get(STREAM201_STATE)
+    if not isinstance(saved,dict) or saved.get("binding")!=binding:
+        st.session_state.pop(STREAM201_STATE,None)
+        st.info("Refresh to inspect stored consistency and rolling evidence. Shares the existing 30-minute research session cache.");return
+    cohort=st.radio("Research cohort",tuple(rr.NAMES),horizontal=True,format_func=lambda k:rr.NAMES[k],key="stream219_cohort")
+    if cohort=="expansion":
+        asset=st.selectbox("Asset",tuple(rr.p.r.ASSETS),key="stream219_exp_asset")
+        frame="Daily"
+    else:
+        asset=st.radio("Asset",rr.a.ASSETS,horizontal=True,key="stream219_asset")
+        frame=st.radio("Timeframe",tuple(rr.a.FRAMES),horizontal=True,key="stream219_frame")
+    choices=rr.choices(cohort,asset,frame)
+    options={x["lane_id"]:x["strategy"]+(" · "+x["policy"] if cohort=="arena" else "") for x in choices}
+    lane=st.selectbox("Frozen strategy configuration",tuple(options),format_func=lambda x:options[x],
+                      key="stream219_lane_"+cohort+"_"+asset+"_"+frame)
+    try:
+        r=rr.report(saved["snapshot"],saved["ref"],cohort,asset,frame,lane,now=rr.z.now_utc())
+        if not access():raise PaperReadError("Research access changed")
+    except Exception:
+        st.session_state.pop(STREAM201_STATE,None)
+        st.warning("Consistency evidence could not be verified or the research snapshot expired. Refresh to inspect again.");return
+    def label(x):return str(x).replace("_"," ").title()
+    def local(ts):return history27_display_time(rr.a.parse_stamp(ts),True) if ts else "—"
+    def pct(x):return "—" if x is None else f"{x:,.2f}%"
+    known=r["known_lanes"]==r["planned_lanes"]
+    current=sum(x["CURRENT"] for x in r["summary"])
+    cols=st.columns(4)
+    card(cols[0],"Verified experimental lanes",f"{r['known_lanes']}/{r['planned_lanes']}",GREEN if known else BLUE,
+         f"{r['verified_sources']}/{r['planned_sources']} existing research sources")
+    card(cols[1],"Current comparable evidence",f"{current}/{r['planned_lanes']}",BLUE,"Current, quality-eligible checkpoints")
+    card(cols[2],"Available adjacent mark changes",str(r["delta_covered"]) if r["covered"] else "—",BLUE,
+         f"{r['covered']} aligned observations" if r["covered"] else "No eligible window")
+    card(cols[3],"Actual strategy execution","DISABLED",RED,"0 paper-qualified · no broker orders")
+    st.caption(f"Read finished {local(r['read_finished'])} · shared 30-minute cache · separate source reads, not atomic.")
+    if r["source_status"]=="PARTIAL_EVIDENCE" or not known:
+        st.warning("PARTIAL RESEARCH · Unverified evidence is excluded, not treated as zero change.")
+    if r["state"]!="VERIFIED":
+        st.warning("Selected cohort is "+label(r["state"])+". No consistency comparisons displayed.");return
+    q=r["scope"];n=q["revision"]
+    st.markdown("**Selected strategy · aligned change window**")
+    st.caption(f"{options[lane]} · {asset} · {frame} · revision {n} · {label(q['health'])} · last commit {local(q['last_commit'])}")
+    if r["quality_withheld"]:
+        st.warning("QUALITY WITHHELD · Existing quality or volume gate excludes quantitative consistency evidence.")
+    elif q["due"] is None:
+        st.warning("CAPTURE CALENDAR UNKNOWN · Any available evidence is archival only.")
+    elif q["due"]:
+        st.warning(f"CAPTURE PENDING · {q['due']} completed observation(s) due. Displayed evidence stops at revision {n}.")
+    elif not n:
+        st.info("Awaiting first completed observation.")
+    if not r["covered"]:
+        st.info("No eligible aligned change window is available.");return
+    points=r["change_points"];roles=r["roles"];m=len(points)
+    st.caption(f"{rr.COVERAGE[r['coverage']]} · {r['covered']}/{n} committed observations · {m} adjacent changes · {label(r['basis'])} basis")
+    if r["coverage"]=="WINDOW_RECEIPTS":
+        st.info("Only the retained receipt window is used. Its first change is omitted because the preceding mark is unavailable. Earlier sampled marks are not interpolated.")
+    if not m:
+        st.info("No verified adjacent equity changes yet.");return
+    s=r["stats"]["strategy"];comp=r["comparison"]
+    def dollars(x):return "—" if x is None else f"${x:,.4f}"
+    st.markdown("**Observation-level consistency · modeled equity changes**")
+    cols=st.columns(4)
+    card(cols[0],"Positive changes",f"{s['Positive']}/{m}",BLUE,pct(s["positive_pct"])+" of observed changes")
+    card(cols[1],"Negative changes",f"{s['Negative']}/{m}",BLUE,pct(s["negative_pct"])+" of observed changes")
+    card(cols[2],"Unchanged marks",f"{s['Unchanged']}/{m}",BLUE,pct(s["unchanged_pct"])+" of observed changes")
+    card(cols[3],"Above both benchmark changes",f"{comp['counts']['Above both']}/{m}",BLUE,
+         pct(comp["above_both_pct"])+" · strict inequality at stored precision")
+    fig=go.Figure()
+    for k,c in (("Positive","#0f9476"),("Negative","#c2414a"),("Unchanged","#94a3b8")):
+        fig.add_trace(go.Bar(name=k,y=[rr.ROLE_NAMES[x] for x in roles],x=[r["stats"][x][k] for x in roles],
+            orientation="h",marker_color=c,text=[r["stats"][x][k] if r["stats"][x][k] else "" for x in roles],textposition="auto"))
+    fig.update_layout(barmode="stack",height=230,margin=dict(l=10,r=10,t=8,b=30),xaxis=dict(title="Observed changes",rangemode="tozero"),yaxis=dict(autorange="reversed"))
+    st.plotly_chart(fig,use_container_width=True,key="stream219_signs")
+    st.caption("Positive, negative and unchanged equity changes are not closed-trade wins, losses or win rates. A flat strategy or a rounded zero can remain unchanged.")
+    colors={"strategy":"#2563eb","cash":"#94a3b8","passive":"#0f9476","baseline":"#7c3aed"}
+    st.markdown("**Adjacent modeled equity changes · same committed observations**")
+    fig=go.Figure()
+    for role in roles:
+        fig.add_trace(go.Scatter(name=rr.ROLE_NAMES[role],x=[x["revision"] for x in points],y=[x["changes_usd"][role] for x in points],
+            mode="lines+markers",line=dict(color=colors[role]),marker=dict(size=5),connectgaps=False,
+            customdata=[x["observation"] for x in points],hovertemplate="Revision %{x}<br>%{customdata}<br>Change $%{y:.4f}<extra></extra>"))
+    fig.update_layout(height=310,margin=dict(l=10,r=10,t=8,b=35),xaxis=dict(title="Committed observation revision"),yaxis=dict(title="Modeled equity change (USD)",zeroline=True))
+    st.plotly_chart(fig,use_container_width=True,key="stream219_delta")
+    st.caption(f"Change window ends at revision {points[-1]['revision']}. Changes include modeled costs and price gaps. Revision 1 compares with initial fictional $1,000 capital; later changes compare consecutive completed marks.")
+    def details(stats,labels):
+        return [{"Role / ending state":labels[k],"Changes":x["observations"],"Positive":x["Positive"],"Negative":x["Negative"],
+                 "Unchanged":x["Unchanged"],"Positive %":x["positive_pct"],"Sum change USD":x["total_usd"],"Mean change USD":x["mean_usd"],
+                 "Minimum change USD":x["min_usd"],"Maximum change USD":x["max_usd"],
+                 "Longest positive run":x["longest_positive"],"Longest negative run":x["longest_negative"],
+                 "Longest unchanged run":x["longest_unchanged"],"Last observed run":x["last_run_sign"],"Last run length":x["last_run_length"]}
+                 for k,x in stats.items()]
+    stream181_table(details(r["stats"],rr.ROLE_NAMES))
+    with st.expander("Observed strategy changes by ending position state"):
+        states=details({"held":r["held_changes"],"flat":r["flat_changes"]},{"held":"Invested at mark","flat":"Flat at mark"})
+        stream181_table([{k:v for k,v in x.items() if k not in ("Longest positive run","Longest negative run","Longest unchanged run","Last observed run","Last run length")} for x in states])
+        st.caption("These subsets classify the end state only, not intrabar exposure or causal attribution. Runs are not measured on filtered noncontiguous subsets.")
+    st.markdown("**Matched benchmark change comparisons**")
+    fig=go.Figure(go.Bar(x=list(rr.COMPARISONS),y=[comp["counts"][k] for k in rr.COMPARISONS],
+                          marker_color=["#0f9476","#2563eb","#64748b","#94a3b8"],
+                          text=[comp["counts"][k] for k in rr.COMPARISONS],textposition="auto"))
+    fig.update_layout(height=245,margin=dict(l=10,r=10,t=8,b=30),yaxis=dict(title="Observed changes",rangemode="tozero"))
+    st.plotly_chart(fig,use_container_width=True,key="stream219_comparisons")
+    st.caption(f"Exact display-mark change comparisons, including {comp['ties_cash']} cash ties and {comp['ties_passive']} buy-and-hold ties. Equality does not exceed a benchmark. Beating a benchmark's change does not imply positive profit.")
+    st.markdown("**Rolling change evidence · fixed observation windows**")
+    st.caption("Each complete window sums 5, 10, or 20 consecutive adjacent equity changes. USD change, not a reinvested return or a forecast; windows overlap and are not independent trials. No best-window selection.")
+    roll={x["window"]:x for x in r["rolling"]}
+    stream181_table([{"Window (changes)":w,"Complete windows":x["count"],"Additional changes to first window":max(0,w-m),
+                     "Latest strategy change USD":x["latest"]["changes_usd"]["strategy"] if x["latest"] else None,
+                     "Latest vs cash USD":x["latest"]["excess_usd"]["cash"] if x["latest"] else None,
+                     "Latest vs buy & hold USD":x["latest"]["excess_usd"]["passive"] if x["latest"] else None,
+                     "Windows above both":x["comparison"]["counts"]["Above both"] if x["count"] else None,
+                     "Above both %":x["comparison"]["above_both_pct"]} for w,x in roll.items()])
+    w=st.radio("Rolling window length",rr.WINDOWS,horizontal=True,format_func=lambda x:f"{x} changes",key="stream219_window")
+    roll=roll[w];rp=roll["points"];last=roll["latest"]
+    if not rp:
+        st.info(f"Awaiting {w-m} additional adjacent change(s) before the first complete {w}-change window.")
+    else:
+        cols=st.columns(3)
+        card(cols[0],"Latest rolling strategy change",dollars(last["changes_usd"]["strategy"]),BLUE,
+             f"Revisions {last['start_mark_revision']} → {last['last_revision']}")
+        card(cols[1],"Latest rolling vs buy & hold",dollars(last["excess_usd"]["passive"]),BLUE,"Difference in modeled USD change")
+        card(cols[2],"Rolling windows above both",f"{roll['comparison']['counts']['Above both']}/{roll['count']}",BLUE,
+             "Overlapping windows · not independent")
+        fig=go.Figure()
+        for role in roles:
+            fig.add_trace(go.Scatter(name=rr.ROLE_NAMES[role],x=[x["last_revision"] for x in rp],y=[x["changes_usd"][role] for x in rp],
+                                     mode="lines+markers",line=dict(color=colors[role]),marker=dict(size=5),connectgaps=False))
+        fig.update_layout(height=305,margin=dict(l=10,r=10,t=8,b=35),xaxis=dict(title="Window-ending committed revision"),yaxis=dict(title="Rolling modeled equity change (USD)",zeroline=True))
+        st.plotly_chart(fig,use_container_width=True,key="stream219_rolling")
+        with st.expander("Complete rolling windows · selected length"):
+            stream181_table([{"Start mark revision":x["start_mark_revision"],"End revision":x["last_revision"],
+                "First change observation":x["first_observation"],"Last observation":x["last_observation"],
+                **{rr.ROLE_NAMES[k]+" USD":x["changes_usd"][k] for k in roles},
+                "Strategy vs cash USD":x["excess_usd"]["cash"],"Strategy vs buy & hold USD":x["excess_usd"]["passive"],
+                "Comparison":x["comparison"]} for x in rp])
+    with st.expander("Observation-level change evidence"):
+        stream181_table([{"Revision":x["revision"],"Observation":x["observation"],"End state":"Invested" if x["held"] else "Flat",
+            "Action":{1:"Entry",0:"None",-1:"Exit"}[x["action"]],
+            **{rr.ROLE_NAMES[k]+" change USD":x["changes_usd"][k] for k in roles},
+            "Vs cash change USD":x["excess_usd"]["cash"],"Vs buy & hold change USD":x["excess_usd"]["passive"],"Comparison":x["comparison"]} for x in points])
+    with st.expander("Source verification and comparison boundaries"):
+        st.caption("Inherited Step218 matched mark changes at stored display precision. Original/family coverage is bounded by retained receipts; expansion uses complete committed input replay under stress costs. No interpolation, annualization, statistical independence claim, ranking, scoring, new qualification, broker order or write.")
+        st.code("Step204 policy: "+r["policy_id"]+"\nEvidence fingerprint: "+r["evidence_id"]+"\nCheckpoint: "+q["checkpoint_identity"])
+        st.download_button("Download selected consistency evidence (JSON)",data=json.dumps(r,indent=2,allow_nan=False),
+            file_name="strategy_forward_consistency.json",mime="application/json",key="stream219_download")
+
+
 
 # Phase 11 Step 216 — consolidated strategy research dossier.
 STREAM216_VIEW="Strategy research dossier"
@@ -60646,6 +60820,9 @@ def show_snapshot(snapshot, credentials=None):
             return
         if view==STREAM218_VIEW:
             show_stream218(credentials)
+            return
+        if view==STREAM219_VIEW:
+            show_stream219(credentials)
             return
         if view==STREAM196_VIEW:
             show_stream196(credentials)
