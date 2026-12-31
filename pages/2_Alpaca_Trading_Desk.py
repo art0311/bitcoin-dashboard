@@ -47495,7 +47495,7 @@ def show_stream159(credentials):
 
 
 # Phase 11 Step 160 — compact read-only operational view of the frozen ETF model.
-STREAM160_VIEWS=("ETF operations","Full trading desk / diagnostics","Cross-asset strategy research","Crypto volatility research","Multi-asset portfolio research","Market opportunity scanner","Opportunity dashboard","Multi-timeframe crypto scanner","Multi-timeframe crypto backtesting","Crypto entry and exit research","Crypto trading cost intelligence","Crypto liquidity & data intelligence","Crypto spread & execution quality","Historical crypto spread calibration","Asset-specific cost stress backtesting","Crypto trade frequency & holding periods","Crypto market regime & strategy performance","Crypto market regime filter comparison","Automated strategy research","Virtual trading arena","Virtual arena performance","Challenger strategy research","Autonomous research controller","Intelligent strategy discovery","Prospective family trials","Unified strategy intelligence","Research operations","Automation health","Strategy robustness","Strategy trajectories","Strategy trade evidence","Strategy risk & drawdown","Strategy cost evidence","Strategy exposure & utilization","Strategy research dossier","Strategy position overlap","Strategy market conditions","Strategy forward consistency","Research gate diagnostics","Research evidence provenance","Research capture latency","Research capture backlog","Research capture reliability","Research operations briefing","Strategy evidence & qualification","Strategy lifecycle & review management","Multi-asset research expansion","Multi-asset historical research","Multi-asset prospective cohort","Multi-asset prospective performance")
+STREAM160_VIEWS=("ETF operations","Full trading desk / diagnostics","Cross-asset strategy research","Crypto volatility research","Multi-asset portfolio research","Market opportunity scanner","Opportunity dashboard","Multi-timeframe crypto scanner","Multi-timeframe crypto backtesting","Crypto entry and exit research","Crypto trading cost intelligence","Crypto liquidity & data intelligence","Crypto spread & execution quality","Historical crypto spread calibration","Asset-specific cost stress backtesting","Crypto trade frequency & holding periods","Crypto market regime & strategy performance","Crypto market regime filter comparison","Automated strategy research","Virtual trading arena","Virtual arena performance","Challenger strategy research","Autonomous research controller","Intelligent strategy discovery","Prospective family trials","Unified strategy intelligence","Research operations","Automation health","Strategy robustness","Strategy trajectories","Strategy trade evidence","Strategy risk & drawdown","Strategy cost evidence","Strategy exposure & utilization","Strategy research dossier","Strategy position overlap","Strategy market conditions","Strategy forward consistency","Research gate diagnostics","Research evidence provenance","Research capture latency","Research capture backlog","Research capture reliability","Research operations briefing","Research milestone calendar","Strategy evidence & qualification","Strategy lifecycle & review management","Multi-asset research expansion","Multi-asset historical research","Multi-asset prospective cohort","Multi-asset prospective performance")
 
 
 def stream160_capture_status(saved,*,now):
@@ -56498,6 +56498,156 @@ def show_stream222(credentials):
             file_name="strategy_research_capture_latency.json",mime="application/json",key="stream222_download")
 
 
+# Phase 11 Step 226 — registered research milestone calendar.
+STREAM226_VIEW="Research milestone calendar"
+
+
+def show_stream226(credentials):
+    st.subheader("Step 226 · Research milestone calendar")
+    st.caption("READ ONLY · registered observation calendar · existing duration and trade gates · actual strategy execution DISABLED · no broker orders")
+    binding=account_binding(credentials)
+    def access():
+        return journal_access(credentials) and fill_audit_flags_off() and account_binding(credentials)==binding
+    if not access():
+        st.session_state.pop(STREAM201_STATE,None)
+        st.warning("Desk access and both legacy execution flags must permit research.");return
+    try:
+        import strategy_virtual_research_milestones as rr
+    except Exception:
+        st.error("Deploy the Step 226 root module and existing Step 223/222/221/204 dependencies.");return
+    if st.button("Refresh research milestone calendar",key="stream226_refresh",use_container_width=True):
+        st.session_state.pop(STREAM201_STATE,None)
+        try:
+            with st.spinner("Reading verified research calendars and milestones…"):
+                saved=stream201_read(credentials)
+                if not access():raise PaperReadError("Research access changed")
+                st.session_state[STREAM201_STATE]=saved
+        except Exception:
+            st.error("Research read unavailable or access changed. Verify desk authorization and database access.");return
+    if not access():
+        st.session_state.pop(STREAM201_STATE,None);st.warning("Research access changed.");return
+    saved=st.session_state.get(STREAM201_STATE)
+    if not isinstance(saved,dict) or saved.get("binding")!=binding:
+        st.session_state.pop(STREAM201_STATE,None)
+        st.info("Refresh to inspect the registered research milestone calendar. Shares the existing 30-minute research session cache.");return
+    try:
+        r=rr.report(saved["snapshot"],saved["ref"],now=rr.z.now_utc())
+        if not access():raise PaperReadError("Research access changed")
+    except Exception:
+        st.session_state.pop(STREAM201_STATE,None)
+        st.warning("Research milestone calendar could not be verified or the snapshot expired. Refresh to inspect again.");return
+    def local(ts):return history27_display_time(rr.a.parse_stamp(ts),True) if ts else "—"
+    def label(x):return str(x).replace("_"," ").title() if x else "—"
+    def scope_name(q):return rr.NAMES[q["cohort"]]+" · "+q["asset"]+" · "+q["frame"]
+    def val(x):return "—" if x is None else str(x)
+    def field(event,key):return event.get(key) if event else None
+    t=r["summary"];cohorts=r["cohorts"];scopes=[q for c in cohorts.values() for q in c["scopes"]]
+    cols=st.columns(4)
+    card(cols[0],"Verified capture scopes",f"{t['verified_scopes']}/{t['planned_scopes']}",GREEN if t["verified_scopes"]==t["planned_scopes"] else BLUE,
+         f"{r['verified_sources']}/{r['planned_sources']} existing research sources")
+    card(cols[1],"Registered calendars known",f"{t['calendar_known']}/{t['verified_scopes']}" if t["verified_scopes"] else "—",BLUE,
+         f"{t['calendar_unavailable']} verified scopes with unavailable calendar")
+    card(cols[2],"Duration requirement met",f"{t['duration_states']['COMMITTED']}/{t['verified_scopes']}" if t["verified_scopes"] else "—",BLUE,
+         "Scope duration only · not research review readiness")
+    card(cols[3],"Actual strategy execution","DISABLED",RED,"0 paper-qualified · no broker orders")
+    st.caption(f"{r['known_lanes']}/{r['planned_lanes']} experimental lanes · read completed {local(r['read_finished'])} · schedule display clock {local(r['as_of'])}.")
+    if r["status"]=="PARTIAL_EVIDENCE" or t["verified_scopes"]!=t["planned_scopes"]:
+        st.warning("PARTIAL RESEARCH · Missing capture scopes and calendars are not zero observations or verified eligibility dates.")
+    st.markdown("**Upcoming nominal observation calendar · verified scope grids**")
+    days=st.radio("Planning window",rr.HORIZONS,index=0,horizontal=True,format_func=lambda n:str(n)+" days",key="stream226_days")
+    asof=rr.a.parse_stamp(r["as_of"]);end=asof+timedelta(days=days)
+    events=[x for x in r["future_slots"] if rr.a.parse_stamp(x["nominal_at"])<=end]
+    cols=st.columns(3)
+    card(cols[0],"Next future nominal capture",local(t["next_future_nominal"]),BLUE,
+         "Earliest uncommitted registered slot, not a run prediction")
+    card(cols[1],"Future nominal observations",str(len(events)) if t["calendar_known"] else "—",BLUE,
+         f"Next {days} calendar days · known grids only")
+    card(cols[2],"Scopes with observations due",str(t["due_scopes"]),RED if t["due_scopes"] else BLUE,
+         f"{t['held_scopes']} persisted holds · {t['due_unknown_scopes']} due unknown")
+    if events:
+        # Explicit UTC date grouping avoids local DST/day-boundary ambiguity.
+        utc_days=[(asof.date()+timedelta(days=j)).isoformat() for j in range((end.date()-asof.date()).days+1)]
+        fig=go.Figure()
+        for k,color in (("arena","#2563eb"),("family","#0f9476"),("expansion","#7c3aed")):
+            counts={}
+            for x in events:
+                if x["cohort"]==k:
+                    day=rr.a.parse_stamp(x["nominal_at"]).date().isoformat();counts[day]=counts.get(day,0)+1
+            fig.add_trace(go.Bar(x=utc_days,y=[counts.get(day,0) for day in utc_days],name=rr.NAMES[k],marker_color=color))
+        fig.update_layout(barmode="stack",height=320,margin=dict(l=12,r=12,t=8,b=45),xaxis=dict(type="category",title="UTC nominal capture date"),
+            yaxis=dict(title="Future uncommitted scope observations",rangemode="tozero",dtick=1),legend=dict(orientation="h"))
+        st.plotly_chart(fig,use_container_width=True,key="stream226_calendar")
+    else:st.info("No supported future nominal observation slots in this planning window.")
+    st.caption("Dates are grouped in UTC; the tables show local times. Only slots strictly after the display clock and not already committed in the retrieved snapshot are counted. Held scopes remain calendar expectations; no authorization to capture or recover is implied. First and last UTC date buckets may be partial.")
+    st.markdown("**Next registered observation · per shared capture scope**")
+    stream181_table([{"Scope":scope_name(q),"Capture":label(q["health"]),"Committed revision":q["revision"],"Due":q["due"],"Overdue":q["overdue"],
+          "Oldest uncommitted state":rr.NEXT_STATES[q["next_state"]],"Oldest uncommitted revision":field(q["oldest_uncommitted"],"revision"),
+          "Eligibility local":local(field(q["oldest_uncommitted"],"eligible_at")),"Nominal local":local(field(q["oldest_uncommitted"],"nominal_at")),
+          "Grace deadline local":local(field(q["oldest_uncommitted"],"deadline_at")),
+          "Next future eligible local":local(field(q["next_future_eligibility"],"eligible_at")),
+          "Next future nominal local":local(field(q["next_future_nominal"],"nominal_at")),"Persisted hold":q["hold"]} for q in scopes])
+    st.caption("Oldest uncommitted may already be overdue. Next future eligibility and nominal times are separate calendar events and may refer to different observation revisions. At the registered trial end there is no next observation.")
+    st.markdown("**Duration requirement runway · existing Step204 observation counts**")
+    if scopes:
+        fig=go.Figure();names=[scope_name(q) for q in scopes]
+        for k,title,color in (("completion_pct","Committed requirement share","#0f9476"),("remaining","Remaining requirement share","#94a3b8")):
+            values=[q["duration"]["completion_pct"] if k=="completion_pct" else 100-q["duration"]["completion_pct"] for q in scopes]
+            fig.add_trace(go.Bar(y=names,x=values,name=title,orientation="h",marker_color=color,
+                text=[f"{x:.1f}%" if x>=6 else "" for x in values],textposition="auto"))
+        fig.update_layout(barmode="stack",height=max(300,95+29*len(scopes)),margin=dict(l=12,r=12,t=8,b=35),
+             xaxis=dict(title="Share of existing duration requirement (%)",range=[0,100]),yaxis=dict(autorange="reversed",automargin=True),
+             legend=dict(orientation="h"))
+        st.plotly_chart(fig,use_container_width=True,key="stream226_duration")
+    def milestone_rows(q):
+        d=q["duration"];h=q["horizon"]
+        applicable=[("Duration / final horizon",d)] if h and d["required"]==h["required"] else [("Minimum duration",d)]+([("Final family horizon",h)] if h else [])
+        return [{"Scope":scope_name(q),"Milestone":name,"Calendar unit":q["observation_unit"],"Committed observations":m["committed"],
+            "Required observations":m["required"],"Remaining observations":m["remaining"],"Completion %":m["completion_pct"],
+            "Earliest eligibility local":local(m["eligible_at"]),"State":rr.MILESTONE_STATES[m["state"]],
+            "Calendar days until eligibility":m["calendar_days_until"],"Trade-count gate met lanes":q["counts"]["trades_met"],
+            "Evidence-ready lanes":q["counts"]["evidence_ready"],"Review-ready lanes":q["counts"]["review_ready"]} for name,m in applicable]
+    stream181_table([x for q in scopes for x in milestone_rows(q)])
+    st.caption("Duration is based on committed observations, not elapsed wall-clock time. The earliest eligibility date comes from the existing calendar; it does not guarantee captures, trade counts, screen results, or human research review readiness. No new gate is introduced.")
+    st.markdown("**Inspect a registered capture scope**")
+    cohort=st.radio("Research cohort",tuple(rr.NAMES),horizontal=True,format_func=lambda k:rr.NAMES[k],key="stream226_cohort")
+    c=cohorts[cohort]
+    if not c["scopes"]:
+        st.info("Selected cohort is "+label(c["state"])+". No calendar inferred.");return
+    by_scope={(q["asset"],q["frame"]):q for q in c["scopes"]}
+    key=st.selectbox("Capture scope",tuple(by_scope),format_func=lambda k:k[0]+" · "+k[1],key="stream226_scope_"+cohort)
+    q=by_scope[key];d=q["duration"];h=q["horizon"]
+    st.caption(f"{scope_name(q)} · revision {q['revision']} · {label(q['health'])} · last commit {local(q['last_commit'])}")
+    if q["hold"]:st.warning("Persisted data-quality hold remains in force. Future calendar events do not authorize a reset or recovery.")
+    if not q["calendar_known"]:st.warning("No verified frozen observation calendar available. No future session dates or milestone eligibility dates inferred.")
+    cols=st.columns(4)
+    card(cols[0],"Duration observations remaining",str(d["remaining"]),BLUE,rr.MILESTONE_STATES[d["state"]])
+    card(cols[1],"Earliest duration eligibility",local(d["eligible_at"]),BLUE,"Existing calendar, not review date")
+    card(cols[2],"Final horizon observations left",val(h["remaining"] if h else None),BLUE,
+         rr.MILESTONE_STATES[h["state"]] if h else "No fixed final horizon")
+    card(cols[3],"Lanes with trade-count gate met",f"{q['counts']['trades_met']}/{q['experimental_lanes']}",BLUE,
+         "Actual closed modeled trades · no trade-date prediction")
+    st.markdown("**Upcoming nominal calendar · selected scope**")
+    selected=[x for x in q["future_slots"] if rr.a.parse_stamp(x["nominal_at"])<=end]
+    if selected:
+        stream181_table([{"Observation revision":x["revision"],"Eligible local":local(x["eligible_at"]),
+              "Nominal capture local":local(x["nominal_at"]),"Grace deadline local":local(x["deadline_at"]),"Nominal UTC":x["nominal_at"]} for x in selected])
+    elif q["next_state"]=="TRIAL_COMPLETE":st.info("Registered fixed-horizon trial is complete. No additional observation slots are generated.")
+    else:st.info("No supported future nominal slots in the selected planning window.")
+    st.markdown("**Recorded lane trade-count requirements**")
+    stream181_table([{"Asset":x["asset"],"Strategy":x["strategy"],"Policy":x["policy"],"Closed modeled trades":x["closed_trades"],
+        "Remaining required trades":x["trades_remaining"],"Existing stage":rr.ev.STAGES.get(x["stage"],label(x["stage"])),
+        "Evidence ready":x["evidence_ready"],"Research review ready":x["review_ready"],"Risk flag":x["risk_flag"]} for x in q["trades"]])
+    st.caption("The time required to obtain the remaining trades is unknown. No predicted strategy qualification or portfolio allocation is shown.")
+    with st.expander("Source verification and calendar boundaries"):
+        stream181_table([{"Source":rr.pr.SOURCE_NAMES[k],"State":label(x["state"]),"Read completed":local(x["read_at"])} for k,x in r["sources"].items()])
+        st.caption("Original and prospective family UTC grids use existing registration and observation lag. Expansion uses the registered crypto grid or frozen provider exchange-session dates; unseeded equity calendars remain unknown. Existing nominal capture times and 60-minute capture grace are separate from workflow/heartbeat tolerances.")
+        st.caption("Planning horizon capped at 30 days from the display clock. The committed cursor can be up to 30 minutes old. Future calendar slots are not actual GitHub runs or scheduled dispatches; Step209 checks automation status. No calendar changes, new storage, market data, review records, recovery, broker orders or execution authority.")
+        st.code("Step204 policy: "+r["policy_id"]+"\nEvidence fingerprint: "+r["evidence_id"]+"\nSelected checkpoint: "+q["checkpoint_identity"])
+        st.download_button("Download research milestone calendar (JSON)",data=json.dumps(r,indent=2,allow_nan=False),
+            file_name="strategy_research_milestone_calendar.json",mime="application/json",key="stream226_download")
+
+
+
 # Phase 11 Step 225 — compact read-only research operations briefing.
 STREAM225_VIEW="Research operations briefing"
 
@@ -61829,6 +61979,9 @@ def show_snapshot(snapshot, credentials=None):
             return
         if view==STREAM225_VIEW:
             show_stream225(credentials)
+            return
+        if view==STREAM226_VIEW:
+            show_stream226(credentials)
             return
         if view==STREAM196_VIEW:
             show_stream196(credentials)
