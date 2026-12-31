@@ -47495,7 +47495,7 @@ def show_stream159(credentials):
 
 
 # Phase 11 Step 160 — compact read-only operational view of the frozen ETF model.
-STREAM160_VIEWS=("ETF operations","Full trading desk / diagnostics","Cross-asset strategy research","Crypto volatility research","Multi-asset portfolio research","Market opportunity scanner","Opportunity dashboard","Multi-timeframe crypto scanner","Multi-timeframe crypto backtesting","Crypto entry and exit research","Crypto trading cost intelligence","Crypto liquidity & data intelligence","Crypto spread & execution quality","Historical crypto spread calibration","Asset-specific cost stress backtesting","Crypto trade frequency & holding periods","Crypto market regime & strategy performance","Crypto market regime filter comparison","Automated strategy research","Virtual trading arena","Virtual arena performance","Challenger strategy research","Autonomous research controller","Intelligent strategy discovery","Prospective family trials","Unified strategy intelligence","Research operations","Automation health","Strategy robustness","Strategy trajectories","Strategy trade evidence","Strategy risk & drawdown","Strategy cost evidence","Strategy exposure & utilization","Strategy research dossier","Strategy position overlap","Strategy market conditions","Strategy forward consistency","Research gate diagnostics","Research evidence provenance","Research capture latency","Research capture backlog","Research capture reliability","Strategy evidence & qualification","Strategy lifecycle & review management","Multi-asset research expansion","Multi-asset historical research","Multi-asset prospective cohort","Multi-asset prospective performance")
+STREAM160_VIEWS=("ETF operations","Full trading desk / diagnostics","Cross-asset strategy research","Crypto volatility research","Multi-asset portfolio research","Market opportunity scanner","Opportunity dashboard","Multi-timeframe crypto scanner","Multi-timeframe crypto backtesting","Crypto entry and exit research","Crypto trading cost intelligence","Crypto liquidity & data intelligence","Crypto spread & execution quality","Historical crypto spread calibration","Asset-specific cost stress backtesting","Crypto trade frequency & holding periods","Crypto market regime & strategy performance","Crypto market regime filter comparison","Automated strategy research","Virtual trading arena","Virtual arena performance","Challenger strategy research","Autonomous research controller","Intelligent strategy discovery","Prospective family trials","Unified strategy intelligence","Research operations","Automation health","Strategy robustness","Strategy trajectories","Strategy trade evidence","Strategy risk & drawdown","Strategy cost evidence","Strategy exposure & utilization","Strategy research dossier","Strategy position overlap","Strategy market conditions","Strategy forward consistency","Research gate diagnostics","Research evidence provenance","Research capture latency","Research capture backlog","Research capture reliability","Research operations briefing","Strategy evidence & qualification","Strategy lifecycle & review management","Multi-asset research expansion","Multi-asset historical research","Multi-asset prospective cohort","Multi-asset prospective performance")
 
 
 def stream160_capture_status(saved,*,now):
@@ -56498,6 +56498,162 @@ def show_stream222(credentials):
             file_name="strategy_research_capture_latency.json",mime="application/json",key="stream222_download")
 
 
+# Phase 11 Step 225 — compact read-only research operations briefing.
+STREAM225_VIEW="Research operations briefing"
+
+
+def show_stream225(credentials):
+    st.subheader("Step 225 · Research operations briefing")
+    st.caption("READ ONLY · existing persisted research evidence · independent cached automation context · actual strategy execution DISABLED · no broker orders")
+    binding=account_binding(credentials)
+    def access():
+        return journal_access(credentials) and fill_audit_flags_off() and account_binding(credentials)==binding
+    if not access():
+        st.session_state.pop(STREAM201_STATE,None)
+        st.session_state.pop(STREAM209_STATE,None)
+        st.warning("Desk access and both legacy execution flags must permit research.");return
+    try:
+        import strategy_virtual_research_briefing as rr
+    except Exception:
+        st.error("Deploy the Step 225 root module and existing Step 224/223/222/221/209/204 dependencies.");return
+    if st.button("Refresh research operations briefing",key="stream225_refresh",use_container_width=True):
+        st.session_state.pop(STREAM201_STATE,None)
+        try:
+            with st.spinner("Reading verified research checkpoints…"):
+                saved=stream201_read(credentials)
+                if not access():raise PaperReadError("Research access changed")
+                st.session_state[STREAM201_STATE]=saved
+        except Exception:
+            st.error("Research read unavailable or access changed. Verify desk authorization and database access.");return
+    if not access():
+        st.session_state.pop(STREAM201_STATE,None);st.session_state.pop(STREAM209_STATE,None)
+        st.warning("Research access changed.");return
+    saved=st.session_state.get(STREAM201_STATE)
+    if not isinstance(saved,dict) or saved.get("binding")!=binding:
+        st.session_state.pop(STREAM201_STATE,None)
+        st.info("Refresh to inspect the research briefing. Shares the existing 30-minute research session cache.");return
+    ca=st.session_state.get(STREAM209_STATE)
+    cached_auto=ca.get("saved") if isinstance(ca,dict) and ca.get("binding")==binding else None
+    try:
+        r=rr.report(saved["snapshot"],saved["ref"],now=rr.z.now_utc(),automation_snapshot=cached_auto)
+        if not access():raise PaperReadError("Research access changed")
+    except Exception:
+        st.session_state.pop(STREAM201_STATE,None)
+        st.warning("Research briefing could not be verified or the snapshot expired. Refresh to inspect again.");return
+    def local(ts):return history27_display_time(rr.a.parse_stamp(ts),True) if ts else "—"
+    def label(x):return str(x).replace("_"," ").title() if x else "—"
+    def scope_name(q):return rr.NAMES[q["cohort"]]+" · "+q["asset"]+" · "+q["frame"]
+    def val(x):return "—" if x is None else str(x)
+    def pct(x):return "—" if x is None else f"{x:.2f}%"
+    def bounds(s):
+        if not s["count"]:return "—"
+        return pct(s["exact_pct"]) if s["exact_pct"] is not None else pct(s["lower_pct"])+" – "+pct(s["upper_pct"])
+    t=r["summary"];cohorts=r["cohorts"];scopes=[q for c in cohorts.values() for q in c["scopes"]]
+    fcs=r["finding_counts"];totals=r["totals"]
+    cols=st.columns(4)
+    card(cols[0],"Verified research sources",f"{r['verified_sources']}/{r['planned_sources']}",GREEN if r["verified_sources"]==r["planned_sources"] else BLUE,
+         f"{r['known_lanes']}/{r['planned_lanes']} experimental lanes")
+    card(cols[1],"Verified capture scopes",f"{t['verified_scopes']}/{t['planned_scopes']}",RED if t["capture_states"]["DELAYED"] or t["held_scopes"] else BLUE,
+         f"{t['capture_states']['DELAYED']} delayed · {t['held_scopes']} held · {t['unknown_due_scopes']} due unknown")
+    card(cols[2],"Human research review ready",val(totals["review_ready"]),BLUE,"Existing Step204 · review register not read here")
+    card(cols[3],"Actual strategy execution","DISABLED",RED,"0 paper-qualified · no broker orders")
+    st.caption(f"Research read completed {local(r['read_finished'])} · capture health at {local(r['as_of'])} · matured deadline cutoff {local(r['deadline_cutoff'])}.")
+    if r["status"]=="PARTIAL_EVIDENCE" or t["verified_scopes"]!=t["planned_scopes"]:
+        st.warning("PARTIAL RESEARCH · Unavailable sources, scopes and lane evidence cannot be treated as zero or healthy.")
+    if fcs["ACTION"]:st.error(f"{fcs['ACTION']} action finding(s) · inspect the findings below. No recovery is triggered here.")
+    elif fcs["CHECK"]:st.warning(f"{fcs['CHECK']} check finding(s) · inspect the supporting evidence.")
+    else:st.info("No action or check findings in the verified persisted evidence. This is not a scheduler, data-quality or readiness guarantee.")
+    st.markdown("**Capture state across all registered research cohorts**")
+    fig=go.Figure()
+    names=[rr.NAMES[k] for k in cohorts]
+    for k,(title,color) in rr.CAPTURE_STATES.items():
+        counts=[c["capture_states"][k] for c in cohorts.values()]
+        if any(counts):fig.add_trace(go.Bar(x=counts,y=names,name=title,orientation="h",marker_color=color,
+            text=[str(x) if x else "" for x in counts],textposition="auto"))
+    fig.update_layout(barmode="stack",height=270,margin=dict(l=12,r=12,t=10,b=50),xaxis=dict(title="Shared capture scopes",dtick=1),
+        yaxis=dict(autorange="reversed",automargin=True),legend=dict(orientation="h"))
+    st.plotly_chart(fig,use_container_width=True,key="stream225_capture")
+    cols=st.columns(4)
+    card(cols[0],"Capture scopes with due bars",str(t["due_scopes"]),BLUE,f"{t['lanes_in_due_scopes']} experimental lanes in those scopes")
+    card(cols[1],"Known overdue observations",str(t["overdue_observations_known"]) if t["overdue_known_scopes"] else "—",
+         RED if t["overdue_observations_known"] else BLUE,f"{t['overdue_known_scopes']}/{t['verified_scopes']} verified scopes have known counts")
+    card(cols[2],"Observed scopes with full chain",f"{t['full_chain_scopes']}/{t['observed_scopes']}" if t["observed_scopes"] else "—",BLUE,
+         f"{t['bounded_receipt_scopes']} observed scopes have bounded receipts")
+    card(cols[3],"Scopes with recent late deadlines",str(t["recent_known_late_scopes"]),BLUE,"Latest up to 10 matured deadlines per scope")
+    st.caption("Counts are deduplicated by shared capture scope. A bounded receipt history is not a capture lapse. Unknown counts are not included as zeros in any measured share.")
+    st.markdown("**Research evidence accumulation · existing Step204 gates**")
+    verified=[(k,c) for k,c in cohorts.items() if c["counts"] is not None]
+    if verified:
+        fig=go.Figure()
+        for key,title,color in (("observed","Observed","#64748b"),("duration_met","Duration met","#2563eb"),
+            ("trades_met","Trade count met","#7c3aed"),("evidence_ready","Evidence ready","#0f9476"),("review_ready","Research review ready","#d97706")):
+            counts=[c["counts"][key] for _,c in verified]
+            fig.add_trace(go.Bar(y=[rr.NAMES[k] for k,_ in verified],x=counts,name=title,orientation="h",
+                marker_color=color,text=[str(x) if x else "" for x in counts],textposition="auto"))
+        fig.update_layout(barmode="group",height=380,margin=dict(l=12,r=12,t=10,b=45),xaxis=dict(title="Experimental lanes",rangemode="tozero"),
+            yaxis=dict(autorange="reversed",automargin=True),legend=dict(orientation="h"))
+        st.plotly_chart(fig,use_container_width=True,key="stream225_gate")
+    else:st.info("No verified cohort-level research gate counts available.")
+    stream181_table([{"Cohort":rr.NAMES[k],"Source":label(c["state"]),"Verified lanes":f"{c['verified']}/{c['planned']}",
+            "Observed":(c["counts"] or {}).get("observed"),"Duration met":(c["counts"] or {}).get("duration_met"),
+            "Trades met":(c["counts"] or {}).get("trades_met"),"Evidence ready":(c["counts"] or {}).get("evidence_ready"),
+            "Screen met":(c["counts"] or {}).get("screen_met"),"Interim family":(c["counts"] or {}).get("interim_met"),
+            "Review ready":(c["counts"] or {}).get("review_ready"),"Risk flagged":(c["counts"] or {}).get("risk_flagged")} for k,c in cohorts.items()])
+    st.caption("These are separate exact existing gate counts, not additive stages, a score, or authorization. Step205 remains the authority for manual reviews and register eligibility.")
+    st.markdown("**Operational findings · where to inspect**")
+    levels=st.radio("Finding filter",("ALL","ACTION","CHECK","INFO"),horizontal=True,format_func=label,key="stream225_findings")
+    items=[x for x in r["findings"] if levels=="ALL" or x["level"]==levels]
+    if items:
+        stream181_table([{"Level":x["level"],"Scope / source":x["scope"],"Finding":label(x["code"]),"Evidence":x["detail"],"Inspect":x["inspect"]} for x in items])
+    else:st.info("No findings in this filter among the verified evidence.")
+    st.caption("Actions and checks are inspection guidance, not dispatch, recovery or review instructions. Historical late-deadline findings are informational.")
+    st.markdown("**Research capture scope detail**")
+    cohort=st.radio("Research cohort",("ALL",)+tuple(rr.NAMES),horizontal=True,
+                    format_func=lambda k:"All cohorts" if k=="ALL" else rr.NAMES[k],key="stream225_cohort")
+    shown=[q for q in scopes if cohort=="ALL" or q["cohort"]==cohort]
+    if shown:
+        stream181_table([{"Scope":scope_name(q),"Capture":label(q["health"]),"Committed":q["revision"],"Due":q["due"],"Overdue":q["current_overdue"],
+              "Last commit local":local(q["last_commit"]),"Provenance":rr.pr.BASIS[q["provenance_basis"]],
+              "Timed":q["timed_records"],"Latest commit delay min":q["latest_commit_delay_min"],"Recent deadlines":q["recent"]["count"] if q["matured_deadlines"] is not None else None,
+              "Timely share / bounds":bounds(q["recent"]),"Recent minus prior pp":q["change_pp"],"Peak overdue (covered history)":q["historical_peak_overdue"],
+              "Observed clearances":q["observed_clearances"],"Duration bars remaining":q["duration_bars_remaining"],
+              "Earliest duration eligibility local":local(q["minimum_duration_eligible_utc"]),"Review ready":q["counts"]["review_ready"]} for q in shown])
+        options={(q["cohort"],q["asset"],q["frame"]):q for q in shown}
+        chosen=st.selectbox("Inspect verified scope",tuple(options),format_func=lambda k:scope_name(options[k]),key="stream225_scope_"+cohort)
+        q=options[chosen]
+        cols=st.columns(4)
+        card(cols[0],"Recent timely share",bounds(q["recent"]),BLUE,f"{q['recent']['count']}/10 latest matured deadlines")
+        card(cols[1],"Previous timely share",bounds(q["prior"]),BLUE,f"{q['prior']['count']}/10 preceding deadlines")
+        card(cols[2],"Recent minus previous",("—" if q["change_pp"] is None else f"{q['change_pp']:+.2f} pp"),BLUE,"Both full known windows only")
+        card(cols[3],"Current overdue",val(q["current_overdue"]),RED if q["current_overdue"] else BLUE,rr.back.STATES[q["backlog_state"]][0])
+        st.caption(f"{rr.rel.STATES[q['reliability_state']]} · source read {local(q['source_read_at'])} · cutoff {local(q['deadline_cutoff'])}. Historical backlog peaks and clearances refer to supported windows only ({local(q['backlog_window_start'])} – {local(q['backlog_window_end'])}).")
+        if q["hold"]:st.warning("Persisted data-quality hold remains in force.")
+        st.code("Selected checkpoint: "+q["checkpoint_identity"])
+    else:st.info("Selected cohort has no verified capture scopes. Unknown is not zero.")
+    st.markdown("**Independent automation context · cached Step209 only**")
+    auto0=r["automation"]
+    if auto0:
+        cols=st.columns(2)
+        card(cols[0],"Recent scheduled successes",f"{auto0['github_recent_success']}/8" if auto0["github_metadata_verified"] else "—",BLUE,
+             f"{auto0['github_metadata_verified']}/8 metadata reads verified")
+        card(cols[1],"External heartbeats up",f"{auto0['heartbeat_up']}/3" if auto0["heartbeat_verified"] else "—",BLUE,
+             f"{auto0['heartbeat_verified']}/3 configurations verified")
+        stream181_table([{"Workflow":x["label"],"Observed health":label(x["health"]),"Metadata":label(x["metadata"]),
+            "Observed local":local(x["observed_utc"]),"Next nominal local":local(x["next_nominal_utc"])} for x in auto0["github"]])
+        stream181_table([{"Monitor":x["label"],"Health":label(x["health"]),"Metadata":label(x["metadata"]),
+            "Last ping local":local(x["last_ping"]),"Next expected local":local(x["next_ping"])} for x in auto0["heartbeats"]])
+        st.caption(f"Separate automation read completed {local(auto0['read_finished'])} · provider read by {local(auto0['healthchecks_read_by_utc'])}. Not matched to a capture commit or an atomic research snapshot.")
+    else:st.info("No fresh account-bound automation cache. Open Automation health (Step209) and refresh there if needed. This page does not contact GitHub or Healthchecks.")
+    with st.expander("Source verification and operating boundaries"):
+        stream181_table([{"Source":rr.pr.SOURCE_NAMES[k],"State":label(x["state"]),"Read completed":local(x["read_at"])} for k,x in r["sources"].items()])
+        st.caption("Recent deadline evidence uses up to 10 matured registered observations, including uncommitted deadlines. Unknown stored timing produces bounds; exact recent/prior changes require two full known windows. Cutoff is read start minus existing 120-second clock tolerance; not a scheduler SLA.")
+        st.caption("One explicit five-source research refresh and the existing shared cache. Step209 automation metadata is optional and independently timestamped. No new network requests for automation, register reads, market data, new gates, reviews, recovery, dispatch, database writes or orders.")
+        st.code("Step204 policy: "+r["policy_id"]+"\nEvidence fingerprint: "+r["evidence_id"])
+        st.download_button("Download research operations briefing (JSON)",data=json.dumps(r,indent=2,allow_nan=False),
+            file_name="strategy_research_operations_briefing.json",mime="application/json",key="stream225_download")
+
+
+
 # Phase 11 Step 224 — matured observation deadline reliability.
 STREAM224_VIEW="Research capture reliability"
 
@@ -61670,6 +61826,9 @@ def show_snapshot(snapshot, credentials=None):
             return
         if view==STREAM224_VIEW:
             show_stream224(credentials)
+            return
+        if view==STREAM225_VIEW:
+            show_stream225(credentials)
             return
         if view==STREAM196_VIEW:
             show_stream196(credentials)
