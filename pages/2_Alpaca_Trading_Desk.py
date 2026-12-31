@@ -47496,7 +47496,7 @@ def show_stream159(credentials):
 
 
 # Phase 11 Step 160 — compact read-only operational view of the frozen ETF model.
-STREAM160_VIEWS=("ETF operations","Full trading desk / diagnostics","Cross-asset strategy research","Crypto volatility research","Multi-asset portfolio research","Market opportunity scanner","Opportunity dashboard","Multi-timeframe crypto scanner","Multi-timeframe crypto backtesting","Crypto entry and exit research","Crypto trading cost intelligence","Crypto liquidity & data intelligence","Crypto spread & execution quality","Historical crypto spread calibration","Asset-specific cost stress backtesting","Crypto trade frequency & holding periods","Crypto market regime & strategy performance","Crypto market regime filter comparison","Automated strategy research","Virtual trading arena","Virtual arena performance","Challenger strategy research","Autonomous research controller","Intelligent strategy discovery","Prospective family trials","Unified strategy intelligence","Research operations","Automation health","Strategy robustness","Strategy trajectories","Strategy trade evidence","Strategy risk & drawdown","Strategy cost evidence","Strategy exposure & utilization","Strategy research dossier","Strategy position overlap","Strategy market conditions","Strategy forward consistency","Research gate diagnostics","Research evidence provenance","Research capture latency","Research capture backlog","Research capture reliability","Research operations briefing","Research milestone calendar","Research checkpoint changes","Strategy evidence & qualification","Strategy lifecycle & review management","Multi-asset research expansion","Multi-asset historical research","Multi-asset prospective cohort","Multi-asset prospective performance")
+STREAM160_VIEWS=("ETF operations","Full trading desk / diagnostics","Cross-asset strategy research","Crypto volatility research","Multi-asset portfolio research","Market opportunity scanner","Opportunity dashboard","Multi-timeframe crypto scanner","Multi-timeframe crypto backtesting","Crypto entry and exit research","Crypto trading cost intelligence","Crypto liquidity & data intelligence","Crypto spread & execution quality","Historical crypto spread calibration","Asset-specific cost stress backtesting","Crypto trade frequency & holding periods","Crypto market regime & strategy performance","Crypto market regime filter comparison","Automated strategy research","Virtual trading arena","Virtual arena performance","Challenger strategy research","Autonomous research controller","Intelligent strategy discovery","Prospective family trials","Unified strategy intelligence","Research operations","Automation health","Strategy robustness","Strategy trajectories","Strategy trade evidence","Strategy risk & drawdown","Strategy cost evidence","Strategy exposure & utilization","Strategy research dossier","Strategy position overlap","Strategy market conditions","Strategy forward consistency","Research gate diagnostics","Research evidence provenance","Research capture latency","Research capture backlog","Research capture reliability","Research operations briefing","Research milestone calendar","Research checkpoint changes","Research review worklist","Strategy evidence & qualification","Strategy lifecycle & review management","Multi-asset research expansion","Multi-asset historical research","Multi-asset prospective cohort","Multi-asset prospective performance")
 
 
 def stream160_capture_status(saved,*,now):
@@ -56499,6 +56499,151 @@ def show_stream222(credentials):
             file_name="strategy_research_capture_latency.json",mime="application/json",key="stream222_download")
 
 
+
+
+# Phase 11 Step 228 — research review worklist using the existing Step205 cache.
+STREAM228_VIEW="Research review worklist"
+
+
+def show_stream228(credentials):
+    st.subheader("Step 228 · Research review worklist")
+    st.caption("READ ONLY · existing Step204 gates + Step205 review register · actual strategy execution DISABLED · no broker orders")
+    binding=account_binding(credentials)
+    def access():return journal_access(credentials) and fill_audit_flags_off() and account_binding(credentials)==binding
+    def clear():st.session_state.pop(STREAM196_STATE,None)
+    if not access():
+        clear();st.warning("Desk access and both legacy execution flags must permit research.");return
+    try:
+        import strategy_virtual_research_review_worklist as rr
+    except Exception:
+        st.error("Deploy the Step 228 root module and existing Step205/204/210 dependencies.");return
+    if st.button("Refresh research review worklist",key="stream228_refresh",use_container_width=True):
+        clear()
+        try:
+            with st.spinner("Verifying research checkpoints and both existing review registers…"):
+                cached=stream196_read(credentials)
+                if not access():raise PaperReadError("Research access changed")
+                st.session_state[STREAM196_STATE]=cached
+        except Exception:
+            clear();st.error("Research worklist read unavailable or access changed. No writes attempted.");return
+    if not access():
+        clear();st.warning("Research access changed.");return
+    cached=st.session_state.get(STREAM196_STATE)
+    if not isinstance(cached,dict) or cached.get("binding")!=binding:
+        clear();st.info("Refresh to inspect the research worklist. Shares the existing Step205/206 30-minute session cache; no automatic reads.");return
+    try:
+        saved=cached["saved"]
+        r=rr.report(saved,saved["ref"],now=rr.z.now_utc())
+        if not access():raise PaperReadError("Research access changed")
+    except Exception:
+        clear();st.warning("Research worklist snapshot expired or could not be verified. Refresh to inspect again.");return
+    def label(s):return str(s).replace("_"," ").title() if s is not None else "—"
+    def val(n,den=None):return "—" if n is None else f"{n:,}/{den:,}" if den is not None else f"{n:,}"
+    def local(s):return history27_display_time(rr.a.parse_stamp(s),True) if s else "—"
+    def cat(k):return rr.CATEGORIES[k][0]
+    cols=st.columns(4)
+    card(cols[0],"Verified experimental lanes",val(r["known_lanes"],r["planned_lanes"]),GREEN if r["known_lanes"]==r["planned_lanes"] else BLUE,
+         f"{r['verified_sources']}/{r['planned_sources']} research sources · {r['verified_scopes']}/{r['planned_scopes']} capture scopes")
+    card(cols[1],"Capture scopes needing attention",val(r["scope_attention"]),RED if r["scope_attention"] else BLUE,
+         f"{r['attention_lanes']} planned lanes affected · scope counted once")
+    card(cols[2],"Existing human reviews to document",val(r["actionable_reviews"]),BLUE,
+         f"{val(r['evidence_review_ready'])} evidence review-ready · Step205 register checked")
+    card(cols[3],"Actual strategy execution","DISABLED",RED,"0 paper-qualified · no broker orders")
+    st.caption(f"Research read completed {local(r['evidence_read_finished'])} · lifecycle read completed {local(r['read_finished'])} · display clock {local(r['as_of'])}. Shared Step205/206 30-minute cache; separate source reads, not atomic.")
+    if r["known_lanes"]!=r["planned_lanes"] or r["verified_sources"]!=r["planned_sources"]:
+        st.warning("PARTIAL RESEARCH · Unavailable or uninitialized planned lanes are shown as unknown, not as observed zero-trade strategies.")
+    if r["actionable_reviews"] is None:
+        st.warning("REVIEW QUEUE WITHHELD · Step205 cannot verify all required research/register evidence. Do not infer zero reviews. Refresh and inspect Step205/206.")
+    elif r["actionable_reviews"]:
+        st.info(f"{r['actionable_reviews']} existing research-review task(s) available at the verified checkpoint. Inspect Step205 to document a human decision; this page cannot record one.")
+    else:
+        st.info("No new human research reviews to document at the verified checkpoints. Evidence collection and existing screening continue.")
+    cols=st.columns(3)
+    card(cols[0],"Verified review registers",f"{sum(x=='VERIFIED' for x in r['ledger_states'].values())}/2",BLUE,
+         "Legacy and expansion · separate existing registers")
+    card(cols[1],"Saved research review records",val(r["saved_records"]),BLUE,
+         f"{val(r['documented_lanes'])} previously documented lanes")
+    card(cols[2],"Review-ready evidence withheld",val(r["counts"]["REVIEW_WITHHELD"]),BLUE,
+         "Verified lanes only · distinct from a failed research screen")
+
+    st.markdown("**Research worklist by cohort**")
+    fig=go.Figure()
+    for k,(title,color,_) in rr.CATEGORIES.items():
+        ns=[r["cohorts"][c]["counts"][k] for c in rr.NAMES]
+        if any(ns):
+            fig.add_trace(go.Bar(name=title,x=ns,y=list(rr.NAMES.values()),orientation="h",marker_color=color,
+                                 text=[str(n) if n else "" for n in ns],textposition="inside",
+                                 hovertemplate="%{y}: %{x} lanes<extra>"+title+"</extra>"))
+    fig.update_layout(barmode="stack",height=350,margin=dict(l=12,r=12,t=8,b=75),yaxis=dict(autorange="reversed",automargin=True),
+                      xaxis=dict(title="Planned experimental lanes",rangemode="tozero",dtick=12),legend=dict(orientation="h",yanchor="top",y=-.18))
+    st.plotly_chart(fig,use_container_width=True,key="stream228_worklist")
+    stream181_table([{"Cohort":rr.NAMES[c],"Verified":val(s["verified"],s["planned"]),
+         "Ops attention lanes":sum(q["affected_lanes"] for q in r["scopes"] if q["cohort"]==c and q["operational_attention"]),
+         "Current reviews to document":s["counts"]["REVIEW_PENDING"] if r["actionable_reviews"] is not None else None,
+         "Current reviews recorded":s["counts"]["REVIEW_RECORDED"],"Review-ready withheld":s["counts"]["REVIEW_WITHHELD"],
+         "Interim screen met":s["counts"]["INTERIM"],"Unverified lanes":s["counts"]["UNVERIFIED"]} for c,s in r["cohorts"].items()])
+    st.caption("Each lane has one navigation category. A shared capture blocker takes precedence over evidence collection; additional gate and lifecycle states are preserved below. Categories are neither ratings nor new research gates. Partial counts describe only the verified lanes.")
+
+    st.markdown("**Shared capture-scope worklist**")
+    view=st.radio("Capture scope filter",("ATTENTION","ALL"),horizontal=True,format_func=lambda k:"Attention and pending capture" if k=="ATTENTION" else "All planned scopes",key="stream228_scope_filter")
+    ss=[q for q in r["scopes"] if view=="ALL" or q["operational_attention"] or q["health"]=="WAITING_FOR_CAPTURE"]
+    if ss:
+        stream181_table([{"Cohort":rr.NAMES[q["cohort"]],"Scope":q["asset"]+" · "+q["frame"],"Capture":rr.SCOPE_HEALTH[q["health"]][0],
+             "Affected lanes":q["affected_lanes"],"Committed revisions":q["revision"],"Due observations":q["due"],"Persisted hold":q["hold"],
+             "Last commit local":local(q["last_commit"]),"Inspect":q["inspect"]} for q in ss])
+    else:st.info("No shared capture scopes requiring attention or pending inside grace in this read.")
+    st.caption("Delayed, held, unavailable and calendar-unknown scopes are distinct from captures still inside grace. No repair, hold reset or workflow dispatch is available here.")
+
+    st.markdown("**Filter and inspect experimental lanes**")
+    cohort=st.radio("Research cohort",("ALL",*rr.NAMES),horizontal=True,format_func=lambda k:"All cohorts" if k=="ALL" else rr.NAMES[k],key="stream228_cohort")
+    subset=[x for x in r["lanes"] if cohort=="ALL" or x["cohort"]==cohort]
+    categories=("ALL",)+tuple(k for k in rr.CATEGORIES if any(x["category"]==k for x in subset))
+    category=st.selectbox("Worklist category",categories,format_func=lambda k:"All categories" if k=="ALL" else cat(k),key="stream228_category_"+cohort)
+    lanes=[x for x in subset if category=="ALL" or x["category"]==category]
+    if lanes:
+        stream181_table([{"Cohort":rr.NAMES[x["cohort"]],"Asset":x["asset"],"Timeframe":x["frame"],"Strategy":x["strategy"],"Policy":x["policy"],
+             "Worklist":cat(x["category"]),"Exact research stage":rr.ev.STAGES[x["stage"]] if x["verified"] else None,
+             "Revision":x.get("revision"),"Due":x.get("due"),"Duration observations remaining":x.get("duration_bars_remaining"),
+             "Closed trades remaining":x.get("trades_remaining"),"Horizon observations remaining":x.get("horizon_bars_remaining"),
+             "Existing review ready":x.get("review_ready"),"Review to document":x["review_to_document"] if r["actionable_reviews"] is not None else None,
+             "Review state":rr.life.STATES[x["lifecycle_state"]] if x["verified"] else None,"Saved reviews":x.get("record_count"),
+             "Risk flag":x.get("risk_flag"),"Inspect":x["inspect"]} for x in lanes])
+        lookup={(x["cohort"],x["lane_id"]):x for x in lanes}
+        key=st.selectbox("Inspect frozen configuration",tuple(lookup),format_func=lambda k:rr.NAMES[k[0]]+" · "+lookup[k]["asset"]+" · "+lookup[k]["frame"]+" · "+lookup[k]["strategy"]+" · "+lookup[k]["policy"],key="stream228_lane_"+cohort+"_"+category)
+        x=lookup[key]
+        st.caption(f"{cat(x['category'])} · inspect {x['inspect']}")
+        if not x["verified"]:
+            st.warning("No verified checkpoint or gate/lifecycle information for this planned lane: "+label(x["cohort_state"])+".")
+        else:
+            cols=st.columns(3)
+            card(cols[0],"Existing research stage",rr.ev.STAGES[x["stage"]],BLUE,f"Committed revision {x['revision']}")
+            card(cols[1],"Existing lifecycle status",rr.life.STATES[x["lifecycle_state"]],BLUE,f"Register {label(x['register_state'])}")
+            card(cols[2],"Review records used",val(x["record_count"],x["record_limit"]),BLUE,
+                 "Existing checkpoint-specific record limit")
+            st.caption(f"Duration eligibility {local(x['minimum_duration_eligible_utc'])} · final horizon eligibility {local(x['horizon_eligible_utc'])}. Registered calendar dates only; not future review dates.")
+            stream181_table([{"Existing gate":rr.ev.GATES[x["cohort"]][k],"Recorded outcome":rr.ev.LABELS[v]} for k,v in x["gates"].items()])
+            if x["due"] is None or x["due"]>0 or x["hold"]:
+                st.caption("Recorded modeled outcomes are not current comparable evidence while capture/calendar or quality is unresolved.")
+            if x["latest_review_revision"] is not None:
+                st.caption(f"Latest stored review revision {x['latest_review_revision']} · linkage {label(x['latest_review_link'])} · recorded {local(x['latest_recorded_at'])}. A prior review is not a standing approval.")
+                if x["latest_review_link"] in ("CURRENT","RECENT_VERIFIED"):
+                    st.write("Stored research decision: "+rr.life.DECISIONS.get(x["latest_decision"],label(x["latest_decision"])))
+            if x["risk_flag"]:
+                st.warning("Existing recorded model risk flag. Inspect Step213/220; not live broker risk or a new gate.")
+            if x["review_to_document"]:
+                st.info("Step205 currently lists this exact checkpoint for human research review. Use that existing page for any explicit decision; refresh there before recording.")
+    else:st.info("No lanes match the selected worklist category.")
+
+    with st.expander("Source verification and operating boundaries"):
+        stream181_table([{"Source":rr.z.LABEL[k],"Status":label(v["state"]),"Read local":local(v["read_at"])} for k,v in r["sources"].items()])
+        stream181_table([{"Review register":label(k),"Status":label(v)} for k,v in r["ledger_states"].items()])
+        st.caption("Step228 joins exact Step204 evidence and authoritative Step205 lifecycle state from the same account-bound cache. No new sources, eligibility rules, optimizer, strategy rankings, repair, database writes, review records, broker orders or execution. A missing register or invalid review linkage withholds the authoritative queue globally.")
+        st.code("Evidence policy: "+r["policy_id"]+"\nLifecycle policy: "+r["lifecycle_policy_id"]+"\nEvidence: "+r["evidence_id"])
+        st.download_button("Download research review worklist (JSON)",data=json.dumps(r,indent=2,allow_nan=False),
+            file_name="strategy_research_review_worklist.json",mime="application/json",key="stream228_download")
+
+
+
 # Phase 11 Step 227 — session-local research checkpoint change monitor.
 STREAM227_VIEW="Research checkpoint changes"
 STREAM227_BASELINE="_alpaca_stream227_baseline"
@@ -62139,6 +62284,9 @@ def show_snapshot(snapshot, credentials=None):
             return
         if view==STREAM226_VIEW:
             show_stream226(credentials)
+            return
+        if view==STREAM228_VIEW:
+            show_stream228(credentials)
             return
         if view==STREAM227_VIEW:
             show_stream227(credentials)
