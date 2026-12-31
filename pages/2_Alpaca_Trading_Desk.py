@@ -479,7 +479,7 @@ def clear_desk():
     st.session_state.pop(STREAM227_BASELINE, None)
     st.session_state.pop(STREAM198_STATE, None)
     st.session_state.pop(STREAM197_STATE, None)
-    for key in (STREAM234_STATE,STREAM234_CATALOG,STREAM234_IDS,STREAM234_PURPOSE,STREAM236_STATE,STREAM237_STATE,STREAM238_STATE,STREAM239_STATE,STREAM240_STATE,STREAM241_STATE,STREAM242_STATE):
+    for key in (STREAM234_STATE,STREAM234_CATALOG,STREAM234_IDS,STREAM234_PURPOSE,STREAM236_STATE,STREAM237_STATE,STREAM238_STATE,STREAM239_STATE,STREAM240_STATE,STREAM241_STATE,STREAM242_STATE,STREAM243_STATE):
         st.session_state.pop(key,None)
     st.session_state.pop(STREAM196_STATE, None)
     st.session_state.pop(STREAM209_STATE, None)
@@ -47498,7 +47498,7 @@ def show_stream159(credentials):
 
 
 # Phase 11 Step 160 — compact read-only operational view of the frozen ETF model.
-STREAM160_VIEWS=("ETF operations","Full trading desk / diagnostics","Cross-asset strategy research","Crypto volatility research","Multi-asset portfolio research","Market opportunity scanner","Opportunity dashboard","Multi-timeframe crypto scanner","Multi-timeframe crypto backtesting","Crypto entry and exit research","Crypto trading cost intelligence","Crypto liquidity & data intelligence","Crypto spread & execution quality","Historical crypto spread calibration","Asset-specific cost stress backtesting","Crypto trade frequency & holding periods","Crypto market regime & strategy performance","Crypto market regime filter comparison","Automated strategy research","Virtual trading arena","Virtual arena performance","Challenger strategy research","Autonomous research controller","Intelligent strategy discovery","Prospective family trials","Unified strategy intelligence","Research operations","Automation health","Strategy robustness","Strategy trajectories","Strategy trade evidence","Strategy risk & drawdown","Strategy cost evidence","Strategy exposure & utilization","Strategy research dossier","Strategy position overlap","Strategy market conditions","Strategy forward consistency","Research gate diagnostics","Research evidence provenance","Research capture latency","Research capture backlog","Research capture reliability","Research operations briefing","Research milestone calendar","Research checkpoint changes","Research review worklist","Research evidence progress","Research review history","Research readiness checklist","Research-to-agent handoff","Agent research eligibility","Agent research selection","Agent risk policy","Agent risk validation","Agent execution safeguards","Agent replay safeguards","Agent integrated rehearsal","Final agent readiness","Research agent runtime","AI model interface","Strategy evidence & qualification","Strategy lifecycle & review management","Multi-asset research expansion","Multi-asset historical research","Multi-asset prospective cohort","Multi-asset prospective performance")
+STREAM160_VIEWS=("ETF operations","Full trading desk / diagnostics","Cross-asset strategy research","Crypto volatility research","Multi-asset portfolio research","Market opportunity scanner","Opportunity dashboard","Multi-timeframe crypto scanner","Multi-timeframe crypto backtesting","Crypto entry and exit research","Crypto trading cost intelligence","Crypto liquidity & data intelligence","Crypto spread & execution quality","Historical crypto spread calibration","Asset-specific cost stress backtesting","Crypto trade frequency & holding periods","Crypto market regime & strategy performance","Crypto market regime filter comparison","Automated strategy research","Virtual trading arena","Virtual arena performance","Challenger strategy research","Autonomous research controller","Intelligent strategy discovery","Prospective family trials","Unified strategy intelligence","Research operations","Automation health","Strategy robustness","Strategy trajectories","Strategy trade evidence","Strategy risk & drawdown","Strategy cost evidence","Strategy exposure & utilization","Strategy research dossier","Strategy position overlap","Strategy market conditions","Strategy forward consistency","Research gate diagnostics","Research evidence provenance","Research capture latency","Research capture backlog","Research capture reliability","Research operations briefing","Research milestone calendar","Research checkpoint changes","Research review worklist","Research evidence progress","Research review history","Research readiness checklist","Research-to-agent handoff","Agent research eligibility","Agent research selection","Agent risk policy","Agent risk validation","Agent execution safeguards","Agent replay safeguards","Agent integrated rehearsal","Final agent readiness","Research agent runtime","AI model interface","AI research context","Strategy evidence & qualification","Strategy lifecycle & review management","Multi-asset research expansion","Multi-asset historical research","Multi-asset prospective cohort","Multi-asset prospective performance")
 
 
 def stream160_capture_status(saved,*,now):
@@ -56517,6 +56517,137 @@ def show_stream222(credentials):
 
 
 # Phase 11 Step 241 — manually operated research-agent runtime, no execution.
+# Phase 11 Step 243 — explicit aggregate evidence interpretation, no decisions.
+STREAM243_VIEW="AI research context"
+STREAM243_STATE="_alpaca_stream243_research_context"
+
+
+def show_stream243(credentials):
+    st.subheader("Step 243 · AI research context and interpretation")
+    st.caption("RESEARCH ONLY · fresh aggregate preview · explicit consent and one bounded request · no strategy selection, forecasts, tools or orders")
+    binding=account_binding(credentials)
+    def access():return journal_access(credentials) and fill_audit_flags_off() and account_binding(credentials)==binding
+    if not access():
+        st.session_state.pop(STREAM243_STATE,None)
+        st.warning("Desk access and both legacy execution flags must permit research.");return
+    try:
+        import strategy_virtual_agent_research_context as ctx
+        profile=stream235_profile(ctx.risk)
+        clock=ctx.selection.z.now_utc
+    except Exception:
+        st.session_state.pop(STREAM243_STATE,None)
+        st.error("Deploy the Step243 root module and existing Step232–242 dependencies.");return
+    key=journal_secret(ctx.KEY_SECRET);enabled=journal_secret(ctx.ENABLE_SECRET)
+    configured=ctx.adapter.key_present(key)
+    contract=ctx.contract(profile)
+    def fetch():
+        if not access():raise PaperReadError("Research access changed")
+        cache=stream196_read(credentials)
+        if not access() or not isinstance(cache,dict) or cache.get("binding")!=binding:
+            raise PaperReadError("Research identity changed")
+        return cache["saved"]
+    def live_access():
+        return access() and journal_secret(ctx.ENABLE_SECRET)=="1" and journal_secret(ctx.KEY_SECRET)==key
+    old=st.session_state.get(STREAM243_STATE)
+    state=dict(old) if isinstance(old,dict) and old.get("binding")==binding else dict(binding=binding,attempts=0)
+    scope=(ctx.POLICY_ID,ctx.risk.digest(profile),enabled=="1",configured)
+    if state.get("scope")!=scope:
+        state=dict(binding=binding,scope=scope,attempts=state.get("attempts",0),checks=[],preview=None,result=None,prepare_reason=None)
+    if st.button("Run offline research context tests",key="stream243_offline",use_container_width=True):
+        try:state["checks"]=ctx.self_test(profile)
+        except Exception:state["checks"]=[dict(label="Fixture suite unavailable",status="FAIL")]
+    checks=state.get("checks") or []
+    passed=sum(x["status"]=="PASS" for x in checks)
+    offline_ok=len(checks)==28 and passed==28 and contract
+    if st.button("Prepare fresh research context preview (read-only)",key="stream243_prepare",disabled=not offline_ok,use_container_width=True):
+        if offline_ok and access():
+            state.update(preview=None,result=None,prepare_reason=None)
+            with st.spinner("Verifying existing research and both review registers; no model request…"):
+                prepared=ctx.prepare(profile,fetch=fetch,clock=clock,access=access)
+            state["preview"]=prepared["preview"];state["prepare_reason"]=prepared["reason"]
+    preview=state.get("preview")
+    valid=ctx.preview_valid(preview,profile,clock=clock,access=access)
+    if preview and not valid:
+        state["preview"]=None;preview=None;state["prepare_reason"]="PREVIEW"
+    result=state.get("result")
+    cols=st.columns(4)
+    card(cols[0],"Offline context tests",f"{passed}/{len(checks)}" if checks else "—",GREEN if offline_ok else RED if checks else BLUE,"Fixtures only · no API call")
+    card(cols[1],"Research context","PREVIEW READY" if valid else "NOT PREPARED",GREEN if valid else BLUE,"Fresh verified aggregate only")
+    label=("DISABLED" if enabled!="1" else "NOT CONFIGURED" if not configured else
+           "LAST TEST PASSED" if result and result["status"]=="PASSED" else "LAST TEST WITHHELD" if result else "NOT TESTED")
+    card(cols[2],"AI interpretation",label,GREEN if label=="LAST TEST PASSED" else RED if label=="LAST TEST WITHHELD" else BLUE,
+         f"{state['attempts']}/{ctx.MAX_ATTEMPTS} local click attempts")
+    card(cols[3],"Actual strategy execution","DISABLED",RED,"No model selection or broker authority")
+    if not contract:st.error("CONTEXT WITHHELD · deployed contract or risk policy differs.")
+    elif enabled!="1":st.info("AI INTERPRETATION DISABLED · prepare and inspect real research counts without sending them to OpenAI.")
+    elif not configured:st.info("API KEY NOT CONFIGURED · reuse dedicated Step242 DEV key in server-side secrets.")
+    if state.get("prepare_reason") not in (None,"OK"):
+        st.warning("PREVIEW WITHHELD · "+ctx.REASONS.get(state["prepare_reason"],"Read unavailable."))
+    counts=preview["counts"] if valid else result.get("counts") if result else None
+    if counts:
+        st.markdown("**Verified research context"+(" · consented preview" if valid else " · historical interpreted snapshot")+"**")
+        cols=st.columns(5)
+        for col,label,k,den in zip(cols,("Research sources","Capture scopes","Experimental lanes","Current reviewed references","Historical reviewed references"),
+                                            ctx.COUNT_KEYS,(5,17,162,None,None)):
+            card(col,label,f"{counts[k]}/{den}" if den else str(counts[k]),GREEN if den else BLUE,"Aggregate count only")
+        if valid:
+            st.caption("Preview expires "+history27_display_time(ctx.runtime._stamp(preview["expires_utc"]),True)+
+                       " · revalidation must match the exact five counts, account and policy; source remains read-only.")
+            st.code(json.dumps(counts,indent=2),language="json")
+            with st.expander("Exact outgoing request body (no key or account identifiers)"):
+                st.code(json.dumps(ctx.payload(counts),indent=2),language="json")
+    else:st.info("Prepare a fresh preview to inspect the five integer fields. Unknown or unverified sources are withheld, not treated as zero.")
+    ready=valid and offline_ok and configured and enabled=="1" and state["attempts"]<ctx.MAX_ATTEMPTS
+    consent=st.checkbox("I consent to sending the five previewed aggregate counts to OpenAI in one billable request.",
+                        key="stream243_consent_"+(preview["digest"] if valid else "none"),disabled=not ready)
+    if st.button("Revalidate and run one AI research interpretation (billable)",key="stream243_interpret",
+                 disabled=not(ready and consent is True),use_container_width=True):
+        if ready and consent is True and live_access():
+            # Consume preview and reserve click before I/O. Never auto-resume.
+            state["preview"]=None;state["result"]=None;state["attempts"]+=1;state["interrupted"]=True
+            st.session_state[STREAM243_STATE]=dict(state)
+            with st.spinner("Re-reading the source; sending only an exact matching aggregate if verified…"):
+                result=ctx.interpret(preview,profile,key,enabled,consent,fetch=fetch,clock=clock,access=live_access)
+            if not access():
+                st.session_state.pop(STREAM243_STATE,None);st.warning("Desk access changed. Interpretation withheld.");return
+            state["result"]=result;state["interrupted"]=False
+            st.session_state[STREAM243_STATE]=state
+            # Render final status on a fresh UI pass, no repeat request.
+            st.rerun()
+    if not access():
+        st.session_state.pop(STREAM243_STATE,None);st.warning("Research access changed.");return
+    st.session_state[STREAM243_STATE]=state
+    if state.get("interrupted"):
+        st.warning("Previous attempt interrupted; preview consumed and no automatic retry. Billing status may be unknown.")
+    if result and result["status"]=="PASSED":
+        st.success("AI RESEARCH INTERPRETATION VERIFIED · classification and lane arithmetic independently matched the fresh aggregate.")
+        insight=result["interpretation"]
+        st.markdown("**Validated descriptive findings**")
+        stream181_table([
+            {"Finding":"Catalog coverage","Interpretation":"All five sources, 17 scopes and 162 experimental lanes verified"},
+            {"Finding":"Current reviewed research","Interpretation":"No current reviewed references" if insight["current"]==ctx.CURRENT[0] else "Current reviewed references exist; human selection remains separate"},
+            {"Finding":"Historical reviewed research","Interpretation":"No historical reviewed references" if insight["historical"]==ctx.HISTORICAL[0] else "Historical reviewed references exist; not current"},
+            {"Finding":"Other lanes","Interpretation":f"{insight['other_lanes']} verified lanes are outside these two eligible intake categories"},
+            {"Finding":"Model authority","Interpretation":"Research eligibility only; no forward qualification, forecast, trade recommendation or order"},
+        ])
+        use=result["usage"];cols=st.columns(3)
+        for col,l,k in zip(cols,("Input tokens","Output tokens","Total tokens"),("input_tokens","output_tokens","total_tokens")):
+            card(col,l,str(use[k]),BLUE,"Provider-reported · not billing receipt")
+        st.caption("Interpretation completed "+history27_display_time(ctx.runtime._stamp(result["completed_utc"]),True)+
+                   " · historical source-read snapshot, not a current qualification or readiness grant.")
+    elif result:
+        st.warning("INTERPRETATION WITHHELD · "+ctx.REASONS.get(result["reason"],"No validated result.")+
+                   (" A provider request was attempted; billing status may be unknown." if result["attempted"] else " No provider request attempted.")+
+                   " Prepare a new preview for any further attempt.")
+    with st.expander("Offline research context boundary tests",expanded=bool(checks and not offline_ok)):
+        if checks:stream181_table(checks)
+        else:st.caption("Run the offline test suite first. Fixtures make no network requests.")
+    with st.expander("Server-side configuration and operating boundaries"):
+        st.code('STRATEGY_AGENT_RESEARCH_TEST_ENABLED = "0"',language="toml")
+        st.caption("Separate explicit opt-in for this page only; set to 1 in DEV after inspecting the preview. Reuses Step242 STRATEGY_AGENT_OPENAI_API_KEY. Step241 and Step242 are unchanged. Only five verified integer counts plus fixed prompt/schema leave the app. No account or strategy identifier, prices, trade history, economics, review text, or source records are sent. Fresh collection before transmission must match consented counts; different underlying checkpoint details with the same aggregate may exist, and the result makes no claim about them. No cross-source atomicity. Preview expires within 180 seconds and is consumed on click. One request per explicit click, at most three local attempts per account-bound session. No automatic refresh, tool call or retry. Fixed provider endpoint; response storage requested off. Socket timeout and local acceptance window are not cancellation guarantees. Counts and validated enums only in session; no SQL, registry, broker or persistence writes.")
+        st.code("Context policy: "+ctx.POLICY_ID,language="text")
+
+
 # Phase 11 Step 242 — isolated synthetic model connection, never decision authority.
 STREAM242_VIEW="AI model interface"
 STREAM242_STATE="_alpaca_stream242_model_interface"
@@ -64219,6 +64350,9 @@ def show_snapshot(snapshot, credentials=None):
         if view==STREAM226_VIEW:
             show_stream226(credentials)
             return
+        if view==STREAM243_VIEW:
+            show_stream243(credentials)
+            return
         if view==STREAM242_VIEW:
             show_stream242(credentials)
             return
@@ -64721,7 +64855,7 @@ def main():
         st.session_state.pop(STREAM227_BASELINE, None)
         st.session_state.pop(STREAM198_STATE, None)
         st.session_state.pop(STREAM197_STATE, None)
-        for key in (STREAM234_STATE,STREAM234_CATALOG,STREAM234_IDS,STREAM234_PURPOSE,STREAM236_STATE,STREAM237_STATE,STREAM238_STATE,STREAM239_STATE,STREAM240_STATE,STREAM241_STATE,STREAM242_STATE):
+        for key in (STREAM234_STATE,STREAM234_CATALOG,STREAM234_IDS,STREAM234_PURPOSE,STREAM236_STATE,STREAM237_STATE,STREAM238_STATE,STREAM239_STATE,STREAM240_STATE,STREAM241_STATE,STREAM242_STATE,STREAM243_STATE):
             st.session_state.pop(key,None)
         st.session_state.pop(STREAM196_STATE, None)
         st.session_state.pop(STREAM209_STATE, None)
