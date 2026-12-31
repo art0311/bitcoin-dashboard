@@ -47495,7 +47495,7 @@ def show_stream159(credentials):
 
 
 # Phase 11 Step 160 — compact read-only operational view of the frozen ETF model.
-STREAM160_VIEWS=("ETF operations","Full trading desk / diagnostics","Cross-asset strategy research","Crypto volatility research","Multi-asset portfolio research","Market opportunity scanner","Opportunity dashboard","Multi-timeframe crypto scanner","Multi-timeframe crypto backtesting","Crypto entry and exit research","Crypto trading cost intelligence","Crypto liquidity & data intelligence","Crypto spread & execution quality","Historical crypto spread calibration","Asset-specific cost stress backtesting","Crypto trade frequency & holding periods","Crypto market regime & strategy performance","Crypto market regime filter comparison","Automated strategy research","Virtual trading arena","Virtual arena performance","Challenger strategy research","Autonomous research controller","Intelligent strategy discovery","Prospective family trials","Unified strategy intelligence","Research operations","Automation health","Strategy robustness","Strategy trajectories","Strategy trade evidence","Strategy risk & drawdown","Strategy cost evidence","Strategy exposure & utilization","Strategy research dossier","Strategy position overlap","Strategy market conditions","Strategy forward consistency","Strategy evidence & qualification","Strategy lifecycle & review management","Multi-asset research expansion","Multi-asset historical research","Multi-asset prospective cohort","Multi-asset prospective performance")
+STREAM160_VIEWS=("ETF operations","Full trading desk / diagnostics","Cross-asset strategy research","Crypto volatility research","Multi-asset portfolio research","Market opportunity scanner","Opportunity dashboard","Multi-timeframe crypto scanner","Multi-timeframe crypto backtesting","Crypto entry and exit research","Crypto trading cost intelligence","Crypto liquidity & data intelligence","Crypto spread & execution quality","Historical crypto spread calibration","Asset-specific cost stress backtesting","Crypto trade frequency & holding periods","Crypto market regime & strategy performance","Crypto market regime filter comparison","Automated strategy research","Virtual trading arena","Virtual arena performance","Challenger strategy research","Autonomous research controller","Intelligent strategy discovery","Prospective family trials","Unified strategy intelligence","Research operations","Automation health","Strategy robustness","Strategy trajectories","Strategy trade evidence","Strategy risk & drawdown","Strategy cost evidence","Strategy exposure & utilization","Strategy research dossier","Strategy position overlap","Strategy market conditions","Strategy forward consistency","Research gate diagnostics","Strategy evidence & qualification","Strategy lifecycle & review management","Multi-asset research expansion","Multi-asset historical research","Multi-asset prospective cohort","Multi-asset prospective performance")
 
 
 def stream160_capture_status(saved,*,now):
@@ -55997,6 +55997,183 @@ def show_stream219(credentials):
             file_name="strategy_forward_consistency.json",mime="application/json",key="stream219_download")
 
 
+# Phase 11 Step 220 — gate diagnostics.
+STREAM220_VIEW="Research gate diagnostics"
+
+
+def show_stream220(credentials):
+    st.subheader("Step 220 · Research gate diagnostics")
+    st.caption("RESEARCH ONLY · committed observations · existing qualification gates · scope-linked diagnostics · actual strategy execution DISABLED · no broker orders")
+    binding=account_binding(credentials)
+    def access():
+        return journal_access(credentials) and fill_audit_flags_off() and account_binding(credentials)==binding
+    if not access():
+        st.session_state.pop(STREAM201_STATE,None)
+        st.warning("Desk access and both legacy execution flags must permit research.");return
+    try:
+        import strategy_virtual_research_gate_diagnostics as rr
+    except Exception:
+        st.error("Deploy the Step 220 root module and existing Step 204/210/211/214 dependencies.");return
+    if st.button("Refresh strategy gate diagnostics",key="stream220_refresh",use_container_width=True):
+        st.session_state.pop(STREAM201_STATE,None)
+        try:
+            with st.spinner("Verifying strategy gate diagnostics…"):
+                saved=stream201_read(credentials)
+                if not access():raise PaperReadError("Research access changed")
+                st.session_state[STREAM201_STATE]=saved
+        except Exception:
+            st.error("Research read unavailable or access changed. Verify desk authorization and database access.");return
+    if not access():
+        st.session_state.pop(STREAM201_STATE,None);st.warning("Research access changed.");return
+    saved=st.session_state.get(STREAM201_STATE)
+    if not isinstance(saved,dict) or saved.get("binding")!=binding:
+        st.session_state.pop(STREAM201_STATE,None)
+        st.info("Refresh to inspect stored gate diagnostics. Shares the existing 30-minute research session cache.");return
+    try:
+        r=rr.report(saved["snapshot"],saved["ref"],now=rr.z.now_utc())
+        if not access():raise PaperReadError("Research access changed")
+    except Exception:
+        st.session_state.pop(STREAM201_STATE,None)
+        st.warning("Research gate diagnostics could not be verified or the snapshot expired. Refresh to inspect again.");return
+    def label(x):return str(x).replace("_"," ").title()
+    def local(ts):return history27_display_time(rr.a.parse_stamp(ts),True) if ts else "—"
+    def val(x):return "—" if x is None else str(x)
+    known=r["known_lanes"]==r["planned_lanes"];t=r["totals"]
+    cols=st.columns(4)
+    card(cols[0],"Verified experimental lanes",f"{r['known_lanes']}/{r['planned_lanes']}",GREEN if known else BLUE,
+         f"{r['verified_sources']}/{r['planned_sources']} existing research sources")
+    card(cols[1],"Evidence ready",val(t["evidence_ready"]),BLUE,"Existing Step204 evidence readiness")
+    card(cols[2],"Human research review ready",val(t["review_ready"]),BLUE,"Existing Step204 outcome · not paper-qualified")
+    card(cols[3],"Actual strategy execution","DISABLED",RED,"0 paper-qualified · no broker orders")
+    st.caption(f"Read finished {local(r['read_finished'])} · shared 30-minute cache · separate source reads, not atomic.")
+    if r["status"]=="PARTIAL_EVIDENCE" or not known:
+        st.warning("PARTIAL RESEARCH · Missing or uninitialized cohorts are not counted as unmet requirements or zero outcomes. Global readiness totals are withheld.")
+    st.markdown("**Research stage distribution · existing Step204 outcomes**")
+    cohorts=r["cohorts"];colors={"AWAITING_FIRST_BAR":"#94a3b8","CAPTURE_PENDING":"#b45309","CALENDAR_UNVERIFIED":"#d6a65f",
+        "QUALITY_HOLD":"#8b6491","ACCUMULATING_DURATION":"#64748b","ACCUMULATING_TRADES":"#2563eb",
+        "LONG_RUNNING_INSUFFICIENT_TRADES":"#4f77a5","FINAL_INSUFFICIENT_TRADES":"#7c899c","SCREEN_NOT_MET":"#c2414a",
+        "INTERIM_SCREEN_MET":"#38a6a0","RESEARCH_REVIEW_READY":"#0f9476"}
+    available=[k for k,c in cohorts.items() if c["summary"] is not None]
+    if available:
+        fig=go.Figure()
+        for stage,name in rr.STAGES.items():
+            y=[cohorts[k]["summary"]["stages"][stage] for k in available]
+            if not any(y):continue
+            fig.add_trace(go.Bar(name=name,y=[rr.NAMES[k] for k in available],x=y,orientation="h",
+                marker_color=colors[stage],text=[x if x else "" for x in y],textposition="auto"))
+        fig.update_layout(barmode="stack",height=260,margin=dict(l=12,r=12,t=8,b=30),
+                          xaxis=dict(title="Experimental lanes",rangemode="tozero"),yaxis=dict(autorange="reversed"))
+        st.plotly_chart(fig,use_container_width=True,key="stream220_stages")
+    else:st.info("No verified cohort available for stage distribution.")
+    stream181_table([{"Cohort":rr.NAMES[k],"Source":label(c["state"]),"Verified":f"{c['verified']}/{c['planned']}",
+        **{name:(c["summary"]["counts"][key] if c["summary"] else None) for name,key in
+           (("Observed","observed"),("Current comparable","current"),("Duration met","duration_met"),("Trades met","trades_met"),
+            ("Evidence ready","evidence_ready"),("Screen met","screen_met"),("Interim","interim_met"),("Review ready","review_ready"),
+            ("Risk flagged","risk_flagged"))}} for k,c in cohorts.items()])
+    cap=r["capture"]
+    st.markdown("**Capture scope diagnostics · shared workflow dependencies**")
+    cols=st.columns(4)
+    card(cols[0],"Verified capture scopes",str(cap["verified_scopes"]),BLUE,"Only scopes of verified cohorts")
+    card(cols[1],"Scopes with due observations",str(cap["due_scopes"]),BLUE,f"{cap['lanes_in_due_scopes']} experimental lanes affected")
+    card(cols[2],"Due status unknown",str(cap["unknown_due_scopes"]),BLUE,"Calendar or capture not established")
+    card(cols[3],"Persisted quality holds",str(cap["held_scopes"]),BLUE,"Do not automatically reset")
+    st.caption("A single shared capture scope can affect many lanes. Counts do not multiply due observations by the number of strategies. A due observation can still be inside its grace window; use Step209 to distinguish pending from delayed.")
+    scope_rows=[]
+    for k,c in cohorts.items():
+        for q in c["scopes"]:
+            scope_rows.append({"Cohort":rr.NAMES[k],"Capture scope":q["asset"]+" · "+q["frame"],"Health":label(q["health"]),
+                "Affected lanes":q["affected_lanes"],"Committed observations":q["revision"],"Due":q["due"],
+                "Duration bars remaining":q["duration_bars_remaining"],"Horizon bars remaining":q["horizon_bars_remaining"],
+                "Earliest duration eligible":local(q["minimum_duration_eligible_utc"]),"Final horizon eligible":local(q["horizon_eligible_utc"]),
+                "Persisted hold":q["persisted_quality_hold"],"Last commit":local(q["last_commit"])})
+    if scope_rows:
+        with st.expander("Verified scope milestones and pending observations",expanded=True):
+            stream181_table(scope_rows)
+            st.caption("Eligibility dates are earliest dates from the existing verified calendar, not a promise of future capture or readiness. The family BTC + ETH scope is paired; it is not counted twice.")
+    st.markdown("**Cohort gate diagnostics**")
+    cohort=st.radio("Research cohort",tuple(rr.NAMES),horizontal=True,format_func=lambda k:rr.NAMES[k],key="stream220_cohort")
+    c=cohorts[cohort]
+    if c["summary"] is None:
+        st.info("Selected cohort is "+label(c["state"])+". No gate matrix or requirement outcomes inferred.");return
+    summ=c["summary"];gate_keys=tuple(rr.GATES[cohort])
+    st.caption(f"{rr.NAMES[cohort]} · {c['verified']}/{c['planned']} verified experimental lanes · exact existing criterion definitions")
+    def gate_chart(data,k):
+        fig=go.Figure()
+        for state,(name,color) in rr.DISPLAY.items():
+            values=[data["display_gate_counts"][g][state] for g in gate_keys]
+            if not any(values):continue
+            fig.add_trace(go.Bar(name=name,y=[rr.SHORT[g] for g in gate_keys],x=values,orientation="h",
+                 marker_color=color,text=[x if x else "" for x in values],textposition="auto"))
+        fig.update_layout(barmode="stack",height=350,margin=dict(l=12,r=12,t=8,b=30),
+                          xaxis=dict(title="Experimental lanes",rangemode="tozero"),yaxis=dict(autorange="reversed"))
+        st.plotly_chart(fig,use_container_width=True,key=k)
+    gate_chart(summ,"stream220_cohort_gates")
+    st.caption("Green/red show exact existing outcomes for operational, evidence-accumulation and current modeled gates. Archived modeled outcomes are displayed separately; withheld economics are not treated as current failures or passes.")
+    stream181_table([{"Existing criterion":rr.GATES[cohort][g],
+        "Recorded met":summ["recorded_gate_counts"][g]["PASS"],"Recorded not met":summ["recorded_gate_counts"][g]["NOT_MET"],
+        "Recorded unobserved":summ["recorded_gate_counts"][g]["UNOBSERVED"],
+        "Current / non-economic met":summ["display_gate_counts"][g]["PASS"],
+        "Current / non-economic not met":summ["display_gate_counts"][g]["NOT_MET"],
+        "Archived met":summ["display_gate_counts"][g]["ARCHIVAL_PASS"],"Archived not met":summ["display_gate_counts"][g]["ARCHIVAL_NOT_MET"],
+        "Withheld":summ["display_gate_counts"][g]["WITHHELD"]} for g in gate_keys])
+    st.markdown("**Selected shared capture scope · requirement matrix**")
+    by_scope={(q["asset"],q["frame"]):q for q in c["scopes"]}
+    key=st.selectbox("Capture scope",tuple(by_scope),format_func=lambda k:k[0]+" · "+k[1],key="stream220_scope_"+cohort)
+    q=by_scope[key];by_lane={r["lane_id"]:r for r in c["rows"]};ids=q["lane_ids"];rows=[by_lane[k] for k in ids]
+    st.caption(f"{q['affected_lanes']} experimental lanes · revision {q['revision']} · {label(q['health'])} · {val(q['due'])} due")
+    states=tuple(rr.DISPLAY);idx={s:i for i,s in enumerate(states)}
+    # Discrete two-ended color bands, not a continuous or ordinal score.
+    scale=[]
+    for j,s in enumerate(states):
+        color=rr.DISPLAY[s][1]
+        scale.extend([[j/len(states),color],[(j+1)/len(states),color]])
+    custom=[[[r["strategy"]+" · "+r["policy"],r["asset"],rr.GATES[cohort][g],rr.DISPLAY[r["display_gates"][g]][0],
+             rr.ev.LABELS[r["gates"][g]]] for g in gate_keys] for r in rows]
+    fig=go.Figure(go.Heatmap(z=[[idx[r["display_gates"][g]] for g in gate_keys] for r in rows],
+        y=[r["code"] for r in rows],x=[rr.SHORT[g] for g in gate_keys],customdata=custom,
+        zmin=-.5,zmax=len(states)-.5,colorscale=scale,xgap=2,ygap=2,
+        colorbar=dict(tickvals=list(range(len(states))),ticktext=[rr.DISPLAY[s][0] for s in states]),
+        hovertemplate="%{customdata[0]}<br>%{customdata[1]}<br>%{customdata[2]}<br>%{customdata[3]}<br>Recorded: %{customdata[4]}<extra></extra>"))
+    fig.update_layout(height=min(640,230+21*len(rows)),margin=dict(l=12,r=12,t=8,b=55),xaxis=dict(automargin=True),yaxis=dict(autorange="reversed",automargin=True))
+    st.plotly_chart(fig,use_container_width=True,key="stream220_matrix")
+    st.caption("Each cell describes an existing gate outcome and evidence availability; colors are categorical, not a score. Scope contains only frozen experimental configurations. No ranking or prioritization.")
+    patterns=q["summary"]["patterns"]
+    st.markdown("**Shared requirement-status patterns · selected scope**")
+    def gates_for(x,allowed):
+        return ", ".join(rr.SHORT[g] for g in gate_keys if x[g] in allowed) or "—"
+    stream181_table([{"Pattern":p["pattern"],"Lanes":p["lanes"],"Configurations":", ".join(by_lane[k]["code"] for k in p["lane_ids"]),
+        "Not met (current / non-economic)":gates_for(p["display"],("NOT_MET",)),
+        "Unobserved":gates_for(p["display"],("UNOBSERVED",)),
+        "Archived not met":gates_for(p["display"],("ARCHIVAL_NOT_MET",)),
+        "Archived met":gates_for(p["display"],("ARCHIVAL_PASS",)),
+        "Withheld":gates_for(p["display"],("WITHHELD",)),
+        "Family final horizon":rr.HORIZON_LABELS[p["family_horizon"]]} for p in patterns])
+    st.caption("Patterns group identical exact outcomes, display availability and final family-horizon state. Groups are in fixed roster order. The final family horizon is a separate existing review prerequisite, not a new gate.")
+    st.markdown("**Inspect an existing frozen configuration**")
+    lane=st.selectbox("Configuration",tuple(ids),format_func=lambda k:by_lane[k]["code"]+" · "+by_lane[k]["asset"]+" · "+by_lane[k]["strategy"]+" · "+by_lane[k]["policy"],key="stream220_lane_"+cohort+"_"+str(key))
+    x=by_lane[lane]
+    cols=st.columns(3)
+    card(cols[0],"Existing research stage",rr.STAGES[x["stage"]],BLUE,"Exact Step204 outcome")
+    card(cols[1],"Remaining duration observations",str(x["duration_bars_remaining"]),BLUE,"Existing frozen requirement")
+    card(cols[2],"Remaining closed trades",str(x["trades_remaining"]),BLUE,"Existing count requirement")
+    if x["family_horizon"]=="PENDING":
+        st.info(f"Final family horizon pending: {x['horizon_bars_remaining']} committed observations remaining; interim screen and final human review are distinct.")
+    if x["evidence_state"]=="CAPTURE":
+        st.warning("Capture due or calendar unavailable. Inspect Step209 and the existing Step203 bounded recovery path; economic outcomes are archival, not fresh.")
+    if x["quality_withheld"]:
+        st.warning("Existing quality/volume gate withholds current economic evidence. Review the recorded finding; no reset or repair is performed here.")
+    stream181_table([{"Criterion":rr.GATES[cohort][g],"Recorded outcome":rr.ev.LABELS[x["gates"][g]],
+        "Display basis / result":rr.DISPLAY[x["display_gates"][g]][0]} for g in gate_keys])
+    stream181_table([{"Lane":r0["code"],"Asset":r0["asset"],"Configuration":r0["strategy"]+" · "+r0["policy"],"Stage":rr.STAGES[r0["stage"]],
+        "Evidence":rr.STATES[r0["evidence_state"]][0],"Closed trades":r0["closed_trades"],"Trades remaining":r0["trades_remaining"],
+        "Evidence ready":r0["evidence_ready"],"Screen met":r0["screen_met"],"Review ready":r0["review_ready"],"Risk flagged":r0["risk_flag"]} for r0 in rows])
+    with st.expander("Source verification and diagnostic boundaries"):
+        st.caption("Step204 remains the authoritative exact-gate evaluator. No repeated market reads, new indicators, thresholds, points or combined readiness score. Related lanes share markets and capture scopes; counts are not independent statistical trials. No lifecycle register changes, paper qualification, broker orders or database writes.")
+        st.code("Step204 policy: "+r["policy_id"]+"\nEvidence fingerprint: "+r["evidence_id"]+"\nSelected checkpoint: "+x["checkpoint_identity"])
+        st.download_button("Download research gate diagnostics (JSON)",data=json.dumps(r,indent=2,allow_nan=False),
+            file_name="strategy_research_gate_diagnostics.json",mime="application/json",key="stream220_download")
+
+
 
 # Phase 11 Step 216 — consolidated strategy research dossier.
 STREAM216_VIEW="Strategy research dossier"
@@ -60823,6 +61000,9 @@ def show_snapshot(snapshot, credentials=None):
             return
         if view==STREAM219_VIEW:
             show_stream219(credentials)
+            return
+        if view==STREAM220_VIEW:
+            show_stream220(credentials)
             return
         if view==STREAM196_VIEW:
             show_stream196(credentials)
