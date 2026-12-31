@@ -47496,7 +47496,7 @@ def show_stream159(credentials):
 
 
 # Phase 11 Step 160 — compact read-only operational view of the frozen ETF model.
-STREAM160_VIEWS=("ETF operations","Full trading desk / diagnostics","Cross-asset strategy research","Crypto volatility research","Multi-asset portfolio research","Market opportunity scanner","Opportunity dashboard","Multi-timeframe crypto scanner","Multi-timeframe crypto backtesting","Crypto entry and exit research","Crypto trading cost intelligence","Crypto liquidity & data intelligence","Crypto spread & execution quality","Historical crypto spread calibration","Asset-specific cost stress backtesting","Crypto trade frequency & holding periods","Crypto market regime & strategy performance","Crypto market regime filter comparison","Automated strategy research","Virtual trading arena","Virtual arena performance","Challenger strategy research","Autonomous research controller","Intelligent strategy discovery","Prospective family trials","Unified strategy intelligence","Research operations","Automation health","Strategy robustness","Strategy trajectories","Strategy trade evidence","Strategy risk & drawdown","Strategy cost evidence","Strategy exposure & utilization","Strategy research dossier","Strategy position overlap","Strategy market conditions","Strategy forward consistency","Research gate diagnostics","Research evidence provenance","Research capture latency","Research capture backlog","Research capture reliability","Research operations briefing","Research milestone calendar","Research checkpoint changes","Research review worklist","Research evidence progress","Research review history","Research readiness checklist","Research-to-agent handoff","Agent research eligibility","Agent research selection","Strategy evidence & qualification","Strategy lifecycle & review management","Multi-asset research expansion","Multi-asset historical research","Multi-asset prospective cohort","Multi-asset prospective performance")
+STREAM160_VIEWS=("ETF operations","Full trading desk / diagnostics","Cross-asset strategy research","Crypto volatility research","Multi-asset portfolio research","Market opportunity scanner","Opportunity dashboard","Multi-timeframe crypto scanner","Multi-timeframe crypto backtesting","Crypto entry and exit research","Crypto trading cost intelligence","Crypto liquidity & data intelligence","Crypto spread & execution quality","Historical crypto spread calibration","Asset-specific cost stress backtesting","Crypto trade frequency & holding periods","Crypto market regime & strategy performance","Crypto market regime filter comparison","Automated strategy research","Virtual trading arena","Virtual arena performance","Challenger strategy research","Autonomous research controller","Intelligent strategy discovery","Prospective family trials","Unified strategy intelligence","Research operations","Automation health","Strategy robustness","Strategy trajectories","Strategy trade evidence","Strategy risk & drawdown","Strategy cost evidence","Strategy exposure & utilization","Strategy research dossier","Strategy position overlap","Strategy market conditions","Strategy forward consistency","Research gate diagnostics","Research evidence provenance","Research capture latency","Research capture backlog","Research capture reliability","Research operations briefing","Research milestone calendar","Research checkpoint changes","Research review worklist","Research evidence progress","Research review history","Research readiness checklist","Research-to-agent handoff","Agent research eligibility","Agent research selection","Agent risk policy","Strategy evidence & qualification","Strategy lifecycle & review management","Multi-asset research expansion","Multi-asset historical research","Multi-asset prospective cohort","Multi-asset prospective performance")
 
 
 def stream160_capture_status(saved,*,now):
@@ -56506,6 +56506,109 @@ def show_stream222(credentials):
 
 
 
+
+# Phase 11 Step 235 — versioned fictional agent risk-policy contract.
+STREAM235_VIEW="Agent risk policy"
+
+
+def stream235_profile(r):
+    return r.source_profile(order_dollar_cap=ORDER_DOLLAR_CAP,order_equity_cap=ORDER_EQUITY_CAP,
+        symbol_equity_cap=SYMBOL_EQUITY_CAP,gross_equity_cap=GROSS_EQUITY_CAP,buy_reserve=BUY_RESERVE,
+        min_buy_value=MIN_BUY_VALUE,crypto_related_cap=RISK_CRYPTO_RELATED_CAP,
+        equity_change_brake=RISK_EQUITY_CHANGE_BRAKE,reconcile_tolerance=RISK_RECONCILE_TOL,
+        snapshot_seconds=PORTFOLIO_RISK_SECONDS,crypto_proxies=RISK_CRYPTO_PROXIES,core_assets=STRATEGY_CORE,sleeves=RISK_SLEEVES)
+
+
+def show_stream235(credentials):
+    st.subheader("Step 235 · Agent risk policy")
+    st.caption("FICTIONAL RISK POLICY ONLY · reused Step7/14 paper-test limits · no account read, market quote, AI invocation, capital allocation or order")
+    if not journal_access(credentials) or not fill_audit_flags_off():
+        st.warning("Desk access and both legacy execution flags must permit research.");return
+    try:
+        import strategy_virtual_agent_risk_policy as r
+        report=r.report(stream235_profile(r))
+    except Exception:
+        st.error("Deploy the Step235 root module. Risk policy could not be verified; no simulation authority.");return
+    if not journal_access(credentials) or not fill_audit_flags_off():
+        st.warning("Research access changed.");return
+    passed=report["tests_passed"];n=report["scenario_count"]
+    coverage=report["check_coverage"]
+    exercised=sum(x["pass"]>0 and x["block"]>0 for x in coverage.values())
+    all_ok=report["profile_verified"] and passed==n and exercised==len(r.CHECKS)
+    cols=st.columns(4)
+    card(cols[0],"Existing policy constants","MATCHED" if report["profile_verified"] else "WITHHELD",
+         GREEN if report["profile_verified"] else RED,"Step7/14 paper-test values")
+    card(cols[1],"Fictional scenario tests",f"{passed}/{n}",GREEN if all_ok else RED,
+         f"{report['tests_blocked']} scenarios correctly expected to block" if all_ok else "Inspect verification results")
+    card(cols[2],"Controls both passed and blocked",f"{exercised}/{len(r.CHECKS)}",GREEN if all_ok else RED,"Three-state independent checks")
+    card(cols[3],"Actual strategy execution","DISABLED",RED,"0 paper-qualified · 0 live-qualified")
+    if not report["profile_verified"]:
+        st.error("POLICY WITHHELD · existing constants differ from the frozen test profile. No new limits are applied; no simulation results accepted.");return
+    if all_ok:st.success("FICTIONAL POLICY TESTS VERIFIED · no account, market or broker information used. A matching test outcome is not an execution approval.")
+    else:st.error("POLICY TEST MISMATCH · do not consume this policy or results downstream. Actual strategy execution remains disabled.")
+    st.markdown("**Existing paper-test risk limits · unchanged**")
+    stream181_table([{"Control":name,"Existing limit":value} for _,(name,value) in r.LIMIT_LABELS.items()])
+    st.caption("Only a fictional long-only buy batch is evaluated. Existing unassigned inventory consumes each active sleeve envelope conservatively; an inactive sleeve does not force liquidation. Direct crypto and IBIT, COIN and MSTR form one concentration group; no fund look-through.")
+    st.markdown("**Reproducible fictional scenarios**")
+    labels={"SIMULATION_WITHIN_LIMITS":"Within fictional limits","SIMULATION_IDLE":"Idle / no proposal","SIMULATION_BLOCKED":"Blocked"}
+    stream181_table([{"Scenario":x["title"],"Expected":labels[x["expected"]],"Observed":labels[x["result"]["state"]],
+                     "Test":"Pass" if x["verified"] else "Mismatch",
+                     "Blocked":x["result"]["blocked_checks"],"Unevaluated":x["result"]["unknown_checks"]}
+                     for x in report["cases"]])
+    st.caption("Fixtures use a fixed artificial clock and balances, not live equity or quotes. Missing data is never zero. A hard failure prevents any downstream acceptance; unevaluated tests stay unknown.")
+    cases={x["id"]:x for x in report["cases"]}
+    key=st.selectbox("Inspect fictional scenario",list(cases),format_func=lambda k:cases[k]["title"],key="stream235_case")
+    case=cases[key];ev=case["result"]
+    if case["note"]:st.caption(case["note"])
+    st.markdown("**Risk-control outcome · selected fictional scenario**")
+    if ev["state"]=="SIMULATION_BLOCKED":st.warning("BLOCKED · No hypothetical buy batch passes the risk policy.")
+    elif ev["state"]=="SIMULATION_IDLE":st.info("IDLE · No hypothetical buy request; no action.")
+    else:st.info("WITHIN FICTIONAL LIMITS · Only the synthetic arithmetic checks pass. No trading permission.")
+    cols=st.columns(4)
+    card(cols[0],"Checks passed",str(ev["passed_checks"]),BLUE,"Expected simulation outcomes")
+    card(cols[1],"Checks blocked",str(ev["blocked_checks"]),RED if ev["blocked_checks"] else BLUE,"Any block prevents acceptance")
+    card(cols[2],"Checks unknown",str(ev["unknown_checks"]),AMBER if ev["unknown_checks"] else BLUE,"Unknown is not a pass")
+    card(cols[3],"Requested fictional slots","—" if ev["requested_slots"] is None else str(ev["requested_slots"]),BLUE,"No actual orders")
+    m=ev["metrics"]
+    if m is not None:
+        from decimal import Decimal as D
+        d={k:D(v) if v is not None else None for k,v in m.items()}
+        largest=max((D(v["projected"]) for v in ev["projected_positions"]),default=D(0))
+        projected=[d["gross_after"],largest,d["crypto_after"]]
+        caps=[d["gross_cap"],d["symbol_cap"],d["cluster_cap"]]
+        pct=lambda v:float(v/d["equity"]*100)
+        fig=go.Figure()
+        names=["Gross long exposure","Largest single asset","Crypto-related exposure"]
+        fig.add_trace(go.Bar(name="Projected fictional exposure",x=[pct(x) for x in projected],y=names,orientation="h",
+                             marker_color=[RED if a>b else BLUE for a,b in zip(projected,caps)]))
+        fig.add_trace(go.Bar(name="Existing paper-test cap",x=[pct(x) for x in caps],y=names,orientation="h",marker_color=GRAY))
+        fig.update_layout(barmode="group",height=285,margin=dict(l=5,r=18,t=8,b=64),
+            xaxis=dict(title="Percent of fictional equity",rangemode="tozero"),yaxis=dict(autorange="reversed",automargin=True),
+            legend=dict(orientation="h",yanchor="top",y=-.2))
+        st.plotly_chart(fig,use_container_width=True,key="stream235_projection")
+        stream181_table([{"Fictional metric":"Snapshot equity","USD":dec_money(d["equity"])},
+            {"Fictional metric":"Total proposed buy budgets","USD":dec_money(d["total"])},
+            {"Fictional metric":"Buffered batch cash requirement","USD":dec_money(d["cash_needed"])},
+            {"Fictional metric":"Cash-only capacity","USD":dec_money(d["cash_capacity"])},
+            {"Fictional metric":"Post-reservation cash","USD":dec_money(d["cash_after"])},
+            {"Fictional metric":"Minimum cash reserve","USD":dec_money(d["cash_floor"])},
+            {"Fictional metric":"Per-buy ceiling","USD":dec_money(d["per_buy_cap"])}])
+        if ev["projected_positions"]:
+            stream181_table([{"Asset":x["symbol"],"Class":x["asset_class"],"Current fictional value":dec_money(D(x["current"])),
+                "Added fictional value":dec_money(D(x["added"])),"Projected fictional value":dec_money(D(x["projected"])),
+                "Single-asset cap":dec_money(D(x["limit"])),"Crypto related":x["crypto_related"]} for x in ev["projected_positions"]])
+    stream181_table([{"Control":r.CHECKS[k],"Result":x["state"],"Meaning":x["detail"]} for k,x in ev["checks"].items()])
+    with st.expander("Risk-check regression coverage"):
+        stream181_table([{"Control":r.CHECKS[k],"Pass cases":x["pass"],"Block cases":x["block"],"Unknown cases":x["unknown"]}
+                         for k,x in coverage.items()])
+    with st.expander("Policy contract and operating boundaries"):
+        st.caption("These are existing paper-test caps, not a new personal portfolio allocation. The fixture-only phase does not establish real account evidence, live quotes, tradability, ownership, peak-equity history, a persistent stop state or order reconciliation. The broker prior-equity brake is not a daily P&L or peak-to-trough drawdown measure. Future steps must separately verify sources and authorization before any execution.")
+        st.code("Policy SHA-256: "+r.POLICY_ID,language="text")
+        if all_ok:
+            st.download_button("Download fictional risk policy and test results (JSON)",json.dumps(report,indent=2,allow_nan=False),
+                file_name="agent_risk_policy_step235.json",mime="application/json",key="stream235_download")
+
+
 # Phase 11 Step 234 — bounded, explicit research-only subject selection.
 STREAM234_VIEW="Agent research selection"
 STREAM234_STATE="_alpaca_stream234_selection"
@@ -63159,6 +63262,9 @@ def show_snapshot(snapshot, credentials=None):
             return
         if view==STREAM226_VIEW:
             show_stream226(credentials)
+            return
+        if view==STREAM235_VIEW:
+            show_stream235(credentials)
             return
         if view==STREAM234_VIEW:
             show_stream234(credentials)
