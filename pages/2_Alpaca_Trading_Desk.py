@@ -47496,7 +47496,7 @@ def show_stream159(credentials):
 
 
 # Phase 11 Step 160 — compact read-only operational view of the frozen ETF model.
-STREAM160_VIEWS=("ETF operations","Full trading desk / diagnostics","Cross-asset strategy research","Crypto volatility research","Multi-asset portfolio research","Market opportunity scanner","Opportunity dashboard","Multi-timeframe crypto scanner","Multi-timeframe crypto backtesting","Crypto entry and exit research","Crypto trading cost intelligence","Crypto liquidity & data intelligence","Crypto spread & execution quality","Historical crypto spread calibration","Asset-specific cost stress backtesting","Crypto trade frequency & holding periods","Crypto market regime & strategy performance","Crypto market regime filter comparison","Automated strategy research","Virtual trading arena","Virtual arena performance","Challenger strategy research","Autonomous research controller","Intelligent strategy discovery","Prospective family trials","Unified strategy intelligence","Research operations","Automation health","Strategy robustness","Strategy trajectories","Strategy trade evidence","Strategy risk & drawdown","Strategy cost evidence","Strategy exposure & utilization","Strategy research dossier","Strategy position overlap","Strategy market conditions","Strategy forward consistency","Research gate diagnostics","Research evidence provenance","Research capture latency","Research capture backlog","Research capture reliability","Research operations briefing","Research milestone calendar","Research checkpoint changes","Research review worklist","Strategy evidence & qualification","Strategy lifecycle & review management","Multi-asset research expansion","Multi-asset historical research","Multi-asset prospective cohort","Multi-asset prospective performance")
+STREAM160_VIEWS=("ETF operations","Full trading desk / diagnostics","Cross-asset strategy research","Crypto volatility research","Multi-asset portfolio research","Market opportunity scanner","Opportunity dashboard","Multi-timeframe crypto scanner","Multi-timeframe crypto backtesting","Crypto entry and exit research","Crypto trading cost intelligence","Crypto liquidity & data intelligence","Crypto spread & execution quality","Historical crypto spread calibration","Asset-specific cost stress backtesting","Crypto trade frequency & holding periods","Crypto market regime & strategy performance","Crypto market regime filter comparison","Automated strategy research","Virtual trading arena","Virtual arena performance","Challenger strategy research","Autonomous research controller","Intelligent strategy discovery","Prospective family trials","Unified strategy intelligence","Research operations","Automation health","Strategy robustness","Strategy trajectories","Strategy trade evidence","Strategy risk & drawdown","Strategy cost evidence","Strategy exposure & utilization","Strategy research dossier","Strategy position overlap","Strategy market conditions","Strategy forward consistency","Research gate diagnostics","Research evidence provenance","Research capture latency","Research capture backlog","Research capture reliability","Research operations briefing","Research milestone calendar","Research checkpoint changes","Research review worklist","Research evidence progress","Strategy evidence & qualification","Strategy lifecycle & review management","Multi-asset research expansion","Multi-asset historical research","Multi-asset prospective cohort","Multi-asset prospective performance")
 
 
 def stream160_capture_status(saved,*,now):
@@ -56501,6 +56501,186 @@ def show_stream222(credentials):
 
 
 
+
+
+# Phase 11 Step 229 — joint evidence accumulation and research progress.
+STREAM229_VIEW="Research evidence progress"
+
+
+def show_stream229(credentials):
+    st.subheader("Step 229 · Research evidence progress")
+    st.caption("READ ONLY · frozen observation and trade requirements · existing review registers · actual strategy execution DISABLED · no broker orders")
+    binding=account_binding(credentials)
+    def access():return journal_access(credentials) and fill_audit_flags_off() and account_binding(credentials)==binding
+    def clear():st.session_state.pop(STREAM196_STATE,None)
+    if not access():
+        clear();st.warning("Desk access and both legacy execution flags must permit research.");return
+    try:
+        import strategy_virtual_research_progress as rr
+    except Exception:
+        st.error("Deploy the Step 229 root module and existing Step228/205/204 dependencies.");return
+    if st.button("Refresh research evidence progress",key="stream229_refresh",use_container_width=True):
+        clear()
+        try:
+            with st.spinner("Verifying research checkpoints and existing review registers…"):
+                cached=stream196_read(credentials)
+                if not access():raise PaperReadError("Research access changed")
+                st.session_state[STREAM196_STATE]=cached
+        except Exception:
+            clear();st.error("Research progress read unavailable or access changed. No writes attempted.");return
+    if not access():
+        clear();st.warning("Research access changed.");return
+    cached=st.session_state.get(STREAM196_STATE)
+    if not isinstance(cached,dict) or cached.get("binding")!=binding:
+        clear();st.info("Refresh to inspect research evidence progress. Shares the existing Step205/206/228 30-minute session cache; no automatic reads.");return
+    try:
+        saved=cached["saved"]
+        r=rr.report(saved,saved["ref"],now=rr.z.now_utc())
+        if not access():raise PaperReadError("Research access changed")
+    except Exception:
+        clear();st.warning("Research progress snapshot expired or could not be verified. Refresh to inspect again.");return
+    def val(n,den=None):return "—" if n is None else f"{n:,}/{den:,}" if den is not None else f"{n:,}"
+    def pct(x):return "—" if x is None else f"{x:.2f}%"
+    def local(s):return history27_display_time(rr.a.parse_stamp(s),True) if s else "—"
+    def label(s):return str(s).replace("_"," ").title() if s is not None else "—"
+    def name(q):return rr.NAMES[q["cohort"]]+" · "+q["asset"]+" · "+q["frame"]
+    def req(h,k):return h[k] if h is not None else None
+    t=r["summary"];sc=r["scope_totals"]
+    cols=st.columns(4)
+    card(cols[0],"Verified experimental lanes",val(r["known_lanes"],r["planned_lanes"]),GREEN if r["known_lanes"]==r["planned_lanes"] else BLUE,
+         f"{r['verified_sources']}/{r['planned_sources']} sources · {r['verified_scopes']}/{r['planned_scopes']} capture scopes")
+    card(cols[1],"Both accumulation requirements met",val(t["joint"]["BOTH_MET"],t["verified"]) if t["verified"] else "—",BLUE,
+         "Verified lanes only · duration AND closed trades")
+    card(cols[2],"Existing human review-ready",val(r["evidence_review_ready"],r["planned_lanes"]),BLUE,
+         f"{val(r['actionable_reviews'])} existing reviews to document")
+    card(cols[3],"Actual strategy execution","DISABLED",RED,"0 paper-qualified · no broker orders")
+    st.caption(f"Evidence read completed {local(r['evidence_read_finished'])} · review read completed {local(r['read_finished'])} · display clock {local(r['as_of'])}. Shared Step205/206/228 30-minute cache; separate reads, not atomic.")
+    if r["known_lanes"]!=r["planned_lanes"] or r["verified_sources"]!=r["planned_sources"]:
+        st.warning("PARTIAL RESEARCH · Unverified planned lanes are separate from verified lanes with zero observations or trades. Unknown totals are not zero.")
+    if r["actionable_reviews"] is None:
+        st.warning("REVIEW QUEUE WITHHELD · Existing Step205 evidence/register verification is incomplete. The accumulation counts remain descriptive; do not infer zero review tasks.")
+
+    st.markdown("**Joint duration and closed-trade requirement coverage**")
+    fig=go.Figure()
+    for k,(desc,color) in rr.JOINT.items():
+        ns=[r["cohorts"][c]["joint"][k] for c in rr.NAMES]
+        if any(ns):fig.add_trace(go.Bar(name=desc,x=ns,y=list(rr.NAMES.values()),orientation="h",marker_color=color,text=[str(n) if n else "" for n in ns],textposition="inside"))
+    fig.update_layout(barmode="stack",height=300,margin=dict(l=10,r=15,t=8,b=60),yaxis=dict(autorange="reversed",automargin=True),
+                      xaxis=dict(title="Planned experimental lanes",rangemode="tozero"),legend=dict(orientation="h",yanchor="top",y=-.19))
+    st.plotly_chart(fig,use_container_width=True,key="stream229_joint")
+    stream181_table([{"Cohort":rr.NAMES[c],"Verified":val(s["verified"],s["planned"]),"Duration met":s["duration_met"],
+         "Trade count met":s["trades_met"],"Neither":s["joint"]["NEITHER"],"Duration only":s["joint"]["DURATION_ONLY"],
+         "Trades only":s["joint"]["TRADES_ONLY"],"Both":s["joint"]["BOTH_MET"],"Unverified":s["joint"]["UNVERIFIED"],
+         "Existing evidence ready":s["evidence_ready"],"Existing screen met":s["screen_met"],"Existing review ready":s["review_ready"],
+         "Reviews to document":s["reviews_pending"]} for c,s in r["cohorts"].items()])
+    st.caption("The four verified joint outcomes are mutually exclusive; the duration-met and trade-count-met marginal counts overlap. These are exact recorded accumulation gates, including archived checkpoints, not a ranking, current modeled performance or qualification.")
+
+    st.markdown("**What follows completion of both accumulation requirements**")
+    if t["joint"]["BOTH_MET"]:
+        fig=go.Figure()
+        for k,(desc,color) in rr.BRIDGE.items():
+            ns=[r["cohorts"][c]["both_bridge"][k] for c in rr.NAMES]
+            if any(ns):fig.add_trace(go.Bar(name=desc,x=ns,y=list(rr.NAMES.values()),orientation="h",marker_color=color,text=[str(n) if n else "" for n in ns],textposition="inside"))
+        fig.update_layout(barmode="stack",height=285,margin=dict(l=10,r=15,t=8,b=60),yaxis=dict(autorange="reversed",automargin=True),
+                          xaxis=dict(title="Verified lanes with both accumulation gates met",rangemode="tozero"),legend=dict(orientation="h",yanchor="top",y=-.2))
+        st.plotly_chart(fig,use_container_width=True,key="stream229_bridge")
+    else:st.info("No verified experimental lane has met both accumulation requirements yet.")
+    stream181_table([{"Cohort":rr.NAMES[c],"Both accumulation gates met":s["joint"]["BOTH_MET"],
+                      **{rr.BRIDGE[k][0]:s["both_bridge"][k] for k in rr.BRIDGE},
+                      "Current checkpoint reviewed":s["review_recorded"],"New review tasks":s["reviews_pending"]} for c,s in r["cohorts"].items()])
+    st.caption("This partition covers only verified lanes meeting both accumulation gates. Existing Step204 evidence-ready, screen and final-horizon outcomes define the groups. A review task is determined separately by Step205, not by accumulated counts.")
+
+    st.markdown("**Registered scope duration and fixed trial horizon**")
+    cols=st.columns(3)
+    card(cols[0],"Duration requirement met",val(sc["duration_met"],r["verified_scopes"]) if r["verified_scopes"] else "—",BLUE,
+         f"{sc['duration_pending']} pending · {sc['duration_unknown']} unverified scopes")
+    fixed=sc["horizon_met"]+sc["horizon_pending"]+sc["horizon_unknown"]
+    card(cols[1],"Fixed final horizons complete",val(sc["horizon_met"],fixed),BLUE,
+         f"{sc['horizon_pending']} pending · {sc['horizon_unknown']} unverified fixed scopes")
+    card(cols[2],"Open-ended capture scopes",val(sc["horizon_not_applicable"]),BLUE,
+         "Original arena has no fixed final horizon")
+    cohort=st.radio("Research cohort",("ALL",*rr.NAMES),horizontal=True,format_func=lambda k:"All cohorts" if k=="ALL" else rr.NAMES[k],key="stream229_cohort")
+    scopes=[q for q in r["scopes"] if cohort=="ALL" or q["cohort"]==cohort]
+    known=[q for q in scopes if q["verified"]]
+    if known:
+        bars=[]
+        for q in known:
+            bars.append((name(q)+" · duration",q["duration"]))
+            if q["horizon"] is not None:bars.append((name(q)+" · final horizon",q["horizon"]))
+        fig=go.Figure()
+        fig.add_trace(go.Bar(name="Committed requirement coverage",y=[x[0] for x in bars],x=[x[1]["pct"] for x in bars],orientation="h",marker_color="#0f9476",
+            text=[f"{x[1]['credited']}/{x[1]['required']}" if x[1]["pct"]>=12 else "" for x in bars],textposition="inside"))
+        fig.add_trace(go.Bar(name="Remaining requirement",y=[x[0] for x in bars],x=[100-x[1]["pct"] for x in bars],orientation="h",marker_color="#94a3b8",
+            text=[str(x[1]["remaining"])+" left" if 100-x[1]["pct"]>=15 else "" for x in bars],textposition="inside"))
+        fig.update_layout(barmode="stack",height=max(300,110+27*len(bars)),margin=dict(l=10,r=15,t=8,b=55),
+                          yaxis=dict(autorange="reversed",automargin=True),xaxis=dict(title="Completion of each separate frozen requirement (%)",range=[0,100]),
+                          legend=dict(orientation="h",yanchor="top",y=-.09))
+        st.plotly_chart(fig,use_container_width=True,key="stream229_scope_progress")
+    else:st.info("No verified duration or fixed-horizon progress for the selected cohort.")
+    stream181_table([{"Scope":name(q),"Capture":rr.work.SCOPE_HEALTH[q["health"]][0],"Experimental lanes":q["affected_lanes"],
+             "Committed observations":q["revision"],"Due":q["due"],"Duration required":q["duration"]["required"],
+             "Duration remaining":q["duration"]["remaining"],"Duration completion %":q["duration"]["pct"],
+             "Duration eligibility local":local(q["minimum_duration_eligible_utc"]),
+             "Final horizon required":req(q["horizon"],"required"),"Final horizon remaining":req(q["horizon"],"remaining"),
+             "Final horizon state":rr.HORIZON[q["horizon_state"]],"Final eligibility local":local(q["horizon_eligible_utc"]),
+             "Closed-trade gate met (verified lanes)":q["summary"]["trades_met"] if q["verified"] else None} for q in scopes])
+    st.caption("One duration/horizon requirement per shared scope, including paired family trials. Completed marks are capped only for display percentages; actual committed revisions remain visible. Calendar eligibility is not a predicted completion or review date; bars are not projected.")
+
+    st.markdown("**Closed-trade accumulation · selected cohorts**")
+    which=[k for k in rr.NAMES if cohort=="ALL" or k==cohort]
+    maxbucket=max(int(n) for k in which for n in r["cohorts"][k]["trades_remaining_distribution"])
+    bucket=list(range(maxbucket+1))
+    if any(r["cohorts"][k]["verified"] for k in which):
+        fig=go.Figure()
+        for k,color in (("arena","#2563eb"),("family","#0f9476"),("expansion","#7c3aed")):
+            if k in which:
+                values=[r["cohorts"][k]["trades_remaining_distribution"].get(str(n),0) for n in bucket]
+                fig.add_trace(go.Bar(name=rr.NAMES[k],x=[str(n) for n in bucket],y=values,marker_color=color,text=[str(n) if n else "" for n in values],textposition="auto"))
+        fig.update_layout(barmode="stack",height=300,margin=dict(l=10,r=15,t=8,b=55),
+                          xaxis=dict(title="Additional closed modeled trades required",type="category"),yaxis=dict(title="Verified experimental lanes",rangemode="tozero"),
+                          legend=dict(orientation="h",yanchor="top",y=-.2))
+        st.plotly_chart(fig,use_container_width=True,key="stream229_trades")
+    else:st.info("No verified closed-trade count evidence for the selected cohort.")
+    st.caption("A zero remaining count means only that the existing closed-trade minimum is satisfied. Related configurations may share market observations; lane counts are not unique trades. No estimated completion date from observed trade frequency.")
+
+    st.markdown("**Inspect accumulated evidence by frozen configuration**")
+    pool=[x for x in r["lanes"] if cohort=="ALL" or x["cohort"]==cohort]
+    options=("ALL",)+tuple(k for k in rr.JOINT if any(x["joint"]==k for x in pool))
+    joint=st.selectbox("Accumulation status",options,format_func=lambda k:"All accumulation states" if k=="ALL" else rr.JOINT[k][0],key="stream229_joint_filter_"+cohort)
+    rows=[x for x in pool if joint=="ALL" or x["joint"]==joint]
+    if rows:
+        stream181_table([{"Cohort":rr.NAMES[x["cohort"]],"Asset":x["asset"],"Timeframe":x["frame"],"Strategy":x["strategy"],"Policy":x["policy"],
+             "Accumulation":rr.JOINT[x["joint"]][0],"Duration %":x["duration"]["pct"],"Duration observations left":x["duration"]["remaining"],
+             "Closed trades":x["trades"]["actual"],"Closed trades left":x["trades"]["remaining"],
+             "Fixed horizon left":req(x["horizon"],"remaining"),"Exact research stage":rr.ev.STAGES[x["stage"]] if x["stage"] else None,
+             "Research review ready":x["review_ready"],"Review to document":x["review_to_document"],"Lifecycle":rr.work.life.STATES[x["lifecycle_state"]] if x["lifecycle_state"] else None,
+             "Capture":rr.work.SCOPE_HEALTH[x["capture"]][0]} for x in rows])
+        lookup={(x["cohort"],x["lane_id"]):x for x in rows}
+        key=st.selectbox("Inspect frozen configuration",tuple(lookup),format_func=lambda k:rr.NAMES[k[0]]+" · "+lookup[k]["asset"]+" · "+lookup[k]["frame"]+" · "+lookup[k]["strategy"]+" · "+lookup[k]["policy"],
+                         key="stream229_lane_"+cohort+"_"+joint)
+        x=lookup[key]
+        if not x["verified"]:st.warning("No verified checkpoint for this planned configuration. Known frozen requirements are listed; committed progress and review state remain unknown.")
+        cols=st.columns(3)
+        card(cols[0],"Duration progress",pct(x["duration"]["pct"]),BLUE,f"{val(x['duration']['actual'],x['duration']['required'])} committed observations")
+        card(cols[1],"Closed-trade requirement",pct(x["trades"]["pct"]),BLUE,f"{val(x['trades']['actual'],x['trades']['required'])} modeled closed trades")
+        card(cols[2],"Fixed final horizon",pct(req(x["horizon"],"pct")) if x["horizon"] is not None else "Not applicable",BLUE,rr.HORIZON[x["horizon_state"]])
+        if x["verified"]:
+            st.caption(f"Existing stage: {rr.ev.STAGES[x['stage']]} · Review register: {rr.work.life.STATES[x['lifecycle_state']]} · Capture: {rr.work.SCOPE_HEALTH[x['capture']][0]}")
+            if x["due"] is None or x["due"]>0 or x["hold"]:
+                st.warning("Capture or quality unresolved. Counts are from the committed checkpoint; modeled outcomes are not current comparable evidence.")
+            stream181_table([{"Existing gate":rr.ev.GATES[x["cohort"]][k],"Recorded outcome":rr.ev.LABELS[v]} for k,v in x["gates"].items()])
+            st.caption("Existing research review and recorded decisions remain checkpoint-specific. Inspect Step228 for operational routing and Step205 for the existing human review process.")
+    else:st.info("No matching experimental lanes.")
+    with st.expander("Source verification and progress boundaries"):
+        stream181_table([{"Source":rr.z.LABEL[k],"Status":label(v["state"]),"Read local":local(v["read_at"])} for k,v in r["sources"].items()])
+        stream181_table([{"Review register":label(k),"Status":label(v)} for k,v in r["ledger_states"].items()])
+        st.caption("Step229 consumes the Step228 validated view of exact Step204 gates and Step205 review state. No new thresholds, scores, rank, forecasts, market reads, SQL changes, review records, dispatch, recovery, order or execution authority. Unknown or uninitialized scopes are never zero progress.")
+        st.code("Evidence policy: "+r["policy_id"]+"\nLifecycle policy: "+r["lifecycle_policy_id"]+"\nEvidence: "+r["evidence_id"])
+        st.download_button("Download research evidence progress (JSON)",data=json.dumps(r,indent=2,allow_nan=False),
+            file_name="strategy_research_evidence_progress.json",mime="application/json",key="stream229_export")
+
+
+
 # Phase 11 Step 228 — research review worklist using the existing Step205 cache.
 STREAM228_VIEW="Research review worklist"
 
@@ -62284,6 +62464,9 @@ def show_snapshot(snapshot, credentials=None):
             return
         if view==STREAM226_VIEW:
             show_stream226(credentials)
+            return
+        if view==STREAM229_VIEW:
+            show_stream229(credentials)
             return
         if view==STREAM228_VIEW:
             show_stream228(credentials)
