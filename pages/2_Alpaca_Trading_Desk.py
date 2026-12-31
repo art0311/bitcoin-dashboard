@@ -47496,7 +47496,7 @@ def show_stream159(credentials):
 
 
 # Phase 11 Step 160 — compact read-only operational view of the frozen ETF model.
-STREAM160_VIEWS=("ETF operations","Full trading desk / diagnostics","Cross-asset strategy research","Crypto volatility research","Multi-asset portfolio research","Market opportunity scanner","Opportunity dashboard","Multi-timeframe crypto scanner","Multi-timeframe crypto backtesting","Crypto entry and exit research","Crypto trading cost intelligence","Crypto liquidity & data intelligence","Crypto spread & execution quality","Historical crypto spread calibration","Asset-specific cost stress backtesting","Crypto trade frequency & holding periods","Crypto market regime & strategy performance","Crypto market regime filter comparison","Automated strategy research","Virtual trading arena","Virtual arena performance","Challenger strategy research","Autonomous research controller","Intelligent strategy discovery","Prospective family trials","Unified strategy intelligence","Research operations","Automation health","Strategy robustness","Strategy trajectories","Strategy trade evidence","Strategy risk & drawdown","Strategy cost evidence","Strategy exposure & utilization","Strategy research dossier","Strategy position overlap","Strategy market conditions","Strategy forward consistency","Research gate diagnostics","Research evidence provenance","Research capture latency","Research capture backlog","Research capture reliability","Research operations briefing","Research milestone calendar","Research checkpoint changes","Research review worklist","Research evidence progress","Research review history","Research readiness checklist","Strategy evidence & qualification","Strategy lifecycle & review management","Multi-asset research expansion","Multi-asset historical research","Multi-asset prospective cohort","Multi-asset prospective performance")
+STREAM160_VIEWS=("ETF operations","Full trading desk / diagnostics","Cross-asset strategy research","Crypto volatility research","Multi-asset portfolio research","Market opportunity scanner","Opportunity dashboard","Multi-timeframe crypto scanner","Multi-timeframe crypto backtesting","Crypto entry and exit research","Crypto trading cost intelligence","Crypto liquidity & data intelligence","Crypto spread & execution quality","Historical crypto spread calibration","Asset-specific cost stress backtesting","Crypto trade frequency & holding periods","Crypto market regime & strategy performance","Crypto market regime filter comparison","Automated strategy research","Virtual trading arena","Virtual arena performance","Challenger strategy research","Autonomous research controller","Intelligent strategy discovery","Prospective family trials","Unified strategy intelligence","Research operations","Automation health","Strategy robustness","Strategy trajectories","Strategy trade evidence","Strategy risk & drawdown","Strategy cost evidence","Strategy exposure & utilization","Strategy research dossier","Strategy position overlap","Strategy market conditions","Strategy forward consistency","Research gate diagnostics","Research evidence provenance","Research capture latency","Research capture backlog","Research capture reliability","Research operations briefing","Research milestone calendar","Research checkpoint changes","Research review worklist","Research evidence progress","Research review history","Research readiness checklist","Research-to-agent handoff","Strategy evidence & qualification","Strategy lifecycle & review management","Multi-asset research expansion","Multi-asset historical research","Multi-asset prospective cohort","Multi-asset prospective performance")
 
 
 def stream160_capture_status(saved,*,now):
@@ -56505,6 +56505,127 @@ def show_stream222(credentials):
 
 
 
+# Phase 11 Step 232 — bounded, versioned research handoff, observation only.
+STREAM232_VIEW="Research-to-agent handoff"
+
+
+def show_stream232(credentials):
+    st.subheader("Step 232 · Research-to-agent handoff contract")
+    st.caption("RESEARCH CONTEXT ONLY · versioned evidence packet · no agent decisions or strategy eligibility · actual execution DISABLED")
+    binding=account_binding(credentials)
+    def access():return journal_access(credentials) and fill_audit_flags_off() and account_binding(credentials)==binding
+    def clear():st.session_state.pop(STREAM196_STATE,None)
+    if not access():
+        clear();st.warning("Desk access and both legacy execution flags must permit research.");return
+    try:
+        import strategy_virtual_research_handoff as rr
+    except Exception:
+        st.error("Deploy the Step 232 root module and existing Step228/210 dependencies.");return
+    if st.button("Refresh research handoff",key="stream232_refresh",use_container_width=True):
+        clear()
+        try:
+            with st.spinner("Verifying research checkpoints and review register context…"):
+                cached=stream196_read(credentials)
+                if not access():raise PaperReadError("Research access changed")
+                st.session_state[STREAM196_STATE]=cached
+        except Exception:
+            clear();st.error("Research handoff read unavailable. No writes attempted.");return
+    if not access():
+        clear();st.warning("Research access changed.");return
+    cached=st.session_state.get(STREAM196_STATE)
+    if not isinstance(cached,dict) or cached.get("binding")!=binding:
+        clear();st.info("Refresh to construct the research-only handoff. Shares Step205/206/231 research cache; no automatic network reads.");return
+    try:
+        saved=cached["saved"]
+        packet=rr.build_packet(saved,saved["ref"],now=rr.z.now_utc())
+        if not access():raise PaperReadError("Research access changed")
+    except Exception:
+        clear();st.warning("Research handoff snapshot expired or could not be verified. Refresh before inspecting the packet.");return
+    r=packet["body"];s=r["summary"]
+    def val(x,den=None):return "—" if x is None else f"{x:,}/{den:,}" if den is not None else f"{x:,}"
+    def state(x):return rr.STATES[x][0]
+    def label(x):return str(x).replace("_"," ").title() if x is not None else "—"
+    def local(x):return history27_display_time(rr.a.parse_stamp(x),True) if x else "—"
+    def lname(x):return x["asset"]+" · "+x["frame"]+" · "+x["strategy"]+" · "+x["policy"]
+    cols=st.columns(4)
+    card(cols[0],"Verified frozen research lanes",val(s["verified"],s["planned"]),GREEN if s["verified"]==s["planned"] else BLUE,
+         f"{r['verified_sources']}/5 sources · {r['verified_scopes']}/17 scopes")
+    card(cols[1],"Descriptive handoff contexts",val(s["contexts"],s["planned"]),BLUE,
+         f"{s['current_contexts']} current · {s['final_trial_contexts']} completed trials")
+    card(cols[2],"Diagnostic-only lanes",val(s["diagnostic_only"],s["planned"]),BLUE,
+         "No modeled economics included")
+    card(cols[3],"Actual strategy execution","DISABLED",RED,"No agent signals · 0 paper-qualified")
+    st.caption(f"Evidence read finished {local(packet['evidence_read_finished_utc'])} · review read finished {local(packet['review_read_finished_utc'])} · constructed {local(packet['as_of_utc'])}. Source cache expires no later than {local(packet['expires_utc'])}; context may change earlier.")
+    if r["batch_state"]=="WITHHELD":
+        st.warning("HANDOFF VERIFICATION INCOMPLETE · the packet contains diagnostic rows only, including otherwise comparable lanes.")
+        stream181_table([{"Verification needed":rr.BLOCKERS[k]} for k in r["batch_blockers"]])
+    else:
+        st.success("Research source/register verification complete for this packet. This is context availability only, not strategy selection or execution permission.")
+    if s["contexts"]==0:
+        st.info("No comparable modeled evidence context is included. Registered or unobserved lanes are not represented as zero returns.")
+    st.markdown("**Research context coverage · frozen cohorts**")
+    fig=go.Figure()
+    for k,(text,color) in rr.STATES.items():
+        counts=[r["cohorts"][c]["states"][k] for c in rr.NAMES]
+        if any(counts):
+            fig.add_trace(go.Bar(name=text,x=counts,y=list(rr.NAMES.values()),orientation="h",marker_color=color,
+                                 text=[str(v) if v else "" for v in counts],textposition="inside"))
+    fig.update_layout(barmode="stack",height=305,margin=dict(l=5,r=18,t=8,b=64),yaxis=dict(autorange="reversed",automargin=True),
+        xaxis=dict(title="Experimental research lanes",rangemode="tozero"),legend=dict(orientation="h",yanchor="top",y=-.2))
+    st.plotly_chart(fig,use_container_width=True,key="stream232_coverage")
+    stream181_table([{"Cohort":rr.NAMES[k],"Verified":val(c["verified"],c["planned"]),"Comparable before batch verification":c["comparable_before_batch_check"],
+        "Current contexts":c["current_contexts"],"Completed-trial contexts":c["final_trial_contexts"],"Diagnostic only":c["diagnostic_only"],
+        "Batch withheld":c["batch_withheld"],"Human-review-ready contexts":c["review_ready_contexts"]} for k,c in r["cohorts"].items()])
+    st.caption("Current and final-trial context use Step210 existing quality-eligible matched observations, not a new research gate. Mature, immature, winning or losing research lanes can all provide descriptive context. A completed fixed trial is historical trial evidence, not a current market signal. No ranking, allocation or recommendation is generated.")
+    with st.expander("Shared capture scopes"):
+        stream181_table([{"Cohort":rr.NAMES[q["cohort"]],"Scope":q["asset"],"Frame":q["frame"],"Capture":label(q["health"]),
+            "Revision":q["revision"],"Due":q["due"],"Hold":q["hold"],"Last commit":local(q["last_commit"]),
+            "Affected lanes":q["affected_lanes"],"Contexts":q["contexts"]} for q in r["scopes"]])
+    st.markdown("**Inspect the exact handoff contract by lane**")
+    cohort=st.radio("Research cohort",list(rr.NAMES),format_func=lambda k:rr.NAMES[k],horizontal=True,key="stream232_cohort")
+    cohort_rows=[x for x in r["lanes"] if x["cohort"]==cohort]
+    filters=["ALL"]+[k for k in rr.STATES if any(x["availability"]==k for x in cohort_rows)]
+    filt=st.selectbox("Context availability",filters,format_func=lambda k:"All frozen configurations" if k=="ALL" else state(k),key="stream232_filter_"+cohort)
+    shown=[x for x in cohort_rows if filt=="ALL" or x["availability"]==filt]
+    stream181_table([{"Asset":x["asset"],"Frame":x["frame"],"Strategy":x["strategy"],"Policy":x["policy"],
+        "Availability":state(x["availability"]),"Capture":label(x["capture"]),"Revision":x["revision"],"Due":x["due"],
+        "Research stage":rr.work.ev.STAGES.get(x["stage"],label(x["stage"])),"Human review ready":x["review_ready"],
+        "Review to document":x["review_to_document"]} for x in shown])
+    if shown:
+        selected=st.selectbox("Inspect frozen configuration",list(range(len(shown))),format_func=lambda j:lname(shown[j]),
+                              key="stream232_lane_"+cohort+"_"+filt)
+        x=shown[selected];ctx=x["context"]
+        st.caption(f"{x['lane_id']} · {state(x['availability'])} · checkpoint revision {val(x['revision'])}")
+        if ctx is None:
+            st.info("DIAGNOSTIC ONLY · no modeled returns, drawdown or exact economic gate outcomes included in this handoff row.")
+        else:
+            cols=st.columns(4);mt=ctx["modeled_display_metrics"]
+            def pct(n,unit):return "—" if n is None else f"{n:,.4f}{unit}"
+            card(cols[0],"Modeled net return",pct(mt["net_pct"],"%"),BLUE,ctx["basis"])
+            card(cols[1],"Versus matched buy and hold",pct(mt["vs_passive_pp"]," pp"),BLUE,"Difference in cumulative modeled return")
+            card(cols[2],"Maximum modeled drawdown",pct(mt["drawdown_pct"],"%"),BLUE,"Completed-mark magnitude")
+            card(cols[3],"Closed modeled trades",val(ctx["closed_modeled_trades"]),BLUE,f"{ctx['closed_trades_remaining']} remaining to existing gate")
+            stream181_table([{"Existing criterion":rr.ev.GATES[cohort][k],"Recorded outcome":rr.ev.LABELS[v]}
+                for k,v in ctx["exact_existing_gates"].items()])
+            st.caption("Gate outcomes are exact existing results; numbers are stored display precision. The latest stored human review is checkpoint-specific and does not confer paper or live qualification.")
+        with st.expander("Selected serialized lane"):
+            st.code(json.dumps(x,indent=2,allow_nan=False),language="json")
+    st.markdown("**Versioned machine-readable contract**")
+    cardrow=st.columns(3)
+    card(cardrow[0],"Human-review-ready contexts",val(s["review_ready_contexts"]),BLUE,"Subset of comparable contexts")
+    card(cardrow[1],"Human reviews to document",val(r["human_reviews_to_document"]),BLUE,"Existing Step205 queue, not agent input permission")
+    card(cardrow[2],"Agent authority","NONE",RED,"No market or broker context")
+    stream181_table([{"Field":"Contract schema","Value":packet["version"]},{"Field":"Research evidence ID","Value":r["evidence_id"]},
+        {"Field":"Contract checksum","Value":packet["contract_id"]},{"Field":"Packet SHA-256","Value":packet["packet_digest"]},
+        {"Field":"Expiry upper bound (local)","Value":local(packet["expires_utc"])},{"Field":"Automation metadata","Value":"Not included · inspect Step231"},
+        {"Field":"Live market or broker access","Value":"Not included · disabled"}])
+    st.caption("An exported packet is descriptive, not signed or trusted authority. A future consumer must rebuild it against an authorized cached source at use time and reject changed, expired or modified content, including correctly rehashed modifications. The checksum is not authentication; neither the packet nor its expiration proves observed market data is live.")
+    st.download_button("Download research handoff packet (JSON)",json.dumps(packet,indent=2,allow_nan=False),
+        file_name="research_handoff_step232.json",mime="application/json",key="stream232_download")
+
+
+
+
 # Phase 11 Step 231 — descriptive research readiness and operational handoff.
 STREAM231_VIEW="Research readiness checklist"
 
@@ -62790,6 +62911,9 @@ def show_snapshot(snapshot, credentials=None):
             return
         if view==STREAM226_VIEW:
             show_stream226(credentials)
+            return
+        if view==STREAM232_VIEW:
+            show_stream232(credentials)
             return
         if view==STREAM231_VIEW:
             show_stream231(credentials)
