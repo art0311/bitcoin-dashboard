@@ -47495,7 +47495,7 @@ def show_stream159(credentials):
 
 
 # Phase 11 Step 160 — compact read-only operational view of the frozen ETF model.
-STREAM160_VIEWS=("ETF operations","Full trading desk / diagnostics","Cross-asset strategy research","Crypto volatility research","Multi-asset portfolio research","Market opportunity scanner","Opportunity dashboard","Multi-timeframe crypto scanner","Multi-timeframe crypto backtesting","Crypto entry and exit research","Crypto trading cost intelligence","Crypto liquidity & data intelligence","Crypto spread & execution quality","Historical crypto spread calibration","Asset-specific cost stress backtesting","Crypto trade frequency & holding periods","Crypto market regime & strategy performance","Crypto market regime filter comparison","Automated strategy research","Virtual trading arena","Virtual arena performance","Challenger strategy research","Autonomous research controller","Intelligent strategy discovery","Prospective family trials","Unified strategy intelligence","Research operations","Automation health","Strategy robustness","Strategy trajectories","Strategy trade evidence","Strategy risk & drawdown","Strategy cost evidence","Strategy exposure & utilization","Strategy research dossier","Strategy position overlap","Strategy market conditions","Strategy forward consistency","Research gate diagnostics","Research evidence provenance","Strategy evidence & qualification","Strategy lifecycle & review management","Multi-asset research expansion","Multi-asset historical research","Multi-asset prospective cohort","Multi-asset prospective performance")
+STREAM160_VIEWS=("ETF operations","Full trading desk / diagnostics","Cross-asset strategy research","Crypto volatility research","Multi-asset portfolio research","Market opportunity scanner","Opportunity dashboard","Multi-timeframe crypto scanner","Multi-timeframe crypto backtesting","Crypto entry and exit research","Crypto trading cost intelligence","Crypto liquidity & data intelligence","Crypto spread & execution quality","Historical crypto spread calibration","Asset-specific cost stress backtesting","Crypto trade frequency & holding periods","Crypto market regime & strategy performance","Crypto market regime filter comparison","Automated strategy research","Virtual trading arena","Virtual arena performance","Challenger strategy research","Autonomous research controller","Intelligent strategy discovery","Prospective family trials","Unified strategy intelligence","Research operations","Automation health","Strategy robustness","Strategy trajectories","Strategy trade evidence","Strategy risk & drawdown","Strategy cost evidence","Strategy exposure & utilization","Strategy research dossier","Strategy position overlap","Strategy market conditions","Strategy forward consistency","Research gate diagnostics","Research evidence provenance","Research capture latency","Strategy evidence & qualification","Strategy lifecycle & review management","Multi-asset research expansion","Multi-asset historical research","Multi-asset prospective cohort","Multi-asset prospective performance")
 
 
 def stream160_capture_status(saved,*,now):
@@ -56338,6 +56338,166 @@ def show_stream221(credentials):
             file_name="strategy_research_provenance.json",mime="application/json",key="stream221_download")
 
 
+# Phase 11 Step 222 — cross-scope capture timing evidence.
+STREAM222_VIEW="Research capture latency"
+
+
+def show_stream222(credentials):
+    st.subheader("Step 222 · Research capture latency")
+    st.caption("READ ONLY · committed observation timing · existing capture-health schedule · actual strategy execution DISABLED · no broker orders")
+    binding=account_binding(credentials)
+    def access():
+        return journal_access(credentials) and fill_audit_flags_off() and account_binding(credentials)==binding
+    if not access():
+        st.session_state.pop(STREAM201_STATE,None)
+        st.warning("Desk access and both legacy execution flags must permit research.");return
+    try:
+        import strategy_virtual_research_capture_latency as rr
+    except Exception:
+        st.error("Deploy the Step 222 root module and existing Step 221/204 dependencies.");return
+    if st.button("Refresh research capture latency",key="stream222_refresh",use_container_width=True):
+        st.session_state.pop(STREAM201_STATE,None)
+        try:
+            with st.spinner("Verifying committed capture timing…"):
+                saved=stream201_read(credentials)
+                if not access():raise PaperReadError("Research access changed")
+                st.session_state[STREAM201_STATE]=saved
+        except Exception:
+            st.error("Research read unavailable or access changed. Verify desk authorization and database access.");return
+    if not access():
+        st.session_state.pop(STREAM201_STATE,None);st.warning("Research access changed.");return
+    saved=st.session_state.get(STREAM201_STATE)
+    if not isinstance(saved,dict) or saved.get("binding")!=binding:
+        st.session_state.pop(STREAM201_STATE,None)
+        st.info("Refresh to inspect capture timing. Shares the existing 30-minute research session cache.");return
+    try:
+        r=rr.report(saved["snapshot"],saved["ref"],now=rr.z.now_utc())
+        if not access():raise PaperReadError("Research access changed")
+    except Exception:
+        st.session_state.pop(STREAM201_STATE,None)
+        st.warning("Capture latency could not be verified or the snapshot expired. Refresh to inspect again.");return
+    def local(ts):return history27_display_time(rr.a.parse_stamp(ts),True) if ts else "—"
+    def label(x):return str(x).replace("_"," ").title()
+    def mins(x):return "—" if x is None else f"{x:,.2f} min"
+    def scope_name(q):return rr.NAMES[q["cohort"]]+" · "+q["asset"]+" · "+q["frame"]
+    t=r["summary"];late=t["windows"]["AT_OR_AFTER_DEADLINE"];timed=t["timed_records"]
+    cols=st.columns(4)
+    card(cols[0],"Verified capture scopes",f"{r['verified_scopes']}/{r['planned_scopes']}",GREEN if r["verified_scopes"]==r["planned_scopes"] else BLUE,
+         f"{r['verified_sources']}/{r['planned_sources']} existing research sources")
+    card(cols[1],"Timed committed observations",f"{timed}/{t['known_committed']}" if t["known_committed"] else "—",BLUE,
+         f"{t['timed_scopes']} observed scopes · no estimated timing")
+    card(cols[2],"Commits at / after grace",f"{late}/{timed}" if timed else "—",RED if late else BLUE,
+         f"{t['scopes_with_late_commits']} observed scopes with such commits")
+    card(cols[3],"Actual strategy execution","DISABLED",RED,"0 paper-qualified · no broker orders")
+    st.caption(f"{r['known_lanes']}/{r['planned_lanes']} experimental lanes · read finished {local(r['read_finished'])} · shared 30-minute cache · separate source reads, not atomic.")
+    if r["status"]=="PARTIAL_EVIDENCE" or r["verified_scopes"]!=r["planned_scopes"]:
+        st.warning("PARTIAL RESEARCH · Counts describe verified scopes only. Missing sources are not empty or timely histories.")
+    st.markdown("**Current capture state · separate from historical latency**")
+    cols=st.columns(4)
+    card(cols[0],"Scopes with due bars",str(t["due_scopes"]),BLUE,"Includes due inside grace")
+    card(cols[1],"Currently delayed scopes",str(t["delayed_scopes"]),RED if t["delayed_scopes"] else BLUE,"Exact existing capture health")
+    card(cols[2],"Unknown due status",str(t["unknown_due_scopes"]),BLUE,"Calendar or capture unverified")
+    card(cols[3],"Persisted quality holds",str(t["held_scopes"]),BLUE,"No automatic reset")
+    st.caption("Historical timestamps may show a late commit even when current capture is healthy. Use Step209 to inspect delayed captures and external automation health; this page does not trigger recovery.")
+    cohorts=r["cohorts"]
+    scopes=[q for c in cohorts.values() for q in c["scopes"]]
+    observed=[q for q in scopes if q["summary"]["timed"]]
+    st.markdown("**Historical commit windows · by shared capture scope**")
+    st.caption("Original arena: minute 23 following bar close · prospective families: minute 37 · expansion: 06:43 UTC after the observation date. Existing capture-health grace: 60 minutes. Not the separate workflow or heartbeat grace.")
+    if observed:
+        fig=go.Figure()
+        names=[scope_name(q) for q in observed]
+        for k,(name,color) in rr.WINDOWS.items():
+            counts=[q["summary"]["windows"][k] for q in observed]
+            if any(counts):
+                fig.add_trace(go.Bar(y=names,x=counts,orientation="h",name=name,marker_color=color,
+                    text=[x if x else "" for x in counts],textposition="auto"))
+        fig.update_layout(height=max(285,115+34*len(observed)),barmode="stack",
+            margin=dict(l=12,r=12,t=8,b=40),xaxis=dict(title="Exposed committed observations",rangemode="tozero"),
+            yaxis=dict(autorange="reversed",automargin=True),legend=dict(orientation="h"))
+        st.plotly_chart(fig,use_container_width=True,key="stream222_windows")
+        st.markdown("**Commit delay distribution · minutes after observation eligibility**")
+        fig=go.Figure()
+        for field,title,color,symbol in (("median","Median","#2563eb","circle"),("p90","P90","#a663ad","diamond"),("maximum","Maximum","#c2414a","x")):
+            fig.add_trace(go.Scatter(x=[q["summary"]["metrics"][field] for q in observed],y=names,
+                mode="markers",name=title,marker=dict(color=color,size=11,symbol=symbol),
+                customdata=[[q["summary"]["timed"],q["revision"]] for q in observed],
+                hovertemplate="%{y}<br>%{x:.2f} min<br>%{customdata[0]}/%{customdata[1]} timed<extra></extra>"))
+        fig.update_layout(height=max(285,110+34*len(observed)),margin=dict(l=12,r=12,t=8,b=40),
+            xaxis=dict(title="Minutes after eligibility",rangemode="tozero"),yaxis=dict(autorange="reversed",automargin=True),legend=dict(orientation="h"))
+        st.plotly_chart(fig,use_container_width=True,key="stream222_distribution")
+    else:st.info("No verified stored commit timestamps yet. No latency or timeliness outcome inferred.")
+    st.caption("Timing applies only to exposed receipt or input-chain records. P90 is nearest-rank over the available sample, not a reliability forecast. Cohorts have different capture schedules and history retention; no combined service-level score.")
+    def tab(q):
+        s=q["summary"];m=s["metrics"] or {}
+        return {"Scope":scope_name(q),"Health":label(q["health"]),"Due":q["due"],"Committed":q["revision"],
+                "Timed":s["timed"],"Not timed":q["not_timed"],"Before nominal":s["windows"]["BEFORE_NOMINAL"] if s["timed"] else None,
+                "Nominal to grace":s["windows"]["WITHIN_GRACE"] if s["timed"] else None,
+                "At / after deadline":s["windows"]["AT_OR_AFTER_DEADLINE"] if s["timed"] else None,
+                "Late % (timed only)":s["at_or_after_deadline_pct"],"Median min":m.get("median"),"P90 min":m.get("p90"),
+                "Maximum min":m.get("maximum"),"Latest min":m.get("latest"),
+                "Later bar eligible":f"{s['later_eligible']}/{s['next_testable']}" if s["next_testable"] else None,
+                "Basis":rr.pr.BASIS[q["basis"]]}
+    stream181_table([tab(q) for q in scopes])
+    st.markdown("**Inspect a capture scope**")
+    cohort=st.radio("Research cohort",tuple(rr.NAMES),horizontal=True,format_func=lambda k:rr.NAMES[k],key="stream222_cohort")
+    c=cohorts[cohort]
+    if not c["scopes"]:
+        st.info("Selected cohort is "+label(c["state"])+". No timing analysis is inferred.");return
+    by_scope={(q["asset"],q["frame"]):q for q in c["scopes"]}
+    k=st.selectbox("Capture scope",tuple(by_scope),format_func=lambda k:k[0]+" · "+k[1],key="stream222_scope_"+cohort)
+    q=by_scope[k];s=q["summary"];m=s["metrics"]
+    st.caption(f"{scope_name(q)} · revision {q['revision']} · {label(q['health'])} · {rr.pr.BASIS[q['basis']]}")
+    if q["hold"]:st.warning("Persisted quality hold remains in force. Historical timing does not establish data quality.")
+    if q["due"] is None:st.warning("Due status unknown; no future observation dates inferred.")
+    elif q["due"]:st.warning(f"{q['due']} completed observation(s) due. Timing uses only the stored chain through revision {q['revision']}.")
+    if q["not_timed"]:
+        st.info(f"{q['not_timed']} older committed observation(s) have no individually exposed timestamp. They are not counted as either timely or late.")
+    cols=st.columns(4)
+    card(cols[0],"Timed observation coverage",f"{s['timed']}/{q['revision']}" if q["revision"] else "—",BLUE,"Stored timestamp evidence only")
+    card(cols[1],"Latest commit delay",mins(m["latest"] if m else None),BLUE,"After observation eligibility")
+    card(cols[2],"Median commit delay",mins(m["median"] if m else None),BLUE,"Timed records only")
+    card(cols[3],"Later observation already eligible",f"{s['later_eligible']}/{s['next_testable']}" if s["next_testable"] else "—",BLUE,
+         "Catch-up-compatible timing, not run attribution")
+    if not m:
+        st.info("Awaiting a stored commit timestamp for this scope.")
+    else:
+        st.markdown("**Commit timing relative to nominal schedule**")
+        fig=go.Figure()
+        records=q["records"]
+        fig.add_trace(go.Scatter(x=[x["revision"] for x in records],y=[x["minutes_from_nominal"] for x in records],
+            mode="lines",name="Stored commit offset",line=dict(color="#94a3b8",width=1.5),hoverinfo="skip"))
+        for kind,(name,color) in rr.WINDOWS.items():
+            data=[x for x in records if x["window"]==kind]
+            if not data:continue
+            fig.add_trace(go.Scatter(x=[x["revision"] for x in data],y=[x["minutes_from_nominal"] for x in data],
+                mode="markers",name=name,marker=dict(color=color,size=10,symbol=["diamond" if x["later_observation_eligible"] is True else "circle" for x in data]),
+                customdata=[[x["observation"],local(x["nominal_at"]),local(x["committed_at"]),"Yes" if x["later_observation_eligible"] is True else "No" if x["later_observation_eligible"] is False else "N/A"] for x in data],
+                hovertemplate="Revision %{x}<br>%{customdata[0]}<br>Nominal %{customdata[1]}<br>Commit %{customdata[2]}<br>Offset %{y:.2f} min<br>Later eligible: %{customdata[3]}<extra></extra>"))
+        # Reference lines show the existing contract, not a new strategy gate.
+        xs=[records[0]["revision"]-.5,records[-1]["revision"]+.5]
+        for y,name,color in ((0,"Nominal capture","#64748b"),(q["grace_minutes"],"Grace deadline","#c2414a")):
+            fig.add_trace(go.Scatter(x=xs,y=[y,y],mode="lines",name=name,line=dict(color=color,dash="dash",width=1.3),hoverinfo="skip"))
+        fig.update_layout(height=340,margin=dict(l=12,r=12,t=8,b=45),
+            xaxis=dict(title="Committed observation revision",dtick=1 if len(records)<15 else None),
+            yaxis=dict(title="Minutes from nominal capture"),legend=dict(orientation="h"))
+        st.plotly_chart(fig,use_container_width=True,key="stream222_scope_timing")
+        st.caption("Diamond markers mean at least the next registered observation was already eligible when this record committed. This is compatible with catch-up, not evidence of a particular retry, scheduler failure, manual run or recovery.")
+        st.markdown("**Observation timing ledger**")
+        stream181_table([{"Revision":x["revision"],"Observation UTC / date":x["observation"],"Eligible local":local(x["eligible_at"]),
+            "Nominal local":local(x["nominal_at"]),"Grace deadline local":local(x["deadline_at"]),"Commit local":local(x["committed_at"]),
+            "From eligible min":round(x["minutes_after_eligibility"],4),"From nominal min":round(x["minutes_from_nominal"],4),
+            "Window":rr.WINDOWS[x["window"]][0],"Next eligible local":local(x["next_eligible_at"]),
+            "Later already eligible":x["later_observation_eligible"]} for x in records])
+    with st.expander("Timing method, source verification and operating boundaries"):
+        st.caption("Before nominal: commit strictly before its scheduled comparison time. Nominal to grace: nominal ≤ commit < deadline. At/after deadline: commit ≥ nominal + existing 60-minute capture grace. The next-eligible comparison uses the registered observation grid; no later observation is applicable at a fixed trial's final revision. Timing uses exact timestamps before display rounding.")
+        st.caption("Only supplied persisted metadata is measured; no independent scheduler or external service calls, no run duration, no cause attribution, no broker orders, no lifecycle changes or new qualification rule. Step221 remains the provenance detail and Step209 the current automation health view.")
+        stream181_table([{"Source":rr.pr.SOURCE_NAMES[k],"State":label(x["state"]),"Read completed":local(x["read_at"])} for k,x in r["sources"].items()])
+        st.code("Step204 policy: "+r["policy_id"]+"\nEvidence fingerprint: "+r["evidence_id"]+"\nSelected checkpoint: "+q["checkpoint_identity"])
+        st.download_button("Download capture latency (JSON)",data=json.dumps(r,indent=2,allow_nan=False),
+            file_name="strategy_research_capture_latency.json",mime="application/json",key="stream222_download")
+
+
 # Phase 11 Step 216 — consolidated strategy research dossier.
 STREAM216_VIEW="Strategy research dossier"
 
@@ -61169,6 +61329,9 @@ def show_snapshot(snapshot, credentials=None):
             return
         if view==STREAM221_VIEW:
             show_stream221(credentials)
+            return
+        if view==STREAM222_VIEW:
+            show_stream222(credentials)
             return
         if view==STREAM196_VIEW:
             show_stream196(credentials)
