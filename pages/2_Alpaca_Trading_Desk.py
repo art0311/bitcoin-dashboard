@@ -47495,7 +47495,7 @@ def show_stream159(credentials):
 
 
 # Phase 11 Step 160 — compact read-only operational view of the frozen ETF model.
-STREAM160_VIEWS=("ETF operations","Full trading desk / diagnostics","Cross-asset strategy research","Crypto volatility research","Multi-asset portfolio research","Market opportunity scanner","Opportunity dashboard","Multi-timeframe crypto scanner","Multi-timeframe crypto backtesting","Crypto entry and exit research","Crypto trading cost intelligence","Crypto liquidity & data intelligence","Crypto spread & execution quality","Historical crypto spread calibration","Asset-specific cost stress backtesting","Crypto trade frequency & holding periods","Crypto market regime & strategy performance","Crypto market regime filter comparison","Automated strategy research","Virtual trading arena","Virtual arena performance","Challenger strategy research","Autonomous research controller","Intelligent strategy discovery","Prospective family trials","Unified strategy intelligence","Research operations","Automation health","Strategy robustness","Strategy trajectories","Strategy trade evidence","Strategy risk & drawdown","Strategy cost evidence","Strategy exposure & utilization","Strategy research dossier","Strategy position overlap","Strategy market conditions","Strategy forward consistency","Research gate diagnostics","Research evidence provenance","Research capture latency","Strategy evidence & qualification","Strategy lifecycle & review management","Multi-asset research expansion","Multi-asset historical research","Multi-asset prospective cohort","Multi-asset prospective performance")
+STREAM160_VIEWS=("ETF operations","Full trading desk / diagnostics","Cross-asset strategy research","Crypto volatility research","Multi-asset portfolio research","Market opportunity scanner","Opportunity dashboard","Multi-timeframe crypto scanner","Multi-timeframe crypto backtesting","Crypto entry and exit research","Crypto trading cost intelligence","Crypto liquidity & data intelligence","Crypto spread & execution quality","Historical crypto spread calibration","Asset-specific cost stress backtesting","Crypto trade frequency & holding periods","Crypto market regime & strategy performance","Crypto market regime filter comparison","Automated strategy research","Virtual trading arena","Virtual arena performance","Challenger strategy research","Autonomous research controller","Intelligent strategy discovery","Prospective family trials","Unified strategy intelligence","Research operations","Automation health","Strategy robustness","Strategy trajectories","Strategy trade evidence","Strategy risk & drawdown","Strategy cost evidence","Strategy exposure & utilization","Strategy research dossier","Strategy position overlap","Strategy market conditions","Strategy forward consistency","Research gate diagnostics","Research evidence provenance","Research capture latency","Research capture backlog","Strategy evidence & qualification","Strategy lifecycle & review management","Multi-asset research expansion","Multi-asset historical research","Multi-asset prospective cohort","Multi-asset prospective performance")
 
 
 def stream160_capture_status(saved,*,now):
@@ -56498,6 +56498,178 @@ def show_stream222(credentials):
             file_name="strategy_research_capture_latency.json",mime="application/json",key="stream222_download")
 
 
+# Phase 11 Step 223 — retrospective capture backlog and clearance evidence.
+STREAM223_VIEW="Research capture backlog"
+
+
+def show_stream223(credentials):
+    st.subheader("Step 223 · Research capture backlog and clearance evidence")
+    st.caption("READ ONLY · reconstructed eligible and overdue observation queues · stored commit evidence · actual strategy execution DISABLED · no broker orders")
+    binding=account_binding(credentials)
+    def access():
+        return journal_access(credentials) and fill_audit_flags_off() and account_binding(credentials)==binding
+    if not access():
+        st.session_state.pop(STREAM201_STATE,None)
+        st.warning("Desk access and both legacy execution flags must permit research.");return
+    try:
+        import strategy_virtual_research_capture_backlog as rr
+    except Exception:
+        st.error("Deploy the Step 223 root module and existing Step 222/221/204 dependencies.");return
+    if st.button("Refresh research capture backlog",key="stream223_refresh",use_container_width=True):
+        st.session_state.pop(STREAM201_STATE,None)
+        try:
+            with st.spinner("Reconstructing verified capture backlog…"):
+                saved=stream201_read(credentials)
+                if not access():raise PaperReadError("Research access changed")
+                st.session_state[STREAM201_STATE]=saved
+        except Exception:
+            st.error("Research read unavailable or access changed. Verify desk authorization and database access.");return
+    if not access():
+        st.session_state.pop(STREAM201_STATE,None);st.warning("Research access changed.");return
+    saved=st.session_state.get(STREAM201_STATE)
+    if not isinstance(saved,dict) or saved.get("binding")!=binding:
+        st.session_state.pop(STREAM201_STATE,None)
+        st.info("Refresh to inspect capture backlog. Shares the existing 30-minute research session cache.");return
+    try:
+        r=rr.report(saved["snapshot"],saved["ref"],now=rr.z.now_utc())
+        if not access():raise PaperReadError("Research access changed")
+    except Exception:
+        st.session_state.pop(STREAM201_STATE,None)
+        st.warning("Capture backlog could not be verified or the snapshot expired. Refresh to inspect again.");return
+    def local(ts):return history27_display_time(rr.a.parse_stamp(ts),True) if ts else "—"
+    def label(x):return str(x).replace("_"," ").title()
+    def scope_name(q):return rr.NAMES[q["cohort"]]+" · "+q["asset"]+" · "+q["frame"]
+    def val(x):return "—" if x is None else str(x)
+    def hours(x):return "—" if x is None else f"{x/60:,.2f} h"
+    t=r["summary"];cohorts=r["cohorts"]
+    scopes=[q for c in cohorts.values() for q in c["scopes"]]
+    timelines=[q for q in scopes if q["metrics"] is not None]
+    cols=st.columns(4)
+    card(cols[0],"Verified capture scopes",f"{r['verified_scopes']}/{r['planned_scopes']}",GREEN if r["verified_scopes"]==r["planned_scopes"] else BLUE,
+         f"{r['verified_sources']}/{r['planned_sources']} existing research sources")
+    card(cols[1],"Reconstructable histories",f"{t['timeline_scopes']}/{r['verified_scopes']}" if r["verified_scopes"] else "—",BLUE,"Only supported time windows")
+    card(cols[2],"Observed overdue clearances",str(t["observed_clearances"]) if timelines else "—",BLUE,f"{t['scopes_with_clearances']} scopes · not recovery-run attribution")
+    card(cols[3],"Actual strategy execution","DISABLED",RED,"0 paper-qualified · no broker orders")
+    st.caption(f"{r['known_lanes']}/{r['planned_lanes']} experimental lanes · read finished {local(r['read_finished'])} · display cutoff {local(r['as_of'])} · shared 30-minute cache.")
+    if r["status"]=="PARTIAL_EVIDENCE" or r["verified_scopes"]!=r["planned_scopes"]:
+        st.warning("PARTIAL RESEARCH · Missing sources are not empty queues or healthy scopes. Summaries cover verified evidence only.")
+    st.markdown("**Current capture backlog · using the cached committed cursor**")
+    cols=st.columns(4)
+    card(cols[0],"Scopes with due bars",str(t["due_scopes"]),BLUE,"Existing authoritative capture status")
+    card(cols[1],"Scopes with overdue observations",str(t["current_overdue_scopes"]),RED if t["current_overdue_scopes"] else BLUE,
+         f"{t['current_overdue_known_scopes']}/{r['verified_scopes']} scopes have a known overdue count")
+    card(cols[2],"Known overdue observations",str(t["current_overdue_observations_known"]) if t["current_overdue_known_scopes"] else "—",RED if t["current_overdue_observations_known"] else BLUE,
+         "One count per shared capture scope")
+    card(cols[3],"Persisted quality holds",str(t["held_scopes"]),BLUE,"No automatic reset")
+    if t["unknown_due_scopes"]:st.warning(f"{t['unknown_due_scopes']} verified scope(s) have unknown due status. No calendar is invented.")
+    st.caption("Pending includes newly eligible bars. Overdue counts bars whose existing nominal capture plus 60-minute grace has elapsed. Current estimates use the stored cursor and display clock, not continuous live monitoring. Step209 remains the automation-health authority.")
+    st.markdown("**Peak reconstructed backlog · available history by scope**")
+    if timelines:
+        fig=go.Figure()
+        names=[scope_name(q) for q in timelines]
+        for key,name,color in (("peak_pending","Peak pending","#2563eb"),("peak_overdue","Peak overdue","#c2414a")):
+            values=[q["metrics"][key] for q in timelines]
+            fig.add_trace(go.Bar(x=values,y=names,orientation="h",name=name,marker_color=color,
+                text=[str(n) if n else "" for n in values],textposition="auto"))
+        fig.update_layout(barmode="group",height=max(290,100+40*len(timelines)),margin=dict(l=12,r=12,t=8,b=40),
+            xaxis=dict(title="Post-event observation count",rangemode="tozero"),yaxis=dict(autorange="reversed",automargin=True),
+            legend=dict(orientation="h"))
+        st.plotly_chart(fig,use_container_width=True,key="stream223_peaks")
+        st.caption("Scope peaks occur at different times and must not be added as a portfolio-wide simultaneous backlog.")
+    else:st.info("No reconstructable historical queue window yet.")
+    st.markdown("**Observed overdue backlog and clearance evidence**")
+    if timelines:
+        fig=go.Figure()
+        names=[scope_name(q) for q in timelines]
+        for key,name,color in (("clearances","Observed clearances","#0f9476"),("open_episode","Open at display cutoff","#c2414a")):
+            values=[int(q["metrics"][key]) for q in timelines]
+            fig.add_trace(go.Bar(x=values,y=names,orientation="h",name=name,marker_color=color,
+                text=[str(n) if n else "" for n in values],textposition="auto"))
+        fig.update_layout(height=max(290,95+32*len(timelines)),barmode="stack",margin=dict(l=12,r=12,t=8,b=35),
+            xaxis=dict(title="Overdue queue episodes",rangemode="tozero",dtick=1),yaxis=dict(autorange="reversed",automargin=True),legend=dict(orientation="h"))
+        st.plotly_chart(fig,use_container_width=True,key="stream223_clearances")
+    st.caption("A clearance is a reconstructed positive overdue queue that reaches zero after one or more stored commits. It is not a verified Step203 recovery run or a workflow success. Normal pending windows inside grace are excluded.")
+    def tab(q):
+        m=q["metrics"] or {}
+        return {"Scope":scope_name(q),"Capture":label(q["health"]),"History":rr.STATES[q["state"]][0],
+                "Current due":q["current_due"],"Current overdue":q["current_overdue"],
+                "Committed":q["revision"],"Timed receipts / inputs":q["timed_records"],"Older not timed":q["not_timed"],
+                "Peak pending":m.get("peak_pending"),"Peak overdue":m.get("peak_overdue"),
+                "Observed backlog hours":round(m["overdue_minutes"]/60,3) if m else None,
+                "Clearances":m.get("clearances"),"Fully observed episodes":m.get("complete_episodes"),
+                "Open overdue episode":m.get("open_episode"),"Window start local":local(q["window_start"])}
+    stream181_table([tab(q) for q in scopes])
+    st.markdown("**Inspect a capture scope**")
+    cohort=st.radio("Research cohort",tuple(rr.NAMES),horizontal=True,format_func=lambda k:rr.NAMES[k],key="stream223_cohort")
+    c=cohorts[cohort]
+    if not c["scopes"]:
+        st.info("Selected cohort is "+label(c["state"])+". No backlog history inferred.");return
+    by_scope={(q["asset"],q["frame"]):q for q in c["scopes"]}
+    key=st.selectbox("Capture scope",tuple(by_scope),format_func=lambda k:k[0]+" · "+k[1],key="stream223_scope_"+cohort)
+    q=by_scope[key];m=q["metrics"]
+    st.caption(f"{scope_name(q)} · revision {q['revision']} · {label(q['health'])} · {rr.STATES[q['state']][0]}")
+    if q["hold"]:st.warning("Persisted data-quality hold remains in force. A backlog is not authorization to dispatch or repair.")
+    if q["current_due"] is None:st.warning("Due status unknown; calendar not verified.")
+    elif q["current_due"]:st.warning(f"{q['current_due']} completed observation(s) currently due using the stored cursor.")
+    if q["state"]=="CALENDAR_UNAVAILABLE":
+        st.info("No frozen observation calendar is exposed for this scope. Overdue count and history are not inferred.")
+    elif q["state"] in ("TIMESTAMP_REGRESSION","CLOCK_UNVERIFIED"):
+        st.warning("Stored timestamp chronology cannot support a historical queue reconstruction. Inspect Step221.")
+    elif q["state"]=="AWAITING_ELIGIBILITY":
+        st.info("Registered scope is awaiting first observation eligibility. No backlog history yet.")
+    if m:
+        basis={"FIRST_EXPOSED_COMMIT":"After first exposed commit timestamp group (earlier history unavailable)",
+               "FIRST_ELIGIBILITY":"From first registered observation eligibility",
+               "DISPLAY_WINDOW_CAP":"Last 180 calendar days (bounded display window)"}[q["start_basis"]]
+        st.caption(f"Window: {local(q['window_start'])} – {local(q['window_end'])} · {basis}.")
+        cols=st.columns(4)
+        card(cols[0],"Peak pending",str(m["peak_pending"]),BLUE,"Post-event queue maximum")
+        card(cols[1],"Peak overdue",str(m["peak_overdue"]),RED if m["peak_overdue"] else BLUE,"Post-event queue maximum")
+        card(cols[2],"Observed overdue time",hours(m["overdue_minutes"]),BLUE,f"Within {hours(m['observed_minutes'])} of covered history")
+        card(cols[3],"Observed clearances",str(m["clearances"]),GREEN if m["clearances"] else BLUE,
+            f"{m['complete_episodes']} fully observed episodes")
+        st.markdown("**Reconstructed pending and overdue observations**")
+        points=q["points"];times=[local(x["at"]) for x in points]
+        fig=go.Figure()
+        for key0,name,color in (("pending","Eligible, not committed","#2563eb"),("overdue","Beyond capture grace","#c2414a")):
+            fig.add_trace(go.Scatter(x=[x["at"] for x in points],y=[x[key0] for x in points],mode="lines",name=name,
+                line=dict(color=color,shape="hv",width=2.5),customdata=times,
+                hovertemplate="%{customdata}<br>%{y} observations<extra></extra>"))
+        commits=[x for x in points if x["commits"]]
+        if commits:
+            fig.add_trace(go.Scatter(x=[x["at"] for x in commits],y=[x["pending"] for x in commits],
+                mode="markers",name="Exposed commit timestamp",marker=dict(color="#0f9476",symbol="diamond",size=8),
+                customdata=[[local(x["at"]),x["commits"]] for x in commits],
+                hovertemplate="%{customdata[0]}<br>%{customdata[1]} exposed commit(s)<br>Pending after: %{y}<extra></extra>"))
+        fig.update_layout(height=345,margin=dict(l=12,r=12,t=8,b=45),xaxis=dict(type="date",title="UTC timestamp"),
+            yaxis=dict(title="Scope observations",rangemode="tozero",dtick=1 if m["peak_pending"]<15 else None),legend=dict(orientation="h"))
+        st.plotly_chart(fig,use_container_width=True,key="stream223_timeline")
+        st.caption("Step lines describe reconstructed post-event counts. Simultaneous eligibility, deadline and commit timestamps are grouped. The chart includes eligibility after the last stored commit using the cached cursor; later actual commits may not yet be reflected.")
+        st.markdown("**Overdue episodes · clearance evidence**")
+        if m["episodes"]:
+            stream181_table([{"Observed start local":local(x["start"]),"Observed end / cutoff local":local(x["end"]),
+                "Observed minutes":round(x["observed_minutes"],2),"Peak overdue":x["peak_overdue"],
+                "Left censored":x["left_censored"],"Open at cutoff":x["right_censored"],
+                "Outcome":"Open at cutoff" if x["right_censored"] else "Observed clearance"} for x in m["episodes"]])
+            st.caption("Left censored means onset is not established before the window start; open episodes end at the display cutoff. Durations are visible portions only, not inferred total outage duration.")
+        else:st.info("No positive overdue interval in the supported window.")
+        st.markdown("**Commit timestamp groups · backlog before and after**")
+        if q["commit_groups"]:
+            stream181_table([{"Commit local":local(x["at"]),"First exposed revision":x["first_revision"],"Last exposed revision":x["last_revision"],
+                "Exposed commits":x["exposed_commits"],"Pending before":x["pending_before"],"Pending after":x["pending_after"],
+                "Overdue before":x["overdue_before"],"Overdue after":x["overdue_after"]} for x in q["commit_groups"]])
+            st.caption("Groups share the exact recorded timestamp, not a verified execution or workflow batch. Before-counts are withheld at the first bounded receipt timestamp; actual earlier receipts may share that timestamp.")
+        else:st.info("No exposed commit timestamps in this timeline window.")
+    with st.expander("Reconstruction method and operating boundaries"):
+        st.caption("At each supported event time, pending = eligible cursor minus committed cursor; overdue = max(0, deadline cursor minus committed cursor). The existing 60-minute capture-health grace is used. Pending and overdue are different; deadline-equal commits may be classified late in Step222 but have zero positive-duration overdue interval here.")
+        st.caption("Legacy timed receipts use the registered bar grid; expansion uses the frozen session calendar or known registered crypto UTC grid. No equity sessions are inferred before a frozen calendar. Histories begin at first eligibility or the post-event first exposed commit, capped at 180 display days, and never impute older commit timestamps.")
+        st.caption("No independent scheduler-run or recovery linkage, market history reads, database writes, new qualification criteria or execution authority. Use Step209 for current automation health, Step221 for receipt provenance and Step222 for per-commit timing.")
+        stream181_table([{"Source":rr.pr.SOURCE_NAMES[k],"State":label(x["state"]),"Read completed":local(x["read_at"])} for k,x in r["sources"].items()])
+        st.code("Step204 policy: "+r["policy_id"]+"\nEvidence fingerprint: "+r["evidence_id"]+"\nSelected checkpoint: "+q["checkpoint_identity"])
+        st.download_button("Download capture backlog (JSON)",data=json.dumps(r,indent=2,allow_nan=False),
+            file_name="strategy_research_capture_backlog.json",mime="application/json",key="stream223_download")
+
+
 # Phase 11 Step 216 — consolidated strategy research dossier.
 STREAM216_VIEW="Strategy research dossier"
 
@@ -61332,6 +61504,9 @@ def show_snapshot(snapshot, credentials=None):
             return
         if view==STREAM222_VIEW:
             show_stream222(credentials)
+            return
+        if view==STREAM223_VIEW:
+            show_stream223(credentials)
             return
         if view==STREAM196_VIEW:
             show_stream196(credentials)
