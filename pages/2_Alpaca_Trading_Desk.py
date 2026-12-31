@@ -476,6 +476,7 @@ def clear_desk():
     st.session_state.pop(STREAM199_STATE, None)
     st.session_state.pop(STREAM200_STATE, None)
     st.session_state.pop(STREAM201_STATE, None)
+    st.session_state.pop(STREAM227_BASELINE, None)
     st.session_state.pop(STREAM198_STATE, None)
     st.session_state.pop(STREAM197_STATE, None)
     st.session_state.pop(STREAM196_STATE, None)
@@ -47495,7 +47496,7 @@ def show_stream159(credentials):
 
 
 # Phase 11 Step 160 — compact read-only operational view of the frozen ETF model.
-STREAM160_VIEWS=("ETF operations","Full trading desk / diagnostics","Cross-asset strategy research","Crypto volatility research","Multi-asset portfolio research","Market opportunity scanner","Opportunity dashboard","Multi-timeframe crypto scanner","Multi-timeframe crypto backtesting","Crypto entry and exit research","Crypto trading cost intelligence","Crypto liquidity & data intelligence","Crypto spread & execution quality","Historical crypto spread calibration","Asset-specific cost stress backtesting","Crypto trade frequency & holding periods","Crypto market regime & strategy performance","Crypto market regime filter comparison","Automated strategy research","Virtual trading arena","Virtual arena performance","Challenger strategy research","Autonomous research controller","Intelligent strategy discovery","Prospective family trials","Unified strategy intelligence","Research operations","Automation health","Strategy robustness","Strategy trajectories","Strategy trade evidence","Strategy risk & drawdown","Strategy cost evidence","Strategy exposure & utilization","Strategy research dossier","Strategy position overlap","Strategy market conditions","Strategy forward consistency","Research gate diagnostics","Research evidence provenance","Research capture latency","Research capture backlog","Research capture reliability","Research operations briefing","Research milestone calendar","Strategy evidence & qualification","Strategy lifecycle & review management","Multi-asset research expansion","Multi-asset historical research","Multi-asset prospective cohort","Multi-asset prospective performance")
+STREAM160_VIEWS=("ETF operations","Full trading desk / diagnostics","Cross-asset strategy research","Crypto volatility research","Multi-asset portfolio research","Market opportunity scanner","Opportunity dashboard","Multi-timeframe crypto scanner","Multi-timeframe crypto backtesting","Crypto entry and exit research","Crypto trading cost intelligence","Crypto liquidity & data intelligence","Crypto spread & execution quality","Historical crypto spread calibration","Asset-specific cost stress backtesting","Crypto trade frequency & holding periods","Crypto market regime & strategy performance","Crypto market regime filter comparison","Automated strategy research","Virtual trading arena","Virtual arena performance","Challenger strategy research","Autonomous research controller","Intelligent strategy discovery","Prospective family trials","Unified strategy intelligence","Research operations","Automation health","Strategy robustness","Strategy trajectories","Strategy trade evidence","Strategy risk & drawdown","Strategy cost evidence","Strategy exposure & utilization","Strategy research dossier","Strategy position overlap","Strategy market conditions","Strategy forward consistency","Research gate diagnostics","Research evidence provenance","Research capture latency","Research capture backlog","Research capture reliability","Research operations briefing","Research milestone calendar","Research checkpoint changes","Strategy evidence & qualification","Strategy lifecycle & review management","Multi-asset research expansion","Multi-asset historical research","Multi-asset prospective cohort","Multi-asset prospective performance")
 
 
 def stream160_capture_status(saved,*,now):
@@ -56498,6 +56499,162 @@ def show_stream222(credentials):
             file_name="strategy_research_capture_latency.json",mime="application/json",key="stream222_download")
 
 
+# Phase 11 Step 227 — session-local research checkpoint change monitor.
+STREAM227_VIEW="Research checkpoint changes"
+STREAM227_BASELINE="_alpaca_stream227_baseline"
+
+
+def show_stream227(credentials):
+    st.subheader("Step 227 · Research checkpoint change monitor")
+    st.caption("READ ONLY · manually pinned research baseline · verified receipt/input ancestry · actual strategy execution DISABLED · no broker orders")
+    binding=account_binding(credentials)
+    def access():
+        return journal_access(credentials) and fill_audit_flags_off() and account_binding(credentials)==binding
+    def clear():
+        st.session_state.pop(STREAM201_STATE,None);st.session_state.pop(STREAM227_BASELINE,None)
+    if not access():
+        clear();st.warning("Desk access and both legacy execution flags must permit research.");return
+    try:
+        import strategy_virtual_research_checkpoint_changes as rr
+    except Exception:
+        st.error("Deploy the Step 227 root module and existing Step221/204 dependencies.");return
+    pin0=st.session_state.get(STREAM227_BASELINE)
+    if pin0 is not None and (not isinstance(pin0,dict) or pin0.get("binding")!=binding):
+        st.session_state.pop(STREAM227_BASELINE,None)
+    if st.button("Refresh research checkpoint evidence",key="stream227_refresh",use_container_width=True):
+        st.session_state.pop(STREAM201_STATE,None)
+        try:
+            with st.spinner("Reading verified research checkpoints…"):
+                saved=stream201_read(credentials)
+                if not access():raise PaperReadError("Research access changed")
+                st.session_state[STREAM201_STATE]=saved
+        except Exception:
+            if not access():clear()
+            st.error("Research read unavailable or access changed. Verify desk authorization and database access.");return
+    if not access():
+        clear();st.warning("Research access changed.");return
+    saved=st.session_state.get(STREAM201_STATE)
+    if not isinstance(saved,dict) or saved.get("binding")!=binding:
+        st.session_state.pop(STREAM201_STATE,None)
+        st.info("Refresh current checkpoint evidence. Shares the existing 30-minute research session cache; a pinned baseline remains in this session.")
+        if st.button("Clear pinned baseline",key="stream227_clear_without_read"):
+            st.session_state.pop(STREAM227_BASELINE,None)
+        return
+    try:
+        current=rr.capture(saved["snapshot"],saved["ref"],now=rr.z.now_utc())
+        if not access():raise PaperReadError("Research access changed")
+    except Exception:
+        st.session_state.pop(STREAM201_STATE,None)
+        if not access():clear()
+        st.warning("Research checkpoint evidence could not be verified or the snapshot expired. Refresh to inspect again.");return
+    def local(ts):return history27_display_time(rr.a.parse_stamp(ts),True) if ts else "—"
+    def label(x):return str(x).replace("_"," ").title() if x is not None else "—"
+    def val(x):return "—" if x is None else str(x)
+    def scope_name(q):return rr.NAMES[q["cohort"]]+" · "+q["asset"]+" · "+q["frame"]
+    def field(q,k):return q.get(k) if q else None
+    def signed(x):return "—" if x is None else f"{x:+d}"
+    cols=st.columns(4)
+    card(cols[0],"Verified capture scopes",f"{current['verified_scopes']}/{current['planned_scopes']}",GREEN if current["verified_scopes"]==current["planned_scopes"] else BLUE,
+         f"{current['verified_sources']}/{current['planned_sources']} existing research sources")
+    card(cols[1],"Verified experimental lanes",f"{current['known_lanes']}/{current['planned_lanes']}",GREEN if current["known_lanes"]==current["planned_lanes"] else BLUE,"Current verified evidence")
+    card(cols[2],"Current read completed",local(current["read_finished"]),BLUE,"Explicit refresh · shared 30-minute cache")
+    card(cols[3],"Actual strategy execution","DISABLED",RED,"0 paper-qualified · no broker orders")
+    if current["status"]=="PARTIAL_EVIDENCE" or current["verified_scopes"]!=current["planned_scopes"]:
+        st.warning("PARTIAL RESEARCH · Comparisons will exclude any scope without verified evidence at both endpoints.")
+    st.markdown("**Session baseline**")
+    c1,c2=st.columns(2)
+    if c1.button("Pin current evidence as baseline",key="stream227_pin",disabled=not current["verified_scopes"],use_container_width=True):
+        try:
+            if not access():raise PaperReadError("Research access changed")
+            st.session_state[STREAM227_BASELINE]={"binding":binding,"baseline":rr.pin(current)}
+        except Exception:st.warning("Baseline could not be pinned.")
+    if c2.button("Clear pinned baseline",key="stream227_clear",use_container_width=True):
+        st.session_state.pop(STREAM227_BASELINE,None)
+    st.caption("Pin once, refresh after new observations are captured, then compare. Pinning again replaces the previous baseline. Baseline contains compact verified endpoint and gate metadata only; it expires after seven days or session loss. No database writes.")
+    pinned=st.session_state.get(STREAM227_BASELINE)
+    if not isinstance(pinned,dict) or pinned.get("binding")!=binding:
+        st.info("No baseline pinned. Pin the current evidence, then refresh after research capture advances.")
+        return
+    b=pinned.get("baseline")
+    if not rr.baseline_valid(b,current):
+        st.session_state.pop(STREAM227_BASELINE,None)
+        st.warning("Pinned baseline expired or its account/read identity differs. Pin a new verified baseline.");return
+    try:
+        r=rr.compare(b,current)
+        if not access():raise PaperReadError("Research access changed")
+    except Exception:
+        if not access():clear()
+        st.warning("Baseline and current reads cannot be safely compared. Refresh or pin a new verified baseline.");return
+    st.caption(f"Baseline pinned {local(r['baseline_pinned_at'])} · baseline read {local(r['baseline_read_finished'])} · current read {local(r['current_read_finished'])} · current display clock {local(r['current_as_of'])}.")
+    if r["same_read"]:st.info("The recorded read interval is unchanged. Refresh after new capture; display-clock capture/gate changes can occur without a new committed observation.")
+    if r["comparable_scopes"]!=r["planned_scopes"]:
+        st.warning("Some scope changes are withheld because a verified endpoint or head link is missing or differs. Unknown change is not zero change.")
+    cols=st.columns(4)
+    card(cols[0],"Comparable capture scopes",f"{r['comparable_scopes']}/{r['planned_scopes']}",BLUE,"Same registration and verifiable head continuity")
+    card(cols[1],"Additional committed observations",val(r["added_observations"]),BLUE,f"{r['advanced_scopes']} comparable scopes advanced")
+    card(cols[2],"Lanes with recorded changes",val(r["changed_lanes"]),BLUE,f"{r['compared_lanes']} comparable lanes · exact recorded stages/gates/counts")
+    card(cols[3],"New human review-ready lanes",val(r["newly_review_ready"]),BLUE,
+         f"{val(r['no_longer_review_ready'])} no longer ready · existing Step204 criteria only")
+    st.markdown("**Verified scope revision changes**")
+    comparable=[q for q in r["scopes"] if q["added_observations"] is not None]
+    if comparable:
+        fig=go.Figure();names=[scope_name(q) for q in comparable]
+        fig.add_trace(go.Bar(y=names,x=[q["before"]["revision"] for q in comparable],name="Pinned committed revisions",orientation="h",marker_color="#94a3b8"))
+        fig.add_trace(go.Bar(y=names,x=[q["added_observations"] for q in comparable],name="Linked additional revisions",orientation="h",marker_color="#0f9476",
+            text=[("+"+str(q["added_observations"])) if q["added_observations"] else "" for q in comparable],textposition="auto"))
+        fig.update_layout(barmode="stack",height=max(300,100+30*len(comparable)),margin=dict(l=12,r=12,t=8,b=45),
+            xaxis=dict(title="Committed scope observations",rangemode="tozero"),yaxis=dict(autorange="reversed",automargin=True),legend=dict(orientation="h"))
+        st.plotly_chart(fig,use_container_width=True,key="stream227_revisions")
+    else:st.info("No linked scope comparisons available; no observation change inferred.")
+    st.caption("A scope is counted once (including paired family scopes). Current ancestry must expose the pinned head or the predecessor of the first retained receipt. Expansion uses the validated input chain and seed identity. Older unexposed heads are not guessed.")
+    st.markdown("**Scope comparison and capture context**")
+    stream181_table([{"Scope":scope_name(q),"Link evidence":rr.LINK_STATES[q["state"]][0],
+          "Baseline revision":field(q["before"],"revision"),"Current revision":field(q["current"],"revision"),"Additional observations":q["added_observations"],
+          "Baseline capture":label(field(q["before"],"health")),"Current capture":label(field(q["current"],"health")),
+          "Baseline due":field(q["before"],"due"),"Current due":field(q["current"],"due"),"Due change":q["due_change"],
+          "Baseline hold":field(q["before"],"hold"),"Current hold":field(q["current"],"hold"),
+          "Changed lanes":q["changed_lanes"],"Changed gates":q["changed_gates"],"New review ready":q["newly_review_ready"]} for q in r["scopes"]])
+    st.caption("Due and capture-state changes use each endpoint's display clock and cached cursor, not scheduler/run attribution. The current snapshot can show a delay without a new stored observation. Withheld comparisons have blank deltas.")
+    st.markdown("**Inspect an individual capture scope**")
+    cohort=st.radio("Research cohort",tuple(rr.NAMES),horizontal=True,format_func=lambda k:rr.NAMES[k],key="stream227_cohort")
+    options={(q["asset"],q["frame"]):q for q in r["scopes"] if q["cohort"]==cohort}
+    key=st.selectbox("Capture scope",tuple(options),format_func=lambda k:k[0]+" · "+k[1],key="stream227_scope_"+cohort)
+    q=options[key]
+    st.caption(f"{scope_name(q)} · {rr.LINK_STATES[q['state']][0]}")
+    if q["state"] not in rr.COMPARABLE:
+        st.warning("Scope continuity or evidence could not be verified. Lane changes are withheld. Inspect Step221 provenance or pin a fresh baseline.")
+    else:
+        cols=st.columns(3)
+        card(cols[0],"Added observations",signed(q["added_observations"]),BLUE,"Link-verified stored revisions")
+        card(cols[1],"Changed exact gates",val(q["changed_gates"]),BLUE,f"{val(q['changed_lanes'])}/{q['compared_lanes']} lanes have recorded changes")
+        card(cols[2],"Change in due observations",signed(q["due_change"]),BLUE,"Endpoint clocks and stored cursors")
+        show=st.radio("Lane filter",("CHANGED","ALL"),horizontal=True,format_func=lambda k:"Changed lanes only" if k=="CHANGED" else "All comparable lanes",key="stream227_lanes")
+        lanes=[x for x in q["lane_changes"] if x["changed"] or show=="ALL"]
+        if lanes:
+            stream181_table([{"Strategy":x["strategy"],"Policy":x["policy"],"Asset":x["asset"],"Baseline stage":rr.ev.STAGES.get(x["before_stage"],label(x["before_stage"])),
+                  "Current stage":rr.ev.STAGES.get(x["current_stage"],label(x["current_stage"])),
+                  "Baseline closed trades":x["before_closed_trades"],"Current closed trades":x["current_closed_trades"],"New closed trades":x["added_closed_trades"],
+                  "Baseline duration bars left":x["before_duration_remaining"],"Current duration bars left":x["current_duration_remaining"],
+                  "Changed gates":len(x["gates"]),"Changed flags":", ".join(label(k) for k in x["flags"]) or "—"} for x in lanes])
+            gate_rows=[{"Strategy":x["strategy"],"Policy":x["policy"],"Asset":x["asset"],"Existing gate":rr.ev.GATES[cohort][g["gate"]],
+                        "Baseline":label(g["before"]),"Current":label(g["after"])} for x in lanes for g in x["gates"]]
+            flag_rows=[{"Strategy":x["strategy"],"Policy":x["policy"],"Asset":x["asset"],"Existing flag":label(k),
+                        "Baseline":v["before"],"Current":v["after"]} for x in lanes for k,v in x["flags"].items()]
+            if gate_rows:
+                st.markdown("**Exact recorded gate transitions**");stream181_table(gate_rows)
+            if flag_rows:
+                st.markdown("**Existing readiness and risk-flag transitions**");stream181_table(flag_rows)
+        else:st.info("No recorded lane changes in this scope between comparable endpoints.")
+    with st.expander("Source comparison and operating boundaries"):
+        stream181_table([{"Source":rr.pr.SOURCE_NAMES[x["source"]],"Baseline":label(x["before"]),"Current":label(x["current"])} for x in r["source_changes"]])
+        st.caption("The pin stores compact verified endpoint and recorded gate metadata, not market history or raw account payloads. Same-head scope comparisons may reflect due, hold or freshness changes without a new revision. Revisions are linked only through available validated chain heads; registration/seed differences or counter regression withhold deltas.")
+        st.caption("Gate transitions are exact existing Step204 outcomes, not strategy scores, economic return forecasts, independent statistical trials or a decision to qualify. No new source writes, review registration, recovery, dispatch, broker orders, or execution authority.")
+        st.code("Step204 policy: "+r["policy_id"]+"\nBaseline evidence: "+r["baseline_evidence_id"]+"\nCurrent evidence: "+r["current_evidence_id"])
+        st.download_button("Download checkpoint comparison (JSON)",data=json.dumps(r,indent=2,allow_nan=False),
+            file_name="strategy_research_checkpoint_changes.json",mime="application/json",key="stream227_download")
+
+
+
 # Phase 11 Step 226 — registered research milestone calendar.
 STREAM226_VIEW="Research milestone calendar"
 
@@ -61983,6 +62140,9 @@ def show_snapshot(snapshot, credentials=None):
         if view==STREAM226_VIEW:
             show_stream226(credentials)
             return
+        if view==STREAM227_VIEW:
+            show_stream227(credentials)
+            return
         if view==STREAM196_VIEW:
             show_stream196(credentials)
             return
@@ -62434,6 +62594,7 @@ def main():
         st.session_state.pop(STREAM199_STATE, None)
         st.session_state.pop(STREAM200_STATE, None)
         st.session_state.pop(STREAM201_STATE, None)
+        st.session_state.pop(STREAM227_BASELINE, None)
         st.session_state.pop(STREAM198_STATE, None)
         st.session_state.pop(STREAM197_STATE, None)
         st.session_state.pop(STREAM196_STATE, None)
