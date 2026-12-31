@@ -47495,7 +47495,7 @@ def show_stream159(credentials):
 
 
 # Phase 11 Step 160 — compact read-only operational view of the frozen ETF model.
-STREAM160_VIEWS=("ETF operations","Full trading desk / diagnostics","Cross-asset strategy research","Crypto volatility research","Multi-asset portfolio research","Market opportunity scanner","Opportunity dashboard","Multi-timeframe crypto scanner","Multi-timeframe crypto backtesting","Crypto entry and exit research","Crypto trading cost intelligence","Crypto liquidity & data intelligence","Crypto spread & execution quality","Historical crypto spread calibration","Asset-specific cost stress backtesting","Crypto trade frequency & holding periods","Crypto market regime & strategy performance","Crypto market regime filter comparison","Automated strategy research","Virtual trading arena","Virtual arena performance","Challenger strategy research","Autonomous research controller","Intelligent strategy discovery","Prospective family trials","Unified strategy intelligence","Research operations","Automation health","Strategy robustness","Strategy trajectories","Strategy trade evidence","Strategy risk & drawdown","Strategy cost evidence","Strategy exposure & utilization","Strategy research dossier","Strategy position overlap","Strategy market conditions","Strategy forward consistency","Research gate diagnostics","Strategy evidence & qualification","Strategy lifecycle & review management","Multi-asset research expansion","Multi-asset historical research","Multi-asset prospective cohort","Multi-asset prospective performance")
+STREAM160_VIEWS=("ETF operations","Full trading desk / diagnostics","Cross-asset strategy research","Crypto volatility research","Multi-asset portfolio research","Market opportunity scanner","Opportunity dashboard","Multi-timeframe crypto scanner","Multi-timeframe crypto backtesting","Crypto entry and exit research","Crypto trading cost intelligence","Crypto liquidity & data intelligence","Crypto spread & execution quality","Historical crypto spread calibration","Asset-specific cost stress backtesting","Crypto trade frequency & holding periods","Crypto market regime & strategy performance","Crypto market regime filter comparison","Automated strategy research","Virtual trading arena","Virtual arena performance","Challenger strategy research","Autonomous research controller","Intelligent strategy discovery","Prospective family trials","Unified strategy intelligence","Research operations","Automation health","Strategy robustness","Strategy trajectories","Strategy trade evidence","Strategy risk & drawdown","Strategy cost evidence","Strategy exposure & utilization","Strategy research dossier","Strategy position overlap","Strategy market conditions","Strategy forward consistency","Research gate diagnostics","Research evidence provenance","Strategy evidence & qualification","Strategy lifecycle & review management","Multi-asset research expansion","Multi-asset historical research","Multi-asset prospective cohort","Multi-asset prospective performance")
 
 
 def stream160_capture_status(saved,*,now):
@@ -56175,6 +56175,169 @@ def show_stream220(credentials):
 
 
 
+# Phase 11 Step 221 — observation provenance and retained-history audit.
+STREAM221_VIEW="Research evidence provenance"
+
+
+def show_stream221(credentials):
+    st.subheader("Step 221 · Research evidence provenance")
+    st.caption("RESEARCH ONLY · stored receipt and input-chain linkage · bounded observation history · actual strategy execution DISABLED · no broker orders")
+    binding=account_binding(credentials)
+    def access():
+        return journal_access(credentials) and fill_audit_flags_off() and account_binding(credentials)==binding
+    if not access():
+        st.session_state.pop(STREAM201_STATE,None)
+        st.warning("Desk access and both legacy execution flags must permit research.");return
+    try:
+        import strategy_virtual_research_provenance as rr
+    except Exception:
+        st.error("Deploy the Step 221 root module and existing Step 204 dependencies.");return
+    if st.button("Refresh research evidence provenance",key="stream221_refresh",use_container_width=True):
+        st.session_state.pop(STREAM201_STATE,None)
+        try:
+            with st.spinner("Verifying retained research provenance…"):
+                saved=stream201_read(credentials)
+                if not access():raise PaperReadError("Research access changed")
+                st.session_state[STREAM201_STATE]=saved
+        except Exception:
+            st.error("Research read unavailable or access changed. Verify desk authorization and database access.");return
+    if not access():
+        st.session_state.pop(STREAM201_STATE,None);st.warning("Research access changed.");return
+    saved=st.session_state.get(STREAM201_STATE)
+    if not isinstance(saved,dict) or saved.get("binding")!=binding:
+        st.session_state.pop(STREAM201_STATE,None)
+        st.info("Refresh to inspect stored provenance. Shares the existing 30-minute research session cache.");return
+    try:
+        r=rr.report(saved["snapshot"],saved["ref"],now=rr.z.now_utc())
+        if not access():raise PaperReadError("Research access changed")
+    except Exception:
+        st.session_state.pop(STREAM201_STATE,None)
+        st.warning("Research provenance could not be verified or the snapshot expired. Refresh to inspect again.");return
+    def label(x):return str(x).replace("_"," ").title()
+    def local(x):return history27_display_time(rr.a.parse_stamp(x),True) if x else "—"
+    def val(x):return "—" if x is None else str(x)
+    complete=r["verified_scopes"]==r["planned_scopes"]
+    cols=st.columns(4)
+    card(cols[0],"Verified capture scopes",f"{r['verified_scopes']}/{r['planned_scopes']}",GREEN if complete else BLUE,
+         f"{r['verified_sources']}/{r['planned_sources']} existing research sources")
+    card(cols[1],"Observed scopes · full chain",f"{r['observed_full_chain_scopes']}/{r['observed_scopes']}" if r["observed_scopes"] else "—",BLUE,
+         "From first committed observation")
+    card(cols[2],"Bounded receipt scopes",str(r["bounded_receipt_scopes"]),BLUE,
+         f"{r['genesis_scopes']} registered scopes awaiting first observation")
+    card(cols[3],"Actual strategy execution","DISABLED",RED,"0 paper-qualified · no broker orders")
+    st.caption(f"{r['known_lanes']}/{r['planned_lanes']} experimental lanes · {r['controls_verified']} verified controls · read finished {local(r['read_finished'])} · shared 30-minute cache · sources read separately, not atomically.")
+    if r["status"]=="PARTIAL_EVIDENCE" or not complete:
+        st.warning("PARTIAL RESEARCH · Counts describe only verified scopes. No missing source is treated as an empty history.")
+    st.markdown("**Observation-history coverage · shared capture scopes**")
+    cohorts=r["cohorts"]
+    scopes=[q for c in cohorts.values() for q in c["scopes"]]
+    visible=[q for q in scopes if q["revision"]>0]
+    cap=r["coverage"]
+    cols=st.columns(4)
+    for col,(k,(name,color)) in zip(cols,rr.COVERAGE.items()):
+        card(col,name,str(cap[k]),BLUE,"Known committed revisions only")
+    if visible:
+        fig=go.Figure()
+        names=[rr.NAMES[q["cohort"]]+" · "+q["asset"]+" · "+q["frame"] for q in visible]
+        for k,(name,color) in rr.COVERAGE.items():
+            values=[q["counts"][k] for q in visible]
+            if not any(values):continue
+            fig.add_trace(go.Bar(name=name,y=names,x=values,orientation="h",marker_color=color,
+                text=[n if n else "" for n in values],textposition="auto"))
+        fig.update_layout(barmode="stack",height=max(285,100+31*len(visible)),margin=dict(l=12,r=12,t=8,b=35),
+            xaxis=dict(title="Committed scope revisions",rangemode="tozero"),yaxis=dict(autorange="reversed",automargin=True),
+            legend=dict(orientation="h",y=-0.15))
+        st.plotly_chart(fig,use_container_width=True,key="stream221_history")
+    else:st.info("No committed observations in the verified scopes yet.")
+    st.caption("One revision per shared capture scope; paired family receipts count once, not once per asset or strategy. Older unexposed revisions are a read-window limitation, not evidence of a missed capture. Warmup inputs are excluded.")
+    stream181_table([{"Cohort":rr.NAMES[q["cohort"]],"Scope":q["asset"]+" · "+q["frame"],
+        "Capture":label(q["health"]),"Provenance":rr.BASIS[q["basis"]],"Committed":q["revision"],
+        "Retained receipts":q["counts"]["RECEIPT"],"Committed inputs":q["counts"]["TAPE"],
+        "Older samples only":q["sample_count"],"Not individually exposed":q["counts"]["NOT_EXPOSED"],
+        "First chain revision":q["chain_first_revision"],"Last chain revision":q["chain_last_revision"],
+        "Due bars":q["due"],"Last stored commit":local(q["last_commit"])} for q in scopes])
+    st.markdown("**Research source verification**")
+    stream181_table([{"Source":rr.SOURCE_NAMES[k],"Status":label(x["state"]),"Read completed":local(x["read_at"])}
+        for k,x in r["sources"].items()])
+    st.caption("Independent family registration-to-discovery receipt linkage: "+label(r["source_link"])+". Expansion registration linkage is checked against its stored validated seed and registry; this view does not make a separate historical research source request.")
+    st.markdown("**Inspect retained observation provenance**")
+    cohort=st.radio("Research cohort",tuple(rr.NAMES),horizontal=True,format_func=lambda k:rr.NAMES[k],key="stream221_cohort")
+    c=cohorts[cohort]
+    if not c["scopes"]:
+        st.info("Selected cohort is "+label(c["state"])+". No observation history is inferred.")
+        return
+    by_scope={(q["asset"],q["frame"]):q for q in c["scopes"]}
+    k=st.selectbox("Capture scope",tuple(by_scope),format_func=lambda k:k[0]+" · "+k[1],key="stream221_scope_"+cohort)
+    q=by_scope[k]
+    st.caption(f"{rr.NAMES[cohort]} · {q['experimental_lanes']} experimental / {q['control_lanes']} control lanes · registered {local(q['registered_at'])} · {label(q['health'])}")
+    cols=st.columns(4)
+    card(cols[0],"Committed scope revisions",str(q["revision"]),BLUE,"Existing authoritative new-bar cursor")
+    card(cols[1],"Exposed contiguous chain",f"{q['chain_count']}/{q['revision']}" if q["revision"] else "—",BLUE,rr.BASIS[q["basis"]])
+    card(cols[2],"Older display samples only",str(q["sample_count"]),BLUE,"No receipt hash or commit timestamp")
+    card(cols[3],"Not individually exposed",str(q["counts"]["NOT_EXPOSED"]),BLUE,"Not a missed capture count")
+    if q["due"] is None:
+        st.warning("Observation due status is unknown. No missing dates inferred.")
+    elif q["due"]:
+        st.warning(f"{q['due']} completed observation(s) due. The stored history stops at revision {q['revision']}; inspect Step209 for capture health.")
+    if q["hold"]:
+        h=q["hold"]
+        st.warning(f"Persisted quality hold: {label(h['code'])} · revision {h['revision']} · {local(h['held_at'])}. Existing hold remains in force; chain integrity does not establish data quality.")
+    if q["basis"]=="BOUNDED_RECEIPTS":
+        st.info("The latest receipt chain links internally to the checkpoint head. Earlier receipts are not exposed individually in this read. Older family samples retain display marks only.")
+    if cohort=="expansion":
+        st.caption(f"Frozen calendar observations: {val(q['frozen_calendar_observations'])} · stored warmup inputs: {val(q['warmup_inputs'])}. Input chain is validated against the stored seed; the exact research evaluator replays these inputs. Individual original-arena-style state receipt digests do not exist in this format.")
+    st.markdown("**Stored commit latency · available chain only**")
+    timing=q["timing"]
+    if timing is None:
+        st.info("Awaiting first committed observation. No commit latency is measured.")
+    else:
+        cols=st.columns(4)
+        for col,title,key in zip(cols,("Latest delay","Median delay","Minimum delay","Maximum delay"),("latest","median","minimum","maximum")):
+            card(col,title,f"{timing[key]:,.2f} min",BLUE,f"{timing['count']} exposed chain record(s)")
+        if timing["commit_order_regressions"]:
+            st.warning(f"{timing['commit_order_regressions']} adjacent stored commit timestamp reversal(s); inspect the metadata. This is not a qualification rule or a scheduler diagnosis.")
+        records=[x for x in q["records"] if x["minutes_after_eligibility"] is not None]
+        fig=go.Figure(go.Scatter(x=[x["revision"] for x in records],y=[x["minutes_after_eligibility"] for x in records],
+            mode="lines+markers",name="Stored commit lag",line=dict(color="#2563eb"),marker=dict(size=7),
+            customdata=[[x["observation"],local(x["eligible_at"]),local(x["committed_at"])] for x in records],
+            hovertemplate="Revision %{x}<br>Observation %{customdata[0]}<br>Eligible %{customdata[1]}<br>Committed %{customdata[2]}<br>%{y:.2f} minutes<extra></extra>"))
+        fig.update_layout(height=290,margin=dict(l=12,r=12,t=8,b=40),xaxis=dict(title="Committed observation revision",dtick=1 if len(records)<15 else None),
+            yaxis=dict(title="Minutes after observation eligibility",rangemode="tozero"))
+        st.plotly_chart(fig,use_container_width=True,key="stream221_latency")
+    st.caption("Latency is the stored commit timestamp minus the existing completed-observation eligibility time, including the registered data lag. It may include catch-up or recovery; it is not GitHub run duration, trade execution latency, or evidence of when a signal was available.")
+    st.markdown("**Observation-level provenance**")
+    if q["records"]:
+        stream181_table([{"Revision":x["revision"],"Observation close UTC / date":x["observation"],"Record":rr.COVERAGE[x["kind"]][0],
+            "Eligible local":local(x["eligible_at"]),"Commit local":local(x["committed_at"]),
+            "Lag min":None if x["minutes_after_eligibility"] is None else round(x["minutes_after_eligibility"],4),
+            "Chain head":x["head"][:12]+"…" if x["head"] else None} for x in q["records"]])
+        by_rev={x["revision"]:x for x in q["records"]}
+        rev=st.selectbox("Inspect exposed revision",tuple(reversed(by_rev)),key="stream221_revision_"+cohort+"_"+str(k))
+        record=by_rev[rev]
+        with st.expander("Selected observation linkage"):
+            if record["kind"]=="SAMPLE":
+                st.info("Older display sample only. No individual receipt identity, input hash, state digest or stored commit time is exposed for this revision.")
+            else:
+                st.code("Head: "+record["head"]+"\nPrevious head: "+record["previous_head"])
+                if record["input_digest"]:
+                    st.code(("Stored input digest: " if cohort=="arena" else "Canonical bar-text digest (computed): ")+record["input_digest"])
+                if record.get("paired_input_digests"):
+                    st.code("\n".join(asset+" stored input digest: "+digest for asset,digest in record["paired_input_digests"].items()))
+                if record["state_digest"]:st.code("Stored state digest: "+record["state_digest"])
+    else:st.info("There are no individually exposed observation records in this registered scope.")
+    with st.expander("Checkpoint identities and audit boundaries"):
+        lines=["Step204 policy: "+r["policy_id"],"Step204 evidence fingerprint: "+r["evidence_id"],
+               "Frozen plan: "+q["plan_id"],"Selected checkpoint: "+q["checkpoint_identity"],"Current chain head: "+q["head"]]
+        if q["registered_source_digest"]:lines.append("Registered source digest: "+q["registered_source_digest"])
+        if q["seed_digest"]:lines.append("Stored seed digest: "+q["seed_digest"])
+        if q["state_digest"]:lines.append("Computed checkpoint state digest: "+q["state_digest"])
+        if q["chain_first_previous_head"]:lines.append("First exposed predecessor: "+q["chain_first_previous_head"])
+        st.code("\n".join(lines))
+        st.caption("Hashes and continuity describe internally validated supplied records only. No independent historical market-data or immutable external timestamp verification; no missing receipts reconstructed. Existing Step204 eligibility gates, Step205 review register, capture schedule and all execution boundaries are unchanged.")
+        st.download_button("Download research provenance (JSON)",data=json.dumps(r,indent=2,allow_nan=False),
+            file_name="strategy_research_provenance.json",mime="application/json",key="stream221_download")
+
+
 # Phase 11 Step 216 — consolidated strategy research dossier.
 STREAM216_VIEW="Strategy research dossier"
 
@@ -61003,6 +61166,9 @@ def show_snapshot(snapshot, credentials=None):
             return
         if view==STREAM220_VIEW:
             show_stream220(credentials)
+            return
+        if view==STREAM221_VIEW:
+            show_stream221(credentials)
             return
         if view==STREAM196_VIEW:
             show_stream196(credentials)
