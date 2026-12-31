@@ -47496,7 +47496,7 @@ def show_stream159(credentials):
 
 
 # Phase 11 Step 160 — compact read-only operational view of the frozen ETF model.
-STREAM160_VIEWS=("ETF operations","Full trading desk / diagnostics","Cross-asset strategy research","Crypto volatility research","Multi-asset portfolio research","Market opportunity scanner","Opportunity dashboard","Multi-timeframe crypto scanner","Multi-timeframe crypto backtesting","Crypto entry and exit research","Crypto trading cost intelligence","Crypto liquidity & data intelligence","Crypto spread & execution quality","Historical crypto spread calibration","Asset-specific cost stress backtesting","Crypto trade frequency & holding periods","Crypto market regime & strategy performance","Crypto market regime filter comparison","Automated strategy research","Virtual trading arena","Virtual arena performance","Challenger strategy research","Autonomous research controller","Intelligent strategy discovery","Prospective family trials","Unified strategy intelligence","Research operations","Automation health","Strategy robustness","Strategy trajectories","Strategy trade evidence","Strategy risk & drawdown","Strategy cost evidence","Strategy exposure & utilization","Strategy research dossier","Strategy position overlap","Strategy market conditions","Strategy forward consistency","Research gate diagnostics","Research evidence provenance","Research capture latency","Research capture backlog","Research capture reliability","Research operations briefing","Research milestone calendar","Research checkpoint changes","Research review worklist","Research evidence progress","Strategy evidence & qualification","Strategy lifecycle & review management","Multi-asset research expansion","Multi-asset historical research","Multi-asset prospective cohort","Multi-asset prospective performance")
+STREAM160_VIEWS=("ETF operations","Full trading desk / diagnostics","Cross-asset strategy research","Crypto volatility research","Multi-asset portfolio research","Market opportunity scanner","Opportunity dashboard","Multi-timeframe crypto scanner","Multi-timeframe crypto backtesting","Crypto entry and exit research","Crypto trading cost intelligence","Crypto liquidity & data intelligence","Crypto spread & execution quality","Historical crypto spread calibration","Asset-specific cost stress backtesting","Crypto trade frequency & holding periods","Crypto market regime & strategy performance","Crypto market regime filter comparison","Automated strategy research","Virtual trading arena","Virtual arena performance","Challenger strategy research","Autonomous research controller","Intelligent strategy discovery","Prospective family trials","Unified strategy intelligence","Research operations","Automation health","Strategy robustness","Strategy trajectories","Strategy trade evidence","Strategy risk & drawdown","Strategy cost evidence","Strategy exposure & utilization","Strategy research dossier","Strategy position overlap","Strategy market conditions","Strategy forward consistency","Research gate diagnostics","Research evidence provenance","Research capture latency","Research capture backlog","Research capture reliability","Research operations briefing","Research milestone calendar","Research checkpoint changes","Research review worklist","Research evidence progress","Research review history","Strategy evidence & qualification","Strategy lifecycle & review management","Multi-asset research expansion","Multi-asset historical research","Multi-asset prospective cohort","Multi-asset prospective performance")
 
 
 def stream160_capture_status(saved,*,now):
@@ -56503,6 +56503,172 @@ def show_stream222(credentials):
 
 
 
+
+
+# Phase 11 Step 230 — read-only review history, linkage and record budgets.
+STREAM230_VIEW="Research review history"
+
+
+def show_stream230(credentials):
+    st.subheader("Step 230 · Research review history and traceability")
+    st.caption("READ ONLY · existing Step205 research review registers · checkpoint-specific records · actual strategy execution DISABLED · no broker orders")
+    binding=account_binding(credentials)
+    def access():return journal_access(credentials) and fill_audit_flags_off() and account_binding(credentials)==binding
+    def clear():st.session_state.pop(STREAM196_STATE,None)
+    if not access():
+        clear();st.warning("Desk access and both legacy execution flags must permit research.");return
+    try:
+        import strategy_virtual_research_review_history as rr
+    except Exception:
+        st.error("Deploy the Step 230 root module and existing Step205/204/210 dependencies.");return
+    if st.button("Refresh research review history",key="stream230_refresh",use_container_width=True):
+        clear()
+        try:
+            with st.spinner("Verifying existing research checkpoints and review registers…"):
+                cached=stream196_read(credentials)
+                if not access():raise PaperReadError("Research access changed")
+                st.session_state[STREAM196_STATE]=cached
+        except Exception:
+            clear();st.error("Review history read unavailable or access changed. No writes attempted.");return
+    if not access():
+        clear();st.warning("Research access changed.");return
+    cached=st.session_state.get(STREAM196_STATE)
+    if not isinstance(cached,dict) or cached.get("binding")!=binding:
+        clear();st.info("Refresh to inspect research review history. Shares the existing Step205/206/228/229 30-minute session cache; no automatic reads.");return
+    try:
+        saved=cached["saved"]
+        r=rr.report(saved,saved["ref"],now=rr.z.now_utc())
+        if not access():raise PaperReadError("Research access changed")
+    except Exception:
+        clear();st.warning("Research review history snapshot expired or could not be verified. Refresh to inspect again.");return
+    def val(n,den=None):return "—" if n is None else f"{n:,}/{den:,}" if den is not None else f"{n:,}"
+    def label(s):return str(s).replace("_"," ").title() if s is not None else "—"
+    def local(s):return history27_display_time(rr.a.parse_stamp(s),True) if s else "—"
+    def link(s):return rr.LINKS[s][0] if s is not None else "—"
+    cols=st.columns(4)
+    card(cols[0],"Verified research review registers",val(r["verified_registers"],2),GREEN if r["verified_registers"]==2 else BLUE,
+         f"{r['sources_verified']}/{r['planned_sources']} research sources · {r['known_lanes']}/{r['planned_lanes']} verified lanes")
+    card(cols[1],"Stored research review records",val(r["stored_records"],r["max_records"]),BLUE,
+         f"{r['known_stored_records']} retrieved from verified registers")
+    card(cols[2],"Current / retained checkpoint links",val(r["linked_records"]) if r["verified_registers"] else "—",BLUE,
+         f"{r['outside_exposed_chain']} older outside receipt window · {r['withheld_records']} withheld")
+    card(cols[3],"Actual strategy execution","DISABLED",RED,"0 paper-qualified · no broker orders")
+    st.caption(f"Read completed {local(r['read_finished'])} · display clock {local(r['as_of'])}. Shared Step205/206/228/229 cache (30 minutes). Evidence and review registers are separate reads, not atomic.")
+    if r["verified_registers"]!=2 or r["known_lanes"]!=r["planned_lanes"] or r["sources_verified"]!=r["planned_sources"]:
+        st.warning("PARTIAL RESEARCH / REGISTER EVIDENCE · Unknown register counts or unavailable current checkpoints are not zero records or verified review linkage.")
+    if r["actionable_reviews"] is None:
+        st.warning("REVIEW QUEUE WITHHELD · Existing Step205 verification incomplete; no new review tasks inferred here. Inspect Step205/206.")
+    if r["withheld_records"]:
+        st.warning("REVIEW LINKAGE ATTENTION · At least one stored record has a mismatched, newer or unavailable checkpoint. Review the linkage below without changing the record.")
+    if r["outside_exposed_chain"]:
+        st.info("Some historical legacy records predate the retained receipt window. Their stored record is available, but continuity to the old checkpoint is not exposed; this is not itself a mismatch.")
+
+    st.markdown("**Existing review record budget**")
+    cols=st.columns(3)
+    card(cols[0],"Documented research lanes",val(r["documented_lanes"],r["planned_lanes"]),BLUE,"Distinct lanes with a stored review")
+    card(cols[1],"Remaining register slots",val(r["slots_remaining"],r["max_records"]),BLUE,"Policy capacity minus stored records · not eligibility")
+    card(cols[2],"Research reviews to document",val(r["actionable_reviews"]),BLUE,
+         f"{val(r['evidence_review_ready'])} currently meet existing evidence review criteria")
+    fig=go.Figure()
+    categories=list(rr.NAMES)
+    for name,color,values in (
+        ("Stored records","#2563eb",[r["cohorts"][k]["stored_records"] for k in categories]),
+        ("Unused record slots","#94a3b8",[r["cohorts"][k]["slots_remaining"] for k in categories]),
+        ("Register capacity unverified","#a79bb8",[r["cohorts"][k]["policy_capacity"] if r["cohorts"][k]["register_state"]!="VERIFIED" else None for k in categories])):
+        if any(v is not None for v in values):fig.add_trace(go.Bar(name=name,x=values,y=[rr.NAMES[k] for k in categories],orientation="h",marker_color=color,
+                 text=[str(v) if v else "" for v in values],textposition="inside"))
+    fig.update_layout(barmode="stack",height=290,margin=dict(l=10,r=15,t=8,b=58),yaxis=dict(autorange="reversed",automargin=True),
+                      xaxis=dict(title="Existing policy record slots",rangemode="tozero"),legend=dict(orientation="h",yanchor="top",y=-.2))
+    st.plotly_chart(fig,use_container_width=True,key="stream230_budget")
+    stream181_table([{"Register":label(k),"Status":label(s["state"]),"Planned lanes":s["planned_lanes"],
+             "Verified checkpoints":s["verified_lanes"],"Policy capacity":s["policy_capacity"],"Stored records":s["stored_records"],
+             "Remaining slots":s["slots_remaining"],"Documented lanes":s["documented_lanes"],"Lanes at limit":s["lanes_at_record_limit"]}
+                      for k,s in r["registers"].items()])
+    stream181_table([{"Cohort":rr.NAMES[k],"Record limit per lane":rr.life.MAX_PER_LANE[k],"Policy capacity":s["policy_capacity"],
+         "Stored records":s["stored_records"],"Remaining slots":s["slots_remaining"],"Documented lanes":s["documented_lanes"],
+         "Lanes at limit":s["lanes_at_record_limit"]} for k,s in r["cohorts"].items()])
+    st.caption("Original arena: 72 × 3 = 216 slots; prospective families: 24 × 1 = 24; expansion: 66 × 1 = 66. A slot can remain unused even if a lane is not eligible, or its evidence is unavailable. No slot is assigned, cleared or reused on this page.")
+
+    st.markdown("**Stored checkpoint linkage by research cohort**")
+    if r["records"]:
+        fig=go.Figure()
+        for k,(text,color) in rr.LINKS.items():
+            values=[r["cohorts"][c]["links"][k] for c in rr.NAMES]
+            if any(v for v in values):fig.add_trace(go.Bar(name=text,x=values,y=list(rr.NAMES.values()),orientation="h",marker_color=color,text=[str(v) if v else "" for v in values],textposition="inside"))
+        fig.update_layout(barmode="stack",height=280,margin=dict(l=10,r=15,t=8,b=65),yaxis=dict(autorange="reversed",automargin=True),
+                          xaxis=dict(title="Retrieved stored review records",rangemode="tozero"),legend=dict(orientation="h",yanchor="top",y=-.2))
+        st.plotly_chart(fig,use_container_width=True,key="stream230_linkage")
+    else:
+        if r["verified_registers"]==2:st.info("Both verified registers contain no saved reviews yet.")
+        else:st.info("No records retrieved from verified registers. Other register counts are unknown or not initialized.")
+    stream181_table([{"Cohort":rr.NAMES[k],"Register":label(s["register_state"]),**{link(j):s["links"][j] for j in rr.LINKS}} for k,s in r["cohorts"].items()])
+    st.caption("Legacy current head and retained receipt links confirm the stored checkpoint identifier, not an independent full historical metrics replay. Expansion current linkage uses the existing final immutable input tape and exact replay. A current linked review does not mean the lane is still eligible or that trading is permitted.")
+
+    st.markdown("**Historical review activity and recorded decisions**")
+    if r["timeline"]:
+        fig=go.Figure();days=[x["utc_day"] for x in r["timeline"]]
+        for k,color in (("arena","#2563eb"),("family","#0f9476"),("expansion","#7c3aed")):
+            counts=[x[k] for x in r["timeline"]]
+            if any(v for v in counts):fig.add_trace(go.Bar(name=rr.NAMES[k],x=days,y=counts,marker_color=color,text=[str(v) if v else "" for v in counts],textposition="auto"))
+        fig.update_layout(barmode="stack",height=285,margin=dict(l=10,r=15,t=8,b=50),xaxis=dict(title="Recorded UTC date",type="category",categoryorder="array",categoryarray=days),
+                          yaxis=dict(title="Retrieved review records",rangemode="tozero"),legend=dict(orientation="h",yanchor="top",y=-.2))
+        st.plotly_chart(fig,use_container_width=True,key="stream230_timeline")
+    else:st.info("No dated review records retrieved for the history chart.")
+    cols=st.columns(2)
+    with cols[0]:
+        st.markdown("**Stored decisions**")
+        stream181_table([{"Recorded decision":v,**{rr.NAMES[k]:r["cohorts"][k]["decisions"][d] for k in rr.NAMES}} for d,v in rr.DECISIONS.items()])
+    with cols[1]:
+        st.markdown("**Stored reasons**")
+        stream181_table([{"Recorded reason":v,**{rr.NAMES[k]:r["cohorts"][k]["reasons"][d] for k in rr.NAMES}} for d,v in rr.REASONS.items()])
+    st.caption("A stored decision is a research note for one exact checkpoint, even if its linkage is currently withheld. Close or defer review does not disable, retire, qualify or trade the strategy. Empty dates are not invented in the chart.")
+
+    st.markdown("**Inspect stored reviews and record capacity**")
+    cohort=st.radio("Research cohort",("ALL",*rr.NAMES),horizontal=True,format_func=lambda k:"All cohorts" if k=="ALL" else rr.NAMES[k],key="stream230_cohort")
+    sub=[x for x in r["records"] if cohort=="ALL" or x["cohort"]==cohort]
+    choices=("ALL",)+tuple(k for k in rr.LINKS if any(x["link"]==k for x in sub))
+    focus=st.selectbox("Review linkage filter",choices,format_func=lambda k:"All stored links" if k=="ALL" else link(k),key="stream230_link_filter_"+cohort)
+    records=[x for x in sub if focus=="ALL" or x["link"]==focus]
+    if records:
+        stream181_table([{"Cohort":rr.NAMES[x["cohort"]],"Asset":x["asset"],"Timeframe":x["frame"],"Strategy":x["strategy"],"Policy":x["policy"],"Slot":x["slot"],
+             "Reviewed revision":x["reviewed_revision"],"Read revision":x["current_revision"],"Revision difference":x["revision_difference"],"Link":link(x["link"]),
+             "Stored decision":rr.DECISIONS[x["decision"]],"Stored reason":rr.REASONS[x["reason"]],"Recorded local":local(x["recorded_at"]),
+             "Currently review-ready":x["current_review_ready"]} for x in reversed(records)])
+        lookup={(x["cohort"],x["lane_id"],x["slot"]):x for x in reversed(records)}
+        key=st.selectbox("Inspect stored review record",tuple(lookup),format_func=lambda k:rr.NAMES[k[0]]+" · "+lookup[k]["asset"]+" · "+lookup[k]["frame"]+" · "+lookup[k]["strategy"]+" · "+lookup[k]["policy"]+" · slot "+str(k[2]),key="stream230_record_"+cohort+"_"+focus)
+        x=lookup[key]
+        cols=st.columns(3)
+        card(cols[0],"Reviewed checkpoint revision",val(x["reviewed_revision"]),BLUE,"Recorded at "+local(x["recorded_at"]))
+        card(cols[1],"Current read revision",val(x["current_revision"]),BLUE,link(x["link"]))
+        card(cols[2],"Recorded research decision",rr.DECISIONS[x["decision"]],BLUE,rr.REASONS[x["reason"]])
+        if not x["linked"]:st.warning("Stored review only. Current checkpoint linkage is not verified: "+link(x["link"])+".")
+        st.caption("Stored metric values retain their original units and precision. No comparison with current modeled performance is inferred.")
+        stream181_table([{"Stored field":label(k),"Recorded value":str(v) if v is not None else "—"} for k,v in x["metrics"].items()])
+        st.caption(x["basis"]+" · "+(rr.life.STATES[x["current_lifecycle_state"]] if x["current_lifecycle_state"] else "Current lifecycle unavailable"))
+        with st.expander("Stored checkpoint identities"):
+            st.code("Record evidence: "+x["record_evidence_id"]+"\nRecord policy: "+x["record_policy_id"]+"\nReviewed head: "+x["reviewed_head"])
+            stream181_table([{"Boundary":label(k),"Stored value":v} for k,v in x["boundary"].items()])
+    else:st.info("No retrieved records match the selected cohort and linkage filter.")
+    lane_filter=st.radio("Review record capacity filter",("ALL","DOCUMENTED","AT_LIMIT","UNKNOWN"),horizontal=True,
+        format_func=lambda k:{"ALL":"All planned lanes","DOCUMENTED":"Documented lanes","AT_LIMIT":"Record limit reached","UNKNOWN":"Register unavailable / not initialized"}[k],key="stream230_lane_filter")
+    lanes=[x for x in r["lanes"] if cohort=="ALL" or x["cohort"]==cohort]
+    lanes=[x for x in lanes if lane_filter=="ALL" or lane_filter=="DOCUMENTED" and x["stored_records"] is not None and x["stored_records"]>0 or
+           lane_filter=="AT_LIMIT" and x["slots_remaining"]==0 or lane_filter=="UNKNOWN" and x["stored_records"] is None]
+    if lanes:
+        stream181_table([{"Cohort":rr.NAMES[x["cohort"]],"Asset":x["asset"],"Timeframe":x["frame"],"Strategy":x["strategy"],"Policy":x["policy"],
+             "Register":label(x["register_state"]),"Record limit":x["record_limit"],"Stored records":x["stored_records"],"Remaining slots":x["slots_remaining"],
+             "Current revision":x["current_revision"],"Last reviewed revision":x["latest_reviewed_revision"],"Latest link":link(x["latest_link"]),
+             "Lifecycle":rr.life.STATES[x["current_lifecycle_state"]] if x["current_lifecycle_state"] else None,
+             "Review to document":x["review_to_document"]} for x in lanes])
+    else:st.info("No planned lanes match the capacity filter.")
+    with st.expander("Review register and operating boundaries"):
+        st.caption("This page only reads the existing Step205 account-bound validated lifecycle cache. Record slots are bounded by existing cohort limits; missing registers remain unknown. It does not reauthorize current or historical reviews or add a new evidence gate, record, SQL table, repair, optimizer, ranking, order or execution permission.")
+        st.code("Current evidence: "+r["current_evidence_id"]+"\nLegacy review policy: "+r["legacy_policy_id"]+"\nUnified review policy: "+r["policy_id"])
+        st.download_button("Download research review history (JSON)",data=json.dumps(r,indent=2,allow_nan=False),
+            file_name="strategy_research_review_history.json",mime="application/json",key="stream230_export")
+
+
+
 # Phase 11 Step 229 — joint evidence accumulation and research progress.
 STREAM229_VIEW="Research evidence progress"
 
@@ -62464,6 +62630,9 @@ def show_snapshot(snapshot, credentials=None):
             return
         if view==STREAM226_VIEW:
             show_stream226(credentials)
+            return
+        if view==STREAM230_VIEW:
+            show_stream230(credentials)
             return
         if view==STREAM229_VIEW:
             show_stream229(credentials)
