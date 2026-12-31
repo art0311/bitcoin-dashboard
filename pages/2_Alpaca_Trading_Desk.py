@@ -47496,7 +47496,7 @@ def show_stream159(credentials):
 
 
 # Phase 11 Step 160 — compact read-only operational view of the frozen ETF model.
-STREAM160_VIEWS=("ETF operations","Full trading desk / diagnostics","Cross-asset strategy research","Crypto volatility research","Multi-asset portfolio research","Market opportunity scanner","Opportunity dashboard","Multi-timeframe crypto scanner","Multi-timeframe crypto backtesting","Crypto entry and exit research","Crypto trading cost intelligence","Crypto liquidity & data intelligence","Crypto spread & execution quality","Historical crypto spread calibration","Asset-specific cost stress backtesting","Crypto trade frequency & holding periods","Crypto market regime & strategy performance","Crypto market regime filter comparison","Automated strategy research","Virtual trading arena","Virtual arena performance","Challenger strategy research","Autonomous research controller","Intelligent strategy discovery","Prospective family trials","Unified strategy intelligence","Research operations","Automation health","Strategy robustness","Strategy trajectories","Strategy trade evidence","Strategy risk & drawdown","Strategy cost evidence","Strategy exposure & utilization","Strategy research dossier","Strategy position overlap","Strategy market conditions","Strategy forward consistency","Research gate diagnostics","Research evidence provenance","Research capture latency","Research capture backlog","Research capture reliability","Research operations briefing","Research milestone calendar","Research checkpoint changes","Research review worklist","Research evidence progress","Research review history","Research readiness checklist","Research-to-agent handoff","Agent research eligibility","Strategy evidence & qualification","Strategy lifecycle & review management","Multi-asset research expansion","Multi-asset historical research","Multi-asset prospective cohort","Multi-asset prospective performance")
+STREAM160_VIEWS=("ETF operations","Full trading desk / diagnostics","Cross-asset strategy research","Crypto volatility research","Multi-asset portfolio research","Market opportunity scanner","Opportunity dashboard","Multi-timeframe crypto scanner","Multi-timeframe crypto backtesting","Crypto entry and exit research","Crypto trading cost intelligence","Crypto liquidity & data intelligence","Crypto spread & execution quality","Historical crypto spread calibration","Asset-specific cost stress backtesting","Crypto trade frequency & holding periods","Crypto market regime & strategy performance","Crypto market regime filter comparison","Automated strategy research","Virtual trading arena","Virtual arena performance","Challenger strategy research","Autonomous research controller","Intelligent strategy discovery","Prospective family trials","Unified strategy intelligence","Research operations","Automation health","Strategy robustness","Strategy trajectories","Strategy trade evidence","Strategy risk & drawdown","Strategy cost evidence","Strategy exposure & utilization","Strategy research dossier","Strategy position overlap","Strategy market conditions","Strategy forward consistency","Research gate diagnostics","Research evidence provenance","Research capture latency","Research capture backlog","Research capture reliability","Research operations briefing","Research milestone calendar","Research checkpoint changes","Research review worklist","Research evidence progress","Research review history","Research readiness checklist","Research-to-agent handoff","Agent research eligibility","Agent research selection","Strategy evidence & qualification","Strategy lifecycle & review management","Multi-asset research expansion","Multi-asset historical research","Multi-asset prospective cohort","Multi-asset prospective performance")
 
 
 def stream160_capture_status(saved,*,now):
@@ -56505,6 +56505,133 @@ def show_stream222(credentials):
 
 
 
+
+# Phase 11 Step 234 — bounded, explicit research-only subject selection.
+STREAM234_VIEW="Agent research selection"
+STREAM234_STATE="_alpaca_stream234_selection"
+STREAM234_CATALOG="_alpaca_stream234_catalog"
+STREAM234_IDS="stream234_subject_ids"
+STREAM234_PURPOSE="stream234_purpose"
+
+
+def show_stream234(credentials):
+    st.subheader("Step 234 · Agent research selection")
+    st.caption("RESEARCH SELECTION ONLY · exact Step233 references · no automatic strategy substitution, rankings, model calls or broker orders")
+    binding=account_binding(credentials)
+    def access():return journal_access(credentials) and fill_audit_flags_off() and account_binding(credentials)==binding
+    def clear_selection():
+        for key in (STREAM234_STATE,STREAM234_CATALOG,STREAM234_IDS,STREAM234_PURPOSE):
+            st.session_state.pop(key,None)
+    def clear():
+        clear_selection();st.session_state.pop(STREAM196_STATE,None)
+    if not access():
+        clear();st.warning("Desk access and both legacy execution flags must permit research.");return
+    try:
+        import strategy_virtual_agent_research_selection as q
+    except Exception:
+        clear_selection();st.error("Deploy the Step234 root module and existing Step233/232 research dependencies.");return
+    if st.button("Refresh agent research selection",key="stream234_refresh",use_container_width=True):
+        clear()
+        try:
+            with st.spinner("Rebuilding the exact research eligibility catalog…"):
+                cached=stream196_read(credentials)
+                if not access():raise PaperReadError("Research access changed")
+                st.session_state[STREAM196_STATE]=cached
+        except Exception:
+            clear();st.error("Research selection source read unavailable. No writes attempted.");return
+    if not access():
+        clear();st.warning("Research access changed.");return
+    cached=st.session_state.get(STREAM196_STATE)
+    if not isinstance(cached,dict) or cached.get("binding")!=binding:
+        clear();st.info("Refresh to inspect selectable research references. No automatic network reads.");return
+    try:
+        saved=cached["saved"]
+        c=q.catalog(saved,saved["ref"],now=q.z.now_utc())
+        if not access():raise PaperReadError("Research access changed")
+    except Exception:
+        clear();st.warning("Research selection snapshot expired or could not be verified. Refresh to inspect again.");return
+    def local(t):return history27_display_time(q.a.parse_stamp(t),True)
+    def name(x):return " · ".join((q.rr.NAMES[x["cohort"]],x["asset"],x["frame"],x["strategy"],x["policy"],"rev "+str(x["revision"])))
+    cols=st.columns(4)
+    card(cols[0],"Verified experimental lanes",f"{c['verified']}/{c['planned']}",GREEN if c["verified"]==c["planned"] else BLUE,
+         f"{c['verified_sources']}/5 sources · {c['verified_scopes']}/17 scopes")
+    card(cols[1],"Current-checkpoint references",str(c["counts"]["CURRENT_CHECKPOINT_RESEARCH"]),BLUE,"Existing Step233 eligibility only")
+    card(cols[2],"Completed-trial references",str(c["counts"]["COMPLETED_TRIAL_RESEARCH"]),BLUE,"Historical research only")
+    card(cols[3],"Actual strategy execution","DISABLED",RED,"0 paper-qualified · 0 live-qualified")
+    st.caption(f"Review read finished {local(c['review_read_finished_utc'])} · original source expires {local(c['expires_utc'])}. New evidence or a change in eligibility invalidates the selection earlier.")
+    st.markdown("**Available research references by cohort**")
+    stream181_table([{"Cohort":q.rr.NAMES[k],"Current checkpoint":v["CURRENT_CHECKPOINT_RESEARCH"],
+                     "Completed trial":v["COMPLETED_TRIAL_RESEARCH"],"Total eligible":sum(v.values())} for k,v in c["cohorts"].items()])
+    with st.expander("Selection policy and operating boundaries"):
+        st.markdown("Select up to **five distinct eligible checkpoint references** for one research purpose. No automatic top-N ranking, fallback, asset allocation or strategy recommendation. Completed fixed trials are historical research subjects, never current signals.")
+        st.caption("Each selection is bound to the exact verified source snapshot, Step233 policy, checkpoint and current human research review. No persistent selection register, AI invocation or order authority. The future consumer must re-collect authorized evidence and independently validate again; this cached preview does not establish live external state.")
+        st.code("Selection policy: "+q.POLICY_ID+"\nEligibility policy: "+q.rr.POLICY_ID+"\nSelection catalog: "+c["catalog_id"],language="text")
+    anchor=(binding,c["catalog_id"])
+    changed=st.session_state.get(STREAM234_CATALOG)!=anchor
+    if changed:
+        had=STREAM234_STATE in st.session_state or bool(st.session_state.get(STREAM234_IDS))
+        clear_selection()
+        st.session_state[STREAM234_CATALOG]=anchor
+        if had:st.warning("Source or eligibility changed. The previous selection was cleared; select references again.")
+    if c["batch_state"]=="WITHHELD":
+        clear_selection()
+        st.warning("SELECTION WITHHELD · Step233 source or register verification incomplete. No selection can be prepared.")
+        stream181_table([{"Verification needed":q.rr.handoff.BLOCKERS[k]} for k in c["batch_blockers"]]);return
+    if c["eligible"]==0:
+        clear_selection()
+        st.info("NO ELIGIBLE REFERENCES · 0 research subjects selected. Continue existing research collection and human review. The agent must remain idle; no substitute strategy is permitted.");return
+    st.markdown("**Prepare a research-only selection**")
+    purpose=st.radio("Research purpose",list(q.PURPOSES),format_func=lambda k:q.PURPOSES[k],horizontal=True,key=STREAM234_PURPOSE)
+    options={x["subject_id"]:x for x in c["subjects"] if x["purpose"]==purpose}
+    # Drop any draft from another purpose or catalog, before mounting the widget.
+    prior=st.session_state.get(STREAM234_IDS,[])
+    if not isinstance(prior,list) or any(x not in options for x in prior):
+        st.session_state.pop(STREAM234_IDS,None);st.session_state.pop(STREAM234_STATE,None)
+    if not options:
+        st.session_state.pop(STREAM234_STATE,None)
+        st.info("No eligible references for this purpose. Nothing selected.");return
+    stream181_table([{"Cohort":q.rr.NAMES[x["cohort"]],"Asset":x["asset"],"Frame":x["frame"],"Configuration":x["strategy"],"Policy":x["policy"],
+                     "Revision":x["revision"],"Review recorded local":local(x["latest_review_recorded_at"])} for x in options.values()])
+    chosen=st.multiselect("Select exact research references (maximum five)",list(options),format_func=lambda k:name(options[k]),key=STREAM234_IDS)
+    request={"catalog_id":c["catalog_id"],"purpose":purpose,"subject_ids":list(chosen)}
+    valid=1<=len(chosen)<=q.MAX_SUBJECTS and len(set(chosen))==len(chosen) and all(k in options for k in chosen)
+    old=st.session_state.get(STREAM234_STATE)
+    if not isinstance(old,dict) or old.get("binding")!=binding or not valid or old.get("purpose")!=purpose or old.get("ids")!=sorted(chosen):
+        st.session_state.pop(STREAM234_STATE,None);old=None
+    if len(chosen)>q.MAX_SUBJECTS:st.warning("Reduce the selection to at most five references. No batch was prepared.")
+    elif not chosen:st.info("Choose at least one reference. Selection defaults to empty.")
+    if st.button("Prepare research selection preview",disabled=not valid,key="stream234_prepare",use_container_width=True):
+        st.session_state.pop(STREAM234_STATE,None);old=None
+        try:
+            if not valid or not access():raise PaperReadError("Selection not authorized")
+            plan=q.build_selection(saved,saved["ref"],request,now=q.z.now_utc())
+            if not access():raise PaperReadError("Research access changed")
+            old={"binding":binding,"purpose":purpose,"ids":sorted(chosen),"plan":plan}
+            st.session_state[STREAM234_STATE]=old
+        except Exception:
+            st.warning("Selection could not be verified against the current source. Refresh and select again.");return
+    if old is None:return
+    try:
+        # c was rebuilt on each rerun; never return the saved plan without
+        # semantic revalidation. No extra source access or agent call.
+        plan=q._revalidate(c,old["plan"]) if q.a.parse_stamp(old["plan"]["created_utc"])<=q.a.parse_stamp(c["as_of_utc"]) else q.revalidate_selection(old["plan"],saved,saved["ref"],now=q.z.now_utc())
+        if not access():raise PaperReadError("Research access changed")
+    except Exception:
+        st.session_state.pop(STREAM234_STATE,None);st.warning("Research selection invalidated. Refresh and prepare again.");return
+    st.success(f"RESEARCH PREVIEW ONLY · {plan['selected_count']} exact reference(s) selected. No strategy execution authority.")
+    cols=st.columns(3)
+    card(cols[0],"Selected research references",f"{plan['selected_count']}/{q.MAX_SUBJECTS}",BLUE,"No default or performance ranking")
+    card(cols[1],"Other eligible for this purpose",str(plan["unselected_eligible_for_purpose"]),BLUE,"Not selected; no automatic substitution")
+    card(cols[2],"Agent invocation","NOT RUN",BLUE,"No request sent to an AI model")
+    stream181_table([{"Cohort":q.rr.NAMES[x["cohort"]],"Asset":x["asset"],"Frame":x["frame"],"Configuration":x["strategy"],"Policy":x["policy"],
+                     "Revision":x["revision"],"Checkpoint identity":x["checkpoint_identity"][:16]+"…","Purpose":q.PURPOSES[x["purpose"]]} for x in plan["subjects"]])
+    st.caption("Selection order is canonical by cohort and lane identity, not priority. Export expires with its originating read; choose again after a refresh.")
+    with st.expander("Research selection packet (JSON)"):
+        st.code("Selection SHA-256: "+plan["selection_digest"],language="text")
+        st.download_button("Download research selection preview (JSON)",json.dumps(plan,indent=2,allow_nan=False),
+            file_name="agent_research_selection_step234.json",mime="application/json",key="stream234_download")
+
+
 # Phase 11 Step 233 — explicit research-only strategy intake boundary.
 STREAM233_VIEW="Agent research eligibility"
 
@@ -63033,6 +63160,9 @@ def show_snapshot(snapshot, credentials=None):
         if view==STREAM226_VIEW:
             show_stream226(credentials)
             return
+        if view==STREAM234_VIEW:
+            show_stream234(credentials)
+            return
         if view==STREAM233_VIEW:
             show_stream233(credentials)
             return
@@ -63508,6 +63638,8 @@ def main():
         st.session_state.pop(STREAM227_BASELINE, None)
         st.session_state.pop(STREAM198_STATE, None)
         st.session_state.pop(STREAM197_STATE, None)
+        for key in (STREAM234_STATE,STREAM234_CATALOG,STREAM234_IDS,STREAM234_PURPOSE):
+            st.session_state.pop(key,None)
         st.session_state.pop(STREAM196_STATE, None)
         st.session_state.pop(STREAM209_STATE, None)
         st.session_state.pop(STREAM162_CONFIRM, None)
