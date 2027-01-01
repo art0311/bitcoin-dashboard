@@ -1,4 +1,5 @@
 name: Virtual Arena Research Watchdog - Step 206
+run-name: ${{ github.event_name == 'workflow_dispatch' && inputs.mode == 'cron_job' && 'RESEARCH-CRON-STEP206-V1' || 'Research Step 206' }}
 on:
   workflow_dispatch:
     inputs:
@@ -7,7 +8,7 @@ on:
         type: choice
         required: true
         default: dry_run
-        options: [dry_run, monitor]
+        options: [dry_run, monitor, cron_job]
   schedule:
     # Preserve existing six daily checks; 09:52 UTC follows Step200 at 06:43 UTC.
     - cron: '52 1,5,9,13,17,21 * * *'
@@ -19,10 +20,25 @@ concurrency:
   cancel-in-progress: false
 jobs:
   monitor:
-    if: github.ref == 'refs/heads/main' && ((github.event_name == 'workflow_dispatch' && inputs.mode == 'dry_run') || vars.STRATEGY_VIRTUAL_WATCHDOG_ENABLED == '1')
+    if: >-
+      github.ref == 'refs/heads/main' &&
+      ((github.event_name == 'workflow_dispatch' && (inputs.mode == 'cron_job' || inputs.mode == 'dry_run' || vars.STRATEGY_VIRTUAL_WATCHDOG_ENABLED == '1')) ||
+      (github.event_name == 'schedule' && (vars.STRATEGY_RESEARCH_SCHEDULE_SOURCE == '' || vars.STRATEGY_RESEARCH_SCHEDULE_SOURCE == 'NATIVE') && vars.STRATEGY_VIRTUAL_WATCHDOG_ENABLED == '1'))
     runs-on: ubuntu-latest
     timeout-minutes: 6
     steps:
+      - name: Admit selected research scheduler
+        env:
+          ADMISSION_EVENT: ${{ github.event_name }}
+          ADMISSION_MODE: ${{ inputs.mode }}
+          ADMISSION_SOURCE: ${{ vars.STRATEGY_RESEARCH_SCHEDULE_SOURCE }}
+          ADMISSION_ENABLED: ${{ vars.STRATEGY_VIRTUAL_WATCHDOG_ENABLED }}
+        shell: bash
+        run: |
+          if [[ "$ADMISSION_EVENT" == workflow_dispatch && "$ADMISSION_MODE" == cron_job ]]; then
+            [[ "$ADMISSION_SOURCE" == CRON_JOB && "$ADMISSION_ENABLED" == 1 ]] || { echo 'External scheduling not selected or worker disabled'; exit 1; }
+          fi
+          printf 'Research trigger: %s / %s; selected source: %s\n' "$ADMISSION_EVENT" "$ADMISSION_MODE" "${ADMISSION_SOURCE:-NATIVE}"
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
@@ -48,16 +64,19 @@ jobs:
           WATCHDOG_GITHUB_TOKEN: ${{ github.token }}
           MODE: ${{ inputs.mode }}
           EVENT: ${{ github.event_name }}
+          STRATEGY_RESEARCH_SCHEDULE_SOURCE: ${{ vars.STRATEGY_RESEARCH_SCHEDULE_SOURCE }}
         run: |
-          if [ "$EVENT" = schedule ]; then MODE=monitor; fi
+          if [ "$EVENT" = schedule ] || [ "$MODE" = cron_job ]; then MODE=monitor; fi
           case "$MODE" in dry_run|monitor) ;; *) exit 1 ;; esac
           python strategy_virtual_research_operations.py --mode "$MODE"
-      # Best-effort external terminal signal; no manual run can satisfy scheduling.
-      - name: Signal external research heartbeat (scheduled only)
-        if: ${{ always() && github.ref == 'refs/heads/main' && github.event_name == 'schedule' && github.run_attempt == '1' && vars.STRATEGY_VIRTUAL_HEARTBEAT_ENABLED == '1' && vars.STRATEGY_VIRTUAL_WATCHDOG_ENABLED == '1' }}
+      # Best-effort external terminal signal; ordinary manual modes cannot satisfy scheduling.
+      - name: Signal external research heartbeat (selected scheduler only)
+        if: ${{ always() && github.ref == 'refs/heads/main' && ((github.event_name == 'schedule' && (vars.STRATEGY_RESEARCH_SCHEDULE_SOURCE == '' || vars.STRATEGY_RESEARCH_SCHEDULE_SOURCE == 'NATIVE')) || (github.event_name == 'workflow_dispatch' && inputs.mode == 'cron_job' && vars.STRATEGY_RESEARCH_SCHEDULE_SOURCE == 'CRON_JOB')) && github.run_attempt == '1' && vars.STRATEGY_VIRTUAL_HEARTBEAT_ENABLED == '1' && vars.STRATEGY_VIRTUAL_WATCHDOG_ENABLED == '1' }}
         continue-on-error: true
         env:
           STRATEGY_VIRTUAL_HEARTBEAT_ENABLED: ${{ vars.STRATEGY_VIRTUAL_HEARTBEAT_ENABLED }}
+          STRATEGY_RESEARCH_SCHEDULE_SOURCE: ${{ vars.STRATEGY_RESEARCH_SCHEDULE_SOURCE }}
+          HEARTBEAT_TRIGGER_MODE: ${{ inputs.mode }}
           HEARTBEAT_WORKER_ENABLED: ${{ vars.STRATEGY_VIRTUAL_WATCHDOG_ENABLED }}
           HEARTBEAT_URL: ${{ secrets.STRATEGY_VIRTUAL_WATCHDOG_HEARTBEAT_URL }}
           HEARTBEAT_TERMINAL_RESULT: ${{ job.status }}

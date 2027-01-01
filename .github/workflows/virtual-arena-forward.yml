@@ -1,4 +1,5 @@
 name: Virtual Arena Forward - Step 186
+run-name: ${{ github.event_name == 'workflow_dispatch' && inputs.mode == 'cron_job' && 'RESEARCH-CRON-STEP186-V1' || 'Research Step 186' }}
 on:
   workflow_dispatch:
     inputs:
@@ -10,6 +11,7 @@ on:
         options:
           - dry_run
           - save
+          - cron_job
   schedule:
     # UTC 4H bar grid; 23 min after close covers the Daily 16-min buffer.
     # Delayed runs catch up bounded contiguous bars; no dependence on exact start.
@@ -23,11 +25,23 @@ jobs:
   virtual-forward:
     if: >-
       github.ref == 'refs/heads/main' &&
-      ((github.event_name == 'workflow_dispatch' && inputs.mode == 'dry_run') ||
-      vars.STRATEGY_VIRTUAL_ARENA_CAPTURE == '1')
+      ((github.event_name == 'workflow_dispatch' && (inputs.mode == 'cron_job' || inputs.mode == 'dry_run' || vars.STRATEGY_VIRTUAL_ARENA_CAPTURE == '1')) ||
+      (github.event_name == 'schedule' && (vars.STRATEGY_RESEARCH_SCHEDULE_SOURCE == '' || vars.STRATEGY_RESEARCH_SCHEDULE_SOURCE == 'NATIVE') && vars.STRATEGY_VIRTUAL_ARENA_CAPTURE == '1'))
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
+      - name: Admit selected research scheduler
+        env:
+          ADMISSION_EVENT: ${{ github.event_name }}
+          ADMISSION_MODE: ${{ inputs.mode }}
+          ADMISSION_SOURCE: ${{ vars.STRATEGY_RESEARCH_SCHEDULE_SOURCE }}
+          ADMISSION_ENABLED: ${{ vars.STRATEGY_VIRTUAL_ARENA_CAPTURE }}
+        shell: bash
+        run: |
+          if [[ "$ADMISSION_EVENT" == workflow_dispatch && "$ADMISSION_MODE" == cron_job ]]; then
+            [[ "$ADMISSION_SOURCE" == CRON_JOB && "$ADMISSION_ENABLED" == 1 ]] || { echo 'External scheduling not selected or worker disabled'; exit 1; }
+          fi
+          printf 'Research trigger: %s / %s; selected source: %s\n' "$ADMISSION_EVENT" "$ADMISSION_MODE" "${ADMISSION_SOURCE:-NATIVE}"
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
@@ -48,8 +62,9 @@ jobs:
           STRATEGY_VIRTUAL_ARENA_CAPTURE: ${{ vars.STRATEGY_VIRTUAL_ARENA_CAPTURE }}
           MODE: ${{ inputs.mode }}
           EVENT: ${{ github.event_name }}
+          STRATEGY_RESEARCH_SCHEDULE_SOURCE: ${{ vars.STRATEGY_RESEARCH_SCHEDULE_SOURCE }}
         run: |
-          if [ "$EVENT" = schedule ] || [ "$MODE" = save ]; then
+          if [ "$EVENT" = schedule ] || [ "$MODE" = cron_job ] || [ "$MODE" = save ]; then
             python strategy_virtual_arena_forward.py --mode save
           elif [ "$MODE" = dry_run ]; then
             python strategy_virtual_arena_forward.py --mode dry_run

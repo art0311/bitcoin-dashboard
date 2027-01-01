@@ -1,11 +1,12 @@
 name: Virtual Arena Research Controller - Step 189
+run-name: ${{ github.event_name == 'workflow_dispatch' && inputs.mode == 'cron_job' && 'RESEARCH-CRON-STEP189-V1' || 'Research Step 189' }}
 on:
   workflow_dispatch:
     inputs:
       mode:
         description: Dry run previews only; save reserves one bounded research round
         type: choice
-        options: [dry_run, save]
+        options: [dry_run, save, cron_job]
         default: dry_run
         required: true
   schedule:
@@ -17,10 +18,25 @@ concurrency:
   cancel-in-progress: false
 jobs:
   research:
-    if: github.ref == 'refs/heads/main' && ((github.event_name == 'workflow_dispatch' && inputs.mode == 'dry_run') || vars.STRATEGY_VIRTUAL_RESEARCH_CAPTURE == '1')
+    if: >-
+      github.ref == 'refs/heads/main' &&
+      ((github.event_name == 'workflow_dispatch' && (inputs.mode == 'cron_job' || inputs.mode == 'dry_run' || vars.STRATEGY_VIRTUAL_RESEARCH_CAPTURE == '1')) ||
+      (github.event_name == 'schedule' && (vars.STRATEGY_RESEARCH_SCHEDULE_SOURCE == '' || vars.STRATEGY_RESEARCH_SCHEDULE_SOURCE == 'NATIVE') && vars.STRATEGY_VIRTUAL_RESEARCH_CAPTURE == '1'))
     runs-on: ubuntu-latest
     timeout-minutes: 8
     steps:
+      - name: Admit selected research scheduler
+        env:
+          ADMISSION_EVENT: ${{ github.event_name }}
+          ADMISSION_MODE: ${{ inputs.mode }}
+          ADMISSION_SOURCE: ${{ vars.STRATEGY_RESEARCH_SCHEDULE_SOURCE }}
+          ADMISSION_ENABLED: ${{ vars.STRATEGY_VIRTUAL_RESEARCH_CAPTURE }}
+        shell: bash
+        run: |
+          if [[ "$ADMISSION_EVENT" == workflow_dispatch && "$ADMISSION_MODE" == cron_job ]]; then
+            [[ "$ADMISSION_SOURCE" == CRON_JOB && "$ADMISSION_ENABLED" == 1 ]] || { echo 'External scheduling not selected or worker disabled'; exit 1; }
+          fi
+          printf 'Research trigger: %s / %s; selected source: %s\n' "$ADMISSION_EVENT" "$ADMISSION_MODE" "${ADMISSION_SOURCE:-NATIVE}"
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
@@ -40,8 +56,9 @@ jobs:
           ALPACA_PAPER_SUPERVISED_EXECUTION: 'OFF'
           STRATEGY_VIRTUAL_RESEARCH_CAPTURE: ${{ vars.STRATEGY_VIRTUAL_RESEARCH_CAPTURE }}
           EVENT: ${{ github.event_name }}
+          STRATEGY_RESEARCH_SCHEDULE_SOURCE: ${{ vars.STRATEGY_RESEARCH_SCHEDULE_SOURCE }}
           MODE: ${{ inputs.mode }}
         run: |
-          if [ "$EVENT" = schedule ]; then MODE=save; fi
+          if [ "$EVENT" = schedule ] || [ "$MODE" = cron_job ]; then MODE=save; fi
           case "$MODE" in dry_run|save) ;; *) exit 1 ;; esac
           python strategy_virtual_arena_orchestration.py --mode "$MODE"
