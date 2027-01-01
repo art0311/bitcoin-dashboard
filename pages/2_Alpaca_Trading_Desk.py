@@ -479,7 +479,7 @@ def clear_desk():
     st.session_state.pop(STREAM227_BASELINE, None)
     st.session_state.pop(STREAM198_STATE, None)
     st.session_state.pop(STREAM197_STATE, None)
-    for key in (STREAM234_STATE,STREAM234_CATALOG,STREAM234_IDS,STREAM234_PURPOSE,STREAM236_STATE,STREAM237_STATE,STREAM238_STATE,STREAM239_STATE,STREAM240_STATE,STREAM241_STATE,STREAM242_STATE,STREAM243_STATE,STREAM244_STATE,STREAM245_STATE,STREAM246_STATE,STREAM247_STATE,STREAM248_STATE,STREAM249_STATE,STREAM250_STATE,STREAM251_STATE):
+    for key in (STREAM234_STATE,STREAM234_CATALOG,STREAM234_IDS,STREAM234_PURPOSE,STREAM236_STATE,STREAM237_STATE,STREAM238_STATE,STREAM239_STATE,STREAM240_STATE,STREAM241_STATE,STREAM242_STATE,STREAM243_STATE,STREAM244_STATE,STREAM245_STATE,STREAM246_STATE,STREAM247_STATE,STREAM248_STATE,STREAM249_STATE,STREAM250_STATE,STREAM251_STATE,STREAM252_STATE):
         st.session_state.pop(key,None)
     st.session_state.pop(STREAM196_STATE, None)
     st.session_state.pop(STREAM209_STATE, None)
@@ -47498,7 +47498,7 @@ def show_stream159(credentials):
 
 
 # Phase 11 Step 160 — compact read-only operational view of the frozen ETF model.
-STREAM160_VIEWS=("ETF operations","Full trading desk / diagnostics","Cross-asset strategy research","Crypto volatility research","Multi-asset portfolio research","Market opportunity scanner","Opportunity dashboard","Multi-timeframe crypto scanner","Multi-timeframe crypto backtesting","Crypto entry and exit research","Crypto trading cost intelligence","Crypto liquidity & data intelligence","Crypto spread & execution quality","Historical crypto spread calibration","Asset-specific cost stress backtesting","Crypto trade frequency & holding periods","Crypto market regime & strategy performance","Crypto market regime filter comparison","Automated strategy research","Virtual trading arena","Virtual arena performance","Challenger strategy research","Autonomous research controller","Intelligent strategy discovery","Prospective family trials","Unified strategy intelligence","Research operations","Automation health","Strategy robustness","Strategy trajectories","Strategy trade evidence","Strategy risk & drawdown","Strategy cost evidence","Strategy exposure & utilization","Strategy research dossier","Strategy position overlap","Strategy market conditions","Strategy forward consistency","Research gate diagnostics","Research evidence provenance","Research capture latency","Research capture backlog","Research capture reliability","Research operations briefing","Research milestone calendar","Research checkpoint changes","Research review worklist","Research evidence progress","Research review history","Research readiness checklist","Research-to-agent handoff","Agent research eligibility","Agent research selection","Agent risk policy","Agent risk validation","Agent execution safeguards","Agent replay safeguards","Agent integrated rehearsal","Final agent readiness","Research agent runtime","AI model interface","AI research context","AI strategy context","AI research comparison","AI research agent workbench","Research agent task routing","Research agent task planning & handoff","Research agent task outcomes","AI research agent control center","Research agent evidence monitor","Strategy evidence & qualification","Strategy lifecycle & review management","Multi-asset research expansion","Multi-asset historical research","Multi-asset prospective cohort","Multi-asset prospective performance")
+STREAM160_VIEWS=("ETF operations","Full trading desk / diagnostics","Cross-asset strategy research","Crypto volatility research","Multi-asset portfolio research","Market opportunity scanner","Opportunity dashboard","Multi-timeframe crypto scanner","Multi-timeframe crypto backtesting","Crypto entry and exit research","Crypto trading cost intelligence","Crypto liquidity & data intelligence","Crypto spread & execution quality","Historical crypto spread calibration","Asset-specific cost stress backtesting","Crypto trade frequency & holding periods","Crypto market regime & strategy performance","Crypto market regime filter comparison","Automated strategy research","Virtual trading arena","Virtual arena performance","Challenger strategy research","Autonomous research controller","Intelligent strategy discovery","Prospective family trials","Unified strategy intelligence","Research operations","Automation health","Strategy robustness","Strategy trajectories","Strategy trade evidence","Strategy risk & drawdown","Strategy cost evidence","Strategy exposure & utilization","Strategy research dossier","Strategy position overlap","Strategy market conditions","Strategy forward consistency","Research gate diagnostics","Research evidence provenance","Research capture latency","Research capture backlog","Research capture reliability","Research operations briefing","Research milestone calendar","Research checkpoint changes","Research review worklist","Research evidence progress","Research review history","Research readiness checklist","Research-to-agent handoff","Agent research eligibility","Agent research selection","Agent risk policy","Agent risk validation","Agent execution safeguards","Agent replay safeguards","Agent integrated rehearsal","Final agent readiness","Research agent runtime","AI model interface","AI research context","AI strategy context","AI research comparison","AI research agent workbench","Research agent task routing","Research agent task planning & handoff","Research agent task outcomes","AI research agent control center","Research agent evidence monitor","Research agent change briefing","Strategy evidence & qualification","Strategy lifecycle & review management","Multi-asset research expansion","Multi-asset historical research","Multi-asset prospective cohort","Multi-asset prospective performance")
 
 
 def stream160_capture_status(saved,*,now):
@@ -56517,6 +56517,167 @@ def show_stream222(credentials):
 
 
 # Phase 11 Step 241 — manually operated research-agent runtime, no execution.
+# Phase 11 Step 252 — change-aware briefing of the existing evidence monitor.
+STREAM252_VIEW="Research agent change briefing"
+STREAM252_STATE="_alpaca_stream252_change_briefing"
+
+
+def show_stream252(credentials):
+    st.subheader("Step 252 · Change-aware research briefing")
+    st.caption("RESEARCH ONLY · deterministic interpretation of Step251 observations · local acknowledgment only · no source refresh, AI request, strategy selection, scheduling, research review write or order")
+    binding=account_binding(credentials)
+    def access():return journal_access(credentials) and fill_audit_flags_off() and account_binding(credentials)==binding
+    if not access():
+        st.session_state.pop(STREAM252_STATE,None);st.warning("Desk access and both legacy execution flags must permit research.");return
+    try:
+        import strategy_virtual_agent_change_briefing as br
+        profile=stream235_profile(br.risk);clock=br.selection.z.now_utc
+    except Exception:
+        st.session_state.pop(STREAM252_STATE,None);st.error("Deploy the Step252 root module and existing Step232–251 dependencies.");return
+    def local(value):return history27_display_time(br._stamp(value),local=True) if value else "—"
+    def get_source():
+        s=st.session_state.get(STREAM251_STATE)
+        if not isinstance(s,dict) or s.get("binding")!=binding or s.get("policy")!=br.monitor.POLICY_ID:return None
+        checks=s.get("checks",[])
+        if not isinstance(checks,list) or len(checks)!=br.monitor.SELF_TEST_COUNT or any(not isinstance(c,dict) or c.get("status")!="PASS" for c in checks):return None
+        return s.get("session")
+    old=st.session_state.get(STREAM252_STATE)
+    ui=dict(old) if isinstance(old,dict) and old.get("binding")==binding and old.get("policy")==br.POLICY_ID else dict(binding=binding,policy=br.POLICY_ID,checks=[],source_scope=None,ledger=None)
+    if st.button("Run offline change briefing tests",key="stream252_tests",use_container_width=True):
+        try:
+            with st.spinner("Testing exact change classifications, freshness and local acknowledgment boundaries…"):ui["checks"]=br.self_test(profile)
+        except Exception:ui["checks"]=[dict(label="Fixture suite unavailable",status="FAIL")]
+    checks=ui.get("checks",[]);passed=sum(c["status"]=="PASS" for c in checks)
+    offline_ok=len(checks)==br.SELF_TEST_COUNT and passed==br.SELF_TEST_COUNT and br.contract(profile)
+    source=get_source()
+    candidate=br.new_ledger(source,binding,profile,clock=clock,access=access)
+    if candidate is None:ui.update(source_scope=None,ledger=None)
+    elif ui.get("source_scope")!=candidate["source_session_tag"]:
+        # A new monitor session never imports old acknowledgments.
+        ui.update(source_scope=candidate["source_session_tag"],ledger=candidate)
+    status=br.inspect(source,ui.get("ledger"),binding,profile,clock=clock,access=access)
+    if not access():
+        st.session_state.pop(STREAM252_STATE,None);st.warning("Briefing access changed.");return
+    st.session_state[STREAM252_STATE]=ui
+    state=status["state"];fresh=state=="VERIFIED";brief=status["brief"]
+    classification=br.CLASSIFICATIONS[brief["classification"]] if brief else "NOT AVAILABLE"
+    cols=st.columns(4)
+    card(cols[0],"Offline change briefing tests",f"{passed}/{len(checks)}" if checks else "—",GREEN if offline_ok else RED if checks else BLUE,"Fixtures only · no external requests")
+    card(cols[1],"Monitor observation",state,GREEN if fresh else RED if state=="WITHHELD" else BLUE,
+        f"{status['verified']} verified / {status['attempts']} attempts · Step251 local only")
+    card(cols[2],"Change briefing",classification,GREEN if fresh and brief and brief["classification"] in ("UNCHANGED","BASELINE") else BLUE,
+        "Recorded comparison" if brief else "No comparable latest capture")
+    card(cols[3],"Actual strategy execution","DISABLED",RED,"No model request or broker submission")
+    if not status["valid"]:st.warning("BRIEFING WITHHELD · monitor account, profile, policy, access or local integrity differs. Open Step251 and verify the monitor.")
+    elif state in ("NO MONITOR","NOT OBSERVED"):
+        st.info("NO VERIFIED BRIEFING YET · open Step251, initialize the monitor and capture a verified observation. Capture a second observation to compare. This page does not read research sources.")
+    elif state=="WITHHELD":
+        st.warning("LATEST OBSERVATION WITHHELD · no current briefing, operative task inference or acknowledgment. Previous verified classifications below are historical only.")
+    elif state=="INTERRUPTED":
+        st.warning("MONITOR OBSERVATION INTERRUPTED · the attempt is retained in Step251. No current briefing or acknowledgment. Open the monitor to inspect.")
+    elif state=="HISTORICAL":st.info("HISTORICAL BRIEFING · observation display window ended or monitor stopped. Review recorded facts only; capture a fresh observation in Step251 before acknowledging.")
+    elif classification=="BASELINE ESTABLISHED":st.success("BASELINE ESTABLISHED · first verified observation; no prior comparison. Capture another in Step251 to determine whether evidence changed.")
+    elif classification=="EVIDENCE UNCHANGED":st.success("EVIDENCE UNCHANGED · exact diagnostic identity, route partition, coverage and registry count match both preceding verified and original baseline observations.")
+    elif classification=="BASELINE DIFFERENCE PERSISTS":st.warning("BASELINE DIFFERENCE PERSISTS · latest matches the preceding verified observation, but the original baseline remains different. Unchanged since last observation does not mean original evidence matches.")
+    elif classification=="RETURNED TO BASELINE":st.info("RETURNED TO BASELINE · latest differs from the preceding verified observation but matches the original baseline. This does not establish that any underlying issue was resolved.")
+    elif classification=="EVIDENCE CHANGED":st.warning("EVIDENCE CHANGED · latest verified evidence differs from both preceding verified and original baseline. Inspect the exact fields below; no strategy or trade inference.")
+    def goto(key):
+        view=br.navigation(key,access=access)
+        if view in STREAM160_VIEWS:st.session_state["desk160_view"]=view
+    def nav(key,label):
+        st.button(label,key="stream252_nav_"+key,on_click=lambda k=key:goto(k),use_container_width=True)
+    if brief:
+        cov=brief["coverage"];p=brief["comparison"];b=brief["baseline_comparison"];tint=GREEN if fresh else BLUE
+        st.markdown("**Verified observation context" + (" · historical only" if not fresh else "")+"**")
+        cols=st.columns(5)
+        card(cols[0],"Engineering readiness",f"{brief['checks_passed']}/10",tint,"Recorded setup verification")
+        card(cols[1],"Verified research lanes",f"{cov['verified_lanes']}/162",tint,"5/5 sources · 17/17 scopes")
+        card(cols[2],"Current reviewed references",str(cov["current_eligible"]),BLUE,"Research only")
+        card(cols[3],"Historical reviewed references",str(cov["historical_eligible"]),BLUE,"Completed trials")
+        card(cols[4],"Fictional replay receipts",f"{brief['registry_count']}/256",tint,"Recorded registry count")
+        st.caption("Observation #"+str(brief["attempt"])+" · captured "+local(brief["observed_utc"])+" · original display window ends "+local(brief["display_expires_utc"])+" · no renewal from briefing.")
+        cols=st.columns(3)
+        card(cols[0],"Original baseline",f"#{brief['baseline_attempt']}",BLUE,"First verified observation")
+        card(cols[1],"Vs preceding verified",p["state"] if p else "NOT COMPARED",GREEN if fresh and p and p["state"]=="UNCHANGED" else BLUE,
+            f"#{p['from_attempt']} → #{p['to_attempt']}" if p else "No preceding verified capture")
+        card(cols[2],"Vs original baseline",b["state"] if b else "NOT COMPARED",GREEN if fresh and b and b["state"]=="UNCHANGED" else BLUE,
+            f"#{b['from_attempt']} → #{b['to_attempt']}" if b else "Baseline only")
+        if brief["failed_gap"]:
+            st.warning(f"VERIFICATION GAP · {brief['failed_gap']} unsuccessful attempt(s) before the latest verified observation. No evidence inferred during the gap.")
+        if brief["total_failed"]:
+            st.caption(f"{brief['total_failed']} unsuccessful recorded attempt(s) through this observation; retained in Step251 history.")
+        if p:
+            st.markdown("**Change findings · exact comparison**")
+            def match(c,k):return "CHANGED" if k in c["fields"] else "MATCHED"
+            stream181_table([{"Evidence field":label,"Vs preceding verified":match(p,k),"Vs original baseline":match(b,k)} for k,label in br.monitor.FIELDS.items()])
+            def signed(n):return f"{n:+d}" if n else "0"
+            cols=st.columns(3)
+            card(cols[0],"Net current refs",signed(p["coverage_delta"]["current_eligible"]),BLUE,"Compared with preceding verified")
+            card(cols[1],"Net historical refs",signed(p["coverage_delta"]["historical_eligible"]),BLUE,"Compared with preceding verified")
+            card(cols[2],"Net registry receipts",signed(p["registry_delta"]),BLUE,"Fictional replay receipts only")
+            if "evidence_digest" in p["fields"] and "route_partition_digest" not in p["fields"]:
+                st.info("Exact lane diagnostics changed while the aggregate route partition matched. The briefing cannot identify which lanes changed from aggregate counts alone.")
+            if "evidence_digest" in b["fields"] and "route_partition_digest" not in b["fields"] and not ("evidence_digest" in p["fields"] and "route_partition_digest" not in p["fields"]):
+                st.info("Compared with the original baseline, exact lane diagnostics differ while the aggregate operational route partition matches.")
+            routes=[r for r in p["route_deltas"] if r["delta"] or r["scope_delta"] or any(r["cohorts"].values())]
+            if routes:
+                st.markdown("**Changed operational categories · net counts only**")
+                stream181_table([{"Category":br.router.ROUTES[r["route"]][0],"Before":r["before"],"After":r["after"],
+                    "Net lanes":r["delta"],"Net shared scopes":r["scope_delta"],**{br.rr.NAMES[k]:r["cohorts"][k] for k in br.rr.NAMES}} for r in routes])
+            else:st.caption("No net operational category, shared scope or cohort count changes versus preceding verified observation.")
+            if p["before_route"]!=p["after_route"]:st.caption("Observed first category changed: "+br.router.ROUTES[p["before_route"]][0]+" → "+br.router.ROUTES[p["after_route"]][0]+".")
+            if b["before_route"]!=b["after_route"]:st.caption("Compared with original baseline, first category differs: "+br.router.ROUTES[b["before_route"]][0]+" → "+br.router.ROUTES[b["after_route"]][0]+".")
+            st.caption("Aggregate net counts do not establish individual lane movement, performance, or resolution. Exact comparisons remain valid only for recorded snapshots.")
+        st.markdown("**"+("Observed operational research context" if fresh else "Historical operational research context")+"**")
+        cols=st.columns(3)
+        card(cols[0],br.router.ROUTES[brief["next_route"]][0],f"{brief['route_lanes']} lanes",BLUE,"Existing fixed-priority operational category")
+        card(cols[1],"Shared scopes in category",str(brief["route_scopes"]),BLUE,"Not additive across categories")
+        card(cols[2],"Observed agent state",brief["agent_state"],GREEN if fresh and brief["agent_state"]=="IDLE" else BLUE,"Research only · no trade intent")
+        if fresh:
+            st.caption(br.router.ROUTES[brief["next_route"]][2])
+            nav(brief["next_route"],"Open "+br.router.ROUTES[brief["next_route"]][1]+" (navigation only)")
+        else:st.caption("Historical route shown for context only. Refresh in the evidence monitor before interpreting current work.")
+        st.markdown("**Local operator acknowledgment**")
+        if status["acknowledged"]:
+            receipt=next(r for r in status["receipts"] if r["attempt"]==brief["attempt"])
+            st.success("BRIEFING ACKNOWLEDGED · local acknowledgment recorded "+local(receipt["acknowledged_utc"])+". No research review, resolved issue, approval or task dispatch.")
+        elif status["ledger_state"]=="WITHHELD":
+            st.warning("Local acknowledgment register withheld because identity or integrity differs. Briefing remains read-only; start a new monitor session to reset local records.")
+        elif status["can_ack"]:
+            consent=st.checkbox("I have reviewed this exact briefing. This acknowledgment does not approve research, select a strategy or authorize a trade.",
+                key="stream252_consent_"+brief["brief_id"],disabled=not offline_ok)
+            if st.button("Acknowledge this briefing (local only)",key="stream252_ack",disabled=not(offline_ok and consent is True),use_container_width=True):
+                if offline_ok and consent is True and access():
+                    r=br.acknowledge(get_source(),ui.get("ledger"),binding,profile,brief["brief_id"],consent,clock=clock,access=access)
+                    if not access():st.session_state.pop(STREAM252_STATE,None);st.warning("Briefing access changed.");return
+                    if r["recorded"]:
+                        ui["ledger"]=r["state"];st.session_state[STREAM252_STATE]=ui;st.rerun()
+                    else:st.warning("Acknowledgment withheld · exact briefing or display window changed. No record created.")
+        else:st.caption("Acknowledgment unavailable. A fresh verified briefing in the same monitor session is required.")
+    if status["history"]:
+        st.markdown("**Briefing history · Step251 observations**")
+        stream181_table([{"Attempt":e["attempt"],"Observed":local(e["observed_utc"]),"Observation":e["status"],"Reason":e["reason"],
+            "Recorded classification":br.CLASSIFICATIONS[e["classification"]] if e["classification"] else "NOT COMPARED",
+            "Local acknowledgment":"RECORDED" if e["acknowledged"] else "NOT RECORDED"} for e in reversed(status["history"])])
+        st.caption("Recorded classifications and acknowledgments are session-only. They never change source evidence or qualify a strategy. New monitor session clears the acknowledgment register.")
+    cols=st.columns(3)
+    with cols[0]:nav("monitor","Open Step251 evidence monitor")
+    with cols[1]:nav("center","Open Step250 control center")
+    with cols[2]:nav("router","Open Step247 task router")
+    st.caption("Navigation only · no evidence, approval, selection or task transferred.")
+    with st.expander("Offline change briefing boundary tests",expanded=False):
+        if checks:stream181_table([{"Test":x["label"],"Status":x["status"]} for x in checks])
+        else:st.caption("Run local fixture tests first.")
+    with st.expander("Briefing operating boundaries",expanded=False):
+        stream181_table([
+            {"Boundary":"Evidence","Requirement":"Already captured Step251 monitor session with its exact validated history and original expiry. No independent source or registry refresh by briefing."},
+            {"Boundary":"Classification","Requirement":"Compare exact verified identity with preceding and first verified observations. Failed or interrupted attempts cannot become current evidence."},
+            {"Boundary":"Acknowledgment","Requirement":"One explicit local acknowledgment per exact verified attempt before original expiry. No task acceptance, resolution, real review write or execution."},
+            {"Boundary":"Navigation","Requirement":"Fixed existing read-only research views only. No task handoff or strategy selection."},
+            {"Boundary":"Scope","Requirement":"No OpenAI request, polling, scheduler, registry claim, broker submission or database write."}])
+        st.caption("Policy "+br.POLICY_ID[:16]+"… · local only · clears with monitor session or desk lock.")
+
+
 # Phase 11 Step 251 — independent research evidence-change monitor.
 STREAM251_VIEW="Research agent evidence monitor"
 STREAM251_STATE="_alpaca_stream251_evidence_monitor"
@@ -65604,6 +65765,9 @@ def show_snapshot(snapshot, credentials=None):
         if view==STREAM226_VIEW:
             show_stream226(credentials)
             return
+        if view==STREAM252_VIEW:
+            show_stream252(credentials)
+            return
         if view==STREAM251_VIEW:
             show_stream251(credentials)
             return
@@ -66133,7 +66297,7 @@ def main():
         st.session_state.pop(STREAM227_BASELINE, None)
         st.session_state.pop(STREAM198_STATE, None)
         st.session_state.pop(STREAM197_STATE, None)
-        for key in (STREAM234_STATE,STREAM234_CATALOG,STREAM234_IDS,STREAM234_PURPOSE,STREAM236_STATE,STREAM237_STATE,STREAM238_STATE,STREAM239_STATE,STREAM240_STATE,STREAM241_STATE,STREAM242_STATE,STREAM243_STATE,STREAM244_STATE,STREAM245_STATE,STREAM246_STATE,STREAM247_STATE,STREAM248_STATE,STREAM249_STATE,STREAM250_STATE,STREAM251_STATE):
+        for key in (STREAM234_STATE,STREAM234_CATALOG,STREAM234_IDS,STREAM234_PURPOSE,STREAM236_STATE,STREAM237_STATE,STREAM238_STATE,STREAM239_STATE,STREAM240_STATE,STREAM241_STATE,STREAM242_STATE,STREAM243_STATE,STREAM244_STATE,STREAM245_STATE,STREAM246_STATE,STREAM247_STATE,STREAM248_STATE,STREAM249_STATE,STREAM250_STATE,STREAM251_STATE,STREAM252_STATE):
             st.session_state.pop(key,None)
         st.session_state.pop(STREAM196_STATE, None)
         st.session_state.pop(STREAM209_STATE, None)
