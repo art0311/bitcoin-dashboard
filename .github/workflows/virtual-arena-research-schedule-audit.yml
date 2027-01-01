@@ -1,0 +1,80 @@
+name: Virtual Arena Research Schedule Audit - Step 207
+run-name: ${{ github.event_name == 'workflow_dispatch' && inputs.mode == 'cron_job' && 'RESEARCH-CRON-STEP207-V1' || 'Research Step 207' }}
+on:
+  workflow_dispatch:
+    inputs:
+      mode:
+        description: Inspect schedule health without failing, or audit and fail on actionable findings
+        type: choice
+        required: true
+        default: dry_run
+        options: [dry_run, audit, cron_job]
+  schedule:
+    # Daily, >90 minutes after the nominal Step204 evidence run at 11:25 UTC.
+    # Opt in only after the manual dry run and audit have been inspected.
+    - cron: '17 13 * * *'
+permissions:
+  contents: read
+  actions: read
+concurrency:
+  group: virtual-arena-research-schedule-audit-step207
+  cancel-in-progress: false
+jobs:
+  audit:
+    if: >-
+      github.ref == 'refs/heads/main' &&
+      ((github.event_name == 'workflow_dispatch' && (inputs.mode == 'cron_job' || inputs.mode == 'dry_run' || inputs.mode == 'audit')) ||
+      (github.event_name == 'schedule' && (vars.STRATEGY_RESEARCH_SCHEDULE_SOURCE == '' || vars.STRATEGY_RESEARCH_SCHEDULE_SOURCE == 'NATIVE') && vars.STRATEGY_VIRTUAL_SCHEDULE_AUDIT_ENABLED == '1'))
+    runs-on: ubuntu-latest
+    timeout-minutes: 6
+    steps:
+      - name: Admit selected research scheduler
+        env:
+          ADMISSION_EVENT: ${{ github.event_name }}
+          ADMISSION_MODE: ${{ inputs.mode }}
+          ADMISSION_SOURCE: ${{ vars.STRATEGY_RESEARCH_SCHEDULE_SOURCE }}
+          ADMISSION_ENABLED: ${{ vars.STRATEGY_VIRTUAL_SCHEDULE_AUDIT_ENABLED }}
+        shell: bash
+        run: |
+          if [[ "$ADMISSION_EVENT" == workflow_dispatch && "$ADMISSION_MODE" == cron_job ]]; then
+            [[ "$ADMISSION_SOURCE" == CRON_JOB && "$ADMISSION_ENABLED" == 1 ]] || { echo 'External scheduling not selected or worker disabled'; exit 1; }
+          fi
+          printf 'Research trigger: %s / %s; selected source: %s\n' "$ADMISSION_EVENT" "$ADMISSION_MODE" "${ADMISSION_SOURCE:-NATIVE}"
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - name: Compile standalone read-only scheduler audit
+        run: python -m py_compile strategy_virtual_research_schedule_audit.py
+      - name: Verify seven research workflow schedules and latest scheduled runs
+        env:
+          SCHEDULE_AUDIT_GITHUB_TOKEN: ${{ github.token }}
+          STRATEGY_VIRTUAL_ARENA_CAPTURE: ${{ vars.STRATEGY_VIRTUAL_ARENA_CAPTURE }}
+          STRATEGY_VIRTUAL_FAMILY_CAPTURE: ${{ vars.STRATEGY_VIRTUAL_FAMILY_CAPTURE }}
+          STRATEGY_VIRTUAL_RESEARCH_CAPTURE: ${{ vars.STRATEGY_VIRTUAL_RESEARCH_CAPTURE }}
+          STRATEGY_VIRTUAL_MULTI_ASSET_CAPTURE: ${{ vars.STRATEGY_VIRTUAL_MULTI_ASSET_CAPTURE }}
+          STRATEGY_VIRTUAL_WATCHDOG_ENABLED: ${{ vars.STRATEGY_VIRTUAL_WATCHDOG_ENABLED }}
+          STRATEGY_VIRTUAL_RECOVERY_ENABLED: ${{ vars.STRATEGY_VIRTUAL_RECOVERY_ENABLED }}
+          STRATEGY_VIRTUAL_EVIDENCE_ENABLED: ${{ vars.STRATEGY_VIRTUAL_EVIDENCE_ENABLED }}
+          STRATEGY_VIRTUAL_SCHEDULE_AUDIT_ENABLED: ${{ vars.STRATEGY_VIRTUAL_SCHEDULE_AUDIT_ENABLED }}
+          MODE: ${{ inputs.mode }}
+          EVENT: ${{ github.event_name }}
+          STRATEGY_RESEARCH_SCHEDULE_SOURCE: ${{ vars.STRATEGY_RESEARCH_SCHEDULE_SOURCE }}
+        run: |
+          if [ "$EVENT" = schedule ] || [ "$MODE" = cron_job ]; then MODE=audit; fi
+          case "$MODE" in dry_run|audit) ;; *) exit 1 ;; esac
+          python strategy_virtual_research_schedule_audit.py --mode "$MODE"
+      # Best-effort external terminal signal; ordinary manual modes cannot satisfy scheduling.
+      - name: Signal external research heartbeat (selected scheduler only)
+        if: ${{ always() && github.ref == 'refs/heads/main' && ((github.event_name == 'schedule' && (vars.STRATEGY_RESEARCH_SCHEDULE_SOURCE == '' || vars.STRATEGY_RESEARCH_SCHEDULE_SOURCE == 'NATIVE')) || (github.event_name == 'workflow_dispatch' && inputs.mode == 'cron_job' && vars.STRATEGY_RESEARCH_SCHEDULE_SOURCE == 'CRON_JOB')) && github.run_attempt == '1' && vars.STRATEGY_VIRTUAL_HEARTBEAT_ENABLED == '1' && vars.STRATEGY_VIRTUAL_SCHEDULE_AUDIT_ENABLED == '1' }}
+        continue-on-error: true
+        env:
+          STRATEGY_VIRTUAL_HEARTBEAT_ENABLED: ${{ vars.STRATEGY_VIRTUAL_HEARTBEAT_ENABLED }}
+          STRATEGY_RESEARCH_SCHEDULE_SOURCE: ${{ vars.STRATEGY_RESEARCH_SCHEDULE_SOURCE }}
+          HEARTBEAT_TRIGGER_MODE: ${{ inputs.mode }}
+          HEARTBEAT_WORKER_ENABLED: ${{ vars.STRATEGY_VIRTUAL_SCHEDULE_AUDIT_ENABLED }}
+          HEARTBEAT_URL: ${{ secrets.STRATEGY_VIRTUAL_SCHEDULE_AUDIT_HEARTBEAT_URL }}
+          HEARTBEAT_TERMINAL_RESULT: ${{ job.status }}
+        run: python strategy_virtual_research_heartbeat.py --mode scheduled --worker audit

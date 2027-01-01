@@ -1,0 +1,71 @@
+name: Virtual Arena Family Forward - Step 191
+run-name: ${{ github.event_name == 'workflow_dispatch' && inputs.mode == 'cron_job' && 'RESEARCH-CRON-STEP191-V1' || 'Research Step 191' }}
+on:
+  workflow_dispatch:
+    inputs:
+      mode:
+        description: Preview or explicitly initialize/capture prospective family trials
+        type: choice
+        required: true
+        default: dry_run
+        options: [dry_run, save, cron_job]
+  schedule:
+    # Offset from Step186 at :23. Completed bars use the same UTC grid.
+    - cron: '37 0,4,8,12,16,20 * * *'
+permissions:
+  contents: read
+concurrency:
+  group: virtual-arena-family-forward-step191
+  cancel-in-progress: false
+jobs:
+  forward:
+    if: >-
+      github.ref == 'refs/heads/main' &&
+      ((github.event_name == 'workflow_dispatch' && (inputs.mode == 'cron_job' || inputs.mode == 'dry_run' || vars.STRATEGY_VIRTUAL_FAMILY_CAPTURE == '1')) ||
+      (github.event_name == 'schedule' && (vars.STRATEGY_RESEARCH_SCHEDULE_SOURCE == '' || vars.STRATEGY_RESEARCH_SCHEDULE_SOURCE == 'NATIVE') && vars.STRATEGY_VIRTUAL_FAMILY_CAPTURE == '1'))
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    steps:
+      - name: Admit selected research scheduler
+        env:
+          ADMISSION_EVENT: ${{ github.event_name }}
+          ADMISSION_MODE: ${{ inputs.mode }}
+          ADMISSION_SOURCE: ${{ vars.STRATEGY_RESEARCH_SCHEDULE_SOURCE }}
+          ADMISSION_ENABLED: ${{ vars.STRATEGY_VIRTUAL_FAMILY_CAPTURE }}
+        shell: bash
+        run: |
+          if [[ "$ADMISSION_EVENT" == workflow_dispatch && "$ADMISSION_MODE" == cron_job ]]; then
+            [[ "$ADMISSION_SOURCE" == CRON_JOB && "$ADMISSION_ENABLED" == 1 ]] || { echo 'External scheduling not selected or worker disabled'; exit 1; }
+          fi
+          printf 'Research trigger: %s / %s; selected source: %s\n' "$ADMISSION_EVENT" "$ADMISSION_MODE" "${ADMISSION_SOURCE:-NATIVE}"
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - name: Compile isolated family trial worker
+        run: python -m py_compile strategy_virtual_arena_core.py strategy_virtual_arena_forward.py strategy_virtual_arena_evaluation.py strategy_virtual_arena_challengers.py strategy_virtual_family_discovery.py strategy_virtual_family_forward.py
+      - name: Register or process paired completed bars (virtual only)
+        env:
+          SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
+          SUPABASE_KEY: ${{ secrets.SUPABASE_KEY }}
+          STRATEGY_SHADOW_SUPABASE_KEY: ${{ secrets.STRATEGY_SHADOW_SUPABASE_KEY }}
+          ALPACA_PAPER_API_KEY: ${{ secrets.ALPACA_PAPER_API_KEY }}
+          ALPACA_PAPER_SECRET_KEY: ${{ secrets.ALPACA_PAPER_SECRET_KEY }}
+          ALPACA_PAPER_MANUAL_EXECUTION: 'OFF'
+          ALPACA_PAPER_SUPERVISED_EXECUTION: 'OFF'
+          STRATEGY_VIRTUAL_FAMILY_CAPTURE: ${{ vars.STRATEGY_VIRTUAL_FAMILY_CAPTURE }}
+          MODE: ${{ inputs.mode }}
+          EVENT: ${{ github.event_name }}
+          STRATEGY_RESEARCH_SCHEDULE_SOURCE: ${{ vars.STRATEGY_RESEARCH_SCHEDULE_SOURCE }}
+        run: |
+          if [ "$EVENT" = schedule ] || [ "$MODE" = cron_job ]; then
+            python strategy_virtual_family_forward.py --mode save
+          elif [ "$MODE" = save ]; then
+            python strategy_virtual_family_forward.py --mode save --initialize
+          elif [ "$MODE" = dry_run ]; then
+            python strategy_virtual_family_forward.py --mode dry_run
+          else
+            exit 1
+          fi

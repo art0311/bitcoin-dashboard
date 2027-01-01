@@ -1,0 +1,109 @@
+name: Virtual Arena Research Recovery - Step 203
+run-name: ${{ github.event_name == 'workflow_dispatch' && inputs.mode == 'cron_job' && 'RESEARCH-CRON-STEP203-V1' || 'Research Step 203' }}
+on:
+  workflow_dispatch:
+    inputs:
+      mode:
+        description: Inspect checkpoints only, or recover delayed virtual captures
+        required: true
+        type: choice
+        default: dry_run
+        options: [dry_run, recover, cron_job]
+  schedule:
+    # 109 minutes after original :23; 95 minutes after family :37.
+    # Includes expansion after Step200 06:43 UTC (10:12 UTC check).
+    # No independent scheduler guarantee; persisted cursors determine recovery.
+    - cron: '12 2,6,10,14,18,22 * * *'
+permissions:
+  contents: read
+jobs:
+  recovery:
+    if: >-
+      github.ref == 'refs/heads/main' &&
+      ((github.event_name == 'workflow_dispatch' && (inputs.mode == 'cron_job' || inputs.mode == 'dry_run' || vars.STRATEGY_VIRTUAL_RECOVERY_ENABLED == '1')) ||
+      (github.event_name == 'schedule' && (vars.STRATEGY_RESEARCH_SCHEDULE_SOURCE == '' || vars.STRATEGY_RESEARCH_SCHEDULE_SOURCE == 'NATIVE') && vars.STRATEGY_VIRTUAL_RECOVERY_ENABLED == '1'))
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - cohort: arena
+            group: virtual-arena-forward-step186
+          - cohort: family
+            group: virtual-arena-family-forward-step191
+          - cohort: expansion
+            group: multi-asset-prospective-forward-step200
+    concurrency:
+      # Share each normal worker's write lock for recover; dry reads need no lock.
+      group: ${{ github.event_name == 'workflow_dispatch' && inputs.mode == 'dry_run' && format('virtual-recovery-dry-{0}', matrix.cohort) || matrix.group }}
+      cancel-in-progress: false
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Admit selected research scheduler
+        env:
+          ADMISSION_EVENT: ${{ github.event_name }}
+          ADMISSION_MODE: ${{ inputs.mode }}
+          ADMISSION_SOURCE: ${{ vars.STRATEGY_RESEARCH_SCHEDULE_SOURCE }}
+          ADMISSION_ENABLED: ${{ vars.STRATEGY_VIRTUAL_RECOVERY_ENABLED }}
+        shell: bash
+        run: |
+          if [[ "$ADMISSION_EVENT" == workflow_dispatch && "$ADMISSION_MODE" == cron_job ]]; then
+            [[ "$ADMISSION_SOURCE" == CRON_JOB && "$ADMISSION_ENABLED" == 1 ]] || { echo 'External scheduling not selected or worker disabled'; exit 1; }
+          fi
+          printf 'Research trigger: %s / %s; selected source: %s\n' "$ADMISSION_EVENT" "$ADMISSION_MODE" "${ADMISSION_SOURCE:-NATIVE}"
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - name: Compile existing virtual engines and recovery controller
+        run: python -m py_compile strategy_virtual_arena_core.py strategy_virtual_arena_forward.py strategy_virtual_arena_evaluation.py strategy_virtual_arena_challengers.py strategy_virtual_arena_orchestration.py strategy_virtual_family_discovery.py strategy_virtual_family_forward.py strategy_virtual_research_intelligence.py strategy_virtual_research_recovery.py strategy_multi_asset_research_expansion.py strategy_multi_asset_historical_pilot.py strategy_multi_asset_prospective_registry.py strategy_multi_asset_prospective_forward.py strategy_virtual_research_intelligence_multi_asset.py strategy_virtual_research_recovery_multi_asset.py
+      - name: Inspect persisted checkpoints or recover one bounded batch
+        env:
+          SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
+          SUPABASE_KEY: ${{ secrets.SUPABASE_KEY }}
+          STRATEGY_SHADOW_SUPABASE_KEY: ${{ secrets.STRATEGY_SHADOW_SUPABASE_KEY }}
+          ALPACA_PAPER_API_KEY: ${{ secrets.ALPACA_PAPER_API_KEY }}
+          ALPACA_PAPER_SECRET_KEY: ${{ secrets.ALPACA_PAPER_SECRET_KEY }}
+          ALPACA_PAPER_MANUAL_EXECUTION: 'OFF'
+          ALPACA_PAPER_SUPERVISED_EXECUTION: 'OFF'
+          STRATEGY_VIRTUAL_ARENA_CAPTURE: ${{ vars.STRATEGY_VIRTUAL_ARENA_CAPTURE }}
+          STRATEGY_VIRTUAL_FAMILY_CAPTURE: ${{ vars.STRATEGY_VIRTUAL_FAMILY_CAPTURE }}
+          STRATEGY_VIRTUAL_MULTI_ASSET_CAPTURE: ${{ vars.STRATEGY_VIRTUAL_MULTI_ASSET_CAPTURE }}
+          STRATEGY_VIRTUAL_RECOVERY_ENABLED: ${{ vars.STRATEGY_VIRTUAL_RECOVERY_ENABLED }}
+          MODE: ${{ inputs.mode }}
+          EVENT: ${{ github.event_name }}
+          COHORT: ${{ matrix.cohort }}
+        run: |
+          if [ "$EVENT" = schedule ] || [ "$MODE" = cron_job ]; then MODE=recover; fi
+          case "$MODE" in dry_run|recover) ;; *) exit 1 ;; esac
+          case "$COHORT" in arena|family|expansion) ;; *) exit 1 ;; esac
+          python strategy_virtual_research_recovery_multi_asset.py --mode "$MODE" --cohort "$COHORT"
+  # One downstream signal for the complete matrix, never one ping per cohort.
+  heartbeat:
+    needs: recovery
+    if: ${{ always() && github.ref == 'refs/heads/main' && ((github.event_name == 'schedule' && (vars.STRATEGY_RESEARCH_SCHEDULE_SOURCE == '' || vars.STRATEGY_RESEARCH_SCHEDULE_SOURCE == 'NATIVE')) || (github.event_name == 'workflow_dispatch' && inputs.mode == 'cron_job' && vars.STRATEGY_RESEARCH_SCHEDULE_SOURCE == 'CRON_JOB')) && github.run_attempt == '1' && vars.STRATEGY_VIRTUAL_HEARTBEAT_ENABLED == '1' && vars.STRATEGY_VIRTUAL_RECOVERY_ENABLED == '1' && needs.recovery.result != 'skipped' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 3
+    permissions:
+      contents: read
+      actions: read
+    continue-on-error: true
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - name: Signal aggregate external research heartbeat (selected scheduler only)
+        env:
+          STRATEGY_VIRTUAL_HEARTBEAT_ENABLED: ${{ vars.STRATEGY_VIRTUAL_HEARTBEAT_ENABLED }}
+          STRATEGY_RESEARCH_SCHEDULE_SOURCE: ${{ vars.STRATEGY_RESEARCH_SCHEDULE_SOURCE }}
+          HEARTBEAT_TRIGGER_MODE: ${{ inputs.mode }}
+          HEARTBEAT_WORKER_ENABLED: ${{ vars.STRATEGY_VIRTUAL_RECOVERY_ENABLED }}
+          HEARTBEAT_URL: ${{ secrets.STRATEGY_VIRTUAL_RECOVERY_HEARTBEAT_URL }}
+          HEARTBEAT_TERMINAL_RESULT: ${{ needs.recovery.result }}
+          HEARTBEAT_GITHUB_TOKEN: ${{ github.token }}
+        run: python strategy_virtual_research_heartbeat.py --mode scheduled --worker recovery

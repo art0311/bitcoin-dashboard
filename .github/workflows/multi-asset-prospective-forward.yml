@@ -1,0 +1,64 @@
+name: Multi-Asset Prospective Forward - Step 200
+run-name: ${{ github.event_name == 'workflow_dispatch' && inputs.mode == 'cron_job' && 'RESEARCH-CRON-STEP200-V1' || 'Research Step 200' }}
+on:
+  schedule:
+    - cron: '43 6 * * *'
+  workflow_dispatch:
+    inputs:
+      mode:
+        description: Verify or save completed daily observations (virtual only)
+        required: true
+        type: choice
+        default: dry_run
+        options: [dry_run, save, cron_job]
+permissions:
+  contents: read
+concurrency:
+  group: multi-asset-prospective-forward-step200
+  cancel-in-progress: false
+jobs:
+  capture:
+    if: >-
+      github.ref == 'refs/heads/main' &&
+      ((github.event_name == 'workflow_dispatch' && (inputs.mode == 'cron_job' || inputs.mode == 'dry_run' || vars.STRATEGY_VIRTUAL_MULTI_ASSET_CAPTURE == '1')) ||
+      (github.event_name == 'schedule' && (vars.STRATEGY_RESEARCH_SCHEDULE_SOURCE == '' || vars.STRATEGY_RESEARCH_SCHEDULE_SOURCE == 'NATIVE') && vars.STRATEGY_VIRTUAL_MULTI_ASSET_CAPTURE == '1'))
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Admit selected research scheduler
+        env:
+          ADMISSION_EVENT: ${{ github.event_name }}
+          ADMISSION_MODE: ${{ inputs.mode }}
+          ADMISSION_SOURCE: ${{ vars.STRATEGY_RESEARCH_SCHEDULE_SOURCE }}
+          ADMISSION_ENABLED: ${{ vars.STRATEGY_VIRTUAL_MULTI_ASSET_CAPTURE }}
+        shell: bash
+        run: |
+          if [[ "$ADMISSION_EVENT" == workflow_dispatch && "$ADMISSION_MODE" == cron_job ]]; then
+            [[ "$ADMISSION_SOURCE" == CRON_JOB && "$ADMISSION_ENABLED" == 1 ]] || { echo 'External scheduling not selected or worker disabled'; exit 1; }
+          fi
+          printf 'Research trigger: %s / %s; selected source: %s\n' "$ADMISSION_EVENT" "$ADMISSION_MODE" "${ADMISSION_SOURCE:-NATIVE}"
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - name: Compile isolated prospective capture modules
+        run: python -m py_compile strategy_multi_asset_research_expansion.py strategy_multi_asset_historical_pilot.py strategy_multi_asset_prospective_registry.py strategy_multi_asset_prospective_forward.py
+      - name: Verify or append completed daily observations (virtual only)
+        env:
+          SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
+          SUPABASE_KEY: ${{ secrets.SUPABASE_KEY }}
+          STRATEGY_SHADOW_SUPABASE_KEY: ${{ secrets.STRATEGY_SHADOW_SUPABASE_KEY }}
+          ALPACA_PAPER_API_KEY: ${{ secrets.ALPACA_PAPER_API_KEY }}
+          ALPACA_PAPER_SECRET_KEY: ${{ secrets.ALPACA_PAPER_SECRET_KEY }}
+          ALPACA_PAPER_MANUAL_EXECUTION: 'OFF'
+          ALPACA_PAPER_SUPERVISED_EXECUTION: 'OFF'
+          STRATEGY_VIRTUAL_MULTI_ASSET_CAPTURE: ${{ vars.STRATEGY_VIRTUAL_MULTI_ASSET_CAPTURE }}
+          EVENT: ${{ github.event_name }}
+          STRATEGY_RESEARCH_SCHEDULE_SOURCE: ${{ vars.STRATEGY_RESEARCH_SCHEDULE_SOURCE }}
+          MODE: ${{ inputs.mode }}
+        run: |
+          if [ "$EVENT" = schedule ] || [ "$MODE" = cron_job ]; then MODE=save; fi
+          case "$MODE" in dry_run|save) ;; *) exit 1 ;; esac
+          python strategy_multi_asset_prospective_forward.py --mode "$MODE"
