@@ -479,7 +479,7 @@ def clear_desk():
     st.session_state.pop(STREAM227_BASELINE, None)
     st.session_state.pop(STREAM198_STATE, None)
     st.session_state.pop(STREAM197_STATE, None)
-    for key in (STREAM234_STATE,STREAM234_CATALOG,STREAM234_IDS,STREAM234_PURPOSE,STREAM236_STATE,STREAM237_STATE,STREAM238_STATE,STREAM239_STATE,STREAM240_STATE,STREAM241_STATE,STREAM242_STATE,STREAM243_STATE,STREAM244_STATE,STREAM245_STATE,STREAM246_STATE,STREAM247_STATE,STREAM248_STATE,STREAM249_STATE,STREAM250_STATE):
+    for key in (STREAM234_STATE,STREAM234_CATALOG,STREAM234_IDS,STREAM234_PURPOSE,STREAM236_STATE,STREAM237_STATE,STREAM238_STATE,STREAM239_STATE,STREAM240_STATE,STREAM241_STATE,STREAM242_STATE,STREAM243_STATE,STREAM244_STATE,STREAM245_STATE,STREAM246_STATE,STREAM247_STATE,STREAM248_STATE,STREAM249_STATE,STREAM250_STATE,STREAM251_STATE):
         st.session_state.pop(key,None)
     st.session_state.pop(STREAM196_STATE, None)
     st.session_state.pop(STREAM209_STATE, None)
@@ -47498,7 +47498,7 @@ def show_stream159(credentials):
 
 
 # Phase 11 Step 160 — compact read-only operational view of the frozen ETF model.
-STREAM160_VIEWS=("ETF operations","Full trading desk / diagnostics","Cross-asset strategy research","Crypto volatility research","Multi-asset portfolio research","Market opportunity scanner","Opportunity dashboard","Multi-timeframe crypto scanner","Multi-timeframe crypto backtesting","Crypto entry and exit research","Crypto trading cost intelligence","Crypto liquidity & data intelligence","Crypto spread & execution quality","Historical crypto spread calibration","Asset-specific cost stress backtesting","Crypto trade frequency & holding periods","Crypto market regime & strategy performance","Crypto market regime filter comparison","Automated strategy research","Virtual trading arena","Virtual arena performance","Challenger strategy research","Autonomous research controller","Intelligent strategy discovery","Prospective family trials","Unified strategy intelligence","Research operations","Automation health","Strategy robustness","Strategy trajectories","Strategy trade evidence","Strategy risk & drawdown","Strategy cost evidence","Strategy exposure & utilization","Strategy research dossier","Strategy position overlap","Strategy market conditions","Strategy forward consistency","Research gate diagnostics","Research evidence provenance","Research capture latency","Research capture backlog","Research capture reliability","Research operations briefing","Research milestone calendar","Research checkpoint changes","Research review worklist","Research evidence progress","Research review history","Research readiness checklist","Research-to-agent handoff","Agent research eligibility","Agent research selection","Agent risk policy","Agent risk validation","Agent execution safeguards","Agent replay safeguards","Agent integrated rehearsal","Final agent readiness","Research agent runtime","AI model interface","AI research context","AI strategy context","AI research comparison","AI research agent workbench","Research agent task routing","Research agent task planning & handoff","Research agent task outcomes","AI research agent control center","Strategy evidence & qualification","Strategy lifecycle & review management","Multi-asset research expansion","Multi-asset historical research","Multi-asset prospective cohort","Multi-asset prospective performance")
+STREAM160_VIEWS=("ETF operations","Full trading desk / diagnostics","Cross-asset strategy research","Crypto volatility research","Multi-asset portfolio research","Market opportunity scanner","Opportunity dashboard","Multi-timeframe crypto scanner","Multi-timeframe crypto backtesting","Crypto entry and exit research","Crypto trading cost intelligence","Crypto liquidity & data intelligence","Crypto spread & execution quality","Historical crypto spread calibration","Asset-specific cost stress backtesting","Crypto trade frequency & holding periods","Crypto market regime & strategy performance","Crypto market regime filter comparison","Automated strategy research","Virtual trading arena","Virtual arena performance","Challenger strategy research","Autonomous research controller","Intelligent strategy discovery","Prospective family trials","Unified strategy intelligence","Research operations","Automation health","Strategy robustness","Strategy trajectories","Strategy trade evidence","Strategy risk & drawdown","Strategy cost evidence","Strategy exposure & utilization","Strategy research dossier","Strategy position overlap","Strategy market conditions","Strategy forward consistency","Research gate diagnostics","Research evidence provenance","Research capture latency","Research capture backlog","Research capture reliability","Research operations briefing","Research milestone calendar","Research checkpoint changes","Research review worklist","Research evidence progress","Research review history","Research readiness checklist","Research-to-agent handoff","Agent research eligibility","Agent research selection","Agent risk policy","Agent risk validation","Agent execution safeguards","Agent replay safeguards","Agent integrated rehearsal","Final agent readiness","Research agent runtime","AI model interface","AI research context","AI strategy context","AI research comparison","AI research agent workbench","Research agent task routing","Research agent task planning & handoff","Research agent task outcomes","AI research agent control center","Research agent evidence monitor","Strategy evidence & qualification","Strategy lifecycle & review management","Multi-asset research expansion","Multi-asset historical research","Multi-asset prospective cohort","Multi-asset prospective performance")
 
 
 def stream160_capture_status(saved,*,now):
@@ -56517,6 +56517,180 @@ def show_stream222(credentials):
 
 
 # Phase 11 Step 241 — manually operated research-agent runtime, no execution.
+# Phase 11 Step 251 — independent research evidence-change monitor.
+STREAM251_VIEW="Research agent evidence monitor"
+STREAM251_STATE="_alpaca_stream251_evidence_monitor"
+
+
+def show_stream251(credentials):
+    st.subheader("Step 251 · Research agent evidence-change monitor")
+    st.caption("RESEARCH ONLY · manual independent verification · local baseline and observation history · no scheduler, automatic AI requests, strategy selection, review writes or orders")
+    binding=account_binding(credentials)
+    def access():return journal_access(credentials) and fill_audit_flags_off() and account_binding(credentials)==binding
+    if not access():
+        st.session_state.pop(STREAM251_STATE,None);st.warning("Desk access and both legacy execution flags must permit research.");return
+    try:
+        import strategy_virtual_agent_evidence_monitor as mon
+        profile=stream235_profile(mon.risk);clock=mon.selection.z.now_utc
+    except Exception:
+        st.session_state.pop(STREAM251_STATE,None);st.error("Deploy the Step251 root module and existing Step232–250 dependencies.");return
+    def local(value):return history27_display_time(mon._stamp(value),local=True) if value else "—"
+    def fetch():
+        if not access():raise PaperReadError("Evidence monitor access changed")
+        cache=stream196_read(credentials)
+        if not access() or not isinstance(cache,dict) or cache.get("binding")!=binding:raise PaperReadError("Evidence monitor account identity changed")
+        return cache["saved"]
+    def registry_factory():
+        if not access():raise PaperReadError("Evidence monitor registry access changed")
+        return mon.wb.replay.Registry(journal_secret("SUPABASE_URL"),journal_secret("STRATEGY_SHADOW_SUPABASE_KEY") or journal_secret("SUPABASE_KEY"))
+    old=st.session_state.get(STREAM251_STATE)
+    ui=dict(old) if isinstance(old,dict) and old.get("binding")==binding and old.get("policy")==mon.POLICY_ID else dict(binding=binding,policy=mon.POLICY_ID,session=None,checks=[])
+    if st.button("Run offline evidence monitor tests",key="stream251_tests",use_container_width=True):
+        try:
+            with st.spinner("Testing fresh reads, exact change comparisons, failed observations and session limits…"):ui["checks"]=mon.self_test(profile)
+        except Exception:ui["checks"]=[dict(label="Fixture suite unavailable",status="FAIL")]
+    checks=ui["checks"];passed=sum(x["status"]=="PASS" for x in checks)
+    offline_ok=len(checks)==mon.SELF_TEST_COUNT and passed==mon.SELF_TEST_COUNT and mon.contract(profile)
+    def inspect():return mon.inspect(ui["session"],binding,profile,clock=clock,access=access)
+    status=inspect()
+    cols=st.columns(2)
+    with cols[0]:
+        label="Initialize evidence monitor (local only)" if ui["session"] is None else "Start new monitor session (clears local history)"
+        start=st.button(label,key="stream251_start",disabled=not(offline_ok and status["can_start"]),use_container_width=True)
+    with cols[1]:
+        stop_click=st.button("Stop monitor session",key="stream251_stop",disabled=not status["can_stop"],use_container_width=True)
+    if start and offline_ok and status["can_start"] and access():
+        ui["session"]=mon.new(binding,profile,clock=clock,access=access);status=inspect()
+    if stop_click and status["can_stop"] and access():
+        ui["session"]=mon.stop(ui["session"],binding,profile,clock=clock,access=access);status=inspect()
+    if st.button("Capture verified research observation (read-only)",key="stream251_capture",
+                 disabled=not(offline_ok and status["can_capture"]),use_container_width=True):
+        if offline_ok and status["can_capture"] and access():
+            r=mon.reserve(ui["session"],binding,profile,clock=clock,access=access)
+            if r["ticket"] is not None:
+                # Persist reservation before the read. Never restore a ticket on rerun.
+                ui["session"]=r["state"];st.session_state[STREAM251_STATE]=dict(ui)
+                try:
+                    with st.spinner("Independently verifying the research catalog, engineering checks and replay registry…"):
+                        ui["session"]=mon.complete(r["state"],r["ticket"],binding,profile,fetch=fetch,registry_factory=registry_factory,clock=clock,access=access)
+                except Exception:ui["session"]=r["state"]
+                status=inspect()
+    if not access():
+        st.session_state.pop(STREAM251_STATE,None);st.warning("Evidence monitor access changed. Observation withheld.");return
+    st.session_state[STREAM251_STATE]=ui
+    if not status["valid"]:
+        st.warning("MONITOR WITHHELD · local session, profile or clock integrity differs. Lock and reopen the desk if required.");return
+    cols=st.columns(4)
+    card(cols[0],"Offline evidence monitor tests",f"{passed}/{len(checks)}" if checks else "—",GREEN if offline_ok else RED if checks else BLUE,"Fixtures only · no external requests")
+    card(cols[1],"Monitor session",status["state"],GREEN if status["state"]=="ACTIVE" else BLUE,"Independent local session")
+    card(cols[2],"Observation attempts",f"{status['attempts']}/{mon.MAX_ATTEMPTS}",GREEN if status["verified"] else BLUE,f"{status['verified']} verified · failed attempts count")
+    card(cols[3],"Actual strategy execution","DISABLED",RED,"No model request or broker submission")
+    if status["expires_utc"]:st.caption("Session ends "+local(status["expires_utc"])+" · fixed 30-minute lifetime · no automatic renewal or polling.")
+    latest=status["latest"];baseline=status["baseline"];cmp=status["comparison"];basecmp=status["baseline_comparison"]
+    state=status["latest_state"];fresh=state=="VERIFIED"
+    if state=="NOT OBSERVED":
+        st.info("NO OBSERVATION YET · initialize the monitor and capture the first verified observation. This establishes a local baseline only.")
+    elif state=="WITHHELD":
+        reason={"IDENTITY_CHANGED":"research source account changed","EXPIRED":"session expired during the read","INTERRUPTED":"attempt was interrupted","VERIFICATION_WITHHELD":"source, engineering or registry verification unavailable"}.get(latest["reason"],"verification unavailable")
+        st.warning("LATEST OBSERVATION WITHHELD · "+reason+". Previous verified observations remain historical. No current comparison or routing advice inferred.")
+    elif state=="INTERRUPTED":
+        st.warning("OBSERVATION INTERRUPTED · the reserved attempt is consumed and cannot be resumed. Stop the monitor before starting a new local session.")
+    elif state=="HISTORICAL":
+        st.info("HISTORICAL OBSERVATION · existing values describe the recorded read, not current evidence or authority.")
+    elif cmp is None:
+        st.success("BASELINE CAPTURED · 10/10 engineering checks passed and full research catalog and replay registry verified. Capture another observation to compare.")
+    elif cmp["state"]=="UNCHANGED":
+        st.success("EVIDENCE UNCHANGED · exact diagnostic identity, route partition, coverage and registry count match the preceding verified observation.")
+    else:
+        st.warning("EVIDENCE CHANGED · one or more independently verified evidence fields differ. Inspect the differences below; no strategy qualification or trade action inferred.")
+    st.markdown("**Observation and comparison status**")
+    cols=st.columns(4)
+    card(cols[0],"Latest observation",state,GREEN if fresh else RED if state=="WITHHELD" else BLUE,
+        "Attempt "+str(latest["attempt"]) if latest else "No evidence read")
+    card(cols[1],"Original baseline",f"#{baseline['attempt']}" if baseline else "NOT CAPTURED",BLUE,
+        local(baseline["finished_utc"]) if baseline else "First verified observation")
+    card(cols[2],"Vs preceding verified",cmp["state"] if cmp else "NOT COMPARED",GREEN if fresh and cmp and cmp["state"]=="UNCHANGED" else BLUE,
+        f"#{cmp['from_attempt']} → #{cmp['to_attempt']}" if cmp else "Two verified observations required")
+    card(cols[3],"Vs original baseline",basecmp["state"] if basecmp else "NOT COMPARED",GREEN if fresh and basecmp and basecmp["state"]=="UNCHANGED" else BLUE,
+        f"#{basecmp['from_attempt']} → #{basecmp['to_attempt']}" if basecmp else "No comparable latest capture")
+    if latest and latest["snapshot"]:
+        snap=latest["snapshot"];cov=snap["coverage"];tint=GREEN if fresh else BLUE
+        st.markdown("**"+("Latest verified research snapshot" if fresh else "Last recorded research snapshot")+"**")
+        cols=st.columns(5)
+        card(cols[0],"Engineering readiness","10/10",tint,"Setup verification only")
+        card(cols[1],"Verified research lanes",f"{cov['verified_lanes']}/162",tint,"5/5 sources · 17/17 scopes")
+        card(cols[2],"Current reviewed references",str(cov["current_eligible"]),BLUE,"Research only")
+        card(cols[3],"Historical reviewed references",str(cov["historical_eligible"]),BLUE,"Completed trials")
+        card(cols[4],"Fictional replay receipts",f"{snap['registry_count']}/256",tint,"Read-only count")
+        q=next(x for x in snap["routes"] if x["route"]==snap["next_route"])
+        st.caption("Observed "+local(snap["finished_utc"])+" · original display window ends "+local(snap["expires_utc"])+" · earlier if source/access changes.")
+        st.markdown("**"+("Observed first operational task" if fresh else "Historical first operational task")+":** "+mon.router.ROUTES[snap["next_route"]][0]+" · "+str(q["lanes"])+" lanes")
+        if not cov["current_eligible"]:st.caption("Observed agent state: IDLE · no current eligible reviewed checkpoint. No trade intent authorized.")
+        else:st.caption("Observed agent state: REVIEW REQUIRED · references are research-only; manual review remains separate.")
+    elif baseline:
+        st.caption("Earlier verified observations are retained below as history only. No current counts displayed when the latest read was withheld or interrupted.")
+    if cmp:
+        st.markdown("**Exact evidence comparison**")
+        if cmp["gap"]:st.caption(f"Skipped {cmp['gap']} unsuccessful attempt(s) between the two verified observations. No evidence inferred for the gap.")
+        if not fresh:st.caption("Historical comparison only; not a current verification.")
+        prev=status["previous"]["snapshot"];last=latest["snapshot"];first=baseline["snapshot"]
+        def present(s,k):
+            if k=="coverage":
+                c=s["coverage"];return f"{c['verified_sources']}/5 sources · {c['verified_scopes']}/17 scopes · {c['verified_lanes']}/162 lanes · {c['current_eligible']} current / {c['historical_eligible']} historical"
+            if k=="next_route":return mon.router.ROUTES[s["next_route"]][0]
+            v=mon.outcomes._identity(s)[k]
+            return v[:20]+"…" if k.endswith("digest") else str(v)
+        stream181_table([{"Evidence":label,"Original baseline":present(first,k),"Preceding verified":present(prev,k),"Latest verified":present(last,k),
+            "Vs preceding":"CHANGED" if k in cmp["fields"] else "MATCHED","Vs baseline":"CHANGED" if k in basecmp["fields"] else "MATCHED"} for k,label in mon.FIELDS.items()])
+        if "evidence_digest" in cmp["fields"] and "route_partition_digest" not in cmp["fields"]:
+            st.info("Exact diagnostics differ even though the aggregate operational route partition matches. Inspect existing diagnostic pages for detail; no lane transition or strategy performance inferred.")
+        st.markdown("**Operational route net changes · preceding verified vs latest**")
+        stream181_table([{"Operational category":mon.router.ROUTES[r["route"]][0],"Before":r["before"],"After":r["after"],"Net lanes":r["delta"],
+            "Net shared scopes":r["scope_delta"],**{mon.rr.NAMES[k]:r["cohorts"][k] for k in mon.rr.NAMES}} for r in cmp["route_deltas"]])
+        st.caption("These are net aggregate count changes, not movements of identified lanes. Shared scopes can overlap across categories.")
+    verified=[e for e in status["history"] if e["status"]=="VERIFIED"]
+    if verified:
+        st.markdown("**Verified research observations · operational queue history**")
+        palette=["#e6a23c","#d94050","#64748b","#8b5cf6","#c38528","#2563eb","#0f9476","#64748b","#2196aa"]
+        route_keys=[k for k in mon.router.ROUTES if any(next(r for r in e["snapshot"]["routes"] if r["route"]==k)["lanes"] for e in verified)]
+        fig=go.Figure([go.Bar(name=mon.router.ROUTES[k][0],x=[f"#{e['attempt']}" for e in verified],
+            y=[next(r["lanes"] for r in e["snapshot"]["routes"] if r["route"]==k) for e in verified],
+            marker_color=palette[list(mon.router.ROUTES).index(k)],
+            hovertemplate="%{x}<br>%{y} lanes<extra>%{fullData.name}</extra>") for k in route_keys])
+        fig.update_layout(barmode="stack",height=320,margin=dict(l=10,r=10,t=28,b=12),xaxis=dict(title="Verified attempt number",type="category"),yaxis=dict(title="Research lanes",range=[0,170]),legend=dict(orientation="h",y=1.13))
+        st.plotly_chart(fig,use_container_width=True)
+        st.caption("Each verified bar partitions exactly 162 research lanes. Failed attempts are omitted from the chart and retained in the history below. Not strategy performance, returns or market rankings.")
+    if status["history"]:
+        st.markdown("**Local observation history**")
+        rows=[]
+        for e in reversed(status["history"]):
+            s=e["snapshot"];c=s["coverage"] if s else None
+            rows.append({"Attempt":e["attempt"],"Observed":local(e["finished_utc"] or e["started_utc"]),"Result":"INTERRUPTED / RESERVED" if e["status"]=="RESERVED" else e["status"],
+                "Reason":e["reason"],"Verified lanes":c["verified_lanes"] if c else "—","Current refs":c["current_eligible"] if c else "—",
+                "Historical refs":c["historical_eligible"] if c else "—","Registry":s["registry_count"] if s else "—",
+                "First operational task":mon.router.ROUTES[s["next_route"]][0] if s else "—","External action":"NONE"})
+        stream181_table(rows)
+        st.caption("History is session-only, cleared by a new monitor session or desk lock. Verified rows are recorded observations, not current approvals.")
+    def goto(view):
+        if access() and view in (STREAM250_VIEW,STREAM247_VIEW,STREAM248_VIEW) and view in STREAM160_VIEWS:st.session_state["desk160_view"]=view
+    cols=st.columns(3)
+    with cols[0]:st.button("Open Step250 control center",key="stream251_center",on_click=lambda:goto(STREAM250_VIEW),use_container_width=True)
+    with cols[1]:st.button("Open Step247 task router",key="stream251_router",on_click=lambda:goto(STREAM247_VIEW),use_container_width=True)
+    with cols[2]:st.button("Open Step248 supervised planner",key="stream251_planner",on_click=lambda:goto(STREAM248_VIEW),use_container_width=True)
+    st.caption("Navigation only · no monitor evidence, approval or task selection transferred.")
+    with st.expander("Offline evidence monitor boundary tests",expanded=False):
+        if checks:stream181_table([{"Test":x["label"],"Status":x["status"]} for x in checks])
+        else:st.caption("Run the local fixture tests first.")
+    with st.expander("Monitor operating boundaries",expanded=False):
+        stream181_table([
+            {"Boundary":"Capture","Requirement":"Explicit manual capture; independent Step250 engineering/source/registry verification. No reuse of its cached display."},
+            {"Boundary":"Baseline and comparison","Requirement":"First verified capture and preceding verified capture; exact diagnostic and route digests, coverage, references and registry count."},
+            {"Boundary":"Account and expiry","Requirement":"Same desk binding, profile and verified source account; fixed original session and original Step250 display deadline."},
+            {"Boundary":"Failure / interruption","Requirement":"Consumes an attempt; no green result inferred from historical evidence. Reserved attempt never automatically retried."},
+            {"Boundary":"Scope","Requirement":"Ten attempts, 30 minutes, local only. No polling, dispatch, model call, new review, registry claim, broker order or database write."}])
+        st.caption("Policy "+mon.POLICY_ID[:16]+"… · no new secrets, tables or scheduled jobs.")
+
+
 # Phase 11 Step 250 — unified read-only research agent control center.
 STREAM250_VIEW="AI research agent control center"
 STREAM250_STATE="_alpaca_stream250_control_center"
@@ -65430,6 +65604,9 @@ def show_snapshot(snapshot, credentials=None):
         if view==STREAM226_VIEW:
             show_stream226(credentials)
             return
+        if view==STREAM251_VIEW:
+            show_stream251(credentials)
+            return
         if view==STREAM250_VIEW:
             show_stream250(credentials)
             return
@@ -65956,7 +66133,7 @@ def main():
         st.session_state.pop(STREAM227_BASELINE, None)
         st.session_state.pop(STREAM198_STATE, None)
         st.session_state.pop(STREAM197_STATE, None)
-        for key in (STREAM234_STATE,STREAM234_CATALOG,STREAM234_IDS,STREAM234_PURPOSE,STREAM236_STATE,STREAM237_STATE,STREAM238_STATE,STREAM239_STATE,STREAM240_STATE,STREAM241_STATE,STREAM242_STATE,STREAM243_STATE,STREAM244_STATE,STREAM245_STATE,STREAM246_STATE,STREAM247_STATE,STREAM248_STATE,STREAM249_STATE,STREAM250_STATE):
+        for key in (STREAM234_STATE,STREAM234_CATALOG,STREAM234_IDS,STREAM234_PURPOSE,STREAM236_STATE,STREAM237_STATE,STREAM238_STATE,STREAM239_STATE,STREAM240_STATE,STREAM241_STATE,STREAM242_STATE,STREAM243_STATE,STREAM244_STATE,STREAM245_STATE,STREAM246_STATE,STREAM247_STATE,STREAM248_STATE,STREAM249_STATE,STREAM250_STATE,STREAM251_STATE):
             st.session_state.pop(key,None)
         st.session_state.pop(STREAM196_STATE, None)
         st.session_state.pop(STREAM209_STATE, None)
