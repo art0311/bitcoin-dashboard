@@ -16,6 +16,8 @@ import re
 from urllib.parse import urlencode
 from urllib.request import Request, HTTPRedirectHandler, build_opener
 
+import strategy_virtual_research_schedule_source as ss
+
 VERSION = "STEP207_RESEARCH_SCHEDULE_AUDIT_V1"
 UTC = timezone.utc
 GRACE = timedelta(minutes=90)
@@ -151,7 +153,7 @@ def clean_workflow(raw, name, now):
             "created_at":stamp(created), "updated_at":stamp(updated)}
 
 
-def clean_run(raw, workflow, now):
+def clean_run(raw, workflow, now, *, event="schedule"):
     if not isinstance(raw,dict) or type(raw.get("total_count")) is not int or raw["total_count"] < 0:
         raise ValueError("Run envelope differs")
     runs = raw.get("workflow_runs")
@@ -160,7 +162,7 @@ def clean_run(raw, workflow, now):
     if not runs:
         return {"state":"NO_SCHEDULED_RUN", "run":None}
     r = runs[0]
-    if (not isinstance(r,dict) or r.get("event") != "schedule" or r.get("head_branch") != "main"
+    if (not isinstance(r,dict) or r.get("event") != event or r.get("head_branch") != "main"
             or not positive(r.get("workflow_id")) or r["workflow_id"] != workflow["id"]
             or any(not positive(r.get(k)) for k in ("id", "run_number", "run_attempt"))):
         raise ValueError("Run identity differs")
@@ -180,7 +182,8 @@ def clean_run(raw, workflow, now):
 
 
 class GitHubReader:
-    def __init__(self, repo, token, *, clock=lambda:datetime.now(UTC)):
+    def __init__(self, repo, token, *, clock=lambda:datetime.now(UTC), selected=None):
+        self.source = ss.source(os.environ.get(ss.SOURCE_VAR) if selected is None else selected)
         if not isinstance(repo,str) or not REPO.fullmatch(repo) or any(p in (".","..") for p in repo.split("/")):
             raise ValueError("Repository identity unavailable")
         if not isinstance(token,str) or not token or len(token)>4096 or any(c.isspace() for c in token):
@@ -196,7 +199,7 @@ class GitHubReader:
             raise ValueError("Workflow outside fixed read scope")
         url = self.__base + WORKERS[name][1]
         if runs:
-            url += "/runs?" + urlencode({"branch":"main","event":"schedule","per_page":1})
+            url += "/runs?" + urlencode(ss.query(self.source))
         self.get_attempts += 1
         req = Request(url, headers=self.__headers, method="GET")
         with build_opener(NoRedirect()).open(req,timeout=12) as response:
@@ -214,7 +217,8 @@ class GitHubReader:
         except Exception:
             return {"workflow":None, "state":"WORKFLOW_METADATA_UNAVAILABLE", "run":None}
         try:
-            result = clean_run(self._get(name, True), meta, utc(self.clock()))
+            raw = ss.select(self._get(name, True), name, self.source, meta["id"])
+            result = clean_run(raw, meta, utc(self.clock()), event=ss.query(self.source)["event"])
         except Exception:
             result = {"state":"RUN_METADATA_UNAVAILABLE","run":None}
         return {"workflow":meta, **result}
@@ -303,9 +307,14 @@ def audit(reader, flags, root, *, mode, clock=lambda:datetime.now(UTC), schedule
     if mode not in ("dry_run","audit") or set(flags)!=set(WORKERS):
         raise ValueError("Audit mode or roster differs")
     started=utc(clock())
+    selected=ss.source(getattr(reader,'source',ss.NATIVE))
     rows=[]
     for name in WORKERS:
         config=cron_check(root,name)
+        if selected==ss.EXTERNAL and config=='VERIFIED':
+            try:
+                if not ss.external_contract((Path(root)/'.github'/'workflows'/WORKERS[name][1]).read_text(),name,WORKERS[name][2]):config='CONFIG_MISMATCH'
+            except Exception:config='CONFIG_UNVERIFIED'
         try:
             record=reader.read(name)
         except Exception:
@@ -314,7 +323,7 @@ def audit(reader, flags, root, *, mode, clock=lambda:datetime.now(UTC), schedule
     findings=[x for q in rows for x in q["findings"]]
     counts={k:sum(x["level"]==k for x in findings) for k in ("ACTION","REVIEW","INFO")}
     state="ACTION_REQUIRED" if counts["ACTION"] else "REVIEW" if counts["REVIEW"] else "PENDING" if counts["INFO"] else "RECENT_SCHEDULED_RUNS_VERIFIED"
-    return {"version":VERSION,"mode":mode,"status":state,"started_utc":stamp(started),
+    return {"version":VERSION,"schedule_source":selected,"mode":mode,"status":state,"started_utc":stamp(started),
             "finished_utc":stamp(clock()),"grace_minutes":90,"active_run_limit_minutes":60,
             "own_schedule_flag":flag_state(schedule_enabled),
             "planned_workflows":len(WORKERS),"config_verified":sum(q["config"]=="VERIFIED" for q in rows),
@@ -338,6 +347,7 @@ def summary(r):
            f"Schedule contracts: **{r['config_verified']}/7** · GitHub metadata verified: **{r['metadata_verified']}/7** · Recent scheduled successes: **{r['recent_success']}/7**",
            f"Findings: **{r['counts']['ACTION']} ACTION / {r['counts']['REVIEW']} REVIEW / {r['counts']['INFO']} INFO** · Scheduler grace: 90 minutes · Active-run limit: 60 minutes",
            f"GitHub GET attempts: {r['github_get_attempts']}/{r['max_github_gets']} · Step207 scheduled audit flag: {r['own_schedule_flag']}",
+           f"Selected research schedule source: **{r.get('schedule_source','NATIVE')}**. Marked external dispatch metadata is not independent proof of cron-job.org origin or its configured calendar.",
            "No Supabase reads or writes, market data, broker calls, registrations, repairs, dispatches or LLM calls. Actual execution authority: **DISABLED**.","",
            "### Scheduler findings",""]
     if r["findings"]:
