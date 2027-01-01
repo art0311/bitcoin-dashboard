@@ -16,7 +16,9 @@ from urllib.request import Request, build_opener, HTTPRedirectHandler
 
 import strategy_virtual_research_schedule_audit as audit
 
-VERSION = "STEP209_AUTOMATION_HEALTH_V1"
+import strategy_virtual_research_schedule_source as ss
+
+VERSION = "STEP209_AUTOMATION_HEALTH_STEP268_V2"
 UTC = timezone.utc
 REPO = "art0311/bitcoin-dashboard"
 GITHUB_SECRET = "STRATEGY_RESEARCH_GITHUB_READ_TOKEN"
@@ -98,7 +100,19 @@ def clean_workflow(raw,name,now):
             "created_at":audit.stamp(created)}
 
 
-def read_github(name,token,clock=now_utc,reader=read_json):
+def read_source(token,clock=now_utc,reader=read_json):
+    """One fixed read of the shared scheduler selector; never infer it from a run."""
+    if not good_secret(token) or not token.startswith("github_pat_"):return "UNAVAILABLE"
+    url="https://api.github.com/repos/"+REPO+"/actions/variables/"+ss.SOURCE_VAR
+    try:
+        raw=reader(url,{"Authorization":"Bearer "+token,"Accept":"application/vnd.github+json",
+                        "User-Agent":"research-automation-health","X-GitHub-Api-Version":"2022-11-28"})
+        if raw.get("name")!=ss.SOURCE_VAR or raw.get("value") not in (ss.NATIVE,ss.EXTERNAL):return "UNAVAILABLE"
+        return raw["value"]
+    except Exception:return "UNAVAILABLE"
+
+
+def read_github(name,token,clock=now_utc,reader=read_json,*,selected=ss.NATIVE):
     """At most two GETs to the fixed workflow. No redirects/retries/raw response."""
     if name not in WORKERS:
         raise ValueError("Workflow outside roster")
@@ -113,8 +127,8 @@ def read_github(name,token,clock=now_utc,reader=read_json):
     except Exception:
         return {"metadata":"WORKFLOW_UNAVAILABLE","workflow":None,"run":None}
     try:
-        url=base+"/runs?"+urlencode({"branch":"main","event":"schedule","per_page":1})
-        result=audit.clean_run(reader(url,headers),meta,audit.utc(clock()))
+        url=base+"/runs?"+urlencode(ss.query(selected))
+        result=audit.clean_run(ss.select(reader(url,headers),name,selected,meta["id"]),meta,audit.utc(clock()),event=ss.query(selected)["event"])
     except Exception:
         return {"metadata":"RUN_UNAVAILABLE","workflow":meta,"run":None}
     return {"metadata":result["state"],"workflow":meta,"run":result["run"]}
@@ -222,12 +236,18 @@ def read_healthchecks(key,clock=now_utc,reader=read_json):
         return blank("API_UNAVAILABLE")
 
 
-def collect(github_token,hc_key,*,clock=now_utc,github_reader=read_github,hc_reader=read_healthchecks):
-    """Explicit refresh only. 16 GitHub GETs + one HC GET maximum. Parallel bounded reads."""
+def collect(github_token,hc_key,*,clock=now_utc,github_reader=read_github,hc_reader=read_healthchecks,source_reader=read_source):
+    """Explicit refresh only. 18 GitHub GETs + one HC GET maximum. Parallel bounded reads."""
     started=audit.utc(clock())
+    def safe_source():
+        try:
+            v=source_reader(github_token,clock)
+            return v if v in (ss.NATIVE,ss.EXTERNAL) else "UNAVAILABLE"
+        except Exception:return "UNAVAILABLE"
+    selected=safe_source()
     # Parallel independent reads: four threads max, no raw responses retained.
     def one(name):
-        try:record=github_reader(name,github_token,clock)
+        try:record=github_reader(name,github_token,clock,selected=selected) if selected!="UNAVAILABLE" else {"metadata":"SCHEDULER_SOURCE_UNAVAILABLE","workflow":None,"run":None}
         except Exception:record={"metadata":"WORKFLOW_UNAVAILABLE","workflow":None,"run":None}
         return {"record":record,"observed_utc":audit.stamp(clock())}
     def external():
@@ -238,13 +258,16 @@ def collect(github_token,hc_key,*,clock=now_utc,github_reader=read_github,hc_rea
         pending=pool.submit(external)
         gh=dict(zip(WORKERS,pool.map(one,WORKERS)))
         hc,hc_observed=pending.result()
-    return {"version":VERSION,"started_utc":audit.stamp(started),"finished_utc":audit.stamp(clock()),
+    if selected!="UNAVAILABLE" and safe_source()!=selected:
+        selected="UNAVAILABLE"
+        gh={k:{"record":{"metadata":"SCHEDULER_SOURCE_UNAVAILABLE","workflow":None,"run":None},"observed_utc":audit.stamp(clock())} for k in WORKERS}
+    return {"version":VERSION,"schedule_source":selected,"started_utc":audit.stamp(started),"finished_utc":audit.stamp(clock()),
             "github":gh,"healthchecks":hc,"healthchecks_read_by_utc":hc_observed}
 
 
 def fresh(snapshot,now):
     try:
-        if snapshot["version"]!=VERSION:return False
+        if snapshot["version"]!=VERSION or snapshot.get("schedule_source") not in (ss.NATIVE,ss.EXTERNAL,"UNAVAILABLE"):return False
         start=audit.utc(snapshot["started_utc"])
         end=audit.utc(snapshot["finished_utc"])
         now=audit.utc(now)
@@ -267,7 +290,7 @@ def report(snapshot,now=None):
             if state=="UP" and x["next_ping"] and now>=audit.utc(x["next_ping"]):
                 state="REFRESH_FOR_CURRENT_STATUS"
         hc.append({"worker":name,"label":CHECKS[name],"cron_utc":cron_for(name),**x,"health":state})
-    return {"version":VERSION,"github":gh,"healthchecks":hc,"read_finished":snapshot["finished_utc"],
+    return {"version":VERSION,"schedule_source":snapshot["schedule_source"],"github":gh,"healthchecks":hc,"read_finished":snapshot["finished_utc"],
             "healthchecks_read_by_utc":snapshot["healthchecks_read_by_utc"],
             "github_recent_success":sum(x["health"]=="RECENT_SCHEDULED_SUCCESS" for x in gh),
             "github_metadata_verified":sum(x["metadata"] in ("VERIFIED","NO_SCHEDULED_RUN") for x in gh),

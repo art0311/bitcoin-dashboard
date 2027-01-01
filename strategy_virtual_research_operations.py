@@ -147,7 +147,7 @@ def run(reader, store, identity, github, flags, *, mode, clock=z.now_utc):
     base = w.assess(research, telemetry, flags, mode=mode)
     issues = base["issues"] + lifecycle["issues"]
     state, counts = status(issues)
-    return {**base, "version":VERSION, "status":state, "issue_counts":counts, "issues":issues,
+    return {**base, "schedule_source":getattr(github,"source","NATIVE"), "version":VERSION, "status":state, "issue_counts":counts, "issues":issues,
             "lifecycle":lifecycle, "lifecycle_read_finished":saved["finished"]}
 
 

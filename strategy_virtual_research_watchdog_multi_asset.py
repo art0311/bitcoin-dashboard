@@ -17,6 +17,8 @@ import strategy_virtual_research_watchdog as w
 import strategy_virtual_research_intelligence_multi_asset as z
 from strategy_virtual_arena_evaluation import PaperIdentity
 
+import strategy_virtual_research_schedule_source as ss
+
 VERSION = "STEP202_UNIFIED_RESEARCH_WATCHDOG_V1"
 ENABLE_FLAG = w.ENABLE_FLAG
 WORKFLOWS = {**w.WORKFLOWS, "expansion": "multi-asset-prospective-forward.yml"}
@@ -25,27 +27,26 @@ LABEL = {**w.LABEL, "expansion": "Step 200 · Multi-asset prospective forward"}
 
 
 class GitHubRunReader(w.GitHubRunReader):
-    """Four fixed GET-only workflow reads with the existing Step193 constraints."""
-
-    def read(self, name):
-        if name in w.WORKFLOWS:
-            return super().read(name)
-        if name != "expansion":
-            raise ValueError("Workflow outside watchdog scope")
-        url = self._base + WORKFLOWS[name] + "/runs?" + urlencode(
-            {"branch": "main", "event": "schedule", "per_page": 1})
+    """Four fixed GET-only workflow reads; selected trigger only."""
+    def __init__(self,repo,token,*,selected=None):
+        super().__init__(repo,token)
+        self.source=ss.source(os.environ.get(ss.SOURCE_VAR) if selected is None else selected)
+    def read(self,name):
+        if name not in WORKFLOWS:raise ValueError("Workflow outside watchdog scope")
+        if self.source==ss.NATIVE and name in w.WORKFLOWS:return super().read(name)
+        url=self._base+WORKFLOWS[name]+"/runs?"+urlencode(ss.query(self.source))
         try:
-            req = Request(url, headers=self._headers, method="GET")
-            with build_opener(z.a.NoRedirect()).open(req, timeout=12) as response:
-                if response.geturl() != url:
-                    raise ValueError("Unexpected GitHub redirect")
-                body = response.read(w.GH_MAX_BYTES + 1)
-            if len(body) > w.GH_MAX_BYTES:
-                raise ValueError("Run response exceeds bound")
-            return w._clean_run(json.loads(body, object_pairs_hook=z.i._pairs,
-                                          parse_constant=z.i._constant))
-        except Exception:
-            return w._unknown()
+            req=Request(url,headers=self._headers,method="GET")
+            with build_opener(z.a.NoRedirect()).open(req,timeout=12) as response:
+                if response.geturl()!=url:raise ValueError("Unexpected GitHub redirect")
+                body=response.read(w.GH_MAX_BYTES+1)
+            if len(body)>w.GH_MAX_BYTES:raise ValueError("Run response exceeds bound")
+            raw=ss.select(json.loads(body,object_pairs_hook=z.i._pairs,parse_constant=z.i._constant),name,self.source)
+            if self.source==ss.EXTERNAL:
+                # Adapt a previously validated marked dispatch to the legacy recency parser.
+                raw={**raw,"workflow_runs":[{**q,"event":"schedule"} for q in raw["workflow_runs"]]}
+            return w._clean_run(raw)
+        except Exception:return w._unknown()
 
 
 def assess(r, telemetry, flags, *, mode):
@@ -165,7 +166,7 @@ def run(reader, identity, github, flags, *, mode, clock=z.now_utc):
     snap = z.collect(reader, ref, clock=clock)
     if identity.account_ref() != ref:
         raise ValueError("Paper account changed")
-    return assess(z.report(snap, ref, now=clock()), telemetry, flags, mode=mode)
+    return {**assess(z.report(snap, ref, now=clock()), telemetry, flags, mode=mode),"schedule_source":getattr(github,"source",ss.NATIVE)}
 
 
 def summary(r):
@@ -180,6 +181,7 @@ def summary(r):
              f"Registered virtual portfolios: **{cell(r['registered_portfolios'])}/{r['planned_portfolios']}** · Verified sources: **{r['verified_sources']}/{r['planned_sources']}**",
              f"Evidence-ready: **{cell(r['evidence_ready'])}/{r['planned_experimental']}** · Research screen met: **{cell(r['research_screen_met'])}/{r['planned_experimental']}** · Model risk flags: **{cell(r['risk_flagged'])}/{r['planned_experimental']}**",
              f"Verified scopes: **{r['verified_scopes']}/{r['planned_scopes']}** · Due scopes: **{r['due_scopes']}/{r['known_due_scopes']} known** · Delayed: **{r['delayed_scopes']}** · Held: **{r['held_scopes']}** · Due unknown: **{r['unknown_due_scopes']}** · Scopes unavailable/unregistered: **{r['unavailable_scopes']}**",
+             f"Selected research scheduler: **{r.get('schedule_source','NATIVE')}**. Dispatch markers indicate requested mode, not independent provider origin.",
              "Actual strategy execution: **DISABLED** · Zero paper qualification, database writes, market-history GETs, dispatches, broker orders or LLM calls.",
              "", "### Findings", ""]
     if r["issues"]:

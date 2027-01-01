@@ -14,6 +14,8 @@ import os
 import re
 from urllib.request import Request, HTTPRedirectHandler, build_opener
 
+import strategy_virtual_research_schedule_source as ss
+
 VERSION = "STEP208_RESEARCH_HEARTBEAT_V1"
 ENABLE_FLAG = "STRATEGY_VIRTUAL_HEARTBEAT_ENABLED"
 WORKERS = {
@@ -159,13 +161,13 @@ def setup(mode, urls, flags, enabled, *, event, ref, sender=deliver):
             "rows":rows,"execution":"DISABLED"}
 
 
-def scheduled(name, url, enabled, worker_enabled, result, *, event, ref, attempt, sender=deliver, matrix_verifier=None):
+def scheduled(name, url, enabled, worker_enabled, result, *, event, ref, attempt, sender=deliver, matrix_verifier=None, trigger_mode=None, selected=None):
     if name not in WORKERS:
         raise ValueError("Unknown heartbeat worker")
     r={"version":VERSION,"mode":"scheduled","worker":name,"label":WORKERS[name][0],
        "heartbeat_flag":flag(enabled),"worker_flag":flag(worker_enabled),"pings_attempted":0,
        "pings_acknowledged":0,"signal":"NOT_SENT"}
-    if ref!="refs/heads/main" or event!="schedule":
+    if not ss.permitted(event,trigger_mode,selected,ref):
         return {**r,"status":"SCHEDULE_ONLY_BLOCKED"}
     if attempt!="1":
         return {**r,"status":"FIRST_ATTEMPT_ONLY_BLOCKED"}
@@ -241,6 +243,7 @@ def main():
                         os.environ.get("HEARTBEAT_WORKER_ENABLED",""),
                         os.environ.get("HEARTBEAT_TERMINAL_RESULT",""),event=event,ref=ref,
                         attempt=os.environ.get("GITHUB_RUN_ATTEMPT"),
+                        trigger_mode=os.environ.get("HEARTBEAT_TRIGGER_MODE"),selected=os.environ.get(ss.SOURCE_VAR),
                         matrix_verifier=lambda: recovery_result(os.environ.get("GITHUB_REPOSITORY"),
                             os.environ.get("GITHUB_RUN_ID"),os.environ.get("GITHUB_RUN_ATTEMPT"),
                             os.environ.get("HEARTBEAT_GITHUB_TOKEN")))
