@@ -64235,8 +64235,8 @@ STREAM209_STATE="_alpaca_stream209_automation_health"
 
 
 def show_stream209(credentials):
-    st.subheader("Step 209 · Research automation health")
-    st.caption("READ ONLY · MAIN-branch scheduled run metadata · independent heartbeat monitoring · persisted research checkpoints · NO BROKER ORDERS")
+    st.subheader("Step 209 / 268 · Research automation health")
+    st.caption("READ ONLY · MAIN-branch selected scheduler run metadata · independent heartbeat monitoring · persisted research checkpoints · NO BROKER ORDERS")
     def clear():
         st.session_state.pop(STREAM209_STATE,None)
         st.session_state.pop(STREAM196_STATE,None)
@@ -64288,7 +64288,7 @@ def show_stream209(credentials):
     card(cols[0],"Verified capture scopes",display(r["verified_scopes"] if r else None,17),
          RED if r and (r["delayed_scopes"] or r["held_scopes"]) else GREEN if r and r["status"]=="HEALTHY" and r["verified_scopes"]==17 else BLUE,
          f"{r['delayed_scopes']} delayed · {r['held_scopes']} held · {r['unknown_due_scopes']} due unknown" if r else "Capture status not verified")
-    card(cols[1],"Recent scheduled successes",display(telemetry["github_recent_success"] if telemetry and telemetry["github_metadata_verified"] else None,8),
+    card(cols[1],"Recent selected-trigger successes",display(telemetry["github_recent_success"] if telemetry and telemetry["github_metadata_verified"] else None,8),
          GREEN if telemetry and telemetry["github_recent_success"]==8 else BLUE,
          f"{telemetry['github_metadata_verified']}/8 GitHub metadata reads verified" if telemetry else "Latest MAIN scheduled runs only")
     card(cols[2],"External heartbeats up",display(telemetry["heartbeat_up"] if telemetry and telemetry["heartbeat_verified"] else None,3),
@@ -64296,6 +64296,14 @@ def show_stream209(credentials):
          f"{telemetry['heartbeat_verified']}/3 monitor configurations verified" if telemetry else "Independent Healthchecks status")
     card(cols[3],"Actual strategy execution","DISABLED",RED,"0 paper-qualified · no broker orders")
 
+    if telemetry:
+        selected=telemetry.get("schedule_source","UNAVAILABLE")
+        card(st.columns(1)[0],"Research scheduler source",selected,GREEN if selected in ("NATIVE","CRON_JOB") else RED,
+             "Repository variable observed before and after metadata reads; no provider-origin proof")
+        if selected=="UNAVAILABLE":
+            st.warning("SCHEDULER SOURCE UNAVAILABLE · verify the repository variable STRATEGY_RESEARCH_SCHEDULE_SOURCE (NATIVE or CRON_JOB) and Variables read permission on the existing GitHub read-only token. Workflow telemetry withheld.")
+        elif selected=="CRON_JOB":
+            st.info("CRON_JOB · only explicitly marked main-branch cron_job dispatches are counted; native schedule skips and ordinary manual runs are not used. Verify the external schedule separately.")
     # No aggregate green flag: each source answers a distinct question.
     if r is None and telemetry is None:
         st.info("Refresh to read the three sources. No automatic network reads, writes or heartbeat pings from this panel.")
@@ -64322,17 +64330,17 @@ def show_stream209(credentials):
         st.markdown("[Open Healthchecks.io](https://healthchecks.io/)")
     else:st.info("External heartbeat data not read.")
 
-    st.markdown("**Scheduled workflow health · GitHub MAIN**")
+    st.markdown("**Selected scheduler workflow health · GitHub MAIN**")
     if telemetry:
         stream181_table([{"Workflow":x["label"],"Health":label(x["health"]),
             "Workflow state":label(x["workflow_state"]),"Metadata":label(x["metadata"]),
-            "Latest scheduled creation local":local(v.get("created_at")),
+            "Latest selected-trigger creation local":local(v.get("created_at")),
             "Run / attempt":f"{v['run_number']} / {v['run_attempt']}" if v else None,
             "Conclusion":label(v.get("conclusion")) if v else None,
             "Status":label(v.get("status")) if v else None,
             "Next nominal local":local(x["next_nominal_utc"]),
             "Expected UTC cron":x["cron_utc"]} for x in telemetry["github"] for v in [x["run"] or {}]])
-        st.caption(f"Refresh finished {local(telemetry['read_finished'])} · latest MAIN schedule events as observed at refresh · nominal 90-minute scheduler grace / 60-minute pending-run limit. Run creation is a recency heuristic, not proof of each expected run or persisted checkpoint. Repository variable flags and actual MAIN cron files are not read here; Step207 remains the schedule-contract audit.")
+        st.caption(f"Refresh finished {local(telemetry['read_finished'])} · latest selected MAIN trigger events as observed at refresh · nominal 90-minute scheduler grace / 60-minute pending-run limit. Run creation is a recency heuristic, not proof of each expected run or persisted checkpoint. The source selector is read before and after the metadata batch; other flags and actual MAIN cron files are not read here. Step207 audits the checked-out workflow contract, not cron-job.org configuration.")
         st.markdown("[Open repository Actions](https://github.com/art0311/bitcoin-dashboard/actions)")
     else:st.info("GitHub metadata not read.")
 
@@ -64360,8 +64368,8 @@ def show_stream209(credentials):
     with st.expander("Read-only connections and operating boundaries",expanded=telemetry is None or telemetry["github_metadata_verified"]<8 or telemetry["heartbeat_verified"]<3):
         st.write("Optional server-side Streamlit secrets for both DEV and PROD. Never use broker credentials, GitHub write tokens or the secret Healthchecks ping URLs here.")
         st.code(auto.GITHUB_SECRET+' = "your fine-grained GitHub read-only token"\n'+auto.HEALTHCHECKS_SECRET+' = "your Healthchecks project read-only API key"',language="toml")
-        st.write("GitHub: select only art0311/bitcoin-dashboard, Actions read-only (Metadata read-only is implicit). Healthchecks: project Settings, read-only API key. Existing capture and review access is unchanged. The three production monitor names/tags, exact UTC crons and 120-minute grace are checked against the read-only provider response; alert delivery itself is not tested.")
-        st.caption("At most 16 GitHub GETs plus one filtered Healthchecks GET per explicit refresh, no retries or automatic polling. Only sanitized metadata is retained in the 30-minute session cache; sources are separate reads, not an atomic snapshot. No new workflow, schedule, SQL, database writes, orders, repair, dispatch or heartbeat submission. Existing external email alerts continue even while this page is closed.")
+        st.write("GitHub: select only art0311/bitcoin-dashboard, Actions and Variables read-only (Metadata read-only is implicit). Healthchecks: project Settings, read-only API key. Existing capture and review access is unchanged. The three production monitor names/tags, exact UTC crons and 120-minute grace are checked against the read-only provider response; alert delivery itself is not tested.")
+        st.caption("At most 18 GitHub GETs plus one filtered Healthchecks GET per explicit refresh, no retries or automatic polling. Only sanitized metadata is retained in the 30-minute session cache; sources are separate reads, not an atomic snapshot. No new workflow, schedule, SQL, database writes, orders, repair, dispatch or heartbeat submission. Existing external email alerts continue even while this page is closed.")
 
 
 # Phase 11 Step 206 — read-only research operations.
