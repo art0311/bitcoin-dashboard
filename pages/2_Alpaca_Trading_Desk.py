@@ -479,7 +479,7 @@ def clear_desk():
     st.session_state.pop(STREAM227_BASELINE, None)
     st.session_state.pop(STREAM198_STATE, None)
     st.session_state.pop(STREAM197_STATE, None)
-    for key in (STREAM234_STATE,STREAM234_CATALOG,STREAM234_IDS,STREAM234_PURPOSE,STREAM236_STATE,STREAM237_STATE,STREAM238_STATE,STREAM239_STATE,STREAM240_STATE,STREAM241_STATE,STREAM242_STATE,STREAM243_STATE,STREAM244_STATE,STREAM245_STATE,STREAM246_STATE,STREAM247_STATE,STREAM248_STATE,STREAM249_STATE,STREAM250_STATE,STREAM251_STATE,STREAM252_STATE,STREAM253_STATE,STREAM254_STATE,STREAM255_STATE):
+    for key in (STREAM234_STATE,STREAM234_CATALOG,STREAM234_IDS,STREAM234_PURPOSE,STREAM236_STATE,STREAM237_STATE,STREAM238_STATE,STREAM239_STATE,STREAM240_STATE,STREAM241_STATE,STREAM242_STATE,STREAM243_STATE,STREAM244_STATE,STREAM245_STATE,STREAM246_STATE,STREAM247_STATE,STREAM248_STATE,STREAM249_STATE,STREAM250_STATE,STREAM251_STATE,STREAM252_STATE,STREAM253_STATE,STREAM254_STATE,STREAM255_STATE,STREAM256_STATE):
         st.session_state.pop(key,None)
     st.session_state.pop(STREAM196_STATE, None)
     st.session_state.pop(STREAM209_STATE, None)
@@ -47498,7 +47498,7 @@ def show_stream159(credentials):
 
 
 # Phase 11 Step 160 — compact read-only operational view of the frozen ETF model.
-STREAM160_VIEWS=("ETF operations","Full trading desk / diagnostics","Cross-asset strategy research","Crypto volatility research","Multi-asset portfolio research","Market opportunity scanner","Opportunity dashboard","Multi-timeframe crypto scanner","Multi-timeframe crypto backtesting","Crypto entry and exit research","Crypto trading cost intelligence","Crypto liquidity & data intelligence","Crypto spread & execution quality","Historical crypto spread calibration","Asset-specific cost stress backtesting","Crypto trade frequency & holding periods","Crypto market regime & strategy performance","Crypto market regime filter comparison","Automated strategy research","Virtual trading arena","Virtual arena performance","Challenger strategy research","Autonomous research controller","Intelligent strategy discovery","Prospective family trials","Unified strategy intelligence","Research operations","Automation health","Strategy robustness","Strategy trajectories","Strategy trade evidence","Strategy risk & drawdown","Strategy cost evidence","Strategy exposure & utilization","Strategy research dossier","Strategy position overlap","Strategy market conditions","Strategy forward consistency","Research gate diagnostics","Research evidence provenance","Research capture latency","Research capture backlog","Research capture reliability","Research operations briefing","Research milestone calendar","Research checkpoint changes","Research review worklist","Research evidence progress","Research review history","Research readiness checklist","Research-to-agent handoff","Agent research eligibility","Agent research selection","Agent risk policy","Agent risk validation","Agent execution safeguards","Agent replay safeguards","Agent integrated rehearsal","Final agent readiness","Research agent runtime","AI model interface","AI research context","AI strategy context","AI research comparison","AI research agent workbench","Research agent task routing","Research agent task planning & handoff","Research agent task outcomes","AI research agent control center","Research agent evidence monitor","Research agent change briefing","Research agent workflow coordination","Supervised research checkpoint","AI checkpoint interpretation","Strategy evidence & qualification","Strategy lifecycle & review management","Multi-asset research expansion","Multi-asset historical research","Multi-asset prospective cohort","Multi-asset prospective performance")
+STREAM160_VIEWS=("ETF operations","Full trading desk / diagnostics","Cross-asset strategy research","Crypto volatility research","Multi-asset portfolio research","Market opportunity scanner","Opportunity dashboard","Multi-timeframe crypto scanner","Multi-timeframe crypto backtesting","Crypto entry and exit research","Crypto trading cost intelligence","Crypto liquidity & data intelligence","Crypto spread & execution quality","Historical crypto spread calibration","Asset-specific cost stress backtesting","Crypto trade frequency & holding periods","Crypto market regime & strategy performance","Crypto market regime filter comparison","Automated strategy research","Virtual trading arena","Virtual arena performance","Challenger strategy research","Autonomous research controller","Intelligent strategy discovery","Prospective family trials","Unified strategy intelligence","Research operations","Automation health","Strategy robustness","Strategy trajectories","Strategy trade evidence","Strategy risk & drawdown","Strategy cost evidence","Strategy exposure & utilization","Strategy research dossier","Strategy position overlap","Strategy market conditions","Strategy forward consistency","Research gate diagnostics","Research evidence provenance","Research capture latency","Research capture backlog","Research capture reliability","Research operations briefing","Research milestone calendar","Research checkpoint changes","Research review worklist","Research evidence progress","Research review history","Research readiness checklist","Research-to-agent handoff","Agent research eligibility","Agent research selection","Agent risk policy","Agent risk validation","Agent execution safeguards","Agent replay safeguards","Agent integrated rehearsal","Final agent readiness","Research agent runtime","AI model interface","AI research context","AI strategy context","AI research comparison","AI research agent workbench","Research agent task routing","Research agent task planning & handoff","Research agent task outcomes","AI research agent control center","Research agent evidence monitor","Research agent change briefing","Research agent workflow coordination","Supervised research checkpoint","AI checkpoint interpretation","AI checkpoint reconciliation","Strategy evidence & qualification","Strategy lifecycle & review management","Multi-asset research expansion","Multi-asset historical research","Multi-asset prospective cohort","Multi-asset prospective performance")
 
 
 def stream160_capture_status(saved,*,now):
@@ -56517,6 +56517,148 @@ def show_stream222(credentials):
 
 
 # Phase 11 Step 241 — manually operated research-agent runtime, no execution.
+# Phase 11 Step 256 — local reconciliation of an acknowledged checkpoint and recorded AI interpretation.
+STREAM256_VIEW="AI checkpoint reconciliation"
+STREAM256_STATE="_alpaca_stream256_checkpoint_reconciliation"
+
+
+def show_stream256(credentials):
+    st.subheader("Step 256 · AI checkpoint reconciliation")
+    st.caption("RESEARCH ONLY · exact local Step254 and Step255 identity · explicit local review · no source refresh, AI request, scheduler, strategy selection, research review write or order")
+    binding=account_binding(credentials)
+    def access():return journal_access(credentials) and fill_audit_flags_off() and account_binding(credentials)==binding
+    if not access():
+        st.session_state.pop(STREAM256_STATE,None);st.warning("Desk access and both legacy execution flags must permit research.");return
+    try:
+        import strategy_virtual_agent_checkpoint_reconciliation as rc
+        profile=stream235_profile(rc.risk);clock=rc.selection.z.now_utc
+    except Exception:
+        st.session_state.pop(STREAM256_STATE,None);st.error("Deploy the Step256 root module and existing Step232–255 dependencies.");return
+    def local(value):return history27_display_time(rc.br._stamp(value),local=True) if value else "—"
+    def tested(s,policy,count):
+        return (isinstance(s,dict) and s.get("binding")==binding and s.get("policy")==policy
+            and isinstance(s.get("checks"),list) and len(s["checks"])==count
+            and all(isinstance(c,dict) and c.get("status")=="PASS" for c in s["checks"]))
+    def inputs():
+        c=st.session_state.get(STREAM254_STATE); a=st.session_state.get(STREAM255_STATE); p=st.session_state.get(STREAM248_STATE)
+        c_ok=tested(c,rc.cp.POLICY_ID,rc.cp.SELF_TEST_COUNT)
+        a_ok=tested(a,rc.ai.POLICY_ID,rc.ai.SELF_TEST_COUNT)
+        p_ok=tested(p,rc.cp.planner.POLICY_ID,rc.cp.planner.SELF_TEST_COUNT) and not p.get("interrupted")
+        # A never-tested Step255 page can be left unopened. Never silently discard its existing attempts.
+        return (c.get("session") if c_ok else None,a.get("ledger") if a_ok else None,binding,profile),dict(
+            clock=clock,access=access,planner=p.get("session") if p_ok else None,planner_available=p is None or bool(p_ok),
+            source_available=c is None or c_ok,ai_available=a is None or (a_ok and a.get("ledger") is not None))
+    old=st.session_state.get(STREAM256_STATE)
+    ui=dict(old) if isinstance(old,dict) and old.get("binding")==binding and old.get("policy")==rc.POLICY_ID else dict(
+        binding=binding,policy=rc.POLICY_ID,checks=[],register=rc.new(binding,profile,access=access))
+    if st.button("Run offline checkpoint reconciliation tests",key="stream256_tests",use_container_width=True):
+        try:
+            with st.spinner("Testing exact identity, local review, expiry and navigation boundaries…"):ui["checks"]=rc.self_test(profile)
+        except Exception:ui["checks"]=[dict(label="Fixture suite unavailable",status="FAIL")]
+    checks=ui.get("checks",[]);passed=sum(isinstance(c,dict) and c.get("status")=="PASS" for c in checks)
+    offline_ok=tested(ui,rc.POLICY_ID,rc.SELF_TEST_COUNT) and rc.contract(profile)
+    if not access():
+        st.session_state.pop(STREAM256_STATE,None);st.warning("Reconciliation access changed.");return
+    st.session_state[STREAM256_STATE]=dict(ui)
+    args,kwargs=inputs()
+    v=rc.inspect(ui["register"],*args,**kwargs)
+    if not access():
+        st.session_state.pop(STREAM256_STATE,None);st.warning("Reconciliation access changed.");return
+    b=v["brief"];a=v["advisory"];ai_state=v["ai_state"]
+    cols=st.columns(4)
+    card(cols[0],"Offline reconciliation tests",f"{passed}/{len(checks)}" if checks else "—",GREEN if offline_ok else RED if checks else BLUE,"Fixtures only · no external requests")
+    card(cols[1],"Supervised checkpoint",v["checkpoint_state"],GREEN if b and v["acknowledged"] else BLUE,"Existing local Step254 observation")
+    card(cols[2],"AI reconciliation",ai_state,GREEN if ai_state=="MATCHED" else AMBER if ai_state in ("UNAVAILABLE","WITHHELD","INTERRUPTED","DIFFERENT SNAPSHOT") else BLUE,"Exact recorded identity only")
+    card(cols[3],"Actual strategy execution","DISABLED",RED,"0 AI requests · no broker orders")
+    if not v["valid"]:
+        st.warning("RECONCILIATION WITHHELD · checkpoint, local record, account, policy or clock is unavailable or differs. Run required offline tests in the source page.")
+    elif not b:
+        st.info("NO CURRENT CHECKPOINT · capture and acknowledge a fresh Step254 observation. Existing AI interpretations remain historical.")
+    elif not v["acknowledged"]:
+        st.info("ACKNOWLEDGMENT REQUIRED · acknowledge the exact checkpoint in Step254 first.")
+    elif ai_state=="MATCHED":
+        st.success("AI CHECKPOINT MATCHED · the accepted recorded interpretation matches the exact acknowledged checkpoint and independently validated findings. No source refresh or model request.")
+    elif ai_state=="UNAVAILABLE":
+        st.warning("AI LEDGER UNAVAILABLE · reconciliation review withheld. If Step255 was opened, verify its offline tests; no provider request is required.")
+    else:
+        st.info("LOCAL CHECKPOINT ONLY · "+ai_state+" · no accepted AI interpretation for this exact acknowledged observation. Local review does not require AI.")
+    if b:
+        cov=b["coverage"];st.markdown("**Current verified checkpoint · original observation window**")
+        cols=st.columns(5)
+        card(cols[0],"Verified research lanes",f"{cov['verified_lanes']}/162",GREEN,"5/5 sources · 17/17 scopes")
+        card(cols[1],"Current reviewed references",str(cov["current_eligible"]),BLUE,"Research only")
+        card(cols[2],"Historical reviewed references",str(cov["historical_eligible"]),BLUE,"Completed trials")
+        card(cols[3],"Observed agent state",b["agent_state"],GREEN if b["agent_state"]=="IDLE" else BLUE,"No trade intent")
+        card(cols[4],"Fictional replay receipts",f"{b['registry_count']}/256",GREEN,"Recorded count only")
+        st.caption(f"Observation #{b['attempt']} · {local(b['observed_utc'])} · original window ends {local(b['display_expires_utc'])}. No refresh or renewal.")
+        cols=st.columns(3)
+        card(cols[0],"Change briefing",rc.br.CLASSIFICATIONS[b["classification"]],GREEN if b["classification"] in ("BASELINE","UNCHANGED") else AMBER,"Deterministic local comparison")
+        card(cols[1],"Step254 acknowledgment","ACKNOWLEDGED" if v["acknowledged"] else "REQUIRED",GREEN if v["acknowledged"] else BLUE,"Local only")
+        card(cols[2],"Verification gap",str(b["failed_gap"]),AMBER if b["failed_gap"] else GREEN,"Failed intervening attempts")
+        if v["findings"]:
+            f=v["findings"];mf=v["matched"]["findings"] if v["matched"] else None
+            st.markdown("**Independent findings · exact AI comparison**")
+            def rows(f):
+                return (rc.br.CLASSIFICATIONS[f["classification"]],rc.comparison_label(f),f["verification_gap"],f["current"],f["historical"],str(f["other_lanes"]),f["execution"])
+            labels=("Evidence classification","Different fields vs preceding / original baseline","Verification gap","Current reviewed research","Historical reviewed research","Other research lanes","Execution")
+            stream181_table([{"Finding":label,"Local validated value":value,"Exact recorded AI value":rows(mf)[i] if mf else "NOT COMPARED"} for i,(label,value) in enumerate(zip(labels,rows(f)))])
+            st.caption("Matching aggregate counts alone do not establish identical observations. Baseline establishment is not a comparison.")
+        if v["acknowledged"] and a:
+            r=b["next_route"];name,_,guidance=rc.co.router.ROUTES[r]
+            st.markdown("**Deterministic workflow advisory**")
+            cols=st.columns(3)
+            card(cols[0],name,f"{b['route_lanes']} lanes",BLUE,"Fixed operational precedence · not an AI decision")
+            card(cols[1],"Shared capture scopes",str(b["route_scopes"]),BLUE,"Unique within category")
+            card(cols[2],"Workflow advisory",rc.co.ADVISORIES[a["advisory"]][0],GREEN if a["advisory"]=="WAIT" else BLUE,"Existing local Step254 context")
+            st.caption(guidance)
+    if v["last"]:
+        e=v["last"];st.markdown("**Last recorded Step255 attempt · historical record**")
+        stream181_table([{"Attempt":e["attempt"],"Observation":e["observation"],"Observed":local(e["observed_utc"]),"Completed":local(e["finished_utc"]),
+            "Status":e["status"],"Reason":e["reason"],"Accepted tokens":e["usage"]["total_tokens"] if e["usage"] else "—"}])
+        st.caption("This historical audit does not extend the observation window or prove current provider access.")
+    st.markdown("**Local reconciliation review**")
+    st.caption("One explicit review per exact reconciliation identity. No research approval, provider request, review ledger write, order or task dispatch.")
+    def current():
+        s=st.session_state.get(STREAM256_STATE)
+        return s if tested(s,rc.POLICY_ID,rc.SELF_TEST_COUNT) and access() else None
+    def review(expected=v["review_id"],mode=v["mode"]):
+        s=current()
+        if s is not None:
+            args,kwargs=inputs()
+            n=rc.record(s["register"],*args,expected,mode,True,**kwargs)
+            st.session_state[STREAM256_STATE]=dict(s,register=n)
+    def navigate(expected=v["review_id"]):
+        s=current()
+        if s is not None:
+            args,kwargs=inputs();destination=rc.navigation(s["register"],*args,expected,**kwargs)
+            if destination in STREAM160_VIEWS and access():st.session_state["desk160_view"]=destination
+    if v["reviewed"]:
+        st.success("RECONCILIATION REVIEW RECORDED · "+v["mode"]+" · exact local identity only.")
+        if offline_ok:
+            destination=rc.navigation(ui["register"],*args,v["review_id"],**kwargs)
+            if destination in STREAM160_VIEWS:
+                st.button("Open "+destination+" (navigation only)",key="stream256_navigate",on_click=navigate,use_container_width=True)
+    else:
+        label="Record exact AI match review (local only)" if v["mode"]=="AI MATCH REVIEWED" else "Record local-only checkpoint review"
+        st.button(label,key="stream256_record",disabled=not(offline_ok and v["can_record"]),on_click=review,use_container_width=True)
+    st.markdown("**Session reconciliation register**")
+    st.caption(f"{len(v['records'])}/{rc.MAX_RECORDS} local records · historical only · cleared on desk lock or session reset.")
+    if v["records"]:
+        stream181_table([{"Record":r["record"],"Observation":r["observation"],"Recorded":local(r["recorded_utc"]),
+            "Change":rc.br.CLASSIFICATIONS[r["classification"]],"AI state":r["ai_state"],"Review":r["mode"],
+            "Advisory":rc.co.ADVISORIES[r["advisory"]][0],"Execution":r["execution"]} for r in reversed(v["records"])])
+    def go(view):
+        if access() and view in STREAM160_VIEWS:st.session_state["desk160_view"]=view
+    cols=st.columns(3)
+    for col,label,view in zip(cols,("Open Step254 supervised checkpoint","Open Step255 AI interpretation","Open Step250 control center"),(STREAM254_VIEW,STREAM255_VIEW,STREAM250_VIEW)):
+        with col:st.button(label,key="stream256_go_"+view,on_click=lambda d=view:go(d),use_container_width=True)
+    with st.expander("Offline reconciliation boundary tests",expanded=False):
+        if checks:stream181_table([{"Test":c.get("label","Unavailable"),"Status":c.get("status","FAIL")} for c in checks])
+        else:st.caption("Not run in this local dashboard session.")
+    with st.expander("Reconciliation operating boundaries",expanded=False):
+        st.markdown("- No source reads or AI requests; existing local state only.\n- A new, failed, expired or different checkpoint cannot inherit an older AI result.\n- Local reviews never renew a checkpoint or authorize a plan, strategy, research review or order.\n- Navigation rechecks the exact reviewed identity. No secret or scheduler changes.")
+
+
 # Phase 11 Step 255 — bounded AI interpretation of a recorded supervised checkpoint.
 STREAM255_VIEW="AI checkpoint interpretation"
 STREAM255_STATE="_alpaca_stream255_checkpoint_interpretation"
@@ -56612,7 +56754,7 @@ def show_stream255(credentials):
             st.success("AI CHECKPOINT INTERPRETATION VERIFIED · the exact classification, comparison counts, gap label and aggregate arithmetic independently matched the recorded checkpoint.")
             f=last["findings"]
             stream181_table([{"Finding":"Evidence classification","Validated value":ai.br.CLASSIFICATIONS[f["classification"]]},
-                {"Finding":"Different fields vs preceding / original baseline","Validated value":str(f["preceding_differences"])+" / "+str(f["baseline_differences"])+" (baseline: not compared)"},
+                {"Finding":"Different fields vs preceding / original baseline","Validated value":("NOT COMPARED / NOT COMPARED" if f["classification"]=="BASELINE" else str(f["preceding_differences"])+" / "+str(f["baseline_differences"]))},
                 {"Finding":"Verification gap","Validated value":f["verification_gap"]},
                 {"Finding":"Current reviewed research","Validated value":f["current"]},{"Finding":"Historical reviewed research","Validated value":f["historical"]},
                 {"Finding":"Other research lanes","Validated value":str(f["other_lanes"])},{"Finding":"Authority","Validated value":"Recorded research only · execution disabled"}])
@@ -66150,6 +66292,9 @@ def show_snapshot(snapshot, credentials=None):
         if view==STREAM226_VIEW:
             show_stream226(credentials)
             return
+        if view==STREAM256_VIEW:
+            show_stream256(credentials)
+            return
         if view==STREAM255_VIEW:
             show_stream255(credentials)
             return
@@ -66691,7 +66836,7 @@ def main():
         st.session_state.pop(STREAM227_BASELINE, None)
         st.session_state.pop(STREAM198_STATE, None)
         st.session_state.pop(STREAM197_STATE, None)
-        for key in (STREAM234_STATE,STREAM234_CATALOG,STREAM234_IDS,STREAM234_PURPOSE,STREAM236_STATE,STREAM237_STATE,STREAM238_STATE,STREAM239_STATE,STREAM240_STATE,STREAM241_STATE,STREAM242_STATE,STREAM243_STATE,STREAM244_STATE,STREAM245_STATE,STREAM246_STATE,STREAM247_STATE,STREAM248_STATE,STREAM249_STATE,STREAM250_STATE,STREAM251_STATE,STREAM252_STATE,STREAM253_STATE,STREAM254_STATE,STREAM255_STATE):
+        for key in (STREAM234_STATE,STREAM234_CATALOG,STREAM234_IDS,STREAM234_PURPOSE,STREAM236_STATE,STREAM237_STATE,STREAM238_STATE,STREAM239_STATE,STREAM240_STATE,STREAM241_STATE,STREAM242_STATE,STREAM243_STATE,STREAM244_STATE,STREAM245_STATE,STREAM246_STATE,STREAM247_STATE,STREAM248_STATE,STREAM249_STATE,STREAM250_STATE,STREAM251_STATE,STREAM252_STATE,STREAM253_STATE,STREAM254_STATE,STREAM255_STATE,STREAM256_STATE):
             st.session_state.pop(key,None)
         st.session_state.pop(STREAM196_STATE, None)
         st.session_state.pop(STREAM209_STATE, None)
