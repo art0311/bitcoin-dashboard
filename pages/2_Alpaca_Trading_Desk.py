@@ -479,7 +479,7 @@ def clear_desk():
     st.session_state.pop(STREAM227_BASELINE, None)
     st.session_state.pop(STREAM198_STATE, None)
     st.session_state.pop(STREAM197_STATE, None)
-    for key in (STREAM234_STATE,STREAM234_CATALOG,STREAM234_IDS,STREAM234_PURPOSE,STREAM236_STATE,STREAM237_STATE,STREAM238_STATE,STREAM239_STATE,STREAM240_STATE,STREAM241_STATE,STREAM242_STATE,STREAM243_STATE,STREAM244_STATE,STREAM245_STATE,STREAM246_STATE,STREAM247_STATE,STREAM248_STATE,STREAM249_STATE,STREAM250_STATE,STREAM251_STATE,STREAM252_STATE,STREAM253_STATE,STREAM254_STATE,STREAM255_STATE,STREAM256_STATE,STREAM257_STATE,STREAM258_STATE,STREAM259_STATE,STREAM260_STATE,STREAM261_STATE,STREAM262_STATE):
+    for key in (STREAM234_STATE,STREAM234_CATALOG,STREAM234_IDS,STREAM234_PURPOSE,STREAM236_STATE,STREAM237_STATE,STREAM238_STATE,STREAM239_STATE,STREAM240_STATE,STREAM241_STATE,STREAM242_STATE,STREAM243_STATE,STREAM244_STATE,STREAM245_STATE,STREAM246_STATE,STREAM247_STATE,STREAM248_STATE,STREAM249_STATE,STREAM250_STATE,STREAM251_STATE,STREAM252_STATE,STREAM253_STATE,STREAM254_STATE,STREAM255_STATE,STREAM256_STATE,STREAM257_STATE,STREAM258_STATE,STREAM259_STATE,STREAM260_STATE,STREAM261_STATE,STREAM262_STATE,STREAM263_STATE):
         st.session_state.pop(key,None)
     st.session_state.pop(STREAM196_STATE, None)
     st.session_state.pop(STREAM209_STATE, None)
@@ -47498,7 +47498,7 @@ def show_stream159(credentials):
 
 
 # Phase 11 Step 160 — compact read-only operational view of the frozen ETF model.
-STREAM160_VIEWS=("ETF operations","Full trading desk / diagnostics","Cross-asset strategy research","Crypto volatility research","Multi-asset portfolio research","Market opportunity scanner","Opportunity dashboard","Multi-timeframe crypto scanner","Multi-timeframe crypto backtesting","Crypto entry and exit research","Crypto trading cost intelligence","Crypto liquidity & data intelligence","Crypto spread & execution quality","Historical crypto spread calibration","Asset-specific cost stress backtesting","Crypto trade frequency & holding periods","Crypto market regime & strategy performance","Crypto market regime filter comparison","Automated strategy research","Virtual trading arena","Virtual arena performance","Challenger strategy research","Autonomous research controller","Intelligent strategy discovery","Prospective family trials","Unified strategy intelligence","Research operations","Automation health","Strategy robustness","Strategy trajectories","Strategy trade evidence","Strategy risk & drawdown","Strategy cost evidence","Strategy exposure & utilization","Strategy research dossier","Strategy position overlap","Strategy market conditions","Strategy forward consistency","Research gate diagnostics","Research evidence provenance","Research capture latency","Research capture backlog","Research capture reliability","Research operations briefing","Research milestone calendar","Research checkpoint changes","Research review worklist","Research evidence progress","Research review history","Research readiness checklist","Research-to-agent handoff","Agent research eligibility","Agent research selection","Agent risk policy","Agent risk validation","Agent execution safeguards","Agent replay safeguards","Agent integrated rehearsal","Final agent readiness","Research agent runtime","AI model interface","AI research context","AI strategy context","AI research comparison","AI research agent workbench","Research agent task routing","Research agent task planning & handoff","Research agent task outcomes","AI research agent control center","Research agent evidence monitor","Research agent change briefing","Research agent workflow coordination","Supervised research checkpoint","AI checkpoint interpretation","AI checkpoint reconciliation","Research agent decision summary","Supervised research workflow","AI-assisted supervised workflow","Research agent release readiness","Daily research operations","Capture exception monitor","Strategy evidence & qualification","Strategy lifecycle & review management","Multi-asset research expansion","Multi-asset historical research","Multi-asset prospective cohort","Multi-asset prospective performance")
+STREAM160_VIEWS=("ETF operations","Full trading desk / diagnostics","Cross-asset strategy research","Crypto volatility research","Multi-asset portfolio research","Market opportunity scanner","Opportunity dashboard","Multi-timeframe crypto scanner","Multi-timeframe crypto backtesting","Crypto entry and exit research","Crypto trading cost intelligence","Crypto liquidity & data intelligence","Crypto spread & execution quality","Historical crypto spread calibration","Asset-specific cost stress backtesting","Crypto trade frequency & holding periods","Crypto market regime & strategy performance","Crypto market regime filter comparison","Automated strategy research","Virtual trading arena","Virtual arena performance","Challenger strategy research","Autonomous research controller","Intelligent strategy discovery","Prospective family trials","Unified strategy intelligence","Research operations","Automation health","Strategy robustness","Strategy trajectories","Strategy trade evidence","Strategy risk & drawdown","Strategy cost evidence","Strategy exposure & utilization","Strategy research dossier","Strategy position overlap","Strategy market conditions","Strategy forward consistency","Research gate diagnostics","Research evidence provenance","Research capture latency","Research capture backlog","Research capture reliability","Research operations briefing","Research milestone calendar","Research checkpoint changes","Research review worklist","Research evidence progress","Research review history","Research readiness checklist","Research-to-agent handoff","Agent research eligibility","Agent research selection","Agent risk policy","Agent risk validation","Agent execution safeguards","Agent replay safeguards","Agent integrated rehearsal","Final agent readiness","Research agent runtime","AI model interface","AI research context","AI strategy context","AI research comparison","AI research agent workbench","Research agent task routing","Research agent task planning & handoff","Research agent task outcomes","AI research agent control center","Research agent evidence monitor","Research agent change briefing","Research agent workflow coordination","Supervised research checkpoint","AI checkpoint interpretation","AI checkpoint reconciliation","Research agent decision summary","Supervised research workflow","AI-assisted supervised workflow","Research agent release readiness","Daily research operations","Capture exception monitor","Capture exception briefing","Strategy evidence & qualification","Strategy lifecycle & review management","Multi-asset research expansion","Multi-asset historical research","Multi-asset prospective cohort","Multi-asset prospective performance")
 
 
 def stream160_capture_status(saved,*,now):
@@ -56517,6 +56517,160 @@ def show_stream222(credentials):
 
 
 # Phase 11 Step 241 — manually operated research-agent runtime, no execution.
+# Phase 11 Step263 — exact capture exception briefing and manual local handoff.
+STREAM263_VIEW="Capture exception briefing"
+STREAM263_STATE="_alpaca_stream263_capture_briefing"
+
+
+def show_stream263(credentials):
+    st.subheader("Step 263 · Capture exception briefing and inspection handoff")
+    st.caption("RESEARCH ONLY · existing Step262 local verified observation · fixed scope inspection reasons and explicit local acknowledgment · navigation only · no source refresh, repair, reset, model request, review write or order")
+    binding=account_binding(credentials)
+    def access():return journal_access(credentials) and fill_audit_flags_off() and account_binding(credentials)==binding
+    if not access():
+        st.session_state.pop(STREAM263_STATE,None);st.warning("Desk access and both legacy execution flags must permit research.");return
+    try:
+        import strategy_virtual_agent_capture_briefing as cb
+        profile=stream235_profile(cb.risk);clock=cb.selection.z.now_utc
+    except Exception:
+        st.session_state.pop(STREAM263_STATE,None);st.error("Deploy the Step263 root module and existing Step262 capture monitor.");return
+    def local(value):return history27_display_time(cb._stamp(value),local=True) if value else "—"
+    def num(value):return "UNKNOWN" if value is None else value
+    def get_state():
+        u=st.session_state.get(STREAM263_STATE)
+        return dict(u) if isinstance(u,dict) and u.get("binding")==binding and u.get("policy")==cb.POLICY_ID else dict(binding=binding,policy=cb.POLICY_ID,checks=[],source_tag=None,register=None)
+    def tested(u,mod):
+        checks=u.get("checks")
+        return isinstance(checks,list) and len(checks)==mod.SELF_TEST_COUNT and all(isinstance(c,dict) and c.get("status")=="PASS" for c in checks) and mod.contract(profile)
+    def source():
+        u=st.session_state.get(STREAM262_STATE)
+        if u is None:return None,False
+        if not isinstance(u,dict) or u.get("binding")!=binding or u.get("policy")!=cb.monitor.POLICY_ID:return None,False
+        return u.get("session"),tested(u,cb.monitor)
+    def args(u,source_ok):
+        return dict(clock=clock,access=access,source_tests_ok=source_ok,tests_ok=tested(u,cb))
+    def view(u):
+        s,ok=source()
+        return cb.inspect(s,u["register"],binding,profile,**args(u,ok))
+    ui=get_state()
+    if st.button("Run offline capture briefing tests",key="stream263_tests",use_container_width=True):
+        try:
+            with st.spinner("Testing exact monitor linkage, exception precedence, gap handling and acknowledgment windows (fixtures only)…"):ui["checks"]=cb.self_test(profile)
+        except Exception:ui["checks"]=[dict(label="Fixture suite unavailable",status="FAIL")]
+    if not access():
+        st.session_state.pop(STREAM263_STATE,None);st.warning("Research access changed.");return
+    src,src_ok=source()
+    tag=cb.session_tag(src,binding,profile,**args(ui,src_ok))
+    if tag is not None and ui["source_tag"]!=tag:
+        # Validated new monitor session has its own local acknowledgment register.
+        ui["source_tag"]=tag;ui["register"]=None
+    st.session_state[STREAM263_STATE]=dict(ui)
+    v=view(ui)
+    checks=ui["checks"];passed=sum(isinstance(c,dict) and c.get("status")=="PASS" for c in checks)
+    p=v["brief"];fresh=v["state"]=="VERIFIED" and p is not None
+    cols=st.columns(4)
+    card(cols[0],"Offline capture briefing tests",f"{passed}/{cb.SELF_TEST_COUNT}" if checks else "—",GREEN if tested(ui,cb) else RED if checks else BLUE,"Fixtures only · no external requests")
+    card(cols[1],"Step262 capture observation",v["state"],GREEN if fresh else BLUE,f"{v['verified']} verified / {v['attempts']} attempts · existing session")
+    card(cols[2],"Capture workflow advisory",cb.ADVISORIES[p["advisory"]][0] if fresh else "NOT AVAILABLE",GREEN if fresh and p["advisory"]=="WAIT" else AMBER if fresh else BLUE,"Inspection or waiting · no task dispatch")
+    card(cols[3],"Actual strategy execution","DISABLED",RED,"0 AI requests · no broker orders")
+    if v["state"]=="TESTS REQUIRED":st.info("Run the offline capture briefing tests first.")
+    elif v["state"]=="MONITOR TESTS REQUIRED":st.info("STEP262 VERIFICATION REQUIRED · run the existing Step262 tests and capture a verified scope observation in its local monitor session.")
+    elif v["state"] in ("NO MONITOR","NOT OBSERVED"):st.info("NO VERIFIED CAPTURE · open Step262 and manually capture the first observation. This page never reads the research sources.")
+    elif v["state"]=="HISTORICAL":st.info("CAPTURE BRIEFING HISTORICAL · original monitor or display window ended. Historical acknowledgments cannot authorize navigation.")
+    elif v["state"] in ("WITHHELD","INTERRUPTED"):st.warning("CAPTURE BRIEFING WITHHELD · latest observation or local verification unavailable. No previous green advisory is substituted.")
+    if fresh:
+        label,guidance=cb.ADVISORIES[p["advisory"]]
+        if p["advisory"]=="WAIT":st.success(label+" · "+guidance)
+        else:st.warning(label+" · "+guidance)
+        st.caption(f"Observation #{p['attempt']} · "+local(p["observed_utc"])+" · original display ends "+local(p["display_until_utc"])+". Acknowledgment and navigation never extend it.")
+        q=p["summary"]
+        cols=st.columns(5)
+        card(cols[0],"Verified capture scopes",f"{q['scopes']}/17",GREEN,"Exact shared-scope coverage")
+        card(cols[1],"Verified research lanes",f"{q['lanes']}/162",GREEN,"Full recorded catalog")
+        card(cols[2],"Inspection worklist",str(p["inspection_scopes"]),AMBER if p["inspection_scopes"] else GREEN,f"{p['inspection_lanes']} associated lanes")
+        card(cols[3],"Known overdue observations",str(q["known_overdue"]),RED if q["known_overdue"] else BLUE,f"{q['unknown_overdue_scopes']} scopes unknown overdue")
+        card(cols[4],"Recorded quality holds",str(q["held_scopes"]),RED if q["held_scopes"] else GREEN,"Recorded state only")
+        cols=st.columns(4)
+        card(cols[0],"Capture comparison",p["change"],GREEN if p["change"]=="CAPTURE EVIDENCE UNCHANGED" else BLUE,"Recorded Step262 comparison")
+        card(cols[1],"Revision decreases",str(p["revision_decrease_scopes"]),RED if p["revision_decrease_scopes"] else BLUE,"Vs preceding or original baseline")
+        card(cols[2],"Verification gap",str(p["failed_gap"]),AMBER if p["failed_gap"] else GREEN,"Failed attempts since preceding verified capture")
+        card(cols[3],"Local briefing acknowledgment","ACKNOWLEDGED" if v["acknowledged"] else "WITHHELD" if v["register"]=="WITHHELD" else "AWAITING ACKNOWLEDGMENT",GREEN if v["acknowledged"] else BLUE,f"{len(v['records'])}/{cb.MAX_RECORDS} session-local records")
+        if p["failed_gap"]:st.warning("VERIFICATION GAP · "+str(p["failed_gap"])+" intervening failed or interrupted attempts. Latest evidence is independently verified, but continuity during the gap is not established.")
+        if p["absent_inspections"]:st.caption(f"{p['absent_inspections']} prior inspection categories are absent in the latest comparison. This is not proof of scheduler repair or issue resolution.")
+        st.markdown("**Operational scope partition**")
+        stream181_table([{"Category":"Inspect capture evidence","Scopes":p["inspection_scopes"],"Associated lanes":p["inspection_lanes"]},
+            {"Category":"Await pending or first capture","Scopes":p["waiting_scopes"],"Associated lanes":p["waiting_lanes"]},
+            {"Category":"Other recorded non-exception scopes","Scopes":p["other_scopes"],"Associated lanes":p["other_lanes"]}])
+        st.caption("Every scope and lane counted exactly once. Revision comparisons can add an inspection reason even when the current capture status is normal; verification gap is a separate observation-level note.")
+        labels={"arena":"Original arena","family":"Prospective families","expansion":"Multi-asset expansion"}
+        def scope_label(r):return labels[r["cohort"]]+" · "+r["asset"]+" · "+r["frame"]
+        def deltas(value):return "NOT COMPARED" if value is None else value
+        if p["queue"]:
+            st.markdown("**Scope inspection worklist · fixed reason precedence**")
+            stream181_table([{"Scope":scope_label(r),"Associated lanes":r["lanes"],"Primary inspection":cb.REASONS[r["primary"]][0],
+                "All recorded reasons":"; ".join(cb.REASONS[k][0] for k in r["reasons"]),"Revision":r["revision"],
+                "Net revision vs preceding / baseline":f"{deltas(r['prior_revision_delta'])} / {deltas(r['baseline_revision_delta'])}",
+                "Due":num(r["due"]),"Overdue":num(r["overdue"]),"Existing view":cb.REASONS[r["primary"]][1]} for r in p["queue"]])
+            st.caption("A scope may have several reasons, but only one primary inspection destination. No repair, root-cause finding or strategy selection is implied.")
+        else:st.success("NO SCOPE INSPECTION ITEMS · no recorded exception or revision decrease requires scope inspection in this briefing.")
+        st.markdown("**Pending or awaiting first registered capture**")
+        if p["waiting"]:
+            stream181_table([{"Scope":scope_label(r),"Associated lanes":r["lanes"],"Source status":cb.monitor.CATEGORIES[r["category"]][0],
+                "Due":num(r["due"]),"Known within grace":num(r["within_grace"]),"First uncaptured deadline":local(r["uncaptured_deadline_utc"]),
+                "Next future eligibility":local(r["next_future_utc"])} for r in p["waiting"]])
+        else:st.caption("No scopes in the normal pending/awaiting-first category.")
+        st.caption("Dates are registered observation times, not scheduler-run promises or qualification dates. No elapsed deadline is inferred after the recorded snapshot.")
+        with st.expander("Other non-exception scopes and reason counts",expanded=False):
+            if p["other"]:stream181_table([{"Scope":scope_label(r),"Lanes":r["lanes"],"Recorded category":cb.monitor.CATEGORIES[r["category"]][0],"Revision":r["revision"]} for r in p["other"]])
+            stream181_table([{"Inspection reason":cb.REASONS[r["reason"]][0],"Primary scopes":r["primary_scopes"],"Flagged scopes (may overlap)":r["flagged_scopes"]} for r in p["reasons"]])
+        st.markdown("**Local acknowledgment and inspection navigation**")
+        if v["register"]=="WITHHELD":st.warning("Local acknowledgment register could not be verified. No acknowledgment or inspection handoff is available.")
+        if v["acknowledged"]:
+            st.success("CAPTURE BRIEFING ACKNOWLEDGED · local view acknowledgment only. No issue resolved, work dispatched or repair authorized.")
+        else:
+            def ack(expected=v["identity"]):
+                current=get_state();s,ok=source()
+                if access() and cb.session_tag(s,binding,profile,**args(current,ok))==current.get("source_tag"):
+                    r=cb.acknowledge(s,current["register"],binding,profile,expected,True,**args(current,ok))
+                    if r["recorded"] and access():current["register"]=r["register"];st.session_state[STREAM263_STATE]=current
+            lbl={"WAIT":"Acknowledge wait briefing (local only)","INSPECT":"Acknowledge capture inspection briefing (local only)","GAP":"Acknowledge verification gap briefing (local only)"}[p["advisory"]]
+            st.button(lbl,key="stream263_ack",use_container_width=True,on_click=ack,disabled=not v["can_ack"])
+        def navigate(target,expected=v["identity"]):
+            current=get_state();s,ok=source()
+            dest=cb.navigation(s,current["register"],binding,profile,expected,target,**args(current,ok))
+            if access() and dest in STREAM160_VIEWS:st.session_state["desk160_view"]=dest
+        if p["queue"]:
+            options={scope_label(r):r for r in p["queue"]}
+            choice=st.selectbox("Select one inspection scope (optional)",["Select a scope…"]+list(options),key="stream263_scope")
+            row=options.get(choice)
+            if row:
+                name,dest,guidance=cb.REASONS[row["primary"]];st.info(name+" · "+guidance)
+                st.button("Open "+dest+" (inspection navigation only)",key="stream263_inspect_nav",use_container_width=True,
+                    disabled=not v["can_navigate"],on_click=lambda key=cb.daily._key(row):navigate(key))
+        if p["failed_gap"]:
+            st.button("Open Step262 verification gap (navigation only)",key="stream263_gap_nav",use_container_width=True,disabled=not v["can_navigate"],on_click=lambda:navigate("gap"))
+        if p["advisory"]=="WAIT":
+            st.button("Open Research evidence progress (navigation only)",key="stream263_wait_nav",use_container_width=True,disabled=not v["can_navigate"],on_click=lambda:navigate("wait"))
+        st.caption("All handoff buttons re-evaluate the exact observation and local acknowledgment at click time. No scope selection or authority is transferred to the destination.")
+    st.markdown("**Local briefing history · Step262 observations**")
+    if v["history"]:
+        stream181_table([{"Attempt":e["attempt"],"Observed":local(e["observed_utc"]),"Status":e["status"],"Reason":e["reason"],
+            "Recorded advisory":cb.ADVISORIES[e["advisory"]][0] if e["advisory"] else "NOT AVAILABLE","Inspection scopes":num(e["inspection_scopes"]),
+            "Verification gap":num(e["failed_gap"]),"Acknowledged":local(e["acknowledged_utc"]),"External action":"NONE"} for e in reversed(v["history"])])
+    else:st.caption("No verified monitor history available here.")
+    st.caption("Acknowledgments are historical local records only, one per exact observation. A new validated Step262 session clears this register.")
+    cols=st.columns(3)
+    def direct(view):
+        if access() and view in STREAM160_VIEWS:st.session_state["desk160_view"]=view
+    for col,label,dest in zip(cols,("Open Step262 capture exception monitor","Open Step261 daily operations","Open research capture backlog"),(STREAM262_VIEW,STREAM261_VIEW,STREAM223_VIEW)):
+        with col:st.button(label,key="stream263_nav_"+dest,use_container_width=True,on_click=lambda d=dest:direct(d))
+    with st.expander("Offline capture briefing boundary tests",expanded=False):
+        if checks:stream181_table([{"Test":c.get("label","Unavailable"),"Status":c.get("status","FAIL")} for c in checks])
+        else:st.caption("Not run in this dashboard session.")
+    with st.expander("Capture briefing operating boundaries",expanded=False):
+        st.markdown("- Only the existing Step262 local observation, its exact prefix and original display window. No additional source read, capture attempt or session renewal.\n- Shared capture scope counted once; preserve known and unknown counts and separate verification gaps. Revision decreases indicate inspection, not cause or repair.\n- Explicit local acknowledgment only. No research review, task dispatch, repair, reset, source write, model request, scheduler call, strategy selection or broker order.")
+
+
 # Phase 11 Step262 — scoped exception monitoring, explicit independent read only.
 STREAM262_VIEW="Capture exception monitor"
 STREAM262_STATE="_alpaca_stream262_capture_monitor"
@@ -67131,6 +67285,9 @@ def show_snapshot(snapshot, credentials=None):
         if view==STREAM226_VIEW:
             show_stream226(credentials)
             return
+        if view==STREAM263_VIEW:
+            show_stream263(credentials)
+            return
         if view==STREAM262_VIEW:
             show_stream262(credentials)
             return
@@ -67693,7 +67850,7 @@ def main():
         st.session_state.pop(STREAM227_BASELINE, None)
         st.session_state.pop(STREAM198_STATE, None)
         st.session_state.pop(STREAM197_STATE, None)
-        for key in (STREAM234_STATE,STREAM234_CATALOG,STREAM234_IDS,STREAM234_PURPOSE,STREAM236_STATE,STREAM237_STATE,STREAM238_STATE,STREAM239_STATE,STREAM240_STATE,STREAM241_STATE,STREAM242_STATE,STREAM243_STATE,STREAM244_STATE,STREAM245_STATE,STREAM246_STATE,STREAM247_STATE,STREAM248_STATE,STREAM249_STATE,STREAM250_STATE,STREAM251_STATE,STREAM252_STATE,STREAM253_STATE,STREAM254_STATE,STREAM255_STATE,STREAM256_STATE,STREAM257_STATE,STREAM258_STATE,STREAM259_STATE,STREAM260_STATE,STREAM261_STATE,STREAM262_STATE):
+        for key in (STREAM234_STATE,STREAM234_CATALOG,STREAM234_IDS,STREAM234_PURPOSE,STREAM236_STATE,STREAM237_STATE,STREAM238_STATE,STREAM239_STATE,STREAM240_STATE,STREAM241_STATE,STREAM242_STATE,STREAM243_STATE,STREAM244_STATE,STREAM245_STATE,STREAM246_STATE,STREAM247_STATE,STREAM248_STATE,STREAM249_STATE,STREAM250_STATE,STREAM251_STATE,STREAM252_STATE,STREAM253_STATE,STREAM254_STATE,STREAM255_STATE,STREAM256_STATE,STREAM257_STATE,STREAM258_STATE,STREAM259_STATE,STREAM260_STATE,STREAM261_STATE,STREAM262_STATE,STREAM263_STATE):
             st.session_state.pop(key,None)
         st.session_state.pop(STREAM196_STATE, None)
         st.session_state.pop(STREAM209_STATE, None)
