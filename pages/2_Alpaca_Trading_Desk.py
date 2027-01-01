@@ -479,7 +479,7 @@ def clear_desk():
     st.session_state.pop(STREAM227_BASELINE, None)
     st.session_state.pop(STREAM198_STATE, None)
     st.session_state.pop(STREAM197_STATE, None)
-    for key in (STREAM234_STATE,STREAM234_CATALOG,STREAM234_IDS,STREAM234_PURPOSE,STREAM236_STATE,STREAM237_STATE,STREAM238_STATE,STREAM239_STATE,STREAM240_STATE,STREAM241_STATE,STREAM242_STATE,STREAM243_STATE,STREAM244_STATE,STREAM245_STATE):
+    for key in (STREAM234_STATE,STREAM234_CATALOG,STREAM234_IDS,STREAM234_PURPOSE,STREAM236_STATE,STREAM237_STATE,STREAM238_STATE,STREAM239_STATE,STREAM240_STATE,STREAM241_STATE,STREAM242_STATE,STREAM243_STATE,STREAM244_STATE,STREAM245_STATE,STREAM246_STATE):
         st.session_state.pop(key,None)
     st.session_state.pop(STREAM196_STATE, None)
     st.session_state.pop(STREAM209_STATE, None)
@@ -47498,7 +47498,7 @@ def show_stream159(credentials):
 
 
 # Phase 11 Step 160 — compact read-only operational view of the frozen ETF model.
-STREAM160_VIEWS=("ETF operations","Full trading desk / diagnostics","Cross-asset strategy research","Crypto volatility research","Multi-asset portfolio research","Market opportunity scanner","Opportunity dashboard","Multi-timeframe crypto scanner","Multi-timeframe crypto backtesting","Crypto entry and exit research","Crypto trading cost intelligence","Crypto liquidity & data intelligence","Crypto spread & execution quality","Historical crypto spread calibration","Asset-specific cost stress backtesting","Crypto trade frequency & holding periods","Crypto market regime & strategy performance","Crypto market regime filter comparison","Automated strategy research","Virtual trading arena","Virtual arena performance","Challenger strategy research","Autonomous research controller","Intelligent strategy discovery","Prospective family trials","Unified strategy intelligence","Research operations","Automation health","Strategy robustness","Strategy trajectories","Strategy trade evidence","Strategy risk & drawdown","Strategy cost evidence","Strategy exposure & utilization","Strategy research dossier","Strategy position overlap","Strategy market conditions","Strategy forward consistency","Research gate diagnostics","Research evidence provenance","Research capture latency","Research capture backlog","Research capture reliability","Research operations briefing","Research milestone calendar","Research checkpoint changes","Research review worklist","Research evidence progress","Research review history","Research readiness checklist","Research-to-agent handoff","Agent research eligibility","Agent research selection","Agent risk policy","Agent risk validation","Agent execution safeguards","Agent replay safeguards","Agent integrated rehearsal","Final agent readiness","Research agent runtime","AI model interface","AI research context","AI strategy context","AI research comparison","Strategy evidence & qualification","Strategy lifecycle & review management","Multi-asset research expansion","Multi-asset historical research","Multi-asset prospective cohort","Multi-asset prospective performance")
+STREAM160_VIEWS=("ETF operations","Full trading desk / diagnostics","Cross-asset strategy research","Crypto volatility research","Multi-asset portfolio research","Market opportunity scanner","Opportunity dashboard","Multi-timeframe crypto scanner","Multi-timeframe crypto backtesting","Crypto entry and exit research","Crypto trading cost intelligence","Crypto liquidity & data intelligence","Crypto spread & execution quality","Historical crypto spread calibration","Asset-specific cost stress backtesting","Crypto trade frequency & holding periods","Crypto market regime & strategy performance","Crypto market regime filter comparison","Automated strategy research","Virtual trading arena","Virtual arena performance","Challenger strategy research","Autonomous research controller","Intelligent strategy discovery","Prospective family trials","Unified strategy intelligence","Research operations","Automation health","Strategy robustness","Strategy trajectories","Strategy trade evidence","Strategy risk & drawdown","Strategy cost evidence","Strategy exposure & utilization","Strategy research dossier","Strategy position overlap","Strategy market conditions","Strategy forward consistency","Research gate diagnostics","Research evidence provenance","Research capture latency","Research capture backlog","Research capture reliability","Research operations briefing","Research milestone calendar","Research checkpoint changes","Research review worklist","Research evidence progress","Research review history","Research readiness checklist","Research-to-agent handoff","Agent research eligibility","Agent research selection","Agent risk policy","Agent risk validation","Agent execution safeguards","Agent replay safeguards","Agent integrated rehearsal","Final agent readiness","Research agent runtime","AI model interface","AI research context","AI strategy context","AI research comparison","AI research agent workbench","Strategy evidence & qualification","Strategy lifecycle & review management","Multi-asset research expansion","Multi-asset historical research","Multi-asset prospective cohort","Multi-asset prospective performance")
 
 
 def stream160_capture_status(saved,*,now):
@@ -56517,6 +56517,218 @@ def show_stream222(credentials):
 
 
 # Phase 11 Step 241 — manually operated research-agent runtime, no execution.
+# Phase 11 Step 246 — manually operated research agent workbench.
+STREAM246_VIEW="AI research agent workbench"
+STREAM246_STATE="_alpaca_stream246_research_workbench"
+
+
+def show_stream246(credentials):
+    st.subheader("Step 246 · AI research agent workbench")
+    st.caption("RESEARCH AGENT · manual observation and explicitly consented AI tasks · no autonomous selection, forecasts, scheduler or order authority")
+    binding=account_binding(credentials)
+    def access():return journal_access(credentials) and fill_audit_flags_off() and account_binding(credentials)==binding
+    if not access():
+        st.session_state.pop(STREAM246_STATE,None);st.warning("Desk access and both legacy execution flags must permit research.");return
+    try:
+        import strategy_virtual_agent_workbench as wb
+        profile=stream235_profile(wb.risk);clock=wb.selection.z.now_utc
+    except Exception:
+        st.session_state.pop(STREAM246_STATE,None);st.error("Deploy the Step246 root module and existing Step232–245 dependencies.");return
+    key=journal_secret(wb.KEY_SECRET);master=journal_secret(wb.ENABLE_SECRET)
+    def fetch():
+        if not access():raise PaperReadError("Workbench access changed")
+        cache=stream196_read(credentials)
+        if not access() or not isinstance(cache,dict) or cache.get("binding")!=binding:raise PaperReadError("Workbench identity changed")
+        return cache["saved"]
+    def registry_factory():
+        if not access():raise PaperReadError("Workbench registry access changed")
+        return wb.replay.Registry(journal_secret("SUPABASE_URL"),journal_secret("STRATEGY_SHADOW_SUPABASE_KEY") or journal_secret("SUPABASE_KEY"))
+    old=st.session_state.get(STREAM246_STATE)
+    ui=dict(old) if isinstance(old,dict) and old.get("binding")==binding else dict(binding=binding,workbench=None,setup=None,checks=[],serial=0)
+    if ui.get("policy")!=wb.POLICY_ID:
+        ui=dict(binding=binding,workbench=None,setup=None,checks=[],serial=0,policy=wb.POLICY_ID)
+    if st.button("Run offline agent workbench tests",key="stream246_tests",use_container_width=True):
+        try:
+            with st.spinner("Testing existing source and provider fixtures; no network requests…"):ui["checks"]=wb.self_test(profile)
+        except Exception:ui["checks"]=[dict(label="Fixture suite unavailable",status="FAIL")]
+    checks=ui.get("checks") or [];passed=sum(x["status"]=="PASS" for x in checks)
+    offline_ok=len(checks)==wb.SELF_TEST_COUNT and passed==wb.SELF_TEST_COUNT and wb.contract(profile)
+    session=ui.get("workbench");status=wb.inspect(session,profile,clock=clock,access=access)
+    controls=st.columns(2)
+    with controls[0]:
+        start_click=st.button("Initialize research workbench (read-only)",key="stream246_init",disabled=not offline_ok or status["can_stop"],use_container_width=True)
+    with controls[1]:
+        stop_click=st.button("Stop workbench session",key="stream246_stop",disabled=not status["can_stop"],use_container_width=True)
+    if start_click and offline_ok and not status["can_stop"]:
+        ui.update(workbench=None,setup=None,interrupted=True,prepare_reason=None)
+        st.session_state[STREAM246_STATE]=dict(ui)
+        try:
+            with st.spinner("Verifying the existing engineering checklist and replay registry; no model request…"):
+                result=wb.initialize(profile,fetch=fetch,registry_factory=registry_factory,clock=clock,access=access)
+            session=result["state"];ui.update(workbench=session,setup=result["setup"],interrupted=False)
+        except Exception:session=None;ui.update(workbench=None,interrupted=True)
+        status=wb.inspect(session,profile,clock=clock,access=access)
+    if stop_click and status["can_stop"]:
+        try:session=wb.stop(session,clock=clock);ui.update(workbench=session,prepare_reason=None)
+        except Exception:session=None;ui.update(workbench=None,interrupted=True)
+        status=wb.inspect(session,profile,clock=clock,access=access)
+    if not access():
+        st.session_state.pop(STREAM246_STATE,None);st.warning("Workbench access changed.");return
+    st.markdown("**Manual research task**")
+    mode=st.radio("Task",list(wb.MODES),format_func=lambda k:wb.MODES[k],horizontal=True,key="stream246_mode")
+    cohort="";lanes=[]
+    if mode in ("lane","pair"):
+        cohort=st.radio("Research cohort",list(wb.lane.rr.NAMES),format_func=lambda k:wb.lane.rr.NAMES[k],horizontal=True,key="stream246_cohort")
+        roster=wb.lane.roster(cohort);cols=st.columns(2) if mode=="pair" else st.columns(1)
+        with cols[0]:
+            a=st.selectbox("Frozen lane A" if mode=="pair" else "Frozen research lane",
+                [""]+sorted(roster,key=lambda k:roster[k]),format_func=lambda k:wb.lane.lane_label(cohort,k) if k else "Select frozen configuration…",
+                key="stream246_a_"+cohort)
+        lanes=[a]
+        if mode=="pair":
+            with cols[1]:
+                opts=wb.comparison.matched_options(cohort,a)
+                b=st.selectbox("Frozen lane B · same asset and timeframe",[""]+opts,
+                    format_func=lambda k:wb.lane.lane_label(cohort,k) if k else "Select comparison configuration…",
+                    key="stream246_b_"+cohort+"_"+(a or "none"),disabled=not opts)
+            lanes.append(b)
+    task=dict(mode=mode,cohort=cohort,lanes=lanes)
+    route=wb.ROUTES.get(mode);route_flag=journal_secret(route.ENABLE_SECRET) if route else "0"
+    configured=wb.adapter.key_present(key);task_ok=wb.task_valid(task)
+    config_tag=wb._config_tag(key,master,route_flag)
+    if ui.get("task")!=task or ui.get("config_tag")!=config_tag:
+        ui.update(task=task,config_tag=config_tag,prepare_reason=None,serial=ui["serial"]+1)
+        if session is not None and session.get("preview") is not None:
+            try:session=wb.discard_preview(session);ui["workbench"]=session
+            except Exception:session=None;ui.update(workbench=None,interrupted=True)
+    def live_access():
+        return access() and route is not None and journal_secret(wb.ENABLE_SECRET)=="1" and journal_secret(route.ENABLE_SECRET)=="1" and journal_secret(wb.KEY_SECRET)==key
+    status=wb.inspect(session,profile,task,key,master,route_flag,clock=clock,access=access)
+    if st.button("Observe and prepare selected task (read-only)",key="stream246_prepare",disabled=not(offline_ok and status["can_prepare"] and task_ok),use_container_width=True):
+        if offline_ok and task_ok and status["can_prepare"] and access():
+            previous=session;ui.update(workbench=None,interrupted=True,prepare_reason=None,serial=ui["serial"]+1)
+            st.session_state[STREAM246_STATE]=dict(ui)
+            try:
+                with st.spinner("Observing fresh verified research and registry; preparing the exact selected route without AI…"):
+                    result=wb.prepare_cycle(previous,profile,task,key,master,route_flag,fetch=fetch,registry_factory=registry_factory,clock=clock,access=access)
+                session=result["state"];ui.update(workbench=session,interrupted=False,prepare_reason=result["reason"])
+            except Exception:session=None;ui.update(workbench=None,interrupted=True,prepare_reason="SOURCE")
+            status=wb.inspect(session,profile,task,key,master,route_flag,clock=clock,access=access)
+    cols=st.columns(4)
+    card(cols[0],"Offline workbench tests",f"{passed}/{len(checks)}" if checks else "—",GREEN if offline_ok else RED if checks else BLUE,"Fixtures only · no API call")
+    labels={"UNINITIALIZED":"NOT INITIALIZED","INITIALIZED":"INITIALIZED","IDLE_NO_ELIGIBLE":"IDLE","REVIEW_REQUIRED":"REVIEW REQUIRED","LIMIT_REACHED":"CYCLE LIMIT","HALTED":"HALTED","STOPPED":"STOPPED","EXPIRED":"EXPIRED","RESTART_REQUIRED":"RESTART REQUIRED"}
+    card(cols[1],"Research agent session",labels[status["state"]],GREEN if status["can_prepare"] else BLUE if status["state"]=="UNINITIALIZED" else AMBER,
+         f"{status['cycles']}/{wb.runtime.CONFIG['max_cycles']} observation cycles")
+    ai="DISABLED" if master!="1" or (route and route_flag!="1") else "OBSERVATION ONLY" if not route else "NOT CONFIGURED" if not configured else "PREVIEW READY" if status["can_send"] else "AWAITING PREVIEW"
+    card(cols[2],"AI task permission",ai,GREEN if ai=="PREVIEW READY" else BLUE,f"{status['attempts']}/{wb.MAX_ATTEMPTS} shared reserved attempts")
+    card(cols[3],"Actual strategy execution","DISABLED",RED,"No strategy selection or broker authority")
+    if not wb.contract(profile):st.error("WORKBENCH WITHHELD · deployed contract or risk policy differs.")
+    elif master!="1":st.info("AI WORKBENCH DISABLED · manual observations and local research previews remain available.")
+    elif route and route_flag!="1":st.info("SELECTED AI ROUTE DISABLED · its independent existing Step243/244/245 secret must also be enabled.")
+    elif route and not configured:st.info("API KEY NOT CONFIGURED · reuse the dedicated Step242 DEV key.")
+    if ui.get("interrupted"):st.warning("WORKBENCH INTERRUPTED · initialize again if the session is unavailable. No automatic retry.")
+    if ui.get("prepare_reason") in ("OK","OBSERVED"):
+        st.success("RESEARCH OBSERVATION COMPLETE · "+("Exact selected AI request preview was prepared without an API call." if ui["prepare_reason"]=="OK" and status["preview_ready"] else "Read-only observation; no action taken."))
+    elif ui.get("prepare_reason"):
+        st.warning("TASK PREPARATION WITHHELD · "+wb.REASONS.get(ui["prepare_reason"],"Read unavailable."))
+    if status["state"]=="HALTED":st.warning("OBSERVATION HALTED · "+wb.runtime.REASONS.get(status["last"]["reason"],"Source unavailable.")+" Initialize a new session after inspecting the cause.")
+    if status["expires_utc"]:st.caption("Session expires "+history27_display_time(wb._stamp(status["expires_utc"]),True)+" · fixed 30-minute lifetime · no automatic renewal")
+    p=session.get("preview") if session and status["preview_ready"] else None
+    research=status["last"]["research"] if status["last"] else (ui["setup"].get("research") if ui.get("setup") and session and status["state"]=="INITIALIZED" else None)
+    if research:
+        st.markdown("**Latest authorized observation**")
+        cols=st.columns(4)
+        card(cols[0],"Verified research lanes",f"{research['verified_lanes']}/162",GREEN,"Observed coverage")
+        card(cols[1],"Current reviewed references",str(research["current_eligible"]),BLUE,"Research eligibility only")
+        card(cols[2],"Historical reviewed references",str(research["historical_eligible"]),BLUE,"Completed trials only")
+        count=status["last"]["registry_count"] if status["last"] else ui["setup"]["registry_count"]
+        card(cols[3],"Fictional replay receipts",f"{count}/{wb.replay.CAP}",GREEN,"Registry read-only")
+        if status["last"]:
+            st.caption(wb.runtime.REASONS[status["last"]["reason"]]+" Diagnostic tasks may run while idle; no intent or order is authorized.")
+    if p:
+        inner=p["inner"];d=wb._input(task,inner)
+        st.markdown("**Exact research task preview · no API call yet**")
+        st.caption(wb.task_label(task)+" · observation cycle "+str(p["cycle"])+" · expires "+history27_display_time(wb._stamp(p["expires_utc"]),True))
+        if mode=="aggregate":
+            stream181_table([{"Verified field":k.replace("_"," ").title(),"Count":v} for k,v in d.items()])
+        else:
+            sides=[d] if mode=="lane" else [d["a"],d["b"]]
+            names=["Selected lane"] if mode=="lane" else ["Lane A","Lane B"]
+            stream181_table([{"Existing evidence":label,**{name:x[k] for name,x in zip(names,sides)}} for k,label in (("availability","Evidence availability"),("intake_state","Research intake state"))])
+            stream181_table([{"Existing intake check":label,**{name:x["checks"][k] for name,x in zip(names,sides)}} for k,label in wb.lane.rr.CHECKS.items()])
+            if mode=="pair" and wb.comparison.expected(d)["gate_basis"]==wb.comparison.BASIS[2]:
+                st.info("Frozen gate comparison unavailable; withheld context is not a pass or fail.")
+            stream181_table([{"Existing frozen gate":label,**{name:x["gates"][k] if x["gates"] is not None else "—" for name,x in zip(names,sides)}} for k,label in wb.lane.rr.ev.GATES[cohort].items()])
+        with st.expander("Exact outgoing request (no account or lane identifiers)"):
+            st.code(json.dumps(wb.outgoing(task,inner),indent=2),language="json")
+        st.caption("Only the selected existing route’s bounded diagnostic payload may be transmitted. Both the source and registry must be re-read before sending.")
+    if route:
+        ready=offline_ok and status["can_send"]
+        consent=st.checkbox("I consent to sending this exact selected research preview in one billable OpenAI request.",
+            key="stream246_consent_"+str(ui["serial"])+"_"+(p["digest"] if p else "none"),disabled=not ready)
+        if st.button("Revalidate and run one AI research task (billable)",key="stream246_send",disabled=not(ready and consent is True),use_container_width=True):
+            if ready and consent is True and live_access():
+                reserved=wb.reserve(session,profile,task,key,master,route_flag,consent,clock=clock,access=live_access)
+                if reserved["ticket"] is not None:
+                    session=reserved["state"];ui.update(workbench=session,prepare_reason=None,interrupted=False)
+                    st.session_state[STREAM246_STATE]=dict(ui)
+                    try:
+                        with st.spinner("Revalidating the exact preview, research account and replay registry; one bounded request only…"):
+                            session=wb.complete(session,reserved["ticket"],profile,task,key,master,route_flag,fetch=fetch,registry_factory=registry_factory,clock=clock,access=live_access)
+                        ui["workbench"]=session
+                    except Exception:ui.update(interrupted=True,workbench=session)
+                    if not access():
+                        st.session_state.pop(STREAM246_STATE,None);st.warning("Workbench access changed. Result withheld.");return
+                    st.session_state[STREAM246_STATE]=ui;st.rerun()
+                else:st.warning("ATTEMPT WITHHELD · "+wb.REASONS.get(reserved["reason"],"No valid preview."))
+    if not access():
+        st.session_state.pop(STREAM246_STATE,None);st.warning("Workbench access changed.");return
+    st.session_state[STREAM246_STATE]=ui
+    events=session.get("attempts",[]) if session and status["state"]!="RESTART_REQUIRED" else []
+    if events:
+        e=events[-1]
+        if e["status"]=="PASSED":
+            st.success("AI RESEARCH TASK VERIFIED · existing route returned the exact independently validated descriptive result.")
+            st.caption(wb.task_label(e["task"])+" · historical observation cycle "+str(e["cycle"]))
+            values=[]
+            for k,v in e["interpretation"].items():
+                if isinstance(v,list):
+                    labels=wb.lane.rr.CHECKS if k.endswith("checks") else wb.lane.rr.ev.GATES.get(e["task"]["cohort"],{})
+                    v="; ".join(labels.get(z,z) for z in v) if v else "None"
+                    if k.endswith("gates") and e["interpretation"].get("gate_basis")==wb.comparison.BASIS[2]:v="Not comparable"
+                elif isinstance(v,str):v=v.replace("_"," ")
+                values.append({"Validated finding":k.replace("_"," ").title(),"Value":v})
+            stream181_table(values)
+            cols=st.columns(3)
+            for col,l,k in zip(cols,("Input tokens","Output tokens","Total tokens"),("input_tokens","output_tokens","total_tokens")):card(col,l,str(e["usage"][k]),BLUE,"Provider-reported · not billing receipt")
+        elif e["status"]=="RESERVED":st.warning("ATTEMPT INTERRUPTED · reservation consumed; provider outcome or billing may be unknown. No automatic resume.")
+        else:st.warning("AI TASK WITHHELD · "+wb.REASONS.get(e["reason"],"No validated result.")+(" A provider attempt was made or may have occurred." if e["attempted"] is not False else " No provider request attempted."))
+    if session and status["state"]!="RESTART_REQUIRED":
+        st.markdown("**Session audit · manual observations and AI attempts**")
+        hist=session["runtime"]["history"]
+        if hist:
+            stream181_table([{"Cycle":e["sequence"],"Observed":history27_display_time(wb._stamp(e["finished_utc"]),True),"Outcome":e["outcome"],
+                "Current refs":e["research"]["current_eligible"] if e["research"] else "Unknown","Registry count":e["registry_count"] if e["registry_count"] is not None else "Unknown","Action":"NONE"} for e in reversed(hist)])
+        if events:
+            stream181_table([{"Attempt":e["sequence"],"Cycle":e["cycle"],"Task":wb.MODES[e["task"]["mode"]],"Outcome":e["status"],"Reason":e["reason"],
+                "Provider attempted":"Yes" if e["attempted"] is True else "No" if e["attempted"] is False else "Unknown",
+                "Accepted tokens":e["usage"]["total_tokens"] if e["usage"] else "—"} for e in reversed(events)])
+            st.caption("Accepted response tokens: "+str(sum(e["usage"]["total_tokens"] for e in events if e["usage"]))+" · not total billed tokens; failed or interrupted attempts may incur charges.")
+        else:st.caption("No AI attempts recorded.")
+    with st.expander("Initialization engineering verification"):
+        if ui.get("setup") and ui["setup"].get("checks"):
+            st.caption(f"{ui['setup']['passed']}/{ui['setup']['total']} engineering checks at initialization.")
+            stream181_table([{"Check":q["label"],"Status":q["status"],"Observed":q["detail"]} for q in ui["setup"]["checks"]])
+        else:st.caption("Initialize to run the existing Step240 readiness checklist.")
+    with st.expander("Offline workbench boundary tests",expanded=bool(checks and not offline_ok)):
+        if checks:stream181_table(checks)
+        else:st.caption("Run all offline fixtures before initializing.")
+    with st.expander("Server-side configuration and operating boundaries"):
+        st.code('STRATEGY_AGENT_WORKBENCH_ENABLED = "0"',language="toml")
+        st.caption("Separate master opt-in, plus existing selected route flag and dedicated API key. One Step241 read-only observation prepares the selected existing diagnostic route from the same verified collection; no model call on observation. Consent consumes the preview before a fresh source and read-only registry revalidation. Registry count changes block the request. Ten manual observation cycles and three shared reserved AI attempts per fixed 30-minute session. No auto retries, schedules, model-generated routing, orders, persistence, broker payloads, durable receipt writes, or qualification changes. Session-only audit is not a global billing limit or durable replay fence. Previous Step241–245 views are unchanged.")
+        st.code("Workbench policy: "+wb.POLICY_ID,language="text")
+
+
 # Phase 11 Step 245 — explicitly selected matched-pair diagnostic comparison.
 STREAM245_VIEW="AI research comparison"
 STREAM245_STATE="_alpaca_stream245_research_comparison"
@@ -64627,6 +64839,9 @@ def show_snapshot(snapshot, credentials=None):
         if view==STREAM226_VIEW:
             show_stream226(credentials)
             return
+        if view==STREAM246_VIEW:
+            show_stream246(credentials)
+            return
         if view==STREAM245_VIEW:
             show_stream245(credentials)
             return
@@ -65138,7 +65353,7 @@ def main():
         st.session_state.pop(STREAM227_BASELINE, None)
         st.session_state.pop(STREAM198_STATE, None)
         st.session_state.pop(STREAM197_STATE, None)
-        for key in (STREAM234_STATE,STREAM234_CATALOG,STREAM234_IDS,STREAM234_PURPOSE,STREAM236_STATE,STREAM237_STATE,STREAM238_STATE,STREAM239_STATE,STREAM240_STATE,STREAM241_STATE,STREAM242_STATE,STREAM243_STATE,STREAM244_STATE,STREAM245_STATE):
+        for key in (STREAM234_STATE,STREAM234_CATALOG,STREAM234_IDS,STREAM234_PURPOSE,STREAM236_STATE,STREAM237_STATE,STREAM238_STATE,STREAM239_STATE,STREAM240_STATE,STREAM241_STATE,STREAM242_STATE,STREAM243_STATE,STREAM244_STATE,STREAM245_STATE,STREAM246_STATE):
             st.session_state.pop(key,None)
         st.session_state.pop(STREAM196_STATE, None)
         st.session_state.pop(STREAM209_STATE, None)
