@@ -479,7 +479,7 @@ def clear_desk():
     st.session_state.pop(STREAM227_BASELINE, None)
     st.session_state.pop(STREAM198_STATE, None)
     st.session_state.pop(STREAM197_STATE, None)
-    for key in (STREAM234_STATE,STREAM234_CATALOG,STREAM234_IDS,STREAM234_PURPOSE,STREAM236_STATE,STREAM237_STATE,STREAM238_STATE,STREAM239_STATE,STREAM240_STATE,STREAM241_STATE,STREAM242_STATE,STREAM243_STATE,STREAM244_STATE):
+    for key in (STREAM234_STATE,STREAM234_CATALOG,STREAM234_IDS,STREAM234_PURPOSE,STREAM236_STATE,STREAM237_STATE,STREAM238_STATE,STREAM239_STATE,STREAM240_STATE,STREAM241_STATE,STREAM242_STATE,STREAM243_STATE,STREAM244_STATE,STREAM245_STATE):
         st.session_state.pop(key,None)
     st.session_state.pop(STREAM196_STATE, None)
     st.session_state.pop(STREAM209_STATE, None)
@@ -47498,7 +47498,7 @@ def show_stream159(credentials):
 
 
 # Phase 11 Step 160 — compact read-only operational view of the frozen ETF model.
-STREAM160_VIEWS=("ETF operations","Full trading desk / diagnostics","Cross-asset strategy research","Crypto volatility research","Multi-asset portfolio research","Market opportunity scanner","Opportunity dashboard","Multi-timeframe crypto scanner","Multi-timeframe crypto backtesting","Crypto entry and exit research","Crypto trading cost intelligence","Crypto liquidity & data intelligence","Crypto spread & execution quality","Historical crypto spread calibration","Asset-specific cost stress backtesting","Crypto trade frequency & holding periods","Crypto market regime & strategy performance","Crypto market regime filter comparison","Automated strategy research","Virtual trading arena","Virtual arena performance","Challenger strategy research","Autonomous research controller","Intelligent strategy discovery","Prospective family trials","Unified strategy intelligence","Research operations","Automation health","Strategy robustness","Strategy trajectories","Strategy trade evidence","Strategy risk & drawdown","Strategy cost evidence","Strategy exposure & utilization","Strategy research dossier","Strategy position overlap","Strategy market conditions","Strategy forward consistency","Research gate diagnostics","Research evidence provenance","Research capture latency","Research capture backlog","Research capture reliability","Research operations briefing","Research milestone calendar","Research checkpoint changes","Research review worklist","Research evidence progress","Research review history","Research readiness checklist","Research-to-agent handoff","Agent research eligibility","Agent research selection","Agent risk policy","Agent risk validation","Agent execution safeguards","Agent replay safeguards","Agent integrated rehearsal","Final agent readiness","Research agent runtime","AI model interface","AI research context","AI strategy context","Strategy evidence & qualification","Strategy lifecycle & review management","Multi-asset research expansion","Multi-asset historical research","Multi-asset prospective cohort","Multi-asset prospective performance")
+STREAM160_VIEWS=("ETF operations","Full trading desk / diagnostics","Cross-asset strategy research","Crypto volatility research","Multi-asset portfolio research","Market opportunity scanner","Opportunity dashboard","Multi-timeframe crypto scanner","Multi-timeframe crypto backtesting","Crypto entry and exit research","Crypto trading cost intelligence","Crypto liquidity & data intelligence","Crypto spread & execution quality","Historical crypto spread calibration","Asset-specific cost stress backtesting","Crypto trade frequency & holding periods","Crypto market regime & strategy performance","Crypto market regime filter comparison","Automated strategy research","Virtual trading arena","Virtual arena performance","Challenger strategy research","Autonomous research controller","Intelligent strategy discovery","Prospective family trials","Unified strategy intelligence","Research operations","Automation health","Strategy robustness","Strategy trajectories","Strategy trade evidence","Strategy risk & drawdown","Strategy cost evidence","Strategy exposure & utilization","Strategy research dossier","Strategy position overlap","Strategy market conditions","Strategy forward consistency","Research gate diagnostics","Research evidence provenance","Research capture latency","Research capture backlog","Research capture reliability","Research operations briefing","Research milestone calendar","Research checkpoint changes","Research review worklist","Research evidence progress","Research review history","Research readiness checklist","Research-to-agent handoff","Agent research eligibility","Agent research selection","Agent risk policy","Agent risk validation","Agent execution safeguards","Agent replay safeguards","Agent integrated rehearsal","Final agent readiness","Research agent runtime","AI model interface","AI research context","AI strategy context","AI research comparison","Strategy evidence & qualification","Strategy lifecycle & review management","Multi-asset research expansion","Multi-asset historical research","Multi-asset prospective cohort","Multi-asset prospective performance")
 
 
 def stream160_capture_status(saved,*,now):
@@ -56517,6 +56517,157 @@ def show_stream222(credentials):
 
 
 # Phase 11 Step 241 — manually operated research-agent runtime, no execution.
+# Phase 11 Step 245 — explicitly selected matched-pair diagnostic comparison.
+STREAM245_VIEW="AI research comparison"
+STREAM245_STATE="_alpaca_stream245_research_comparison"
+
+
+def show_stream245(credentials):
+    st.subheader("Step 245 · AI research comparison and evidence gaps")
+    st.caption("RESEARCH ONLY · two manually selected frozen lanes from one market scope · diagnostic statuses only · no ranking, forecasts or orders")
+    binding=account_binding(credentials)
+    def access():return journal_access(credentials) and fill_audit_flags_off() and account_binding(credentials)==binding
+    if not access():
+        st.session_state.pop(STREAM245_STATE,None);st.warning("Desk access and both legacy execution flags must permit research.");return
+    try:
+        import strategy_virtual_agent_research_comparison as ctx
+        profile=stream235_profile(ctx.risk);clock=ctx.selection.z.now_utc
+    except Exception:
+        st.session_state.pop(STREAM245_STATE,None);st.error("Deploy the Step245 root module and existing Step232–244 dependencies.");return
+    key=journal_secret(ctx.KEY_SECRET);enabled=journal_secret(ctx.ENABLE_SECRET)
+    configured=ctx.adapter.key_present(key);contract=ctx.contract(profile)
+    def fetch():
+        if not access():raise PaperReadError("Research access changed")
+        cache=stream196_read(credentials)
+        if not access() or not isinstance(cache,dict) or cache.get("binding")!=binding:
+            raise PaperReadError("Research identity changed")
+        return cache["saved"]
+    def live_access():return access() and journal_secret(ctx.ENABLE_SECRET)=="1" and journal_secret(ctx.KEY_SECRET)==key
+    old=st.session_state.get(STREAM245_STATE)
+    state=dict(old) if isinstance(old,dict) and old.get("binding")==binding else dict(binding=binding,attempts=0,serial=0)
+    # Fingerprint only: rotating the provider credential invalidates consent locally.
+    key_tag=ctx.risk.digest(dict(purpose=ctx.VERSION,key=key)) if configured else None
+    scope=(ctx.POLICY_ID,ctx.risk.digest(profile),enabled=="1",configured,key_tag)
+    if state.get("scope")!=scope:
+        state=dict(binding=binding,scope=scope,attempts=state.get("attempts",0),serial=state.get("serial",0),checks=[],preview=None,result=None,prepare_reason=None)
+    if st.button("Run offline research comparison tests",key="stream245_offline",use_container_width=True):
+        try:state["checks"]=ctx.self_test(profile)
+        except Exception:state["checks"]=[dict(label="Fixture suite unavailable",status="FAIL")]
+    checks=state.get("checks") or [];passed=sum(x["status"]=="PASS" for x in checks)
+    offline_ok=len(checks)==ctx.SELF_TEST_COUNT and passed==ctx.SELF_TEST_COUNT and contract
+    cohort=st.radio("Research cohort",list(ctx.rr.NAMES),format_func=lambda k:ctx.rr.NAMES[k],horizontal=True,key="stream245_cohort")
+    roster=ctx.roster(cohort);cols=st.columns(2)
+    with cols[0]:
+        a=st.selectbox("Frozen lane A",[""]+sorted(roster,key=lambda k:roster[k]),
+            format_func=lambda k:ctx.lane_label(cohort,k) if k else "Select first configuration…",key="stream245_a_"+cohort)
+    with cols[1]:
+        options=ctx.matched_options(cohort,a)
+        b=st.selectbox("Frozen lane B · same asset and timeframe",[""]+options,
+            format_func=lambda k:ctx.lane_label(cohort,k) if k else "Select comparison configuration…",key="stream245_b_"+cohort+"_"+(a or "none"),disabled=not options)
+    pair_ok=ctx.selection_valid(cohort,a,b)
+    selection_key=(cohort,a,b)
+    if state.get("selection")!=selection_key:
+        state.update(selection=selection_key,preview=None,result=None,prepare_reason=None)
+    if st.button("Prepare matched-pair preview (read-only)",key="stream245_prepare",disabled=not(offline_ok and pair_ok),use_container_width=True):
+        if offline_ok and pair_ok and access():
+            state.update(preview=None,result=None,prepare_reason=None,serial=state["serial"]+1)
+            with st.spinner("Rebuilding both selected rows from one fresh verified research manifest; no AI request…"):
+                prepared=ctx.prepare(profile,cohort,a,b,fetch=fetch,clock=clock,access=access)
+            state["preview"]=prepared["preview"];state["prepare_reason"]=prepared["reason"]
+    preview=state.get("preview");valid=ctx.preview_valid(preview,profile,cohort,a,b,clock=clock,access=access)
+    if preview and not valid:
+        state["preview"]=None;preview=None;state["prepare_reason"]="PREVIEW"
+    result=state.get("result");cols=st.columns(4)
+    card(cols[0],"Offline comparison tests",f"{passed}/{len(checks)}" if checks else "—",GREEN if offline_ok else RED if checks else BLUE,"Fixtures only · no API call")
+    card(cols[1],"Matched-pair context","PREVIEW READY" if valid else "NOT PREPARED",GREEN if valid else BLUE,"Two distinct manually selected lanes")
+    label=("DISABLED" if enabled!="1" else "NOT CONFIGURED" if not configured else
+           "LAST TEST PASSED" if result and result["status"]=="PASSED" else "LAST TEST WITHHELD" if result else "NOT TESTED")
+    card(cols[2],"AI comparison",label,GREEN if label=="LAST TEST PASSED" else RED if label=="LAST TEST WITHHELD" else BLUE,f"{state['attempts']}/{ctx.MAX_ATTEMPTS} local click attempts")
+    card(cols[3],"Actual strategy execution","DISABLED",RED,"No model selection or broker authority")
+    if not contract:st.error("COMPARISON WITHHELD · deployed contract or risk policy differs.")
+    elif enabled!="1":st.info("AI RESEARCH COMPARISON DISABLED · inspect verified pair diagnostics locally without sending them to OpenAI.")
+    elif not configured:st.info("API KEY NOT CONFIGURED · reuse the dedicated Step242 DEV key in server-side secrets.")
+    if state.get("prepare_reason") not in (None,"OK"):st.warning("PREVIEW WITHHELD · "+ctx.REASONS.get(state["prepare_reason"],"Read unavailable."))
+    snap=preview if valid else result.get("snapshot") if result else None
+    if snap:
+        d=snap["diagnostic"];da,db=d["a"],d["b"];ins=ctx.expected(d);counts=snap["coverage"]
+        co=snap["cohort"];la,lb=snap["lanes"];r=ctx.roster(co)[la]
+        st.markdown("**Matched diagnostic scope · "+("consented preview" if valid else "historical interpreted snapshot")+"**")
+        st.caption(ctx.rr.NAMES[co]+" · "+r[0]+" · "+r[1]+" · common capture revision "+str(snap["revision"])+
+            f" · {counts['verified_sources']}/5 sources · {counts['verified_scopes']}/17 scopes · {counts['verified_lanes']}/162 lanes verified")
+        cols=st.columns(2)
+        for col,side,lane,data in zip(cols,("Lane A","Lane B"),(la,lb),(da,db)):
+            meta=ctx.lane_context.expected(data)
+            card(col,side,ctx.lane_label(co,lane),BLUE,meta["evidence_basis"].replace("_"," ")+" · "+meta["intake_class"].replace("_"," "))
+        cols=st.columns(4);matched=ins["gate_basis"]!=ctx.BASIS[2]
+        card(cols[0],"Different intake checks",f"{len(ins['different_checks'])}/6",BLUE,"Status differences only")
+        card(cols[1],"Shared unmet checks",str(len(ins["shared_unmet_checks"])),AMBER,"Both recorded not met")
+        card(cols[2],"Shared unknown checks",str(len(ins["shared_unknown_checks"])),BLUE,"Neither has known outcome")
+        card(cols[3],"Different frozen gates",f"{len(ins['different_gates'])}/{len(da['gates'])}" if matched else "—",BLUE,ins["gate_basis"].replace("_"," "))
+        st.markdown("**Research intake diagnostics · six existing checks**")
+        stream181_table([{"Existing check":name,"Lane A":da["checks"][k],"Lane B":db["checks"][k],
+            "Relation":"Different" if da["checks"][k]!=db["checks"][k] else "Shared unknown" if da["checks"][k]=="UNKNOWN" else "Same status"}
+            for k,name in ctx.rr.CHECKS.items()])
+        st.markdown("**Frozen strategy qualification gates**")
+        if not matched:
+            st.info("No matched current or completed-trial gate comparison. Missing evidence is not a pass, failure, or similarity measure.")
+        stream181_table([{"Existing criterion":name,"Lane A":da["gates"][k] if da["gates"] is not None else "—",
+            "Lane B":db["gates"][k] if db["gates"] is not None else "—",
+            "Relation":("Different" if da["gates"][k]!=db["gates"][k] else "Shared unobserved" if da["gates"][k]=="UNOBSERVED" else "Same status") if matched else "Not compared"}
+            for k,name in ctx.rr.ev.GATES[co].items()])
+        st.markdown("**Existing research guidance · not model recommendations**")
+        stream181_table([{"Lane":"A","Intake state":ctx.rr.STATES[da["intake_state"]][0],"Existing guidance":ctx.rr.GUIDANCE[da["intake_state"]]},
+            {"Lane":"B","Intake state":ctx.rr.STATES[db["intake_state"]][0],"Existing guidance":ctx.rr.GUIDANCE[db["intake_state"]]}])
+        st.caption("Matching gate statuses do not establish similar returns, position histories, diversification, or relative strategy quality. No score or winner is computed.")
+        if valid:
+            st.caption("Preview expires "+history27_display_time(ctx.runtime._stamp(preview["expires_utc"]),True)+" · exact ordered pair, both diagnostic row identities, common revision, account, coverage and outgoing body must match a fresh read.")
+            with st.expander("Exact outgoing diagnostic request (no lane or asset identifiers)"):
+                st.code(json.dumps(ctx.payload(d),indent=2),language="json")
+    else:st.info("Select two distinct frozen configurations in the same market scope. Prepare a fresh preview to inspect shared evidence gaps and diagnostic differences.")
+    ready=valid and offline_ok and configured and enabled=="1" and state["attempts"]<ctx.MAX_ATTEMPTS
+    consent=st.checkbox("I consent to sending the two selected lanes’ previewed diagnostic statuses to OpenAI in one billable request.",
+        key="stream245_consent_"+str(state["serial"])+"_"+(preview["digest"] if valid else "none"),disabled=not ready)
+    if st.button("Revalidate and run one AI research comparison (billable)",key="stream245_interpret",disabled=not(ready and consent is True),use_container_width=True):
+        if ready and consent is True and live_access():
+            state.update(preview=None,result=None,attempts=state["attempts"]+1,interrupted=True)
+            st.session_state[STREAM245_STATE]=dict(state)
+            with st.spinner("Re-reading both exact selected rows; only matching diagnostic statuses will be sent…"):
+                result=ctx.interpret(preview,profile,cohort,a,b,key,enabled,consent,fetch=fetch,clock=clock,access=live_access)
+            if not access():
+                st.session_state.pop(STREAM245_STATE,None);st.warning("Desk access changed. Interpretation withheld.");return
+            state.update(result=result,interrupted=False);st.session_state[STREAM245_STATE]=state;st.rerun()
+    if not access():
+        st.session_state.pop(STREAM245_STATE,None);st.warning("Research access changed.");return
+    st.session_state[STREAM245_STATE]=state
+    if state.get("interrupted"):st.warning("Previous attempt interrupted; preview consumed and no automatic retry. Billing status may be unknown.")
+    if result and result["status"]=="PASSED":
+        st.success("AI RESEARCH COMPARISON VERIFIED · exact diagnostic differences and shared missing evidence independently matched.")
+        ins=result["interpretation"];co=result["snapshot"]["cohort"];g_labels=ctx.rr.ev.GATES[co]
+        def names(keys,labels):return "; ".join(labels[k] for k in keys) if keys else "None"
+        matched=ins["gate_basis"]!=ctx.BASIS[2]
+        st.markdown("**Validated descriptive findings**")
+        stream181_table([{"Finding":"Differing intake checks","Existing evidence":names(ins["different_checks"],ctx.rr.CHECKS)},
+            {"Finding":"Shared unmet intake checks","Existing evidence":names(ins["shared_unmet_checks"],ctx.rr.CHECKS)},
+            {"Finding":"Shared unknown intake checks","Existing evidence":names(ins["shared_unknown_checks"],ctx.rr.CHECKS)},
+            {"Finding":"Frozen gate comparison basis","Existing evidence":ins["gate_basis"].replace("_"," ")},
+            {"Finding":"Differing frozen gates","Existing evidence":names(ins["different_gates"],g_labels) if matched else "Not comparable"},
+            {"Finding":"Shared unmet frozen gates","Existing evidence":names(ins["shared_unmet_gates"],g_labels) if matched else "Not comparable"},
+            {"Finding":"Shared unobserved frozen gates","Existing evidence":names(ins["shared_unobserved_gates"],g_labels) if matched else "Not comparable"}])
+        cols=st.columns(3);use=result["usage"]
+        for col,l,k in zip(cols,("Input tokens","Output tokens","Total tokens"),("input_tokens","output_tokens","total_tokens")):card(col,l,str(use[k]),BLUE,"Provider-reported · not billing receipt")
+        st.caption("Comparison completed "+history27_display_time(ctx.runtime._stamp(result["completed_utc"]),True)+" · historical diagnostic snapshot only, no strategy qualification or trading permission.")
+    elif result:
+        st.warning("COMPARISON WITHHELD · "+ctx.REASONS.get(result["reason"],"No validated result.")+
+                   (" A provider request was attempted; billing status may be unknown." if result["attempted"] else " No provider request attempted.")+" Prepare a new preview for another attempt.")
+    with st.expander("Offline comparison boundary tests",expanded=bool(checks and not offline_ok)):
+        if checks:stream181_table(checks)
+        else:st.caption("Run the offline test suite first. Fixtures make no network requests.")
+    with st.expander("Server-side configuration and operating boundaries"):
+        st.code('STRATEGY_AGENT_COMPARISON_ENABLED = "0"',language="toml")
+        st.caption("Dedicated Step245 opt-in; initially off. Reuses STRATEGY_AGENT_OPENAI_API_KEY. No identifiers, prices, economics, positions, raw reports or review text leave the app. Gate comparisons require identical current or completed-trial evidence basis and the same verified capture revision; otherwise gate comparison is unavailable. Intake-check status differences remain diagnostic only. Exactly one request per consented preview, up to three local click attempts per account-bound session; not a provider billing cap. Local credential rotation invalidates preview. Provider response storage requested off. Source reads are not atomic across sources; response is historical. No automatic execution, selection, scheduling, persistence, broker or registry writes.")
+        st.code("Comparison policy: "+ctx.POLICY_ID,language="text")
+
+
 # Phase 11 Step 244 — manually selected individual frozen lane gate interpretation.
 STREAM244_VIEW="AI strategy context"
 STREAM244_STATE="_alpaca_stream244_strategy_context"
@@ -64476,6 +64627,9 @@ def show_snapshot(snapshot, credentials=None):
         if view==STREAM226_VIEW:
             show_stream226(credentials)
             return
+        if view==STREAM245_VIEW:
+            show_stream245(credentials)
+            return
         if view==STREAM244_VIEW:
             show_stream244(credentials)
             return
@@ -64984,7 +65138,7 @@ def main():
         st.session_state.pop(STREAM227_BASELINE, None)
         st.session_state.pop(STREAM198_STATE, None)
         st.session_state.pop(STREAM197_STATE, None)
-        for key in (STREAM234_STATE,STREAM234_CATALOG,STREAM234_IDS,STREAM234_PURPOSE,STREAM236_STATE,STREAM237_STATE,STREAM238_STATE,STREAM239_STATE,STREAM240_STATE,STREAM241_STATE,STREAM242_STATE,STREAM243_STATE,STREAM244_STATE):
+        for key in (STREAM234_STATE,STREAM234_CATALOG,STREAM234_IDS,STREAM234_PURPOSE,STREAM236_STATE,STREAM237_STATE,STREAM238_STATE,STREAM239_STATE,STREAM240_STATE,STREAM241_STATE,STREAM242_STATE,STREAM243_STATE,STREAM244_STATE,STREAM245_STATE):
             st.session_state.pop(key,None)
         st.session_state.pop(STREAM196_STATE, None)
         st.session_state.pop(STREAM209_STATE, None)
