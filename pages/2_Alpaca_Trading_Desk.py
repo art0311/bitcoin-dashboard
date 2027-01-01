@@ -479,7 +479,7 @@ def clear_desk():
     st.session_state.pop(STREAM227_BASELINE, None)
     st.session_state.pop(STREAM198_STATE, None)
     st.session_state.pop(STREAM197_STATE, None)
-    for key in (STREAM234_STATE,STREAM234_CATALOG,STREAM234_IDS,STREAM234_PURPOSE,STREAM236_STATE,STREAM237_STATE,STREAM238_STATE,STREAM239_STATE,STREAM240_STATE,STREAM241_STATE,STREAM242_STATE,STREAM243_STATE,STREAM244_STATE,STREAM245_STATE,STREAM246_STATE,STREAM247_STATE,STREAM248_STATE,STREAM249_STATE,STREAM250_STATE,STREAM251_STATE,STREAM252_STATE,STREAM253_STATE,STREAM254_STATE,STREAM255_STATE,STREAM256_STATE,STREAM257_STATE,STREAM258_STATE,STREAM259_STATE,STREAM260_STATE,STREAM261_STATE,STREAM262_STATE,STREAM263_STATE):
+    for key in (STREAM234_STATE,STREAM234_CATALOG,STREAM234_IDS,STREAM234_PURPOSE,STREAM236_STATE,STREAM237_STATE,STREAM238_STATE,STREAM239_STATE,STREAM240_STATE,STREAM241_STATE,STREAM242_STATE,STREAM243_STATE,STREAM244_STATE,STREAM245_STATE,STREAM246_STATE,STREAM247_STATE,STREAM248_STATE,STREAM249_STATE,STREAM250_STATE,STREAM251_STATE,STREAM252_STATE,STREAM253_STATE,STREAM254_STATE,STREAM255_STATE,STREAM256_STATE,STREAM257_STATE,STREAM258_STATE,STREAM259_STATE,STREAM260_STATE,STREAM261_STATE,STREAM262_STATE,STREAM263_STATE,STREAM264_STATE):
         st.session_state.pop(key,None)
     st.session_state.pop(STREAM196_STATE, None)
     st.session_state.pop(STREAM209_STATE, None)
@@ -47498,7 +47498,7 @@ def show_stream159(credentials):
 
 
 # Phase 11 Step 160 — compact read-only operational view of the frozen ETF model.
-STREAM160_VIEWS=("ETF operations","Full trading desk / diagnostics","Cross-asset strategy research","Crypto volatility research","Multi-asset portfolio research","Market opportunity scanner","Opportunity dashboard","Multi-timeframe crypto scanner","Multi-timeframe crypto backtesting","Crypto entry and exit research","Crypto trading cost intelligence","Crypto liquidity & data intelligence","Crypto spread & execution quality","Historical crypto spread calibration","Asset-specific cost stress backtesting","Crypto trade frequency & holding periods","Crypto market regime & strategy performance","Crypto market regime filter comparison","Automated strategy research","Virtual trading arena","Virtual arena performance","Challenger strategy research","Autonomous research controller","Intelligent strategy discovery","Prospective family trials","Unified strategy intelligence","Research operations","Automation health","Strategy robustness","Strategy trajectories","Strategy trade evidence","Strategy risk & drawdown","Strategy cost evidence","Strategy exposure & utilization","Strategy research dossier","Strategy position overlap","Strategy market conditions","Strategy forward consistency","Research gate diagnostics","Research evidence provenance","Research capture latency","Research capture backlog","Research capture reliability","Research operations briefing","Research milestone calendar","Research checkpoint changes","Research review worklist","Research evidence progress","Research review history","Research readiness checklist","Research-to-agent handoff","Agent research eligibility","Agent research selection","Agent risk policy","Agent risk validation","Agent execution safeguards","Agent replay safeguards","Agent integrated rehearsal","Final agent readiness","Research agent runtime","AI model interface","AI research context","AI strategy context","AI research comparison","AI research agent workbench","Research agent task routing","Research agent task planning & handoff","Research agent task outcomes","AI research agent control center","Research agent evidence monitor","Research agent change briefing","Research agent workflow coordination","Supervised research checkpoint","AI checkpoint interpretation","AI checkpoint reconciliation","Research agent decision summary","Supervised research workflow","AI-assisted supervised workflow","Research agent release readiness","Daily research operations","Capture exception monitor","Capture exception briefing","Strategy evidence & qualification","Strategy lifecycle & review management","Multi-asset research expansion","Multi-asset historical research","Multi-asset prospective cohort","Multi-asset prospective performance")
+STREAM160_VIEWS=("ETF operations","Full trading desk / diagnostics","Cross-asset strategy research","Crypto volatility research","Multi-asset portfolio research","Market opportunity scanner","Opportunity dashboard","Multi-timeframe crypto scanner","Multi-timeframe crypto backtesting","Crypto entry and exit research","Crypto trading cost intelligence","Crypto liquidity & data intelligence","Crypto spread & execution quality","Historical crypto spread calibration","Asset-specific cost stress backtesting","Crypto trade frequency & holding periods","Crypto market regime & strategy performance","Crypto market regime filter comparison","Automated strategy research","Virtual trading arena","Virtual arena performance","Challenger strategy research","Autonomous research controller","Intelligent strategy discovery","Prospective family trials","Unified strategy intelligence","Research operations","Automation health","Strategy robustness","Strategy trajectories","Strategy trade evidence","Strategy risk & drawdown","Strategy cost evidence","Strategy exposure & utilization","Strategy research dossier","Strategy position overlap","Strategy market conditions","Strategy forward consistency","Research gate diagnostics","Research evidence provenance","Research capture latency","Research capture backlog","Research capture reliability","Research operations briefing","Research milestone calendar","Research checkpoint changes","Research review worklist","Research evidence progress","Research review history","Research readiness checklist","Research-to-agent handoff","Agent research eligibility","Agent research selection","Agent risk policy","Agent risk validation","Agent execution safeguards","Agent replay safeguards","Agent integrated rehearsal","Final agent readiness","Research agent runtime","AI model interface","AI research context","AI strategy context","AI research comparison","AI research agent workbench","Research agent task routing","Research agent task planning & handoff","Research agent task outcomes","AI research agent control center","Research agent evidence monitor","Research agent change briefing","Research agent workflow coordination","Supervised research checkpoint","AI checkpoint interpretation","AI checkpoint reconciliation","Research agent decision summary","Supervised research workflow","AI-assisted supervised workflow","Research agent release readiness","Daily research operations","Capture exception monitor","Capture exception briefing","Capture follow-up reconciliation","Strategy evidence & qualification","Strategy lifecycle & review management","Multi-asset research expansion","Multi-asset historical research","Multi-asset prospective cohort","Multi-asset prospective performance")
 
 
 def stream160_capture_status(saved,*,now):
@@ -56517,6 +56517,147 @@ def show_stream222(credentials):
 
 
 # Phase 11 Step 241 — manually operated research-agent runtime, no execution.
+# Phase 11 Step264 — acknowledged capture follow-up and exact evidence reconciliation.
+STREAM264_VIEW="Capture follow-up reconciliation"
+STREAM264_STATE="_alpaca_stream264_capture_followup"
+
+
+def show_stream264(credentials):
+    st.subheader("Step 264 · Capture follow-up and evidence reconciliation")
+    st.caption("RESEARCH ONLY · exact acknowledged Step263 origin · one manual Step262 follow-up read · shared attempt budget · no retry, repair, scheduler, AI, review write or order")
+    binding=account_binding(credentials)
+    def access():return journal_access(credentials) and fill_audit_flags_off() and account_binding(credentials)==binding
+    if not access():
+        st.session_state.pop(STREAM264_STATE,None);st.warning("Desk access and both legacy execution flags must permit research.");return
+    try:
+        import strategy_virtual_agent_capture_followup as fu
+        cb=fu.cb;mon=fu.mon;profile=stream235_profile(fu.risk);clock=fu.selection.z.now_utc
+    except Exception:
+        st.session_state.pop(STREAM264_STATE,None);st.error("Deploy the Step264 root module with existing Step262 and Step263 modules.");return
+    def local(value):return history27_display_time(fu._stamp(value),local=True) if value else "—"
+    def num(value):return "UNKNOWN" if value is None else value
+    def get_state():
+        u=st.session_state.get(STREAM264_STATE)
+        return dict(u) if isinstance(u,dict) and u.get("binding")==binding and u.get("policy")==fu.POLICY_ID else dict(binding=binding,policy=fu.POLICY_ID,checks=[],source_tag=None,register=None)
+    def tested(u,mod):
+        checks=u.get("checks") if isinstance(u,dict) else None
+        return isinstance(checks,list) and len(checks)==mod.SELF_TEST_COUNT and all(isinstance(c,dict) and c.get("status")=="PASS" for c in checks) and mod.contract(profile)
+    def inputs():
+        m=st.session_state.get(STREAM262_STATE);a=st.session_state.get(STREAM263_STATE)
+        m_ok=isinstance(m,dict) and m.get("binding")==binding and m.get("policy")==mon.POLICY_ID
+        a_ok=isinstance(a,dict) and a.get("binding")==binding and a.get("policy")==cb.POLICY_ID
+        return (m if m_ok else {},a if a_ok else {})
+    def args(u,m,a):return dict(clock=clock,access=access,source_tests_ok=tested(m,mon),brief_tests_ok=tested(a,cb),tests_ok=tested(u,fu))
+    def view(u,m,a):return fu.inspect(m.get("session"),a.get("register"),u["register"],binding,profile,**args(u,m,a))
+    ui=get_state()
+    if st.button("Run offline capture follow-up tests",key="stream264_tests",use_container_width=True):
+        try:
+            with st.spinner("Testing exact acknowledged links, shared attempts, scope changes and expiry (fixtures only)…"):ui["checks"]=fu.self_test(profile)
+        except Exception:ui["checks"]=[dict(label="Fixture suite unavailable",status="FAIL")]
+    if not access():
+        st.session_state.pop(STREAM264_STATE,None);st.warning("Research access changed.");return
+    m,a=inputs();tag=fu.session_tag(m.get("session"),binding,profile,**args(ui,m,a))
+    if tag is not None and tag!=ui["source_tag"]:
+        ui["source_tag"]=tag;ui["register"]=None
+    st.session_state[STREAM264_STATE]=dict(ui)
+    v=view(ui,m,a)
+    def capture(expected=v["identity"]):
+        u=get_state();ms,ack=inputs()
+        opts=args(u,ms,ack);s=ms.get("session");ledger=ack.get("register")
+        if not access() or fu.session_tag(s,binding,profile,**opts)!=u.get("source_tag"):return
+        r=fu.reserve(s,ledger,u["register"],binding,profile,expected,**opts)
+        if r["ticket"] is None:return
+        reserved=dict(ms,session=r["session"]);linked=dict(u,register=r["register"])
+        # Both link and shared reservation are recorded before the single read.
+        st.session_state.update({STREAM262_STATE:reserved,STREAM264_STATE:linked})
+        def guard():
+            cm,ca=inputs();cu=get_state()
+            return (access() and tested(cm,mon) and tested(ca,cb) and tested(cu,fu)
+                and cm.get("session")==r["session"] and ca.get("register")==ledger and cu.get("register")==r["register"])
+        def fetch():
+            if not guard():raise PaperReadError("Follow-up context changed")
+            cache=stream196_read(credentials)
+            if not guard() or not isinstance(cache,dict) or cache.get("binding")!=binding:raise PaperReadError("Follow-up account changed")
+            return cache["saved"]
+        try:
+            with st.spinner("Verifying one independent follow-up using the existing Step262 capture budget…"):
+                result=fu.complete(r["session"],ledger,r["register"],r["ticket"],binding,profile,fetch=fetch,**dict(opts,access=guard))
+            if result is not None and guard():st.session_state[STREAM262_STATE]=dict(reserved,session=result)
+        except Exception:pass # reservation and link stay interrupted; no retry
+    checks=ui["checks"];passed=sum(isinstance(c,dict) and c.get("status")=="PASS" for c in checks);p=v["origin"]
+    cols=st.columns(4)
+    card(cols[0],"Offline follow-up tests",f"{passed}/{fu.SELF_TEST_COUNT}" if checks else "—",GREEN if tested(ui,fu) else RED if checks else BLUE,"Fixtures only · no external requests")
+    card(cols[1],"Shared Step262 attempts",f"{v['attempts']}/{mon.MAX_ATTEMPTS}",GREEN if v["verified"] else BLUE,f"{v['verified']} verified · {v['monitor_state']}")
+    card(cols[2],"Follow-up availability",v["state"],GREEN if v["can_capture"] else BLUE,"One acknowledged origin · shared budget")
+    card(cols[3],"Actual strategy execution","DISABLED",RED,"0 AI requests · no broker orders")
+    if v["expires_utc"]:st.caption("Shared monitor ends "+local(v["expires_utc"])+" · no new session or renewal here.")
+    guidance={"TESTS REQUIRED":"Run the offline capture follow-up tests first.","MONITOR TESTS REQUIRED":"Run Step262 offline tests and capture a verified observation.",
+        "BRIEFING TESTS REQUIRED":"Run Step263 offline briefing tests and acknowledge the verified observation.",
+        "NO MONITOR":"Open Step262 to start its existing session and capture a verified observation.",
+        "ACKNOWLEDGMENT REQUIRED":"Open Step263 and explicitly acknowledge the latest verified briefing before another linked follow-up.",
+        "FRESH CAPTURE REQUIRED":"Open Step262 to capture fresh evidence. No current acknowledged origin is available.",
+        "LIMIT REACHED":"The existing shared attempt budget is exhausted. No additional follow-up budget is available.",
+        "STOPPED":"The shared monitor is stopped.","EXPIRED":"The shared monitor expired.","INTERRUPTED":"The shared reservation is interrupted. No retry; inspect Step262.",
+        "WITHHELD":"Follow-up context or exact acknowledgment/link identity could not be verified."}
+    if v["can_capture"]:
+        st.success("FOLLOW-UP READY · exact acknowledged briefing verified. One optional independent read; no issue repair or task completion inferred.")
+        st.caption(f"Origin observation #{p['attempt']} · "+cb.ADVISORIES[p["advisory"]][0]+" · observed "+local(p["observed_utc"])+". Original window ends "+local(p["display_until_utc"])+f". Next shared attempt #{v['attempts']+1}.")
+    else:st.info(guidance.get(v["state"],"No linked follow-up currently available."))
+    st.button("Capture one follow-up observation (read-only)",key="stream264_capture",use_container_width=True,on_click=capture,disabled=not v["can_capture"])
+    st.markdown("**Linked follow-up reconciliation**")
+    result=v["result"];c=v["comparison"];link=v["latest_link"]
+    if result=="VERIFIED":
+        if c["changed_scopes"]:st.info("FOLLOW-UP VERIFIED · CAPTURE EVIDENCE CHANGED · exact recorded differences only; no repair or issue resolution established.")
+        else:st.success("FOLLOW-UP VERIFIED · CAPTURE EVIDENCE UNCHANGED · exact recorded scope fields and inspection reasons match the acknowledged origin.")
+    elif result=="HISTORICAL":st.info("HISTORICAL FOLLOW-UP · comparison of recorded observations only; no current advisory or authority.")
+    elif result in ("WITHHELD","INTERRUPTED"):st.warning("FOLLOW-UP "+result+" · shared attempt consumed; no verified comparison and no retry.")
+    else:st.caption("No linked follow-up recorded in this monitor session.")
+    if link:st.caption(f"Origin #{link['origin']} → follow-up #{link['target']} · reserved "+local(link["started_utc"])+" · completed "+local(link["finished_utc"])+f" · {link['reason']}.")
+    if c is not None:
+        st.caption("Origin "+local(c["origin_utc"])+" · follow-up "+local(c["target_utc"])+" · target original display window ends "+local(c["target_until_utc"])+". No renewal.")
+        cols=st.columns(5)
+        card(cols[0],"Verified scope comparison",f"{c['scopes']}/17",GREEN if result=="VERIFIED" else BLUE,"Exact recorded scope roster")
+        card(cols[1],"Research lanes compared",f"{c['lanes']}/162",GREEN if result=="VERIFIED" else BLUE,"Full recorded coverage")
+        card(cols[2],"Changed scopes",str(c["changed_scopes"]),BLUE,"Capture fields or inspection reasons")
+        card(cols[3],"Revision advanced",str(c["revision_advances"]),BLUE,"Recorded revision increases")
+        card(cols[4],"Revision decreased",str(c["revision_decreases"]),RED if c["revision_decreases"] else BLUE,"Inspect recorded evidence")
+        cols=st.columns(4)
+        card(cols[0],"Inspection scopes",f"{c['prior_inspection']} → {c['inspection']}",AMBER if c["inspection"] else BLUE,"Origin → follow-up")
+        card(cols[1],"New inspection reasons",str(c["new_reason_scopes"]),AMBER if c["new_reason_scopes"] else BLUE,"Scopes with newly present reasons")
+        card(cols[2],"Absent inspection reasons",str(c["absent_reason_scopes"]),BLUE,"Not proof of recovery")
+        card(cols[3],"Latest known overdue",str(c["summary"]["known_overdue"]),RED if c["summary"]["known_overdue"] else BLUE,f"{c['summary']['unknown_overdue_scopes']} scopes unknown overdue")
+        st.markdown("**Recorded capture totals · origin versus follow-up**")
+        stream181_table([{"Field":label,"Acknowledged origin":c["prior_summary"][key],"Follow-up":c["summary"][key]} for label,key in
+            (("Known due observations","known_due"),("Unknown due scopes","unknown_due_scopes"),("Known overdue observations","known_overdue"),
+             ("Unknown overdue scopes","unknown_overdue_scopes"),("Scopes with quality hold","held_scopes"),("Scopes within grace","grace_scopes"))])
+        st.markdown("**Exact shared-scope reconciliation**")
+        labels={"arena":"Original arena","family":"Prospective families","expansion":"Multi-asset expansion"}
+        def reason_text(keys):return "; ".join(cb.REASONS[k][0] for k in keys) or "NONE"
+        stream181_table([{"Scope":labels[q["cohort"]]+" · "+q["asset"]+" · "+q["frame"],"Lanes":q["lanes"],
+            "Category before / after":mon.CATEGORIES[q["before"]][0]+" / "+mon.CATEGORIES[q["after"]][0],
+            "Revision before / after":f"{q['prior_revision']} / {q['revision']}","Net revision":q["revision_delta"],
+            "Due before / after":f"{num(q['prior_due'])} / {num(q['due'])}","Overdue before / after":f"{num(q['prior_overdue'])} / {num(q['overdue'])}",
+            "New reasons":reason_text(q["new_reasons"]),"Absent reasons":reason_text(q["absent_reasons"]),
+            "Observed change":q["state"] if q["state"]!="UNCHANGED" or q["reasons"]==q["prior_reasons"] else "INSPECTION REASONS CHANGED"} for q in c["rows"]])
+        st.caption("Unknown counts remain unknown. Revision advances, decreased backlog, or absent reasons are recorded differences, not proof of scheduler recovery, resolved issues, strategy qualification or trading readiness. Acknowledge the new briefing separately in Step263 if needed.")
+    st.markdown("**Session follow-up register**")
+    if v["records"]:
+        stream181_table([{"Origin":r["origin"],"Follow-up attempt":r["target"],"Reserved":local(r["started_utc"]),"Completed":local(r["finished_utc"]),
+            "Status":r["status"],"Reason":r["reason"],"External action":"NONE"} for r in reversed(v["records"])])
+    else:st.caption("No linked attempts.")
+    st.caption("Local links only · a new validated Step262 session clears this register. Failed or interrupted attempts count toward the existing ten-attempt limit.")
+    cols=st.columns(3)
+    def direct(dest):
+        if access() and dest in STREAM160_VIEWS:st.session_state["desk160_view"]=dest
+    for col,label,dest in zip(cols,("Open Step262 capture exception monitor","Open Step263 capture exception briefing","Open Step261 daily operations"),(STREAM262_VIEW,STREAM263_VIEW,STREAM261_VIEW)):
+        with col:st.button(label,key="stream264_nav_"+dest,use_container_width=True,on_click=lambda d=dest:direct(d))
+    with st.expander("Offline capture follow-up boundary tests",expanded=False):
+        if checks:stream181_table([{"Test":c.get("label","Unavailable"),"Status":c.get("status","FAIL")} for c in checks])
+        else:st.caption("Not run in this dashboard session.")
+    with st.expander("Capture follow-up operating boundaries",expanded=False):
+        st.markdown("- Exact local Step263 acknowledgment and original valid window required. One explicit subsequent Step262 reservation and at most one existing source read. No automatic retry or extra budget.\n- Exact 17-scope reconciliation, 162 associated lanes; absent reasons do not establish resolution.\n- Local session records only. No AI request, broker order, scheduler call, repair, source write, review write, strategy selection or execution authority.")
+
+
 # Phase 11 Step263 — exact capture exception briefing and manual local handoff.
 STREAM263_VIEW="Capture exception briefing"
 STREAM263_STATE="_alpaca_stream263_capture_briefing"
@@ -67285,6 +67426,9 @@ def show_snapshot(snapshot, credentials=None):
         if view==STREAM226_VIEW:
             show_stream226(credentials)
             return
+        if view==STREAM264_VIEW:
+            show_stream264(credentials)
+            return
         if view==STREAM263_VIEW:
             show_stream263(credentials)
             return
@@ -67850,7 +67994,7 @@ def main():
         st.session_state.pop(STREAM227_BASELINE, None)
         st.session_state.pop(STREAM198_STATE, None)
         st.session_state.pop(STREAM197_STATE, None)
-        for key in (STREAM234_STATE,STREAM234_CATALOG,STREAM234_IDS,STREAM234_PURPOSE,STREAM236_STATE,STREAM237_STATE,STREAM238_STATE,STREAM239_STATE,STREAM240_STATE,STREAM241_STATE,STREAM242_STATE,STREAM243_STATE,STREAM244_STATE,STREAM245_STATE,STREAM246_STATE,STREAM247_STATE,STREAM248_STATE,STREAM249_STATE,STREAM250_STATE,STREAM251_STATE,STREAM252_STATE,STREAM253_STATE,STREAM254_STATE,STREAM255_STATE,STREAM256_STATE,STREAM257_STATE,STREAM258_STATE,STREAM259_STATE,STREAM260_STATE,STREAM261_STATE,STREAM262_STATE,STREAM263_STATE):
+        for key in (STREAM234_STATE,STREAM234_CATALOG,STREAM234_IDS,STREAM234_PURPOSE,STREAM236_STATE,STREAM237_STATE,STREAM238_STATE,STREAM239_STATE,STREAM240_STATE,STREAM241_STATE,STREAM242_STATE,STREAM243_STATE,STREAM244_STATE,STREAM245_STATE,STREAM246_STATE,STREAM247_STATE,STREAM248_STATE,STREAM249_STATE,STREAM250_STATE,STREAM251_STATE,STREAM252_STATE,STREAM253_STATE,STREAM254_STATE,STREAM255_STATE,STREAM256_STATE,STREAM257_STATE,STREAM258_STATE,STREAM259_STATE,STREAM260_STATE,STREAM261_STATE,STREAM262_STATE,STREAM263_STATE,STREAM264_STATE):
             st.session_state.pop(key,None)
         st.session_state.pop(STREAM196_STATE, None)
         st.session_state.pop(STREAM209_STATE, None)
