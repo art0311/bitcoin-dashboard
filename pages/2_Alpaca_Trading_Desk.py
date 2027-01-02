@@ -64242,7 +64242,7 @@ def show_stream209(credentials):
         st.session_state.pop(STREAM196_STATE,None)
     if not journal_access(credentials) or not fill_audit_flags_off():
         clear()
-        st.session_state.pop(STREAM269_TEST_STATE,None)
+        st.session_state.pop(STREAM269_TEST_STATE,None);st.session_state.pop(STREAM270_STATE,None);st.session_state.pop(STREAM270_TEST_STATE,None)
         st.warning("Desk access and both legacy execution flags must permit research.");return
     try:
         import strategy_virtual_research_automation_health as auto
@@ -64261,14 +64261,14 @@ def show_stream209(credentials):
             except Exception:
                 st.warning("Persisted capture and lifecycle read unavailable. Other sources may still be inspected.")
             if not access():
-                clear();st.session_state.pop(STREAM269_TEST_STATE,None);st.warning("Research access changed.");return
+                clear();st.session_state.pop(STREAM269_TEST_STATE,None);st.session_state.pop(STREAM270_STATE,None);st.session_state.pop(STREAM270_TEST_STATE,None);st.warning("Research access changed.");return
             try:
                 saved_auto=auto.collect(journal_secret(auto.GITHUB_SECRET),journal_secret(auto.HEALTHCHECKS_SECRET))
                 if access():st.session_state[STREAM209_STATE]={"binding":binding,"saved":saved_auto}
             except Exception:
                 st.warning("Automation metadata unavailable. No writes, dispatch or pings attempted.")
     if not access():
-        clear();st.session_state.pop(STREAM269_TEST_STATE,None);st.warning("Research access changed.");return
+        clear();st.session_state.pop(STREAM269_TEST_STATE,None);st.session_state.pop(STREAM270_STATE,None);st.session_state.pop(STREAM270_TEST_STATE,None);st.warning("Research access changed.");return
 
     r=None; telemetry=None
     cached=st.session_state.get(STREAM196_STATE)
@@ -64396,7 +64396,7 @@ def show_stream269(cached_auto, checkpoint, binding, access):
             if access():st.session_state[STREAM269_TEST_STATE]={"binding":binding,"version":cutover.VERSION,"checks":checks}
         except Exception:pass
     if not access():
-        st.session_state.pop(STREAM269_TEST_STATE,None);return
+        st.session_state.pop(STREAM269_TEST_STATE,None);st.session_state.pop(STREAM270_STATE,None);st.session_state.pop(STREAM270_TEST_STATE,None);return
     result=st.session_state.get(STREAM269_TEST_STATE)
     tests=None
     if type(result) is dict and result.get("binding")==binding and result.get("version")==cutover.VERSION:
@@ -64470,6 +64470,146 @@ def show_stream269(cached_auto, checkpoint, binding, access):
         else:stream181_table([{"Test":x["name"],"Result":"PASSED" if x["passed"] else "FAILED"} for x in tests])
     with st.expander("Cutover operating boundaries"):
         st.caption("No new GitHub, Healthchecks, cron-job.org, research source, broker or AI request is added by Step269. The existing explicit refresh and original 30-minute cache apply. No secret changes, scheduler writes, automatic polling, recovery, review writes or orders. Changing the local boundary does not change the actual cutover. Latest-run comparisons cannot prove every expected event or individual persisted capture. External history must be checked separately.")
+
+    show_stream270(cached_auto, checkpoint, raw, binding, access)
+
+
+# Phase11 Step270 — independent operator-transcribed external history samples.
+STREAM270_STATE="_alpaca_stream270_external_samples"
+STREAM270_TEST_STATE="_alpaca_stream270_external_tests"
+
+
+def show_stream270(cached_auto, checkpoint, boundary_raw, binding, access):
+    if not access():
+        st.session_state.pop(STREAM270_STATE,None)
+        st.session_state.pop(STREAM270_TEST_STATE,None)
+        return
+    st.subheader("Step 270 · External scheduler history reconciliation")
+    st.caption("RESEARCH ONLY · compare operator-transcribed cron-job.org execution history to an existing marked MAIN attempt · no new provider access or writes")
+    try:
+        import strategy_virtual_research_external_history as external
+        if not external.contract():raise ValueError("dependency")
+    except Exception:
+        st.error("Deploy the Step270 root module with the existing Step269 and Step268 dependencies.");return
+
+    if st.button("Run offline external history reconciliation tests",key="stream270_tests",use_container_width=True):
+        st.session_state.pop(STREAM270_TEST_STATE,None)
+        try:
+            with st.spinner("Running isolated external-history fixtures…"):
+                checks=external.self_test()
+            if access():st.session_state[STREAM270_TEST_STATE]={"binding":binding,"version":external.VERSION,"checks":checks}
+        except Exception:pass
+    if not access():return
+    saved_tests=st.session_state.get(STREAM270_TEST_STATE)
+    tests=None
+    if type(saved_tests) is dict and saved_tests.get("binding")==binding and saved_tests.get("version")==external.VERSION:
+        v=saved_tests.get("checks")
+        if type(v) is list and len(v)==external.SELF_TEST_COUNT and all(type(x) is dict and isinstance(x.get("name"),str) and type(x.get("passed")) is bool for x in v):tests=v
+    n=sum(x["passed"] for x in tests) if tests is not None else None
+    cols=st.columns(2)
+    card(cols[0],"Offline external history tests",f"{n}/{external.SELF_TEST_COUNT}" if n is not None else "NOT RUN",
+         GREEN if n==external.SELF_TEST_COUNT else RED if n is not None else BLUE,"Synthetic fixtures only")
+    card(cols[1],"Actual strategy execution","DISABLED",RED,"No paper or live submission authority")
+    report=None
+    try:
+        boundary=external.cut.parse_cutover(boundary_raw)
+        now=external.cut.health.now_utc()
+        if boundary>now:raise ValueError("future")
+        if type(cached_auto) is not dict or cached_auto.get("binding")!=binding:raise ValueError("read")
+        report=external.context(cached_auto["saved"],checkpoint,boundary,now=now)
+    except Exception:st.info("Enter the Step269 UTC boundary and refresh Automation health above. No extra source read is initiated.")
+    else:
+        context_id=external.stamp(boundary)
+        state=st.session_state.get(STREAM270_STATE)
+        if type(state) is not dict or state.get("binding")!=binding or state.get("version")!=external.VERSION or state.get("cutover")!=context_id:
+            # Different account, dependency version or cutover boundary never inherits samples.
+            state={"binding":binding,"version":external.VERSION,"cutover":context_id,"records":{}}
+            st.session_state[STREAM270_STATE]=state
+        records=state.get("records")
+        try:result=external.summarize(report,records,now=now)
+        except Exception:
+            st.warning("LOCAL SAMPLE REGISTER WITHHELD · clear only this local register to start again.")
+            if st.button("Clear local external samples",key="stream270_invalid_clear",use_container_width=True) and access():
+                st.session_state.pop(STREAM270_STATE,None);st.rerun()
+        else:
+            def local(s):return history27_display_time(external.ts(s),True) if s else "—"
+            def lbl(s):return s.replace("_"," ") if s else "—"
+            cols=st.columns(4)
+            card(cols[0],"Operator sample matches",f"{result['matched']}/8",GREEN if result["matched"]==8 else BLUE,
+                 f"{result['waiting']} awaiting · {result['attention']} inspect")
+            card(cols[1],"Current marked workflow successes",f"{result['current_success']}/8",GREEN if result["current_success"]==8 else BLUE,"Independent Step269 latest evidence")
+            card(cols[2],"Current post-cutover heartbeats",f"{result['heartbeat_up']}/3",GREEN if result["heartbeat_up"]==3 else BLUE,"Independent Step269 latest evidence")
+            card(cols[3],"Full 24-hour window","ELAPSED" if result["day_elapsed"] else "PENDING",
+                 GREEN if result["day_elapsed"] else BLUE,local(report["day_end"]))
+            messages={
+                "INSPECTION_REQUIRED":"INSPECTION REQUIRED · a sample, current workflow, heartbeat or checkpoint finding needs review.",
+                "CHECKPOINT_VERIFICATION_REQUIRED":"CHECKPOINT VERIFICATION REQUIRED · independent checkpoint evidence is unavailable or not verified.",
+                "SAMPLE_REVIEW_INCOMPLETE":"SAMPLE REVIEW INCOMPLETE · compare one successful marked run per workflow when available.",
+                "AWAITING_CUTOVER_CHECKS":"AWAITING CUTOVER CHECKS · eight samples match; Step269 current checks or full 24-hour window remain pending.",
+                "SAMPLED_MIGRATION_CHECKS_COMPLETE":"SAMPLED MIGRATION CHECKS COMPLETE · eight operator-recorded matches and Step269 observed checks after 24 hours. This is sampled acceptance, not independently authenticated origin or complete schedule coverage.",
+            }
+            (st.warning if result["state"] in ("INSPECTION_REQUIRED","CHECKPOINT_VERIFICATION_REQUIRED") else
+             st.success if result["state"]=="SAMPLED_MIGRATION_CHECKS_COMPLETE" else st.info)(messages[result["state"]])
+            st.caption("Records are manually transcribed, retained only in this dashboard session and scoped to the entered cutover. One sample per workflow; a later successful attempt does not rewrite a historical sample.")
+            stream181_table([{"Workflow":x["label"],"Sample":lbl(x["state"]),"Relationship":lbl(x["relation"]),
+                "Provider start":local(v.get("provider_start")),"HTTP":v.get("http_status"),
+                "Config":lbl(v.get("config")),"Sampled GitHub run":f"#{v['run_number']} / {v['run_attempt']}" if v else "—",
+                "GitHub creation":local(v.get("run_created")),"Lag seconds":v.get("lag_seconds"),
+                "Finding":", ".join(lbl(q) for q in v.get("reasons",[])) or "—",
+                "Current Step269":lbl(x["cutover_state"])} for x in result["rows"] for v in [x["record"] or {}]])
+            st.markdown("**Record or replace one external history sample**")
+            items={x["worker"]:x for x in result["rows"]}
+            k=st.selectbox("Research workflow",options=list(items),format_func=lambda x:items[x]["label"],key="stream270_worker")
+            x=items[k];run=x["run"]
+            if external._eligible(next(q for q in report["workflows"] if q["worker"]==k)):
+                expected=next(q for q in report["workflows"] if q["worker"]==k)
+                filename=external.cut.health.WORKERS[k][1]
+                marker=external.cut.health.ss.marker(k)
+                st.caption(f"Compare the latest marked GitHub MAIN run #{run['run_number']} / attempt {run['run_attempt']} created {local(run['created_at'])}. Expected marker {marker}.")
+                st.code(f"UTC cron: {expected['cron_utc']}\nWorkflow: {filename}\nPOST dispatch · ref=main · mode=cron_job")
+                st.write("Open that job's History in cron-job.org. Transcribe the execution start time and HTTP response status for the corresponding scheduled execution. Check the enabled state, UTC schedule, workflow target, method and MAIN cron_job mode against the contract above. Do not copy headers, secrets, bodies containing credentials, or tokens.")
+                # Scope widgets to the exact run and boundary. A refresh showing a new run
+                # requires new entries; old input is never silently attached to another run.
+                prefix=f"stream270_{context_id}_{k}_{run['id']}_{run['run_attempt']}"
+                zone=st.selectbox("Time zone shown in external history",options=[external.PACIFIC,"UTC"],key=prefix+"_zone")
+                start=st.text_input("External execution start (YYYY-MM-DD HH:MM:SS)",value="",max_chars=19,
+                                    placeholder="YYYY-MM-DD HH:MM:SS",key=prefix+"_start")
+                code=st.text_input("HTTP response status",value="",max_chars=3,placeholder="e.g. 204",key=prefix+"_http")
+                configs={"NOT_CHECKED":"Not checked","MATCHES":"Matches the expected enabled UTC configuration","DIFFERS":"Configuration differs"}
+                config=st.selectbox("Observed cron-job.org configuration",options=list(configs),format_func=lambda q:configs[q],key=prefix+"_config")
+                if st.button("Record this external sample (local only)",key=prefix+"_record",use_container_width=True):
+                    if access():
+                        try:
+                            # Reuse original cache; do not read from the network at click time.
+                            current=external.cut.health.now_utc()
+                            fresh_report=external.context(cached_auto["saved"],checkpoint,boundary,now=current)
+                            rec=external.new_record(fresh_report,k,start,zone,code,config,now=current)
+                            new_records=external.upsert(records,rec,boundary,current)
+                            if access():st.session_state[STREAM270_STATE]={**state,"records":new_records};st.rerun()
+                        except ValueError as exc:
+                            st.warning("Sample not recorded. "+str(exc))
+                        except Exception:st.warning("Sample not recorded. Check the timestamp and refresh existing metadata.")
+            else:
+                st.info("This workflow has no eligible current marked success to compare. Wait for its scheduled execution or inspect Step269 findings.")
+            cols=st.columns(2)
+            with cols[0]:
+                if st.button("Remove selected local sample",key="stream270_remove",disabled=k not in records,use_container_width=True):
+                    if access():
+                        try:
+                            new_records=external.remove(records,k,boundary,external.cut.health.now_utc())
+                            st.session_state[STREAM270_STATE]={**state,"records":new_records};st.rerun()
+                        except Exception:st.warning("Local sample was not removed.")
+            with cols[1]:
+                # Separate explicit local reset, never modifies any provider or persisted record.
+                if st.button("Clear all local samples",key="stream270_clear",disabled=not records,use_container_width=True) and access():
+                    st.session_state[STREAM270_STATE]={**state,"records":{}};st.rerun()
+            st.caption("A match requires operator-confirmed configuration, a 2xx response, the same post-cutover nominal opportunity inside the existing 90-minute dispatch grace, and GitHub creation within five minutes after the reported start (up to two minutes clock skew). Timing match is not a receipt linking the two providers. Compare all skipped or failed opportunities separately.")
+            st.caption("Independent provider origin: NOT VERIFIED · Full nominal-slot history: NOT VERIFIED. No claim of continuous coverage, capture completeness, reconciliation of all historical attempts, or trading readiness.")
+    with st.expander("Offline external history boundary tests"):
+        if tests is None:st.info("Run the isolated fixture suite above.")
+        else:stream181_table([{"Test":x["name"],"Result":"PASSED" if x["passed"] else "FAILED"} for x in tests])
+    with st.expander("External history operating boundaries"):
+        st.caption("Step270 introduces no new API request, credential, automatic polling, scheduled job, token change, dispatch, database record, recovery, reset or review write. A local sample is not a provider-verified audit trail. Reloads, redeployment or changed session context may clear samples. Use original Step209/268 refresh to observe new current-run data.")
 
 
 # Phase 11 Step 206 — read-only research operations.
