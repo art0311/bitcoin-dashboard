@@ -64242,6 +64242,7 @@ def show_stream209(credentials):
         st.session_state.pop(STREAM196_STATE,None)
     if not journal_access(credentials) or not fill_audit_flags_off():
         clear()
+        st.session_state.pop(STREAM269_TEST_STATE,None)
         st.warning("Desk access and both legacy execution flags must permit research.");return
     try:
         import strategy_virtual_research_automation_health as auto
@@ -64260,14 +64261,14 @@ def show_stream209(credentials):
             except Exception:
                 st.warning("Persisted capture and lifecycle read unavailable. Other sources may still be inspected.")
             if not access():
-                clear();st.warning("Research access changed.");return
+                clear();st.session_state.pop(STREAM269_TEST_STATE,None);st.warning("Research access changed.");return
             try:
                 saved_auto=auto.collect(journal_secret(auto.GITHUB_SECRET),journal_secret(auto.HEALTHCHECKS_SECRET))
                 if access():st.session_state[STREAM209_STATE]={"binding":binding,"saved":saved_auto}
             except Exception:
                 st.warning("Automation metadata unavailable. No writes, dispatch or pings attempted.")
     if not access():
-        clear();st.warning("Research access changed.");return
+        clear();st.session_state.pop(STREAM269_TEST_STATE,None);st.warning("Research access changed.");return
 
     r=None; telemetry=None
     cached=st.session_state.get(STREAM196_STATE)
@@ -64318,6 +64319,8 @@ def show_stream209(credentials):
             st.warning("AUTOMATION ATTENTION · inspect the scheduled-run or external-check rows. A red workflow can be an intentional operational finding; a missing heartbeat can also be a delivery failure.")
         elif telemetry["github_metadata_verified"]<8 or telemetry["heartbeat_verified"]<3:
             st.info("Some automation sources are not verified. Unknown is not healthy.")
+
+    show_stream269(cached_auto, r, binding, access)
 
     st.markdown("**External heartbeat monitoring · Step208**")
     if telemetry:
@@ -64370,6 +64373,103 @@ def show_stream209(credentials):
         st.code(auto.GITHUB_SECRET+' = "your fine-grained GitHub read-only token"\n'+auto.HEALTHCHECKS_SECRET+' = "your Healthchecks project read-only API key"',language="toml")
         st.write("GitHub: select only art0311/bitcoin-dashboard, Actions and Variables read-only (Metadata read-only is implicit). Healthchecks: project Settings, read-only API key. Existing capture and review access is unchanged. The three production monitor names/tags, exact UTC crons and 120-minute grace are checked against the read-only provider response; alert delivery itself is not tested.")
         st.caption("At most 18 GitHub GETs plus one filtered Healthchecks GET per explicit refresh, no retries or automatic polling. Only sanitized metadata is retained in the 30-minute session cache; sources are separate reads, not an atomic snapshot. No new workflow, schedule, SQL, database writes, orders, repair, dispatch or heartbeat submission. Existing external email alerts continue even while this page is closed.")
+
+
+# Phase11 Step269 — read-only cutover evidence, shared Step209 refresh only.
+STREAM269_TEST_STATE="_alpaca_stream269_cutover_tests"
+
+
+def show_stream269(cached_auto, checkpoint, binding, access):
+    if not access():return
+    st.subheader("Step 269 · Research scheduler cutover verification")
+    st.caption("RESEARCH ONLY · existing Step209/268 metadata and Step206 checkpoint cache · operator-supplied UTC cutover boundary · no additional provider requests or writes")
+    try:
+        import strategy_virtual_research_cutover as cutover
+        if not cutover.contract():raise ValueError("dependency")
+    except Exception:
+        st.error("Deploy the Step269 root module with the existing Step268 dependencies.");return
+    if st.button("Run offline scheduler cutover tests",key="stream269_tests",use_container_width=True):
+        st.session_state.pop(STREAM269_TEST_STATE,None)
+        try:
+            with st.spinner("Checking isolated scheduler cutover fixtures (no provider calls)…"):
+                checks=cutover.self_test()
+            if access():st.session_state[STREAM269_TEST_STATE]={"binding":binding,"version":cutover.VERSION,"checks":checks}
+        except Exception:pass
+    if not access():
+        st.session_state.pop(STREAM269_TEST_STATE,None);return
+    result=st.session_state.get(STREAM269_TEST_STATE)
+    tests=None
+    if type(result) is dict and result.get("binding")==binding and result.get("version")==cutover.VERSION:
+        rows=result.get("checks")
+        if type(rows) is list and len(rows)==cutover.SELF_TEST_COUNT and all(type(x) is dict and isinstance(x.get("name"),str) and type(x.get("passed")) is bool for x in rows):
+            tests=rows
+    n=sum(x["passed"] for x in tests) if tests is not None else None
+    cols=st.columns(2)
+    card(cols[0],"Offline cutover tests",f"{n}/{cutover.SELF_TEST_COUNT}" if n is not None else "NOT RUN",
+         GREEN if n==cutover.SELF_TEST_COUNT else RED if n is not None else BLUE,"Isolated fixtures only")
+    card(cols[1],"Actual strategy execution","DISABLED",RED,"No paper or live submission authority")
+    st.caption("Enter a conservative time by which all eight cron-job.org jobs were enabled, after switching the repository selector to CRON_JOB. This is an operator record, not a provider-verified activation timestamp.")
+    raw=st.text_input("Cutover boundary (UTC, YYYY-MM-DD HH:MM)",value="",key="stream269_cutover_utc",
+                      placeholder="YYYY-MM-DD HH:MM",max_chars=16)
+    def local(s):
+        return history27_display_time(cutover.ts(s),True) if s else "—"
+    def label(s):return s.replace("_"," ") if s else "—"
+    if raw:
+        try:
+            c=cutover.parse_cutover(raw)
+            if c>cutover.health.now_utc():raise ValueError("future")
+        except Exception:
+            st.warning("Use a valid UTC timestamp in YYYY-MM-DD HH:MM format, not in the future.")
+        else:
+            if type(cached_auto) is not dict or cached_auto.get("binding")!=binding:
+                st.info("Refresh research automation health above to use the existing bounded read.")
+            else:
+                try:r=cutover.inspect(cached_auto["saved"],checkpoint,c)
+                except Exception:
+                    st.info("CUTOVER VERIFICATION WITHHELD · refresh Automation health after the cutover and confirm CRON_JOB, or inspect missing metadata. No new read started here.")
+                else:
+                    if not access():return
+                    cols=st.columns(4)
+                    card(cols[0],"Marked workflow successes",f"{r['success']}/8",GREEN if r["success"]==8 else BLUE,
+                         f"{r['waiting']} awaiting · {r['attention']} inspect")
+                    card(cols[1],"Post-cutover heartbeats",f"{r['heartbeat_up']}/3",GREEN if r["heartbeat_up"]==3 else BLUE,
+                         f"{r['heartbeat_waiting']} awaiting · {r['heartbeat_attention']} inspect")
+                    card(cols[2],"Persisted checkpoints",label(r["checkpoint_state"]).replace("CHECKPOINT ",""),
+                         GREEN if r["checkpoint_state"]=="CHECKPOINT_VERIFIED" else AMBER,"Existing independent Step206 evidence")
+                    card(cols[3],"Full 24-hour window","ELAPSED" if r["day_elapsed"] else "PENDING",
+                         GREEN if r["day_elapsed"] else BLUE,local(r["day_end"]))
+                    messages={
+                        "INSPECTION_REQUIRED":"INSPECTION REQUIRED · inspect recorded workflow, heartbeat or checkpoint exceptions. No repair, retry or rollback is started.",
+                        "CHECKPOINT_VERIFICATION_REQUIRED":"CHECKPOINT VERIFICATION REQUIRED · refresh or inspect the existing independently verified capture evidence.",
+                        "AWAITING_SCHEDULED_EVIDENCE":"AWAITING SCHEDULED EVIDENCE · first opportunities within the applicable grace window are pending, not counted as success.",
+                        "FIRST_DAY_EVIDENCE_OBSERVED":"FIRST-DAY EVIDENCE OBSERVED · eight recent marked successes, three post-cutover heartbeats and healthy recorded checkpoints; wait for the full 24-hour window.",
+                        "OBSERVED_CHECKS_PASSED":"OBSERVED CUTOVER CHECKS PASSED · latest observed evidence after a full 24-hour window meets the local checks. External history and continuous schedule coverage remain unverified.",
+                    }
+                    (st.warning if r["state"] in ("INSPECTION_REQUIRED","CHECKPOINT_VERIFICATION_REQUIRED") else
+                     st.success if r["state"]=="OBSERVED_CHECKS_PASSED" else st.info)(messages[r["state"]])
+                    st.caption(f"Operator boundary {local(r['cutover'])} · read completed {local(r['observed'])}. Classifications use original observation times; no local clock is treated as a new read.")
+                    stream181_table([{"Workflow":x["label"],"Cutover evidence":label(x["state"]),
+                        "First expected local":local(x["first_slot"]),"First grace ends":local(x["first_grace_end"]),
+                        "Latest required slot":local(x["latest_required_slot"]),
+                        "Latest marked run":local(v.get("created_at")),
+                        "Run / attempt":f"{v['run_number']} / {v['run_attempt']}" if v else "—",
+                        "Conclusion":label(v.get("conclusion")),"Next nominal":local(x["next_slot"])}
+                        for x in r["workflows"] for v in [x["run"] or {}]])
+                    st.caption("90-minute dispatch grace; 60-minute pending-run limit. Only the latest selected marked attempt is compared. It does not establish first-run identity, every nominal slot, actual worker semantics, or external provider origin.")
+                    stream181_table([{"Heartbeat":x["label"],"Cutover evidence":label(x["state"]),
+                        "Provider status":label(x["provider_status"]),"Original health":label(x["health"]),
+                        "First expected local":local(x["first_slot"]),"First grace ends":local(x["first_grace_end"]),
+                        "Last ping local":local(x["last_ping"])} for x in r["heartbeats"]])
+                    st.caption("Existing 120-minute heartbeat grace; an old Down state is still displayed and is not repaired by the new schedule. A first expected ping that is not yet due is separately classified.")
+                    st.markdown("**Independent external history · NOT INSPECTED**")
+                    st.write("In cron-job.org, compare each enabled UTC schedule and execution history with the matching MAIN marked run and terminal outcome in GitHub. Inspect any skipped or failed opportunity separately. HTTP acceptance alone does not prove the worker ran or saved evidence.")
+    else:
+        st.info("Enter the UTC cutover boundary to classify the existing automation snapshot.")
+    with st.expander("Offline cutover boundary tests"):
+        if tests is None:st.info("Run the offline fixture suite above.")
+        else:stream181_table([{"Test":x["name"],"Result":"PASSED" if x["passed"] else "FAILED"} for x in tests])
+    with st.expander("Cutover operating boundaries"):
+        st.caption("No new GitHub, Healthchecks, cron-job.org, research source, broker or AI request is added by Step269. The existing explicit refresh and original 30-minute cache apply. No secret changes, scheduler writes, automatic polling, recovery, review writes or orders. Changing the local boundary does not change the actual cutover. Latest-run comparisons cannot prove every expected event or individual persisted capture. External history must be checked separately.")
 
 
 # Phase 11 Step 206 — read-only research operations.
