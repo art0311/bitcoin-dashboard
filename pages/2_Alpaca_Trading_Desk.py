@@ -61890,6 +61890,100 @@ def show_stream230(credentials):
 
 
 
+# Phase 11 Step 271 — remaining finite observation workload and separate trade deficits.
+def show_stream271(r, access):
+    st.subheader("Step 271 · Research evidence collection plan")
+    st.caption("RESEARCH ONLY · same verified Step229 checkpoint and review snapshot · no new reads, thresholds, trade projections or execution authority")
+    test_key="stream271_offline_tests"
+    if not access():
+        st.session_state.pop(test_key,None)
+        return
+    try:
+        import strategy_virtual_research_collection_plan as plan
+    except Exception:
+        st.warning("Deploy the Step271 root module to inspect the collection plan.");return
+    if st.button("Run offline collection plan tests",key="stream271_tests",use_container_width=True):
+        try:st.session_state[test_key]=plan.offline_tests()
+        except Exception:st.session_state.pop(test_key,None);st.error("Offline collection plan tests unavailable.")
+    tests=st.session_state.get(test_key)
+    cols=st.columns(2)
+    card(cols[0],"Offline collection plan tests",f"{tests['passed']}/{tests['total']}" if tests else "Not run",
+         GREEN if tests and tests["passed"]==tests["total"] else RED if tests else BLUE,"Isolated fixtures only")
+    card(cols[1],"Actual strategy execution","DISABLED",RED,"0 paper-qualified · no broker orders")
+    try:
+        p=plan.derive(r)
+        if not access():raise ValueError("Access changed")
+    except Exception:
+        st.warning("Collection plan withheld · shared scope or lane evidence could not be reconciled.");return
+    t=p["totals"]
+    def count(v):return "—" if v is None else f"{v:,}"
+    def name(q):return plan.progress.NAMES[q["cohort"]]+" · "+q["asset"]+" · "+q["frame"]
+    def local(s):return history27_display_time(plan.progress.a.parse_stamp(s),True) if s else "—"
+    groups=t["trade_groups"]
+    outstanding=groups["FIXED_PENDING_SHORT"]+groups["OPEN_SHORT"]
+    cols=st.columns(4)
+    card(cols[0],"Verified collection scopes",f"{t['verified_scopes']}/{t['scopes']}",
+         GREEN if not t["unverified_scopes"] else BLUE,f"{t['verified_lanes']}/{t['lanes']} experimental lanes")
+    card(cols[1],"Lanes awaiting trade minimum",count(outstanding if t["verified_lanes"] else None),BLUE,"Open-ended or fixed horizon still pending · verified only")
+    card(cols[2],"Fixed trials ended trade-short",count(groups["FIXED_COMPLETE_SHORT"] if t["verified_lanes"] else None),
+         AMBER if groups["FIXED_COMPLETE_SHORT"] else BLUE,"No additional fixed observations authorized")
+    card(cols[3],"Closed-trade minimum met",count(groups["MET"] if t["verified_lanes"] else None),BLUE,
+         f"{groups['UNVERIFIED']} unverified lanes excluded · not qualification")
+    if t["unverified_scopes"]:
+        st.warning("PARTIAL COLLECTION PLAN · missing scope progress remains unknown; shown subtotals cover verified scopes only.")
+    if t["operational_attention_scopes"]:
+        st.warning("CAPTURE ATTENTION · inspect existing capture exceptions separately. Remaining requirements use committed revisions, not presumed recovered observations.")
+    st.caption(f"Checkpoint read {local(p['evidence_read_finished'])} · display clock {local(p['as_of'])}. No new market, broker, scheduler or database requests.")
+    st.markdown("**Remaining finite scope-observation requirements by timeframe**")
+    stream181_table([{"Timeframe":f,"Verified scopes":f"{v['verified_scopes']}/{v['scopes']}",
+        "To minimum duration (known)":v["known_duration_remaining"],
+        "Additional fixed horizon (known)":v["known_additional_horizon"],
+        "Known subtotal":v["known_finite_boundary_remaining"],
+        "Full timeframe total":v["total_finite_boundary_remaining"],
+        "Unverified scopes":v["unverified_scopes"]} for f,v in p["frames"].items()])
+    st.caption("Scope observations (not market candles or lane-trades): one committed scope revision is shared by its registered lanes. The additional fixed-horizon portion excludes observations already needed for minimum duration. 4H and Daily are not combined. Original arena counts stop at the minimum-duration boundary; capture remains open-ended.")
+    if any(v["verified_scopes"] for v in p["frames"].values()):
+        fig=go.Figure()
+        rows=[(f,v) for f,v in p["frames"].items() if v["verified_scopes"]]
+        labels=[f"{f} · {v['verified_scopes']}/{v['scopes']} scopes" for f,v in rows]
+        for k,n,c in (("known_duration_remaining","To minimum duration","#2563eb"),("known_additional_horizon","Additional fixed horizon","#0f9476")):
+            ns=[v[k] for _,v in rows]
+            fig.add_trace(go.Bar(name=n,y=labels,x=ns,orientation="h",marker_color=c,text=[str(x) if x else "" for x in ns],textposition="auto"))
+        fig.update_layout(barmode="stack",height=220,margin=dict(l=10,r=20,t=10,b=55),
+            yaxis=dict(autorange="reversed",automargin=True),xaxis=dict(title="Remaining registered scope observations (known subtotal)",rangemode="tozero"),
+            legend=dict(orientation="h",yanchor="top",y=-.27))
+        st.plotly_chart(fig,use_container_width=True,key="stream271_workload")
+    st.markdown("**Scope collection milestones and independent trade evidence**")
+    stream181_table([{"Scope":name(q),"Capture":plan.progress.work.SCOPE_HEALTH[q["health"]][0],
+        "Finite milestone":plan.BOUNDARIES[q["boundary"]],"Committed":q["revision"],
+        "To duration":q["duration_remaining"],"Extra horizon":q["additional_horizon"],
+        "Finite observations left":q["finite_boundary_remaining"],
+        "Trade minimum met":q["trade_groups"]["MET"] if q["verified"] else None,
+        "Trade short · trial open":q["trade_groups"]["FIXED_PENDING_SHORT"]+q["trade_groups"]["OPEN_SHORT"] if q["verified"] else None,
+        "Trade short · trial ended":q["trade_groups"]["FIXED_COMPLETE_SHORT"] if q["verified"] else None,
+        "Unverified lanes":q["trade_groups"]["UNVERIFIED"]} for q in p["scopes"]])
+    lookup={(q["cohort"],q["asset"],q["frame"]):q for q in p["scopes"]}
+    key=st.selectbox("Inspect registered collection scope",tuple(lookup),format_func=lambda k:name(lookup[k]),key="stream271_scope")
+    q=lookup[key]
+    if not q["verified"]:
+        st.info("No verified committed checkpoint for this scope. Trade and observation deficits are unknown.")
+    else:
+        st.caption(f"Existing calendar eligibility · minimum duration: {local(q['duration_eligible_utc'])} · fixed horizon: {local(q['horizon_eligible_utc'])}. These are calendar boundaries, not predicted completion dates.")
+        stream181_table([{"Additional closed trades required per lane":int(k),"Verified lanes":v}
+            for k,v in q["trade_deficit_distribution"].items()])
+        if q["trade_groups"]["FIXED_COMPLETE_SHORT"]:
+            st.warning("Fixed horizon ended with insufficient trade evidence for some lanes. Inspect existing research gates; do not extend the registered trial or lower its thresholds.")
+        elif q["boundary"]=="OPEN_MINIMUM_MET":
+            st.info("Minimum duration met in an open-ended scope. No finite remaining observation count can predict when additional closed trades will occur.")
+    st.caption("These trade buckets count lanes independently, not unique trades, recommendations, scores or a trading target. A finite observation boundary can be reached without meeting the trade minimum or any other qualification gate. No change to Step204, Step205, Step229, scheduler, paper or live execution.")
+    with st.expander("Offline collection plan tests and evidence snapshot"):
+        if tests:stream181_table(tests["checks"])
+        else:st.caption("Run the isolated tests above to verify arithmetic, boundary and unknown-state behavior.")
+        st.code("Evidence: "+p["evidence_id"])
+        st.download_button("Download collection plan (JSON)",data=json.dumps(p,indent=2,allow_nan=False),
+            file_name="strategy_research_collection_plan.json",mime="application/json",key="stream271_export")
+
+
 # Phase 11 Step 229 — joint evidence accumulation and research progress.
 STREAM229_VIEW="Research evidence progress"
 
@@ -61946,6 +62040,10 @@ def show_stream229(credentials):
         st.warning("PARTIAL RESEARCH · Unverified planned lanes are separate from verified lanes with zero observations or trades. Unknown totals are not zero.")
     if r["actionable_reviews"] is None:
         st.warning("REVIEW QUEUE WITHHELD · Existing Step205 evidence/register verification is incomplete. The accumulation counts remain descriptive; do not infer zero review tasks.")
+
+    show_stream271(r,access)
+    if not access():
+        clear();return
 
     st.markdown("**Joint duration and closed-trade requirement coverage**")
     fig=go.Figure()
